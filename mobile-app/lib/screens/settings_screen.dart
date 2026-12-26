@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../core/connection_manager.dart';
+import '../core/quick_access_prefs.dart';
 
 class SettingsScreen extends StatelessWidget {
   final ConnectionManager connectionManager;
+  final QuickAccessController quickAccessController;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final VoidCallback onScanQr;
@@ -11,6 +13,7 @@ class SettingsScreen extends StatelessWidget {
   const SettingsScreen({
     super.key,
     required this.connectionManager,
+    required this.quickAccessController,
     required this.themeMode,
     required this.onThemeModeChanged,
     required this.onScanQr,
@@ -46,6 +49,7 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final creds = connectionManager.credentials;
+    final activeActions = quickAccessController.actions;
 
     return Scaffold(
       appBar: AppBar(
@@ -77,6 +81,85 @@ class SettingsScreen extends StatelessWidget {
                     selected: {themeMode},
                     onSelectionChanged: (set) => onThemeModeChanged(set.first),
                   ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Floating Quick Access',
+                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Tombol melayang yang bisa digeser untuk akses cepat di semua tab.',
+                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: quickAccessController.enabled,
+                        onChanged: (v) => quickAccessController.setEnabled(v),
+                      ),
+                    ],
+                  ),
+                  if (quickAccessController.enabled) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'PILIH AKSI CEPAT (MIN. 1)',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.6,
+                        color: theme.colorScheme.secondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final meta in allQuickAccessActions)
+                          FilterChip(
+                            avatar: Icon(meta.icon, size: 16),
+                            label: Text(meta.shortLabel, style: const TextStyle(fontSize: 12)),
+                            selected: activeActions.contains(meta.id),
+                            onSelected: (selected) =>
+                                quickAccessController.toggleAction(meta.id, selected),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () {
+                          quickAccessController.resetPosition();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Posisi Floating Button di-reset ke kanan bawah.'),
+                              duration: Duration(milliseconds: 1400),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.my_location_rounded, size: 16),
+                        label: const Text('Reset Posisi'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
