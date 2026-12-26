@@ -187,7 +187,7 @@ class SettingsScreen extends StatelessWidget {
                     _InfoRow(label: 'Port', value: '${creds.port}'),
                     _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.5.0 (build 5)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.5.1 (build 6)'),
                   ],
                   const SizedBox(height: 14),
                   Row(

@@ -229,7 +229,7 @@ public sealed class MediaModuleRouter
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
 
-        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(wantH264 ? 4 : 1)
+        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(wantH264 ? 2 : 1)
         {
             FullMode = wantH264 ? BoundedChannelFullMode.Wait : BoundedChannelFullMode.DropOldest,
             SingleReader = true,

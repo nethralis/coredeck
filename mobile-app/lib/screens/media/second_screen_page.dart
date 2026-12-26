@@ -89,27 +89,14 @@ class DisplayTouchMapper {
     return Rect.fromLTWH(offsetX, offsetY, renderW, renderH);
   }
 
-  /// Maps a touch position (optionally inside a pinch-zoomed/panned viewport) into exact [0..1]
-  /// normalized coordinates on the target PC display.
-  static Offset mapTouchToNormalized({
-    required Offset localPos,
+  /// Maps an unzoomed scene point (e.g. produced by TransformationController.toScene)
+  /// against the video RenderBox size and Fit/Fill/Stretch content rect to [0..1].
+  static Offset mapScenePointToNormalized({
+    required Offset scenePoint,
     required Size boxSize,
     required Size sourceSize,
     required DisplayFitMode fitMode,
-    double zoomScale = 1.0,
-    Offset panOffset = Offset.zero,
   }) {
-    if (boxSize.width <= 0 || boxSize.height <= 0) {
-      return const Offset(0.5, 0.5);
-    }
-
-    // Invert zoom & pan (transform is translate(pan) * scale(zoom))
-    final safeZoom = zoomScale <= 0.01 ? 1.0 : zoomScale;
-    final unzoomedPos = Offset(
-      (localPos.dx - panOffset.dx) / safeZoom,
-      (localPos.dy - panOffset.dy) / safeZoom,
-    );
-
     final rect = computeRenderRect(
       boxSize: boxSize,
       sourceSize: sourceSize,
@@ -119,9 +106,42 @@ class DisplayTouchMapper {
       return const Offset(0.5, 0.5);
     }
 
-    final nx = ((unzoomedPos.dx - rect.left) / rect.width).clamp(0.0, 1.0);
-    final ny = ((unzoomedPos.dy - rect.top) / rect.height).clamp(0.0, 1.0);
+    final nx = ((scenePoint.dx - rect.left) / rect.width).clamp(0.0, 1.0);
+    final ny = ((scenePoint.dy - rect.top) / rect.height).clamp(0.0, 1.0);
     return Offset(nx, ny);
+  }
+
+  /// Convenience mapper accepting either a TransformationController or explicit zoom/pan.
+  static Offset mapTouchToNormalized({
+    required Offset localPos,
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    TransformationController? controller,
+    double zoomScale = 1.0,
+    Offset panOffset = Offset.zero,
+  }) {
+    if (boxSize.width <= 0 || boxSize.height <= 0) {
+      return const Offset(0.5, 0.5);
+    }
+
+    final Offset scenePoint;
+    if (controller != null) {
+      scenePoint = controller.toScene(localPos);
+    } else {
+      final safeZoom = zoomScale <= 0.01 ? 1.0 : zoomScale;
+      scenePoint = Offset(
+        (localPos.dx - panOffset.dx) / safeZoom,
+        (localPos.dy - panOffset.dy) / safeZoom,
+      );
+    }
+
+    return mapScenePointToNormalized(
+      scenePoint: scenePoint,
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
   }
 }
 
@@ -151,6 +171,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
 
   late final MediaService _mediaService;
   late final DeckService _deckService;
+  final GlobalKey _videoViewportKey = GlobalKey();
+  final TransformationController _transformController = TransformationController();
+  final ValueNotifier<Offset?> _holdRingNotifier = ValueNotifier<Offset?>(null);
   final TextEditingController _kbController = TextEditingController();
   final FocusNode _kbFocusNode = FocusNode();
 
@@ -167,6 +190,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   int _h264TexHeight = 0;
   bool _h264FallbackTriggered = false;
   String _activeCodecLabel = '';
+  String _activeEngineName = '';
   Uint8List? _currentJpegFrame;
 
   WebSocketChannel? _ws;
@@ -177,27 +201,23 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   bool _pausedForGame = false;
   String? _statusMessage = 'Menghubungkan ke layar PC...';
 
-  // Sticky modifier keys when keyboard is open
-  final Set<String> _stickyModifiers = {};
-
-  // Natural Mobile Gesture + Pinch-Zoom state
-  final Map<int, Offset> _activePointers = {};
+  // Natural Mobile Gesture + Pinch-Zoom state (stored in global coords for exact RenderBox mapping)
+  final Map<int, Offset> _activePointersGlobal = {};
   _SingleGestureState _gestureState = _SingleGestureState.idle;
   int? _primaryPointer;
-  Offset _downPos = Offset.zero;
-  Offset _lastPos = Offset.zero;
+  Offset _downGlobalPos = Offset.zero;
+  Offset _lastGlobalPos = Offset.zero;
   Timer? _holdTimer;
   double _accumScrollDx = 0;
   double _accumScrollDy = 0;
   DateTime _lastMoveSent = DateTime.fromMillisecondsSinceEpoch(0);
-  Offset? _holdRingPos;
 
-  // Pinch zoom & pan transform
+  // Pinch zoom & pan state (mutates _transformController without full Scaffold rebuilds!)
   double _zoomScale = 1.0;
   Offset _panOffset = Offset.zero;
   double _pinchStartDist = 0;
   double _pinchStartScale = 1.0;
-  Offset _pinchStartFocal = Offset.zero;
+  Offset _pinchStartFocalLocal = Offset.zero;
   Offset _pinchStartPan = Offset.zero;
 
   @override
@@ -224,6 +244,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setErrorCallback(null);
     NativeMediaBridge.disposeH264Decoder();
+    _transformController.dispose();
+    _holdRingNotifier.dispose();
     _kbController.dispose();
     _kbFocusNode.dispose();
     _closeStream();
@@ -232,12 +254,24 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     super.dispose();
   }
 
+  void _applyZoomPan(double scale, Offset pan) {
+    _zoomScale = scale;
+    _panOffset = pan;
+    final matrix = Matrix4.identity()
+      ..translateByDouble(pan.dx, pan.dy, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1);
+    _transformController.value = matrix;
+  }
+
+  void _resetZoom() {
+    _applyZoomPan(1.0, Offset.zero);
+  }
+
   void _onConnectionStateChanged() {
     if (!mounted) return;
     final currentMode = widget.connectionManager.status.mode;
     if (currentMode != _lastTransportMode) {
       _lastTransportMode = currentMode;
-      // Seamless USB <-> LAN transport switch: automatically reconnect display stream with new profile!
       if (widget.connectionManager.status.isOnline) {
         _openStream(_selectedDisplay);
       }
@@ -287,11 +321,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       DisplayFitMode.stretch => DisplayFitMode.fit,
     };
     HapticFeedback.selectionClick();
-    setState(() {
-      _fitMode = next;
-      _zoomScale = 1.0;
-      _panOffset = Offset.zero;
-    });
+    _resetZoom();
+    setState(() => _fitMode = next);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefFitModeKey, next.name);
   }
@@ -338,26 +369,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   void _sendKeyboardText({bool withEnter = false}) {
     final text = _kbController.text;
     if (text.isNotEmpty) {
-      if (_stickyModifiers.isNotEmpty && text.length == 1) {
-        _deckService.sendKeyboardCombo([..._stickyModifiers, text.toUpperCase()]);
-        setState(() => _stickyModifiers.clear());
-      } else {
-        _deckService.sendKeyboardText(text);
-      }
+      _deckService.sendKeyboardText(text);
       _kbController.clear();
     }
     if (withEnter) {
       _deckService.sendKeyboardCombo(const ['ENTER']);
-    }
-  }
-
-  void _sendSpecialKey(String key) {
-    HapticFeedback.selectionClick();
-    if (_stickyModifiers.isNotEmpty) {
-      _deckService.sendKeyboardCombo([..._stickyModifiers, key]);
-      setState(() => _stickyModifiers.clear());
-    } else {
-      _deckService.sendKeyboardCombo([key]);
     }
   }
 
@@ -428,7 +444,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
             final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
             if (bytes.length < 4) return;
 
-            // JPEG starts with 0xFF 0xD8; H.264 Annex-B starts with 0x00 0x00
             final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
             if (isJpeg) {
               if (mounted) {
@@ -459,11 +474,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                   final sw = (map['streamWidth'] is int) ? map['streamWidth'] as int : w.round();
                   final sh = (map['streamHeight'] is int) ? map['streamHeight'] as int : h.round();
                   final codec = (map['codec'] ?? 'mjpeg').toString();
+                  final engine = (map['engine'] ?? '').toString();
 
                   if (mounted) {
                     setState(() {
                       if (w > 0 && h > 0) _sourceSize = Size(w, h);
                       _activeCodecLabel = codec == 'h264' ? 'H.264' : 'JPG';
+                      _activeEngineName = engine;
                     });
                   }
                   if (codec == 'h264') {
@@ -509,10 +526,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
 
   void _switchDisplay(int index) {
     final disp = (index >= 0 && index < _displays.length) ? _displays[index] : null;
+    _resetZoom();
     setState(() {
       _selectedDisplay = index;
-      _zoomScale = 1.0;
-      _panOffset = Offset.zero;
       if (disp != null) {
         _sourceSize = Size(disp.width.toDouble(), disp.height.toDouble());
       }
@@ -520,9 +536,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     _ws?.sink.add(jsonEncode({'type': 'select_display', 'displayIndex': index}));
   }
 
-  void _sendTouch(String action, Offset localPos, Size boxSize, {int dy = 0, int dx = 0}) {
+  RenderBox? _getVideoRenderBox() {
+    final ro = _videoViewportKey.currentContext?.findRenderObject();
+    return (ro is RenderBox && ro.hasSize) ? ro : null;
+  }
+
+  void _sendTouchGlobal(String action, Offset globalPos, {int dy = 0, int dx = 0}) {
     final ws = _ws;
-    if (ws == null || boxSize.width <= 0 || boxSize.height <= 0) return;
+    final box = _getVideoRenderBox();
+    if (ws == null || box == null) return;
 
     if (action == 'move') {
       final now = DateTime.now();
@@ -530,13 +552,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       _lastMoveSent = now;
     }
 
+    // Exact RenderBox local position -> TransformationController.toScene -> Fit/Fill/Stretch rect
+    final localInViewport = box.globalToLocal(globalPos);
     final norm = DisplayTouchMapper.mapTouchToNormalized(
-      localPos: localPos,
-      boxSize: boxSize,
+      localPos: localInViewport,
+      boxSize: box.size,
       sourceSize: _sourceSize,
       fitMode: _fitMode,
-      zoomScale: _zoomScale,
-      panOffset: _panOffset,
+      controller: _transformController,
     );
 
     ws.sink.add(jsonEncode({
@@ -559,31 +582,34 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     );
   }
 
-  // --- Natural Mobile Pointer State Machine ---
-  void _onPointerDown(PointerDownEvent e, Size boxSize) {
-    _activePointers[e.pointer] = e.localPosition;
+  // --- Natural Mobile Pointer State Machine (RenderBox + TransformationController.toScene) ---
+  void _onPointerDown(PointerDownEvent e) {
+    _activePointersGlobal[e.pointer] = e.position;
 
-    if (_activePointers.length >= 2) {
-      // Transition cleanly into 2-finger pinch-zoom + pan
+    if (_activePointersGlobal.length >= 2) {
       _holdTimer?.cancel();
       if (_gestureState == _SingleGestureState.dragging) {
-        _sendTouch('up', _lastPos, boxSize);
+        _sendTouchGlobal('up', _lastGlobalPos);
       }
-      if (_holdRingPos != null) setState(() => _holdRingPos = null);
+      _holdRingNotifier.value = null;
       _gestureState = _SingleGestureState.pinching;
 
-      final pts = _activePointers.values.take(2).toList();
-      _pinchStartDist = (pts[0] - pts[1]).distance.clamp(1.0, 10000.0);
+      final box = _getVideoRenderBox();
+      final pts = _activePointersGlobal.values.take(2).toList();
+      final p0 = box != null ? box.globalToLocal(pts[0]) : pts[0];
+      final p1 = box != null ? box.globalToLocal(pts[1]) : pts[1];
+
+      _pinchStartDist = (p0 - p1).distance.clamp(1.0, 10000.0);
       _pinchStartScale = _zoomScale;
-      _pinchStartFocal = (pts[0] + pts[1]) / 2.0;
+      _pinchStartFocalLocal = (p0 + p1) / 2.0;
       _pinchStartPan = _panOffset;
       return;
     }
 
     // 1-finger touch started
     _primaryPointer = e.pointer;
-    _downPos = e.localPosition;
-    _lastPos = e.localPosition;
+    _downGlobalPos = e.position;
+    _lastGlobalPos = e.position;
     _accumScrollDx = 0;
     _accumScrollDy = 0;
     _gestureState = _SingleGestureState.pending;
@@ -592,66 +618,66 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     _holdTimer = Timer(_holdDuration, () {
       if (!mounted || _gestureState != _SingleGestureState.pending) return;
       HapticFeedback.lightImpact();
-      setState(() {
-        _gestureState = _SingleGestureState.holdArmed;
-        _holdRingPos = _downPos;
-      });
+      _gestureState = _SingleGestureState.holdArmed;
+      final box = _getVideoRenderBox();
+      _holdRingNotifier.value = box != null ? box.globalToLocal(_downGlobalPos) : _downGlobalPos;
     });
   }
 
-  void _onPointerMove(PointerMoveEvent e, Size boxSize) {
-    if (!_activePointers.containsKey(e.pointer)) return;
-    _activePointers[e.pointer] = e.localPosition;
+  void _onPointerMove(PointerMoveEvent e) {
+    if (!_activePointersGlobal.containsKey(e.pointer)) return;
+    _activePointersGlobal[e.pointer] = e.position;
 
     if (_gestureState == _SingleGestureState.pinching) {
-      if (_activePointers.length < 2) return;
-      final pts = _activePointers.values.take(2).toList();
-      final curDist = (pts[0] - pts[1]).distance.clamp(1.0, 10000.0);
-      final curFocal = (pts[0] + pts[1]) / 2.0;
+      if (_activePointersGlobal.length < 2) return;
+      final box = _getVideoRenderBox();
+      if (box == null) return;
+
+      final pts = _activePointersGlobal.values.take(2).toList();
+      final p0 = box.globalToLocal(pts[0]);
+      final p1 = box.globalToLocal(pts[1]);
+      final curDist = (p0 - p1).distance.clamp(1.0, 10000.0);
+      final curFocal = (p0 + p1) / 2.0;
 
       final nextScale = (_pinchStartScale * (curDist / _pinchStartDist)).clamp(1.0, 3.5);
-      // Keep focal point anchored under fingers while zooming & panning
-      final focalInContent = (_pinchStartFocal - _pinchStartPan) / _pinchStartScale;
+      final focalInContent = (_pinchStartFocalLocal - _pinchStartPan) / _pinchStartScale;
       final rawPan = curFocal - focalInContent * nextScale;
-      final clampedPan = _clampPan(rawPan, nextScale, boxSize);
+      final clampedPan = _clampPan(rawPan, nextScale, box.size);
 
-      setState(() {
-        _zoomScale = nextScale;
-        _panOffset = clampedPan;
-      });
+      // Update TransformationController directly -> zero Scaffold rebuilds during pinch!
+      _applyZoomPan(nextScale, clampedPan);
       return;
     }
 
     if (e.pointer != _primaryPointer) return;
-    final delta = e.localPosition - _lastPos;
-    _lastPos = e.localPosition;
+    final delta = e.position - _lastGlobalPos;
+    _lastGlobalPos = e.position;
 
     switch (_gestureState) {
       case _SingleGestureState.pending:
-        if ((e.localPosition - _downPos).distance > _moveSlopPx) {
+        if ((e.position - _downGlobalPos).distance > _moveSlopPx) {
           _holdTimer?.cancel();
           _gestureState = _SingleGestureState.scrolling;
-          _feedScrollDelta(delta, e.localPosition, boxSize);
+          _feedScrollDelta(delta, e.position);
         }
         break;
 
       case _SingleGestureState.scrolling:
-        _feedScrollDelta(delta, e.localPosition, boxSize);
+        _feedScrollDelta(delta, e.position);
         break;
 
       case _SingleGestureState.holdArmed:
-        if ((e.localPosition - _downPos).distance > _moveSlopPx) {
-          // Hold + Move -> Start real mouse Drag!
+        if ((e.position - _downGlobalPos).distance > _moveSlopPx) {
           HapticFeedback.selectionClick();
           _gestureState = _SingleGestureState.dragging;
-          if (_holdRingPos != null) setState(() => _holdRingPos = null);
-          _sendTouch('down', _downPos, boxSize);
-          _sendTouch('move', e.localPosition, boxSize);
+          _holdRingNotifier.value = null;
+          _sendTouchGlobal('down', _downGlobalPos);
+          _sendTouchGlobal('move', e.position);
         }
         break;
 
       case _SingleGestureState.dragging:
-        _sendTouch('move', e.localPosition, boxSize);
+        _sendTouchGlobal('move', e.position);
         break;
 
       case _SingleGestureState.idle:
@@ -660,7 +686,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     }
   }
 
-  void _feedScrollDelta(Offset delta, Offset pos, Size boxSize) {
+  void _feedScrollDelta(Offset delta, Offset globalPos) {
     _accumScrollDy += delta.dy * 4.0;
     _accumScrollDx += -delta.dx * 3.5;
 
@@ -671,16 +697,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       final sendDx = dx.abs() >= 24 ? dx.clamp(-480, 480) : 0;
       if (sendDy != 0) _accumScrollDy -= dy;
       if (sendDx != 0) _accumScrollDx -= dx;
-      _sendTouch('scroll', pos, boxSize, dy: sendDy, dx: sendDx);
+      _sendTouchGlobal('scroll', globalPos, dy: sendDy, dx: sendDx);
     }
   }
 
-  void _onPointerUpOrCancel(int pointer, Offset pos, Size boxSize, {bool cancelled = false}) {
-    _activePointers.remove(pointer);
-    if (_holdRingPos != null) setState(() => _holdRingPos = null);
+  void _onPointerUpOrCancel(int pointer, Offset globalPos, {bool cancelled = false}) {
+    _activePointersGlobal.remove(pointer);
+    _holdRingNotifier.value = null;
 
     if (_gestureState == _SingleGestureState.pinching) {
-      if (_activePointers.isEmpty) {
+      if (_activePointersGlobal.isEmpty) {
         _gestureState = _SingleGestureState.idle;
       }
       return;
@@ -692,16 +718,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     if (!cancelled) {
       switch (_gestureState) {
         case _SingleGestureState.pending:
-          // Quick 1-finger tap -> Left click
-          _sendTouch('tap', pos, boxSize);
+          _sendTouchGlobal('tap', globalPos);
           break;
         case _SingleGestureState.holdArmed:
-          // Held still ~0.5s then lifted -> Right click
-          _sendTouch('right_click', _downPos, boxSize);
+          _sendTouchGlobal('right_click', _downGlobalPos);
           break;
         case _SingleGestureState.dragging:
-          // Drag ended -> Mouse up
-          _sendTouch('up', pos, boxSize);
+          _sendTouchGlobal('up', globalPos);
           break;
         case _SingleGestureState.scrolling:
         case _SingleGestureState.idle:
@@ -709,7 +732,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
           break;
       }
     } else if (_gestureState == _SingleGestureState.dragging) {
-      _sendTouch('up', pos, boxSize);
+      _sendTouchGlobal('up', globalPos);
     }
 
     _primaryPointer = null;
@@ -717,20 +740,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   Widget _buildDisplaySurface(Size boxSize) {
+    // RepaintBoundary isolates the video Texture/Image layer so GPU pinch-zoom is buttery smooth with zero black artifacts
     if (_h264TextureId != null) {
       final rect = DisplayTouchMapper.computeRenderRect(
         boxSize: boxSize,
         sourceSize: _sourceSize,
         fitMode: _fitMode,
       );
-      return ClipRect(
+      return RepaintBoundary(
         child: Stack(
           children: [
             Positioned.fromRect(
               rect: rect,
               child: Texture(
                 textureId: _h264TextureId!,
-                filterQuality: FilterQuality.low,
+                filterQuality: FilterQuality.medium,
               ),
             ),
           ],
@@ -739,13 +763,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     }
 
     if (_currentJpegFrame != null) {
-      return Image.memory(
-        _currentJpegFrame!,
-        width: boxSize.width,
-        height: boxSize.height,
-        fit: DisplayTouchMapper.boxFitFor(_fitMode),
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.low,
+      return RepaintBoundary(
+        child: Image.memory(
+          _currentJpegFrame!,
+          width: boxSize.width,
+          height: boxSize.height,
+          fit: DisplayTouchMapper.boxFitFor(_fitMode),
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+        ),
       );
     }
 
@@ -772,55 +798,61 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Interactive Display Canvas with Natural Gestures + Pinch Zoom
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
-              final matrix = Matrix4.identity()
-                ..translateByDouble(_panOffset.dx, _panOffset.dy, 0, 1)
-                ..scaleByDouble(_zoomScale, _zoomScale, 1, 1);
+          // Interactive Display Canvas: exact RenderBox + TransformationController + RepaintBoundary
+          Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _onPointerDown,
+            onPointerMove: _onPointerMove,
+            onPointerUp: (e) => _onPointerUpOrCancel(e.pointer, e.position),
+            onPointerCancel: (e) => _onPointerUpOrCancel(e.pointer, e.position, cancelled: true),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                final videoChild = _buildDisplaySurface(boxSize);
 
-              return Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: (e) => _onPointerDown(e, boxSize),
-                onPointerMove: (e) => _onPointerMove(e, boxSize),
-                onPointerUp: (e) => _onPointerUpOrCancel(e.pointer, e.localPosition, boxSize),
-                onPointerCancel: (e) => _onPointerUpOrCancel(
-                  e.pointer,
-                  e.localPosition,
-                  boxSize,
-                  cancelled: true,
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ClipRect(
-                      child: Transform(
-                        transform: matrix,
-                        child: _buildDisplaySurface(boxSize),
-                      ),
-                    ),
-                    // Subtle visual ring when Hold (Right-click / Drag armed) triggers
-                    if (_holdRingPos != null)
-                      Positioned(
-                        left: _holdRingPos!.dx - 22,
-                        top: _holdRingPos!.dy - 22,
-                        child: IgnorePointer(
-                          child: Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(color: accent, width: 2),
-                              color: accent.withValues(alpha: 0.18),
-                            ),
+                return SizedBox(
+                  key: _videoViewportKey,
+                  width: boxSize.width,
+                  height: boxSize.height,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ClipRect(
+                        child: ValueListenableBuilder<Matrix4>(
+                          valueListenable: _transformController,
+                          child: videoChild,
+                          builder: (_, matrix, child) => Transform(
+                            transform: matrix,
+                            child: child,
                           ),
                         ),
                       ),
-                  ],
-                ),
-              );
-            },
+                      ValueListenableBuilder<Offset?>(
+                        valueListenable: _holdRingNotifier,
+                        builder: (_, ringPos, __) {
+                          if (ringPos == null) return const SizedBox.shrink();
+                          return Positioned(
+                            left: ringPos.dx - 22,
+                            top: ringPos.dy - 22,
+                            child: IgnorePointer(
+                              child: Container(
+                                width: 44,
+                                height: 44,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: accent, width: 2),
+                                  color: accent.withValues(alpha: 0.18),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
 
           if (_pausedForGame)
@@ -841,7 +873,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               ),
             ),
 
-          // Collapsible Top Floating Toolbar with USB/LAN · Xms Badge
+          // Collapsible Top Floating Toolbar
           Positioned(
             top: 8,
             right: 10,
@@ -850,21 +882,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (_zoomScale > 1.03) ...[
-                    _ToolbarPill(
-                      label: '${_zoomScale.toStringAsFixed(1)}x Reset',
-                      icon: Icons.zoom_out_map_rounded,
-                      accent: accent,
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _zoomScale = 1.0;
-                          _panOffset = Offset.zero;
-                        });
-                      },
-                    ),
-                    const SizedBox(width: 6),
-                  ],
+                  ValueListenableBuilder<Matrix4>(
+                    valueListenable: _transformController,
+                    builder: (_, matrix, __) {
+                      final scale = matrix.getMaxScaleOnAxis();
+                      if (scale <= 1.03) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: _ToolbarPill(
+                          label: '${scale.toStringAsFixed(1)}x Reset',
+                          icon: Icons.zoom_out_map_rounded,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            _resetZoom();
+                          },
+                        ),
+                      );
+                    },
+                  ),
                   if (_showOverlay) ...[
                     Flexible(
                       child: SingleChildScrollView(
@@ -879,7 +915,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              // Live Transport + Latency indicator (USB · 1ms / LAN · 12ms)
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
                                 decoration: BoxDecoration(
@@ -936,13 +971,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                                 onTap: _cycleFitMode,
                               ),
                               const SizedBox(width: 6),
-                              _ToolbarPill(
-                                label: _activeCodecLabel.isNotEmpty
-                                    ? '${profile.label} $_activeCodecLabel'
-                                    : profile.label,
-                                icon: Icons.speed_rounded,
-                                accent: accent,
-                                onTap: _cycleFpsOverride,
+                              Tooltip(
+                                message: _activeEngineName.isEmpty
+                                    ? 'FPS & Codec'
+                                    : 'Engine: $_activeEngineName',
+                                child: _ToolbarPill(
+                                  label: _activeCodecLabel.isNotEmpty
+                                      ? '${profile.label} $_activeCodecLabel'
+                                      : profile.label,
+                                  icon: Icons.speed_rounded,
+                                  accent: accent,
+                                  onTap: _cycleFpsOverride,
+                                ),
                               ),
                               const SizedBox(width: 4),
                               IconButton(
@@ -995,7 +1035,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
             ),
           ),
 
-          // Floating Keyboard Overlay with Quick Modifier Bar (Esc, Tab, Ctrl, Alt, Win)
+          // Simplified 4-Button Keyboard Overlay (Copy, Paste, Backspace icon, Enter icon)
           if (_showKeyboard)
             Positioned(
               left: 12,
@@ -1013,62 +1053,52 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            // Sticky toggle modifiers (Ctrl, Alt, Win)
-                            for (final mod in const [('Ctrl', 'CTRL'), ('Alt', 'ALT'), ('Win', 'WIN')]) ...[
-                              _ModifierKeyChip(
-                                label: mod.$1,
-                                active: _stickyModifiers.contains(mod.$2),
-                                accent: accent,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() {
-                                    if (_stickyModifiers.contains(mod.$2)) {
-                                      _stickyModifiers.remove(mod.$2);
-                                    } else {
-                                      _stickyModifiers.add(mod.$2);
-                                    }
-                                  });
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            // Immediate quick keys (Esc, Tab, Bksp, Enter + common combos)
-                            for (final key in const [
-                              ('Esc', 'ESC'),
-                              ('Tab', 'TAB'),
-                              ('Bksp', 'BACKSPACE'),
-                              ('Enter', 'ENTER'),
-                            ]) ...[
-                              _ModifierKeyChip(
-                                label: key.$1,
-                                active: false,
-                                accent: accent,
-                                onTap: () => _sendSpecialKey(key.$2),
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            for (final combo in const [
-                              ('Ctrl+C', ['CTRL', 'C']),
-                              ('Ctrl+V', ['CTRL', 'V']),
-                              ('Alt+Tab', ['ALT', 'TAB']),
-                            ]) ...[
-                              _ModifierKeyChip(
-                                label: combo.$1,
-                                active: false,
-                                accent: accent,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _deckService.sendKeyboardCombo(combo.$2);
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                          ],
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _QuickKeyButton(
+                              label: 'Copy',
+                              icon: Icons.content_copy_rounded,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _deckService.sendKeyboardCombo(const ['CTRL', 'C']);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: _QuickKeyButton(
+                              label: 'Paste',
+                              icon: Icons.content_paste_rounded,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _deckService.sendKeyboardCombo(const ['CTRL', 'V']);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: _QuickKeyButton(
+                              tooltip: 'Backspace',
+                              icon: Icons.backspace_outlined,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _deckService.sendKeyboardCombo(const ['BACKSPACE']);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: _QuickKeyButton(
+                              tooltip: 'Enter',
+                              icon: Icons.keyboard_return_rounded,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                _deckService.sendKeyboardCombo(const ['ENTER']);
+                              },
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       Row(
@@ -1080,9 +1110,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                               style: const TextStyle(color: Colors.white, fontSize: 13.5),
                               textInputAction: TextInputAction.send,
                               decoration: InputDecoration(
-                                hintText: _stickyModifiers.isEmpty
-                                    ? 'Ketik di sini (terlihat sebelum dikirim)...'
-                                    : '${_stickyModifiers.join("+")} + ketik 1 huruf...',
+                                hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
                                 hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
                                 filled: true,
                                 fillColor: const Color(0xFF0A0B0E),
@@ -1121,10 +1149,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                             icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
                             onPressed: () {
                               _kbFocusNode.unfocus();
-                              setState(() {
-                                _showKeyboard = false;
-                                _stickyModifiers.clear();
-                              });
+                              setState(() => _showKeyboard = false);
                             },
                           ),
                         ],
@@ -1185,40 +1210,51 @@ class _ToolbarPill extends StatelessWidget {
   }
 }
 
-class _ModifierKeyChip extends StatelessWidget {
-  final String label;
-  final bool active;
-  final Color accent;
+class _QuickKeyButton extends StatelessWidget {
+  final String? label;
+  final String? tooltip;
+  final IconData icon;
   final VoidCallback onTap;
 
-  const _ModifierKeyChip({
-    required this.label,
-    required this.active,
-    required this.accent,
+  const _QuickKeyButton({
+    this.label,
+    this.tooltip,
+    required this.icon,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    final btn = InkWell(
+      borderRadius: BorderRadius.circular(9),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        height: 34,
+        alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: active ? accent.withValues(alpha: 0.25) : const Color(0xFF0A0B0E),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: active ? accent : const Color(0xFF23262F)),
+          color: const Color(0xFF0A0B0E),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: const Color(0xFF23262F)),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: active ? accent : Colors.white,
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: Colors.white),
+            if (label != null) ...[
+              const SizedBox(width: 5),
+              Text(
+                label!,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );
+    return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
   }
 }

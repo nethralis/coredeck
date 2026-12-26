@@ -71,16 +71,21 @@ void main() {
     expect(fillTop.dx, closeTo(0.5, 0.001));
     expect(fillTop.dy, closeTo(112.5 / 1125.0, 0.001));
 
-    // Zoomed 2.0x with pan (-1000, -450) -> tapping screen center (1000, 450) still maps to content (1000, 450) -> (0.5, 0.5)
-    final zoomedCenter = DisplayTouchMapper.mapTouchToNormalized(
-      localPos: const Offset(1000, 450),
+    // Zoomed 2.0x with TransformationController.toScene: tapping (0,0) -> scene (500, 225) -> (0.1875, 0.25)
+    final ctrl = TransformationController(
+      Matrix4.identity()
+        ..translateByDouble(-1000, -450, 0, 1)
+        ..scaleByDouble(2.0, 2.0, 1, 1),
+    );
+    final zoomedTopLeft = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(0, 0),
       boxSize: wideBox,
       sourceSize: src,
       fitMode: DisplayFitMode.fit,
-      zoomScale: 2.0,
-      panOffset: const Offset(-1000, -450),
+      controller: ctrl,
     );
-    expect(zoomedCenter.dx, closeTo(0.5, 0.001));
-    expect(zoomedCenter.dy, closeTo(0.5, 0.001));
+    expect(zoomedTopLeft.dx, closeTo(0.1875, 0.001));
+    expect(zoomedTopLeft.dy, closeTo(0.25, 0.001));
+    ctrl.dispose();
   });
 }

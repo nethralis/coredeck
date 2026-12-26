@@ -217,8 +217,9 @@ public static class IntelQsvStreamRunner
             $"hwdownload,format=bgra," +
             $"scale={targetWidth}:-2:out_color_matrix=bt709:out_range=full," +
             $"format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full," +
-            $"hwupload=extra_hw_frames=64:derive_device=qsv\" " +
+            $"hwupload=extra_hw_frames=8:derive_device=qsv\" " +
             $"-c:v h264_qsv -preset veryfast -profile:v main -bf 0 -g {gop} -aud 1 " +
+            $"-async_depth 1 -look_ahead 0 -low_delay_brc 1 " +
             $"-b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
             $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
             $"-flush_packets 1 -f h264 pipe:1";
@@ -235,15 +236,16 @@ public static class IntelQsvStreamRunner
         int gop)
     {
         return
-            $"-hide_banner -loglevel error -fflags nobuffer -flags low_delay " +
+            $"-hide_banner -loglevel error -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 " +
             $"-init_hw_device d3d11va=enc:{intelAdapterIndex} -init_hw_device qsv=qs@enc -filter_hw_device qs " +
             $"-f gdigrab -framerate {fps} -draw_mouse 1 " +
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
             $"-vf \"scale={targetWidth}:-2:out_color_matrix=bt709:out_range=full," +
             $"format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full," +
-            $"hwupload=extra_hw_frames=64\" " +
+            $"hwupload=extra_hw_frames=8\" " +
             $"-c:v h264_qsv -preset veryfast -profile:v main -bf 0 -g {gop} -aud 1 " +
+            $"-async_depth 1 -look_ahead 0 -low_delay_brc 1 " +
             $"-b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
             $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
             $"-flush_packets 1 -f h264 pipe:1";
@@ -343,7 +345,7 @@ public static class IntelQsvStreamRunner
             $"-f gdigrab -framerate {clampedFps} -draw_mouse 1 " +
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
-            $"-vf \"scale={targetW}:-2:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=64\" " +
+            $"-vf \"scale={targetW}:-2:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=8\" " +
             $"-c:v mjpeg_qsv -global_quality {clampedQuality} -flush_packets 1 -f mpjpeg pipe:1";
 
         var psi = new ProcessStartInfo

@@ -103,4 +103,21 @@ public sealed class MediaModulesTests
         Assert.Equal(frame1, out2[0]);
         Assert.Equal(frame2, out2[1]);
     }
+
+    [Fact]
+    public void IntelQsvStreamRunner_LowLatencyH264Args_IncludeZeroLookaheadAndSmallHwFramePool()
+    {
+        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1280, 60, 8000, 10800, 4000, 60);
+        var gdi = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1280, 60, 8000, 10800, 4000, 60);
+
+        foreach (var args in new[] { dda, gdi })
+        {
+            Assert.Contains("-async_depth 1", args);
+            Assert.Contains("-look_ahead 0", args);
+            Assert.Contains("-low_delay_brc 1", args);
+            Assert.Contains("extra_hw_frames=8", args);
+            Assert.Contains("color_range pc", args);
+            Assert.Contains("colorspace bt709", args);
+        }
+    }
 }
