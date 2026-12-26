@@ -143,53 +143,57 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     return AnimatedBuilder(
       animation: _connectionManager,
       builder: (context, _) {
-        return Scaffold(
-          appBar: AppBar(
-            titleSpacing: 16,
-            title: Row(
-              children: [
-                Text(
-                  titles[_tabIndex],
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 18,
-                    letterSpacing: -0.3,
+        return Stack(
+          children: [
+            Scaffold(
+              appBar: AppBar(
+                titleSpacing: 16,
+                title: Row(
+                  children: [
+                    Text(
+                      titles[_tabIndex],
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 18,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: StatusBadge(
+                        status: _connectionManager.status,
+                        isConnecting: _connectionManager.isConnecting,
+                        onTap: _connectionManager.isPaired
+                            ? _connectionManager.reconnect
+                            : _openQrPairing,
+                      ),
+                    ),
+                  ],
+                ),
+                actions: [
+                  IconButton(
+                    tooltip: 'Scan QR Pairing',
+                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                    onPressed: _openQrPairing,
                   ),
-                ),
-                const SizedBox(width: 10),
-                StatusBadge(
-                  status: _connectionManager.status,
-                  isConnecting: _connectionManager.isConnecting,
-                  onTap: _connectionManager.isPaired ? _connectionManager.reconnect : _openQrPairing,
-                ),
-              ],
-            ),
-            actions: [
-              IconButton(
-                tooltip: 'Scan QR Pairing',
-                icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
-                onPressed: _openQrPairing,
+                  IconButton(
+                    tooltip: 'Pengaturan',
+                    icon: const Icon(Icons.tune_rounded, size: 20),
+                    onPressed: _openSettings,
+                  ),
+                  IconButton(
+                    tooltip: isDark ? 'Mode Terang' : 'Mode Gelap',
+                    icon: Icon(
+                      isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                      size: 20,
+                    ),
+                    onPressed: () {
+                      widget.onThemeModeChanged(isDark ? ThemeMode.light : ThemeMode.dark);
+                    },
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: 'Pengaturan',
-                icon: const Icon(Icons.tune_rounded, size: 20),
-                onPressed: _openSettings,
-              ),
-              IconButton(
-                tooltip: isDark ? 'Mode Terang' : 'Mode Gelap',
-                icon: Icon(
-                  isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                  size: 20,
-                ),
-                onPressed: () {
-                  widget.onThemeModeChanged(isDark ? ThemeMode.light : ThemeMode.dark);
-                },
-              ),
-            ],
-          ),
-          body: Stack(
-            children: [
-              IndexedStack(
+              body: IndexedStack(
                 index: _tabIndex,
                 children: [
                   DeckScreen(
@@ -208,17 +212,17 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   ),
                 ],
               ),
-              FloatingQuickAccessOverlay(
-                connectionManager: _connectionManager,
-                controller: _quickAccessController,
+              bottomNavigationBar: _FloatingPillNavBar(
+                selectedIndex: _tabIndex,
+                onSelected: (i) => setState(() => _tabIndex = i),
+                accent: accent,
               ),
-            ],
-          ),
-          bottomNavigationBar: _FloatingPillNavBar(
-            selectedIndex: _tabIndex,
-            onSelected: (i) => setState(() => _tabIndex = i),
-            accent: accent,
-          ),
+            ),
+            FloatingQuickAccessOverlay(
+              connectionManager: _connectionManager,
+              controller: _quickAccessController,
+            ),
+          ],
         );
       },
     );

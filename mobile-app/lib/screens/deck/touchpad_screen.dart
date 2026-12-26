@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/deck_service.dart';
 
@@ -13,6 +14,8 @@ class TouchpadScreen extends StatefulWidget {
 }
 
 class _TouchpadScreenState extends State<TouchpadScreen> {
+  static const _prefSensitivityKey = 'coredeck_touchpad_sensitivity_v1';
+
   final TextEditingController _textController = TextEditingController();
   double _sensitivity = 1.6;
   bool _showKeyboard = false;
@@ -20,6 +23,25 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   DateTime _lastSend = DateTime.fromMillisecondsSinceEpoch(0);
   double _accumDx = 0;
   double _accumDy = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSensitivity();
+  }
+
+  Future<void> _loadSensitivity() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getDouble(_prefSensitivityKey);
+    if (saved != null && mounted) {
+      setState(() => _sensitivity = saved.clamp(0.6, 3.5));
+    }
+  }
+
+  Future<void> _saveSensitivity(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefSensitivityKey, value.clamp(0.6, 3.5));
+  }
 
   @override
   void dispose() {
@@ -185,6 +207,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       min: 0.6,
                       max: 3.5,
                       onChanged: (v) => setState(() => _sensitivity = v),
+                      onChangeEnd: (v) => _saveSensitivity(v),
                     ),
                   ),
                   Text(

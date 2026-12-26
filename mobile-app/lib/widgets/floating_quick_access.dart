@@ -28,10 +28,71 @@ class FloatingQuickAccessOverlay extends StatefulWidget {
   State<FloatingQuickAccessOverlay> createState() => _FloatingQuickAccessOverlayState();
 }
 
-class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay> {
+class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
+    with TickerProviderStateMixin {
+  static const double _btnSize = 52.0;
+  static const double _edgeMargin = 14.0;
+  static const double _navClearance = 88.0;
+
+  late final AnimationController _snapCtrl;
+  late final AnimationController _menuCtrl;
+  late final Animation<double> _menuScale;
+  late final Animation<double> _menuFade;
+
+  final ValueNotifier<Offset?> _livePos = ValueNotifier<Offset?>(null);
+  Animation<Offset>? _snapAnim;
+  bool _isDragging = false;
   bool _expanded = false;
-  double? _dragX;
-  double? _dragY;
+  Size _lastViewport = Size.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _snapCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 340),
+    )..addListener(() {
+        if (_snapAnim != null) {
+          _livePos.value = _snapAnim!.value;
+        }
+      });
+
+    _menuCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 210),
+    );
+    _menuScale = Tween<double>(begin: 0.88, end: 1.0).animate(
+      CurvedAnimation(parent: _menuCtrl, curve: Curves.easeOutCubic),
+    );
+    _menuFade = CurvedAnimation(parent: _menuCtrl, curve: Curves.easeOut);
+
+    widget.controller.addListener(_onControllerResetOrUpdate);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerResetOrUpdate);
+    _snapCtrl.dispose();
+    _menuCtrl.dispose();
+    _livePos.dispose();
+    super.dispose();
+  }
+
+  void _onControllerResetOrUpdate() {
+    if (!_isDragging && !_snapCtrl.isAnimating && _lastViewport != Size.zero) {
+      _livePos.value = null;
+    }
+  }
+
+  void _setExpanded(bool open) {
+    if (_expanded == open) return;
+    setState(() => _expanded = open);
+    if (open) {
+      _menuCtrl.forward(from: 0);
+    } else {
+      _menuCtrl.reverse();
+    }
+  }
 
   void _snack(String msg) {
     if (!mounted) return;
@@ -41,7 +102,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
   }
 
   Future<void> _executeAction(QuickAccessActionId actionId) async {
-    setState(() => _expanded = false);
+    _setExpanded(false);
     HapticFeedback.selectionClick();
 
     if (!widget.connectionManager.status.isOnline) {
@@ -68,7 +129,9 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           final clipService = ClipDropService(widget.connectionManager);
           final bytes = await clipService.captureScreenshot();
           final dir = await getTemporaryDirectory();
-          final file = File('${dir.path}/coredeck_quick_ss_${DateTime.now().millisecondsSinceEpoch}.jpg');
+          final file = File(
+            '${dir.path}/coredeck_quick_ss_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          );
           await file.writeAsBytes(bytes, flush: true);
           await Share.shareXFiles([XFile(file.path)], text: 'CoreDeck PC Screenshot');
           break;
@@ -104,6 +167,44 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
     }
   }
 
+  Rect _dragBounds(Size viewport, EdgeInsets safePadding) {
+    final minX = _edgeMargin;
+    final maxX = (viewport.width - _btnSize - _edgeMargin).clamp(minX, viewport.width);
+    final minY = safePadding.top + 12.0;
+    final maxY = (viewport.height - safePadding.bottom - _navClearance - _btnSize)
+        .clamp(minY, viewport.height);
+    return Rect.fromLTRB(minX, minY, maxX, maxY);
+  }
+
+  Offset _positionFromSaved(Rect bounds) {
+    final x = bounds.left + widget.controller.normX * (bounds.width);
+    final y = bounds.top + widget.controller.normY * (bounds.height);
+    return Offset(
+      x.clamp(bounds.left, bounds.right),
+      y.clamp(bounds.top, bounds.bottom),
+    );
+  }
+
+  void _animateEdgeSnap(Offset current, Rect bounds, Offset velocityPxPerSec) {
+    // Factor in slight fling momentum so flicking toward the opposite edge feels natural
+    final projectedX = current.dx + (velocityPxPerSec.dx * 0.08);
+    final snapRight = (projectedX + _btnSize / 2) >= (_lastViewport.width / 2);
+    final targetX = snapRight ? bounds.right : bounds.left;
+    final targetY = (current.dy + velocityPxPerSec.dy * 0.04).clamp(bounds.top, bounds.bottom);
+    final target = Offset(targetX, targetY);
+
+    _snapAnim = Tween<Offset>(begin: current, end: target).animate(
+      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutBack),
+    );
+
+    _snapCtrl.forward(from: 0).whenComplete(() {
+      if (!mounted) return;
+      final normX = snapRight ? 1.0 : 0.0;
+      final normY = bounds.height > 0 ? ((target.dy - bounds.top) / bounds.height) : 0.86;
+      widget.controller.setNormalizedPosition(normX, normY);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -113,129 +214,242 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           return const SizedBox.shrink();
         }
 
+        final media = MediaQuery.of(context);
+        final viewport = media.size;
+        _lastViewport = viewport;
+        final bounds = _dragBounds(viewport, media.padding);
         final theme = Theme.of(context);
         final isDark = theme.brightness == Brightness.dark;
         final accent = theme.colorScheme.primary;
         final online = widget.connectionManager.status.isOnline;
+        final actions = widget.controller.actions;
 
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            const btnSize = 50.0;
-            final maxW = constraints.maxWidth;
-            final maxH = constraints.maxHeight;
-            final left = (_dragX ?? (widget.controller.normX * maxW - btnSize / 2))
-                .clamp(10.0, (maxW - btnSize - 10.0).clamp(10.0, maxW));
-            final top = (_dragY ?? (widget.controller.normY * maxH - btnSize / 2))
-                .clamp(10.0, (maxH - btnSize - 12.0).clamp(10.0, maxH));
+        return ValueListenableBuilder<Offset?>(
+          valueListenable: _livePos,
+          builder: (context, live, _) {
+            final pos = live ?? _positionFromSaved(bounds);
+            final clamped = Offset(
+              pos.dx.clamp(bounds.left, bounds.right),
+              pos.dy.clamp(bounds.top, bounds.bottom),
+            );
 
-            final openLeftSide = left > maxW * 0.5;
-            final openUpward = top > maxH * 0.45;
-            final actions = widget.controller.actions;
+            final onRightSide = (clamped.dx + _btnSize / 2) >= viewport.width / 2;
+            final openUpward = (clamped.dy + _btnSize / 2) > viewport.height * 0.45;
+            final alignment = Alignment(
+              onRightSide ? 1.0 : -1.0,
+              openUpward ? 1.0 : -1.0,
+            );
 
             return Stack(
               children: [
+                // Dismiss backdrop when expanded
                 if (_expanded)
                   Positioned.fill(
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(() => _expanded = false),
-                      child: Container(
-                        color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.15),
-                      ),
-                    ),
-                  ),
-
-                // Expandable Action List anchored near the floating button
-                if (_expanded)
-                  Positioned(
-                    left: openLeftSide ? null : left,
-                    right: openLeftSide ? (maxW - left - btnSize) : null,
-                    top: openUpward ? null : (top + btnSize + 10),
-                    bottom: openUpward ? (maxH - top + 10) : null,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: maxH * 0.65),
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment:
-                              openLeftSide ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                          children: [
-                            for (final actionId in actions) ...[
-                              _QuickActionPill(
-                                meta: quickAccessMetaFor(actionId),
-                                accent: accent,
-                                enabled: online,
-                                onTap: () => _executeAction(actionId),
-                              ),
-                              const SizedBox(height: 8),
-                            ],
-                          ],
+                      onTap: () => _setExpanded(false),
+                      child: FadeTransition(
+                        opacity: _menuFade,
+                        child: Container(
+                          color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.16),
                         ),
                       ),
                     ),
                   ),
 
-                // Draggable Floating Trigger Button
+                // Clean Popup Menu Card
+                if (_expanded)
+                  Positioned(
+                    left: onRightSide ? null : clamped.dx,
+                    right: onRightSide ? (viewport.width - clamped.dx - _btnSize) : null,
+                    top: openUpward ? null : (clamped.dy + _btnSize + 10),
+                    bottom: openUpward ? (viewport.height - clamped.dy + 10) : null,
+                    child: FadeTransition(
+                      opacity: _menuFade,
+                      child: ScaleTransition(
+                        scale: _menuScale,
+                        alignment: alignment,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: Container(
+                            width: 224,
+                            constraints: BoxConstraints(maxHeight: viewport.height * 0.56),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: theme.dividerColor, width: 1),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.14),
+                                  blurRadius: 22,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(14, 11, 12, 9),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        'Quick Access',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.2,
+                                          color: theme.colorScheme.secondary,
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: online ? accent : const Color(0xFF64748B),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Divider(height: 1, color: theme.dividerColor),
+                                Flexible(
+                                  child: ListView.separated(
+                                    shrinkWrap: true,
+                                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+                                    itemCount: actions.length,
+                                    separatorBuilder: (_, __) => const SizedBox(height: 2),
+                                    itemBuilder: (_, idx) {
+                                      final meta = quickAccessMetaFor(actions[idx]);
+                                      return InkWell(
+                                        borderRadius: BorderRadius.circular(11),
+                                        onTap: () => _executeAction(meta.id),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                          child: Row(
+                                            children: [
+                                              Container(
+                                                width: 30,
+                                                height: 30,
+                                                decoration: BoxDecoration(
+                                                  color: (online ? accent : theme.colorScheme.secondary)
+                                                      .withValues(alpha: isDark ? 0.16 : 0.12),
+                                                  borderRadius: BorderRadius.circular(9),
+                                                ),
+                                                child: Icon(
+                                                  meta.icon,
+                                                  size: 16,
+                                                  color: online ? accent : theme.colorScheme.secondary,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(
+                                                  meta.label,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: online ? null : theme.colorScheme.secondary,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // Free-Draggable Floating Orb Button
                 Positioned(
-                  left: left,
-                  top: top,
+                  left: clamped.dx,
+                  top: clamped.dy,
                   child: GestureDetector(
                     onTap: () {
                       HapticFeedback.selectionClick();
-                      setState(() => _expanded = !_expanded);
+                      _setExpanded(!_expanded);
                     },
                     onPanStart: (_) {
-                      setState(() {
-                        _expanded = false;
-                        _dragX = left;
-                        _dragY = top;
-                      });
+                      _snapCtrl.stop();
+                      if (_expanded) _setExpanded(false);
+                      setState(() => _isDragging = true);
+                      _livePos.value = clamped;
                     },
                     onPanUpdate: (d) {
-                      setState(() {
-                        _dragX = ((_dragX ?? left) + d.delta.dx)
-                            .clamp(10.0, (maxW - btnSize - 10.0).clamp(10.0, maxW));
-                        _dragY = ((_dragY ?? top) + d.delta.dy)
-                            .clamp(10.0, (maxH - btnSize - 12.0).clamp(10.0, maxH));
-                      });
+                      final cur = _livePos.value ?? clamped;
+                      _livePos.value = Offset(
+                        (cur.dx + d.delta.dx).clamp(bounds.left, bounds.right),
+                        (cur.dy + d.delta.dy).clamp(bounds.top, bounds.bottom),
+                      );
                     },
-                    onPanEnd: (_) {
-                      final finalX = ((_dragX ?? left) + btnSize / 2) / maxW;
-                      final finalY = ((_dragY ?? top) + btnSize / 2) / maxH;
-                      setState(() {
-                        _dragX = null;
-                        _dragY = null;
-                      });
-                      widget.controller.setNormalizedPosition(finalX, finalY);
+                    onPanEnd: (d) {
+                      setState(() => _isDragging = false);
+                      final cur = _livePos.value ?? clamped;
+                      _animateEdgeSnap(cur, bounds, d.velocity.pixelsPerSecond);
                     },
-                    child: Container(
-                      width: btnSize,
-                      height: btnSize,
-                      decoration: BoxDecoration(
-                        color: _expanded
-                            ? accent
-                            : theme.colorScheme.surface.withValues(alpha: 0.96),
-                        shape: BoxShape.circle,
-                        border: Border.all(
+                    child: AnimatedScale(
+                      scale: _isDragging ? 0.92 : 1.0,
+                      duration: const Duration(milliseconds: 120),
+                      curve: Curves.easeOut,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        width: _btnSize,
+                        height: _btnSize,
+                        decoration: BoxDecoration(
                           color: _expanded
                               ? accent
-                              : (online ? accent.withValues(alpha: 0.55) : theme.dividerColor),
-                          width: 1.4,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.14),
-                            blurRadius: 14,
-                            offset: const Offset(0, 4),
+                              : (isDark
+                                  ? const Color(0xF014161B)
+                                  : const Color(0xF5FFFFFF)),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _expanded
+                                ? accent
+                                : (online
+                                    ? accent.withValues(alpha: 0.65)
+                                    : theme.dividerColor),
+                            width: _expanded ? 1.8 : 1.4,
                           ),
-                        ],
-                      ),
-                      child: Icon(
-                        _expanded ? Icons.close_rounded : Icons.bolt_rounded,
-                        size: 22,
-                        color: _expanded
-                            ? Colors.white
-                            : (online ? accent : theme.colorScheme.secondary),
+                          boxShadow: [
+                            BoxShadow(
+                              color: (_expanded || online)
+                                  ? accent.withValues(alpha: isDark ? 0.25 : 0.16)
+                                  : Colors.black.withValues(alpha: isDark ? 0.40 : 0.12),
+                              blurRadius: _isDragging ? 18 : 14,
+                              spreadRadius: _isDragging ? 1 : 0,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
+                        ),
+                        child: Center(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            transitionBuilder: (child, anim) => RotationTransition(
+                              turns: Tween<double>(begin: 0.75, end: 1.0).animate(anim),
+                              child: FadeTransition(opacity: anim, child: child),
+                            ),
+                            child: Icon(
+                              _expanded ? Icons.close_rounded : Icons.widgets_rounded,
+                              key: ValueKey(_expanded),
+                              size: 22,
+                              color: _expanded
+                                  ? Colors.white
+                                  : (online ? accent : theme.colorScheme.secondary),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -245,69 +459,6 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           },
         );
       },
-    );
-  }
-}
-
-class _QuickActionPill extends StatelessWidget {
-  final QuickAccessActionMeta meta;
-  final Color accent;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  const _QuickActionPill({
-    required this.meta,
-    required this.accent,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(12),
-      elevation: 0,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: theme.dividerColor, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                meta.icon,
-                size: 18,
-                color: enabled ? accent : theme.colorScheme.secondary,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                meta.label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: enabled ? null : theme.colorScheme.secondary,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
