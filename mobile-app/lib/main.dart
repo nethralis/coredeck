@@ -1,0 +1,332 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'core/connection_manager.dart';
+import 'screens/clipdrop/clipdrop_screen.dart';
+import 'screens/deck/deck_screen.dart';
+import 'screens/guard/guard_screen.dart';
+import 'screens/monitor/monitor_screen.dart';
+import 'screens/pairing_qr_screen.dart';
+import 'screens/settings_screen.dart';
+import 'theme/coredeck_theme.dart';
+import 'widgets/status_badge.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const CoreDeckApp());
+}
+
+class CoreDeckApp extends StatefulWidget {
+  const CoreDeckApp({super.key});
+
+  @override
+  State<CoreDeckApp> createState() => _CoreDeckAppState();
+}
+
+class _CoreDeckAppState extends State<CoreDeckApp> {
+  static const _prefThemeKey = 'coredeck_theme_mode';
+  ThemeMode _themeMode = ThemeMode.dark;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTheme();
+  }
+
+  Future<void> _loadTheme() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_prefThemeKey) ?? 'dark';
+    if (!mounted) return;
+    setState(() {
+      _themeMode = switch (saved) {
+        'light' => ThemeMode.light,
+        'system' => ThemeMode.system,
+        _ => ThemeMode.dark,
+      };
+    });
+  }
+
+  Future<void> _setThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    final value = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+      ThemeMode.dark => 'dark',
+    };
+    await prefs.setString(_prefThemeKey, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'CoreDeck',
+      debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
+      theme: CoreDeckTheme.buildLightTheme(),
+      darkTheme: CoreDeckTheme.buildDarkTheme(),
+      home: CoreDeckShell(
+        themeMode: _themeMode,
+        onThemeModeChanged: _setThemeMode,
+      ),
+    );
+  }
+}
+
+class CoreDeckShell extends StatefulWidget {
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  const CoreDeckShell({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
+
+  @override
+  State<CoreDeckShell> createState() => _CoreDeckShellState();
+}
+
+class _CoreDeckShellState extends State<CoreDeckShell> {
+  final ConnectionManager _connectionManager = ConnectionManager();
+  int _tabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _connectionManager.initialize();
+  }
+
+  @override
+  void dispose() {
+    _connectionManager.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openQrPairing() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PairingQrScreen(connectionManager: _connectionManager),
+      ),
+    );
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => AnimatedBuilder(
+          animation: _connectionManager,
+          builder: (ctx, _) => SettingsScreen(
+            connectionManager: _connectionManager,
+            themeMode: widget.themeMode,
+            onThemeModeChanged: widget.onThemeModeChanged,
+            onScanQr: _openQrPairing,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final accent = theme.colorScheme.primary;
+    const titles = ['CoreDeck', 'ClipDrop', 'Monitor', 'Guard'];
+
+    return AnimatedBuilder(
+      animation: _connectionManager,
+      builder: (context, _) {
+        return Scaffold(
+          appBar: AppBar(
+            titleSpacing: 16,
+            title: Row(
+              children: [
+                Text(
+                  titles[_tabIndex],
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 18,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                StatusBadge(
+                  status: _connectionManager.status,
+                  isConnecting: _connectionManager.isConnecting,
+                  onTap: _connectionManager.isPaired ? _connectionManager.reconnect : _openQrPairing,
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Scan QR Pairing',
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                onPressed: _openQrPairing,
+              ),
+              IconButton(
+                tooltip: 'Pengaturan',
+                icon: const Icon(Icons.tune_rounded, size: 20),
+                onPressed: _openSettings,
+              ),
+              IconButton(
+                tooltip: isDark ? 'Mode Terang' : 'Mode Gelap',
+                icon: Icon(
+                  isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                  size: 20,
+                ),
+                onPressed: () {
+                  widget.onThemeModeChanged(isDark ? ThemeMode.light : ThemeMode.dark);
+                },
+              ),
+            ],
+          ),
+          body: IndexedStack(
+            index: _tabIndex,
+            children: [
+              DeckScreen(
+                connectionManager: _connectionManager,
+                onScanQr: _openQrPairing,
+              ),
+              ClipDropScreen(
+                connectionManager: _connectionManager,
+              ),
+              MonitorScreen(
+                connectionManager: _connectionManager,
+                isVisible: _tabIndex == 2,
+              ),
+              GuardScreen(
+                connectionManager: _connectionManager,
+              ),
+            ],
+          ),
+          bottomNavigationBar: _FloatingPillNavBar(
+            selectedIndex: _tabIndex,
+            onSelected: (i) => setState(() => _tabIndex = i),
+            accent: accent,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FloatingPillNavBar extends StatelessWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+  final Color accent;
+
+  const _FloatingPillNavBar({
+    required this.selectedIndex,
+    required this.onSelected,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    const items = [
+      (Icons.dashboard_outlined, Icons.dashboard_rounded, 'Deck'),
+      (Icons.content_paste_outlined, Icons.content_paste_rounded, 'ClipDrop'),
+      (Icons.monitor_heart_outlined, Icons.monitor_heart_rounded, 'Monitor'),
+      (Icons.shield_outlined, Icons.shield_rounded, 'Guard'),
+    ];
+
+    final alignmentX = -1.0 + (2.0 * selectedIndex / (items.length - 1));
+
+    return Container(
+      color: theme.scaffoldBackgroundColor,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+          child: Container(
+            height: 60,
+            padding: const EdgeInsets.all(5),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: theme.dividerColor, width: 1),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final pillWidth = constraints.maxWidth / items.length;
+                return Stack(
+                  children: [
+                    AnimatedAlign(
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment(alignmentX, 0),
+                      child: Container(
+                        width: pillWidth,
+                        height: double.infinity,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: isDark ? 0.18 : 0.14),
+                          borderRadius: BorderRadius.circular(25),
+                          border: Border.all(
+                            color: accent.withValues(alpha: isDark ? 0.35 : 0.25),
+                            width: 1,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        for (int i = 0; i < items.length; i++)
+                          Expanded(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => onSelected(i),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      selectedIndex == i ? items[i].$2 : items[i].$1,
+                                      size: 20,
+                                      color: selectedIndex == i
+                                          ? accent
+                                          : (isDark
+                                              ? const Color(0xFF8B92A5)
+                                              : const Color(0xFF6B7280)),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      items[i].$3,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: selectedIndex == i
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                        color: selectedIndex == i
+                                            ? accent
+                                            : (isDark
+                                                ? const Color(0xFF8B92A5)
+                                                : const Color(0xFF6B7280)),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

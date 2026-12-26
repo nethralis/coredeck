@@ -1,0 +1,135 @@
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using CoreDeck.Agent.Core.Network;
+using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Core.Storage;
+using CoreDeck.Agent.Modules.ClipDrop;
+using CoreDeck.Agent.Modules.Deck;
+using CoreDeck.Agent.Modules.Guard;
+using CoreDeck.Agent.Modules.Media;
+using CoreDeck.Agent.Modules.Monitor;
+using CoreDeck.Agent.UI;
+
+namespace CoreDeck.Agent;
+
+internal static class Program
+{
+    private const string SingleInstanceMutexName = @"Local\CoreDeck.Agent.SingleInstance.v1";
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetConsoleWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    private const int SwHide = 0;
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isFirstInstance);
+        if (!isFirstInstance)
+        {
+            if (args.Contains("--console", StringComparer.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("CoreDeck Agent sudah berjalan di instance lain.");
+            }
+            return;
+        }
+
+        var consoleMode = args.Contains("--console", StringComparer.OrdinalIgnoreCase);
+        var port = ParsePortArg(args) ?? LocalApiHost.DefaultPort;
+
+        var dbStore = new AppDbStore();
+        var secretStore = new DpapiSecretStore();
+        var pairingService = new PairingService(secretStore);
+        var hmacVerifier = new HmacAuthVerifier(secretStore);
+
+        using var audioSwitcher = new AudioOutputSwitcher();
+        using var audioMixer = new AudioMixerService(audioSwitcher);
+        var powerService = new PowerService();
+        var inputService = new InputService();
+        var windowManager = new WindowManagerService();
+        using var deckRouter = new DeckModuleRouter(powerService, audioMixer, inputService, windowManager, dbStore);
+
+        using var clipboardService = new ClipboardSyncService();
+        var screenshotService = new ScreenshotService();
+        var fileTransferService = new FileTransferService();
+        using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService);
+
+        using var telemetryService = new HardwareTelemetryService();
+        using var monitorEngine = new MonitorEngine(telemetryService, powerService);
+        using var monitorRouter = new MonitorModuleRouter(monitorEngine, telemetryService);
+
+        using var alarmService = new AlarmService();
+        var webcamService = new WebcamCaptureService();
+        using var guardEngine = new GuardEngine(alarmService, webcamService);
+        using var guardRouter = new GuardModuleRouter(guardEngine, alarmService, powerService);
+
+        var phoneWebcamService = new PhoneWebcamService(port);
+        var touchInputService = new TouchInputService();
+        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService);
+
+        var apiHost = new LocalApiHost(
+            secretStore, pairingService, hmacVerifier, dbStore, port,
+            deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter);
+
+        try
+        {
+            // Keep main thread synchronously on [STAThread] for WinForms / COM safety.
+            apiHost.StartAsync().GetAwaiter().GetResult();
+
+            if (consoleMode)
+            {
+                var ips = NetworkInterfaceHelper.GetActiveIpv4Addresses();
+                Console.WriteLine($"=== CoreDeck Agent v{LocalApiHost.AgentVersion} (Console Mode) ===");
+                Console.WriteLine($"Host     : {Environment.MachineName}");
+                Console.WriteLine($"Port     : {port}");
+                Console.WriteLine($"Active IP: {(ips.Count > 0 ? string.Join(", ", ips) : "(none)")}");
+                Console.WriteLine($"DB Path  : {dbStore.DbPath}");
+                Console.WriteLine($"DPAPI    : {secretStore.FilePath} ({secretStore.Count} paired device)");
+                Console.WriteLine("Tekan Ctrl+C untuk berhenti.");
+
+                var exitEvent = new ManualResetEventSlim(false);
+                Console.CancelKeyPress += (_, e) =>
+                {
+                    e.Cancel = true;
+                    exitEvent.Set();
+                };
+                exitEvent.Wait();
+            }
+            else
+            {
+                var consoleHandle = GetConsoleWindow();
+                if (consoleHandle != IntPtr.Zero)
+                {
+                    ShowWindow(consoleHandle, SwHide);
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                clipDropRouter.StartEventListeners();
+                guardRouter.StartEventListeners();
+                Application.Run(new TrayAppContext(
+                    pairingService, secretStore, apiHost, port,
+                    fileTransferService.SharedFolderPath, phoneWebcamService));
+            }
+        }
+        finally
+        {
+            apiHost.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            singleInstanceMutex.ReleaseMutex();
+        }
+    }
+
+    private static int? ParsePortArg(string[] args)
+    {
+        var arg = args.FirstOrDefault(a => a.StartsWith("--port=", StringComparison.OrdinalIgnoreCase));
+        if (arg is null) return null;
+        if (int.TryParse(arg.Split('=')[1], out var parsed) && parsed is >= 1024 and <= 65535)
+        {
+            return parsed;
+        }
+        return null;
+    }
+}

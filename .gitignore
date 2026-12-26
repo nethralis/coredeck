@@ -1,0 +1,25 @@
+# Build outputs
+dist/
+**/bin/
+**/obj/
+**/build/
+**/.dart_tool/
+**/.flutter-plugins*
+**/.packages
+**/pubspec.lock
+
+# IDE & OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+
+# Secrets / local data
+*.dpapi
+*.db
+*.db-shm
+*.db-wal
+*.log
