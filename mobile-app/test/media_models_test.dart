@@ -132,4 +132,30 @@ void main() {
     final rightMargin = box.width - (rect.right * 1.1 + panCentered.dx);
     expect(leftMargin, closeTo(rightMargin, 0.01));
   });
+
+  test('DisplayTouchMapper.shouldAutoShowKeyboard triggers only for cursor_input I-beam events', () {
+    expect(
+      DisplayTouchMapper.shouldAutoShowKeyboard({
+        'type': 'cursor_input',
+        'cursor': 'ibeam',
+        'showKeyboard': true,
+      }),
+      isTrue,
+    );
+    expect(
+      DisplayTouchMapper.shouldAutoShowKeyboard({
+        'type': 'cursor_input',
+        'cursor': 'arrow',
+        'showKeyboard': false,
+      }),
+      isFalse,
+    );
+    expect(
+      DisplayTouchMapper.shouldAutoShowKeyboard({
+        'type': 'display_info',
+        'showKeyboard': true,
+      }),
+      isFalse,
+    );
+  });
 }

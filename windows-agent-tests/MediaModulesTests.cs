@@ -158,4 +158,26 @@ public sealed class MediaModulesTests
         Assert.True(dequeued!.Value.IsKeyFrame);
         Assert.Equal(key2, dequeued.Value.Data);
     }
+
+    [Fact]
+    public void TouchInputService_DetectsIBeamCursorHandleAccurately()
+    {
+        var iBeam = new IntPtr(0x10025);
+        var arrow = new IntPtr(0x10003);
+
+        // Matching handle + CURSOR_SHOWING -> true
+        Assert.True(TouchInputService.IsIBeamCursorHandle(iBeam, iBeam, 0x00000001));
+
+        // Different cursor shape -> false
+        Assert.False(TouchInputService.IsIBeamCursorHandle(arrow, iBeam, 0x00000001));
+
+        // Cursor hidden (flags = 0) -> false
+        Assert.False(TouchInputService.IsIBeamCursorHandle(iBeam, iBeam, 0));
+
+        // Null handles -> false
+        Assert.False(TouchInputService.IsIBeamCursorHandle(IntPtr.Zero, IntPtr.Zero, 0x00000001));
+
+        // Live Win32 GetCursorInfo call should execute safely without throwing
+        _ = TouchInputService.IsCurrentCursorIBeam();
+    }
 }

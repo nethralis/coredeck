@@ -517,6 +517,7 @@ public sealed class MediaModuleRouter
         var recvTask = Task.Run(async () =>
         {
             var buf = new byte[4096];
+            CancellationTokenSource? tapCursorCheckCts = null;
             try
             {
                 while (socket.State == WebSocketState.Open && !linkedCts.Token.IsCancellationRequested)
@@ -542,6 +543,44 @@ public sealed class MediaModuleRouter
                         int curIdx;
                         lock (stateGate) curIdx = displayIndex;
                         _touch.InjectTouch(curIdx, action, x, y, dy, dx);
+
+                        // Event-driven I-beam check right after a tap: if Windows switched cursor to IDC_IBEAM,
+                        // notify the phone to auto-open the Android soft keyboard (zero continuous polling).
+                        if (string.Equals(action, "tap", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { tapCursorCheckCts?.Cancel(); tapCursorCheckCts?.Dispose(); } catch { }
+                            tapCursorCheckCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token);
+                            var checkToken = tapCursorCheckCts.Token;
+
+                            _ = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    // Give the target app ~45ms (and one +55ms retry for Electron/browsers) to update cursor via WM_SETCURSOR
+                                    await Task.Delay(45, checkToken);
+                                    bool isIBeam = TouchInputService.IsCurrentCursorIBeam();
+                                    if (!isIBeam)
+                                    {
+                                        await Task.Delay(55, checkToken);
+                                        isIBeam = TouchInputService.IsCurrentCursorIBeam();
+                                    }
+
+                                    if (isIBeam && !checkToken.IsCancellationRequested)
+                                    {
+                                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                                        {
+                                            type = "cursor_input",
+                                            cursor = "ibeam",
+                                            showKeyboard = true
+                                        }), checkToken);
+                                    }
+                                }
+                                catch
+                                {
+                                    // Expected on rapid follow-up taps or disconnect.
+                                }
+                            }, checkToken);
+                        }
                     }
                     else if (type == "select_display" && root.TryGetProperty("displayIndex", out var idxEl))
                     {
@@ -560,6 +599,10 @@ public sealed class MediaModuleRouter
             catch
             {
                 // Expected on disconnect.
+            }
+            finally
+            {
+                try { tapCursorCheckCts?.Cancel(); tapCursorCheckCts?.Dispose(); } catch { }
             }
         }, linkedCts.Token);
 
