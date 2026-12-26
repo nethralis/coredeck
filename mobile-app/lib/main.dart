@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/connection_manager.dart';
+import 'core/quick_access_prefs.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
 import 'screens/guard/guard_screen.dart';
@@ -9,6 +10,7 @@ import 'screens/monitor/monitor_screen.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/coredeck_theme.dart';
+import 'widgets/floating_quick_access.dart';
 import 'widgets/status_badge.dart';
 
 void main() {
@@ -89,17 +91,20 @@ class CoreDeckShell extends StatefulWidget {
 
 class _CoreDeckShellState extends State<CoreDeckShell> {
   final ConnectionManager _connectionManager = ConnectionManager();
+  final QuickAccessController _quickAccessController = QuickAccessController();
   int _tabIndex = 0;
 
   @override
   void initState() {
     super.initState();
     _connectionManager.initialize();
+    _quickAccessController.load();
   }
 
   @override
   void dispose() {
     _connectionManager.dispose();
+    _quickAccessController.dispose();
     super.dispose();
   }
 
@@ -115,9 +120,10 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => AnimatedBuilder(
-          animation: _connectionManager,
+          animation: Listenable.merge([_connectionManager, _quickAccessController]),
           builder: (ctx, _) => SettingsScreen(
             connectionManager: _connectionManager,
+            quickAccessController: _quickAccessController,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,
             onScanQr: _openQrPairing,
@@ -181,22 +187,30 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
               ),
             ],
           ),
-          body: IndexedStack(
-            index: _tabIndex,
+          body: Stack(
             children: [
-              DeckScreen(
-                connectionManager: _connectionManager,
-                onScanQr: _openQrPairing,
+              IndexedStack(
+                index: _tabIndex,
+                children: [
+                  DeckScreen(
+                    connectionManager: _connectionManager,
+                    onScanQr: _openQrPairing,
+                  ),
+                  ClipDropScreen(
+                    connectionManager: _connectionManager,
+                  ),
+                  MonitorScreen(
+                    connectionManager: _connectionManager,
+                    isVisible: _tabIndex == 2,
+                  ),
+                  GuardScreen(
+                    connectionManager: _connectionManager,
+                  ),
+                ],
               ),
-              ClipDropScreen(
+              FloatingQuickAccessOverlay(
                 connectionManager: _connectionManager,
-              ),
-              MonitorScreen(
-                connectionManager: _connectionManager,
-                isVisible: _tabIndex == 2,
-              ),
-              GuardScreen(
-                connectionManager: _connectionManager,
+                controller: _quickAccessController,
               ),
             ],
           ),
