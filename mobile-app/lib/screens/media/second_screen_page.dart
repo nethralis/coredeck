@@ -188,6 +188,13 @@ class DisplayTouchMapper {
       fitMode: fitMode,
     );
   }
+
+  /// Parses lightweight PC cursor_input WebSocket events to determine whether
+  /// the Android soft keyboard should automatically open (e.g. Windows IDC_IBEAM).
+  static bool shouldAutoShowKeyboard(Map<String, dynamic> event) {
+    if (event['type']?.toString() != 'cursor_input') return false;
+    return event['showKeyboard'] == true || event['cursor']?.toString() == 'ibeam';
+  }
 }
 
 enum _SingleGestureState {
@@ -247,6 +254,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   TransportMode? _lastTransportMode;
   bool _showOverlay = true;
   bool _showKeyboard = false;
+  DateTime _lastManualKeyboardClose = DateTime.fromMillisecondsSinceEpoch(0);
   bool _pausedForGame = false;
   String? _statusMessage = 'Menghubungkan ke layar PC...';
 
@@ -429,6 +437,27 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     );
   }
 
+  void _openSoftKeyboard() {
+    if (!mounted) return;
+    if (!_showKeyboard) {
+      setState(() => _showKeyboard = true);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showKeyboard) return;
+      _kbFocusNode.requestFocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    });
+  }
+
+  void _closeSoftKeyboard() {
+    _lastManualKeyboardClose = DateTime.now();
+    _kbFocusNode.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    if (mounted && _showKeyboard) {
+      setState(() => _showKeyboard = false);
+    }
+  }
+
   void _sendKeyboardText({bool withEnter = false}) {
     final text = _kbController.text;
     if (text.isNotEmpty) {
@@ -564,6 +593,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                   debugPrint('[CoreDeck 2ndMonitor Perf] $_activeEngineName | $summary');
                   if (mounted) {
                     setState(() => _perfSummary = summary);
+                  }
+                } else if (DisplayTouchMapper.shouldAutoShowKeyboard(map)) {
+                  // Ignore stale events right after user manually dismissed the keyboard
+                  if (DateTime.now().difference(_lastManualKeyboardClose).inMilliseconds > 350) {
+                    _openSoftKeyboard();
                   }
                 } else if (type == 'display_paused') {
                   if (mounted) {
@@ -1163,11 +1197,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                                       ),
                                       onPressed: () {
                                         HapticFeedback.selectionClick();
-                                        setState(() => _showKeyboard = !_showKeyboard);
                                         if (_showKeyboard) {
-                                          _kbFocusNode.requestFocus();
+                                          _closeSoftKeyboard();
                                         } else {
-                                          _kbFocusNode.unfocus();
+                                          _openSoftKeyboard();
                                         }
                                       },
                                     ),
@@ -1311,10 +1344,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                             visualDensity: VisualDensity.compact,
                             color: Colors.white70,
                             icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
-                            onPressed: () {
-                              _kbFocusNode.unfocus();
-                              setState(() => _showKeyboard = false);
-                            },
+                            onPressed: _closeSoftKeyboard,
                           ),
                         ],
                       ),

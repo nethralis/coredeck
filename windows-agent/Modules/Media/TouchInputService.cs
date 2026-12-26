@@ -20,6 +20,38 @@ public sealed class TouchInputService
     private const uint MouseEventfHWheel = 0x1000;
     private const uint MouseEventfVirtualDesk = 0x4000;
     private const uint MouseEventfAbsolute = 0x8000;
+    private const uint CursorShowing = 0x00000001;
+    private static readonly IntPtr IdcIBeam = new(32513);
+
+    /// <summary>
+    /// Pure helper to check whether a Win32 CURSORINFO handle matches the system IDC_IBEAM text cursor.
+    /// </summary>
+    public static bool IsIBeamCursorHandle(IntPtr currentCursor, IntPtr systemIBeamHandle, uint flags)
+    {
+        return (flags & CursorShowing) != 0 &&
+               currentCursor != IntPtr.Zero &&
+               systemIBeamHandle != IntPtr.Zero &&
+               currentCursor == systemIBeamHandle;
+    }
+
+    /// <summary>
+    /// Event-driven Win32 GetCursorInfo check (zero polling / zero hooks) to detect if Windows
+    /// is currently displaying the standard I-beam text input cursor (IDC_IBEAM).
+    /// </summary>
+    public static bool IsCurrentCursorIBeam()
+    {
+        try
+        {
+            var pci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (!GetCursorInfo(ref pci)) return false;
+            var iBeamHandle = LoadCursor(IntPtr.Zero, IdcIBeam);
+            return IsIBeamCursorHandle(pci.hCursor, iBeamHandle, pci.flags);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Computes Win32 virtual desktop absolute coordinates (0..65535) for a normalized touch point
@@ -142,6 +174,28 @@ public sealed class TouchInputService
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT
