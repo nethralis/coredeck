@@ -105,19 +105,57 @@ public sealed class MediaModulesTests
     }
 
     [Fact]
-    public void IntelQsvStreamRunner_LowLatencyH264Args_IncludeZeroLookaheadAndSmallHwFramePool()
+    public void IntelQsvStreamRunner_LowLatencyH264Args_IncludeStableRateControlAndHardwareVpp()
     {
-        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1280, 60, 8000, 10800, 4000, 60);
-        var gdi = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1280, 60, 8000, 10800, 4000, 60);
+        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1920, 60, 12000, 14400, 15000, 120);
+        var gdi = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1920, 60, 12000, 14400, 15000, 120);
 
         foreach (var args in new[] { dda, gdi })
         {
             Assert.Contains("-async_depth 1", args);
             Assert.Contains("-look_ahead 0", args);
-            Assert.Contains("-low_delay_brc 1", args);
+            Assert.Contains("-g 120", args);
+            Assert.Contains("-forced_idr 1", args);
+            Assert.Contains("-bufsize 15000k", args);
+            Assert.Contains("-fps_mode passthrough", args);
+            Assert.DoesNotContain("-low_delay_brc 1", args);
             Assert.Contains("extra_hw_frames=8", args);
             Assert.Contains("color_range pc", args);
             Assert.Contains("colorspace bt709", args);
         }
+
+        Assert.Contains("vpp_qsv=w=1920:h=1080:format=nv12:out_color_matrix=bt709:out_range=full", gdi);
+    }
+
+    [Fact]
+    public async Task LowLatencyH264FrameQueue_DropsStalePFramesAndResyncsCleanlyOnKeyframe()
+    {
+        using var q = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 2, maxFrameAgeMs: 120);
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        var key1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x01 };
+        var p1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x02 };
+        var p2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x03 };
+        var key2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x65, 0x04 };
+
+        Assert.True(IntelQsvStreamRunner.AnnexBAccessUnitSplitter.ContainsSpsOrIdr(key1));
+        Assert.False(IntelQsvStreamRunner.AnnexBAccessUnitSplitter.ContainsSpsOrIdr(p1));
+
+        // Fill queue to capacity (2)
+        Assert.Equal(0, q.Enqueue(key1, true, now));
+        Assert.Equal(0, q.Enqueue(p1, false, now));
+
+        // 3rd non-keyframe triggers drop-to-next-keyframe (drops key1 + p1 + p2 = 3)
+        Assert.Equal(3, q.Enqueue(p2, false, now));
+
+        // Subsequent P-frames are skipped until next IDR
+        Assert.Equal(1, q.Enqueue(p1, false, now));
+
+        // Fresh IDR immediately resumes clean delivery
+        Assert.Equal(0, q.Enqueue(key2, true, now));
+        var dequeued = await q.DequeueAsync(CancellationToken.None);
+        Assert.NotNull(dequeued);
+        Assert.True(dequeued!.Value.IsKeyFrame);
+        Assert.Equal(key2, dequeued.Value.Data);
     }
 }

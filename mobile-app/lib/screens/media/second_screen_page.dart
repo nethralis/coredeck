@@ -111,6 +111,51 @@ class DisplayTouchMapper {
     return Offset(nx, ny);
   }
 
+  /// Clamps translation [pan] for a given [scale] strictly against the rendered video
+  /// rectangle inside [boxSize], preventing lopsided shifts or solid black gaps on
+  /// the right/left/top/bottom edges during pinch-to-zoom (e.g. 1.3x on 20:9 landscape screens).
+  static Offset clampPanForViewport({
+    required Offset pan,
+    required double scale,
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+  }) {
+    if (boxSize.width <= 0 || boxSize.height <= 0) return Offset.zero;
+    final safeScale = scale < 1.0 ? 1.0 : scale;
+    if (safeScale <= 1.0001) return Offset.zero;
+
+    final rect = computeRenderRect(
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    final scaledW = rect.width * safeScale;
+    final scaledH = rect.height * safeScale;
+
+    final double clampedX;
+    if (scaledW <= boxSize.width) {
+      // Narrower than viewport: keep video symmetrically centered
+      clampedX = (boxSize.width - scaledW) / 2.0 - rect.left * safeScale;
+    } else {
+      // Wider than viewport: lock left edge <= 0 and right edge >= boxSize.width (zero black bars!)
+      final minX = boxSize.width - rect.right * safeScale;
+      final maxX = -rect.left * safeScale;
+      clampedX = pan.dx.clamp(minX, maxX);
+    }
+
+    final double clampedY;
+    if (scaledH <= boxSize.height) {
+      clampedY = (boxSize.height - scaledH) / 2.0 - rect.top * safeScale;
+    } else {
+      final minY = boxSize.height - rect.bottom * safeScale;
+      final maxY = -rect.top * safeScale;
+      clampedY = pan.dy.clamp(minY, maxY);
+    }
+
+    return Offset(clampedX, clampedY);
+  }
+
   /// Convenience mapper accepting either a TransformationController or explicit zoom/pan.
   static Offset mapTouchToNormalized({
     required Offset localPos,
@@ -191,6 +236,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   bool _h264FallbackTriggered = false;
   String _activeCodecLabel = '';
   String _activeEngineName = '';
+  String _perfSummary = '';
+  double? _lastDecodeMs;
+  int _lastDecodeDrop = 0;
+  Size _lastViewportSize = Size.zero;
   Uint8List? _currentJpegFrame;
 
   WebSocketChannel? _ws;
@@ -228,7 +277,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     _lastTransportMode = widget.connectionManager.status.mode;
     widget.connectionManager.addListener(_onConnectionStateChanged);
 
-    NativeMediaBridge.setErrorCallback(_handleH264DecodeError);
+    NativeMediaBridge.setCallbacks(
+      onDecodeError: _handleH264DecodeError,
+      onDecodeStats: (stats) {
+        if (!mounted) return;
+        final decMs = (stats['avgDecodeMs'] is num) ? (stats['avgDecodeMs'] as num).toDouble() : null;
+        final drop = (stats['droppedFrames'] is int) ? stats['droppedFrames'] as int : 0;
+        final fps = (stats['decodedFps'] is num) ? (stats['decodedFps'] as num).toDouble() : null;
+        _lastDecodeMs = decMs;
+        _lastDecodeDrop = drop;
+        debugPrint(
+          '[CoreDeck 2ndMonitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
+          'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop',
+        );
+      },
+    );
 
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
@@ -352,16 +415,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       return (
         fps: 60,
         maxWidth: 1920,
-        quality: 84,
-        bitrateKbps: 8500,
+        quality: 86,
+        bitrateKbps: 12000,
         label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·60' : '60',
       );
     }
     return (
       fps: 30,
       maxWidth: 1280,
-      quality: 70,
-      bitrateKbps: 3800,
+      quality: 74,
+      bitrateKbps: 5500,
       label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·30' : '30',
     );
   }
@@ -489,6 +552,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                     NativeMediaBridge.disposeH264Decoder();
                     if (mounted) setState(() => _h264TextureId = null);
                   }
+                } else if (type == 'stream_stats') {
+                  final capMs = (map['avgCaptureMs'] is num) ? (map['avgCaptureMs'] as num).toDouble() : 0.0;
+                  final qMs = (map['avgQueueMs'] is num) ? (map['avgQueueMs'] as num).toDouble() : 0.0;
+                  final sendMs = (map['avgSendMs'] is num) ? (map['avgSendMs'] as num).toDouble() : 0.0;
+                  final drop = (map['droppedFrames'] is int) ? map['droppedFrames'] as int : 0;
+                  final decPart = _lastDecodeMs != null ? ' · dec ${_lastDecodeMs!.toStringAsFixed(1)}ms' : '';
+                  final summary =
+                      'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
+                      'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
+                  debugPrint('[CoreDeck 2ndMonitor Perf] $_activeEngineName | $summary');
+                  if (mounted) {
+                    setState(() => _perfSummary = summary);
+                  }
                 } else if (type == 'display_paused') {
                   if (mounted) {
                     setState(() {
@@ -573,13 +649,48 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   Offset _clampPan(Offset pan, double scale, Size boxSize) {
-    if (scale <= 1.0) return Offset.zero;
-    final minX = boxSize.width * (1.0 - scale);
-    final minY = boxSize.height * (1.0 - scale);
-    return Offset(
-      pan.dx.clamp(minX, 0.0),
-      pan.dy.clamp(minY, 0.0),
+    return DisplayTouchMapper.clampPanForViewport(
+      pan: pan,
+      scale: scale,
+      boxSize: boxSize,
+      sourceSize: _sourceSize,
+      fitMode: _fitMode,
     );
+  }
+
+  Future<void> _confirmExitSecondScreen() async {
+    if (!mounted) return;
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF14161B),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Color(0xFF23262F)),
+        ),
+        title: const Text(
+          'Keluar dari 2nd Monitor?',
+          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        content: const Text(
+          'Stream layar ke HP akan dihentikan.',
+          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Keluar'),
+          ),
+        ],
+      ),
+    );
+    if (shouldExit == true && mounted) {
+      Navigator.of(context).pop();
+    }
   }
 
   // --- Natural Mobile Pointer State Machine (RenderBox + TransformationController.toScene) ---
@@ -740,15 +851,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   Widget _buildDisplaySurface(Size boxSize) {
-    // RepaintBoundary isolates the video Texture/Image layer so GPU pinch-zoom is buttery smooth with zero black artifacts
+    final rect = DisplayTouchMapper.computeRenderRect(
+      boxSize: boxSize,
+      sourceSize: _sourceSize,
+      fitMode: _fitMode,
+    );
+
     if (_h264TextureId != null) {
-      final rect = DisplayTouchMapper.computeRenderRect(
-        boxSize: boxSize,
-        sourceSize: _sourceSize,
-        fitMode: _fitMode,
-      );
-      return RepaintBoundary(
+      return SizedBox(
+        width: boxSize.width,
+        height: boxSize.height,
         child: Stack(
+          clipBehavior: Clip.none,
           children: [
             Positioned.fromRect(
               rect: rect,
@@ -763,14 +877,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     }
 
     if (_currentJpegFrame != null) {
-      return RepaintBoundary(
-        child: Image.memory(
-          _currentJpegFrame!,
-          width: boxSize.width,
-          height: boxSize.height,
-          fit: DisplayTouchMapper.boxFitFor(_fitMode),
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.medium,
+      return SizedBox(
+        width: boxSize.width,
+        height: boxSize.height,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned.fromRect(
+              rect: rect,
+              child: Image.memory(
+                _currentJpegFrame!,
+                fit: BoxFit.fill,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.medium,
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -792,68 +914,89 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     final ms = connStatus.latencyMs;
     final latColor = ms != null ? StatusBadge.latencyColorFor(ms) : accent;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      resizeToAvoidBottomInset: false,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Interactive Display Canvas: exact RenderBox + TransformationController + RepaintBoundary
-          Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: _onPointerDown,
-            onPointerMove: _onPointerMove,
-            onPointerUp: (e) => _onPointerUpOrCancel(e.pointer, e.position),
-            onPointerCancel: (e) => _onPointerUpOrCancel(e.pointer, e.position, cancelled: true),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
-                final videoChild = _buildDisplaySurface(boxSize);
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _confirmExitSecondScreen();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Interactive Display Canvas: exact RenderBox + content-rect-clamped Transform + outer RepaintBoundary
+            Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _onPointerDown,
+              onPointerMove: _onPointerMove,
+              onPointerUp: (e) => _onPointerUpOrCancel(e.pointer, e.position),
+              onPointerCancel: (e) => _onPointerUpOrCancel(e.pointer, e.position, cancelled: true),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                  if (_lastViewportSize != boxSize) {
+                    _lastViewportSize = boxSize;
+                    if (_zoomScale > 1.0001) {
+                      final reclamped = _clampPan(_panOffset, _zoomScale, boxSize);
+                      if (reclamped != _panOffset) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _applyZoomPan(_zoomScale, reclamped);
+                        });
+                      }
+                    }
+                  }
+                  final videoChild = _buildDisplaySurface(boxSize);
 
-                return SizedBox(
-                  key: _videoViewportKey,
-                  width: boxSize.width,
-                  height: boxSize.height,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ClipRect(
-                        child: ValueListenableBuilder<Matrix4>(
-                          valueListenable: _transformController,
-                          child: videoChild,
-                          builder: (_, matrix, child) => Transform(
-                            transform: matrix,
-                            child: child,
-                          ),
-                        ),
-                      ),
-                      ValueListenableBuilder<Offset?>(
-                        valueListenable: _holdRingNotifier,
-                        builder: (_, ringPos, __) {
-                          if (ringPos == null) return const SizedBox.shrink();
-                          return Positioned(
-                            left: ringPos.dx - 22,
-                            top: ringPos.dy - 22,
-                            child: IgnorePointer(
-                              child: Container(
-                                width: 44,
-                                height: 44,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: accent, width: 2),
-                                  color: accent.withValues(alpha: 0.18),
-                                ),
+                  return SizedBox(
+                    key: _videoViewportKey,
+                    width: boxSize.width,
+                    height: boxSize.height,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RepaintBoundary(
+                          child: ClipRect(
+                            child: ValueListenableBuilder<Matrix4>(
+                              valueListenable: _transformController,
+                              child: videoChild,
+                              builder: (_, matrix, child) => Transform(
+                                alignment: Alignment.topLeft,
+                                transform: matrix,
+                                child: child,
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                );
-              },
+                          ),
+                        ),
+                        ValueListenableBuilder<Offset?>(
+                          valueListenable: _holdRingNotifier,
+                          builder: (_, ringPos, __) {
+                            if (ringPos == null) return const SizedBox.shrink();
+                            return Positioned(
+                              left: ringPos.dx - 22,
+                              top: ringPos.dy - 22,
+                              child: IgnorePointer(
+                                child: Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: accent, width: 2),
+                                    color: accent.withValues(alpha: 0.18),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
-          ),
 
           if (_pausedForGame)
             Container(
@@ -873,161 +1016,182 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               ),
             ),
 
-          // Collapsible Top Floating Toolbar
+          // Collapsible Top Floating Toolbar (Back button isolated on far left with confirmation)
           Positioned(
             top: 8,
             right: 10,
             left: 10,
             child: SafeArea(
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  ValueListenableBuilder<Matrix4>(
-                    valueListenable: _transformController,
-                    builder: (_, matrix, __) {
-                      final scale = matrix.getMaxScaleOnAxis();
-                      if (scale <= 1.03) return const SizedBox.shrink();
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _ToolbarPill(
-                          label: '${scale.toStringAsFixed(1)}x Reset',
-                          icon: Icons.zoom_out_map_rounded,
-                          accent: accent,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            _resetZoom();
+                  if (_showOverlay) ...[
+                    Material(
+                      color: const Color(0xDC14161B),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: const BorderSide(color: Color(0xFF23262F)),
+                      ),
+                      child: IconButton(
+                        tooltip: 'Keluar dari 2nd Monitor',
+                        visualDensity: VisualDensity.compact,
+                        color: Colors.white,
+                        icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          _confirmExitSecondScreen();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        ValueListenableBuilder<Matrix4>(
+                          valueListenable: _transformController,
+                          builder: (_, matrix, __) {
+                            final scale = matrix.getMaxScaleOnAxis();
+                            if (scale <= 1.03) return const SizedBox.shrink();
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: _ToolbarPill(
+                                label: '${scale.toStringAsFixed(1)}x Reset',
+                                icon: Icons.zoom_out_map_rounded,
+                                accent: accent,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  _resetZoom();
+                                },
+                              ),
+                            );
                           },
                         ),
-                      );
-                    },
-                  ),
-                  if (_showOverlay) ...[
-                    Flexible(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xDC14161B),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFF23262F)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                        if (_showOverlay) ...[
+                          Flexible(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color: latColor.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: latColor.withValues(alpha: 0.4)),
+                                  color: const Color(0xDC14161B),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: const Color(0xFF23262F)),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Container(
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      ms != null
-                                          ? '${connStatus.compactModeLabel} · ${ms}ms'
-                                          : connStatus.compactModeLabel,
-                                      style: TextStyle(
-                                        color: latColor,
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w700,
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: latColor.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: latColor.withValues(alpha: 0.4)),
                                       ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            ms != null
+                                                ? '${connStatus.compactModeLabel} · ${ms}ms'
+                                                : connStatus.compactModeLabel,
+                                            style: TextStyle(
+                                              color: latColor,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    if (_displays.isNotEmpty)
+                                      DropdownButtonHideUnderline(
+                                        child: DropdownButton<int>(
+                                          value: _selectedDisplay.clamp(0, _displays.length - 1),
+                                          dropdownColor: const Color(0xFF14161B),
+                                          style: const TextStyle(color: Colors.white, fontSize: 11),
+                                          items: [
+                                            for (final d in _displays)
+                                              DropdownMenuItem(
+                                                value: d.index,
+                                                child: Text(d.displayLabel),
+                                              ),
+                                          ],
+                                          onChanged: (idx) {
+                                            if (idx != null) _switchDisplay(idx);
+                                          },
+                                        ),
+                                      ),
+                                    const SizedBox(width: 6),
+                                    _ToolbarPill(
+                                      label: DisplayTouchMapper.labelForFit(_fitMode),
+                                      icon: Icons.aspect_ratio_rounded,
+                                      accent: accent,
+                                      onTap: _cycleFitMode,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: _perfSummary.isNotEmpty
+                                          ? '$_activeEngineName | $_perfSummary'
+                                          : (_activeEngineName.isEmpty
+                                              ? 'FPS & Codec'
+                                              : 'Engine: $_activeEngineName'),
+                                      child: _ToolbarPill(
+                                        label: _activeCodecLabel.isNotEmpty
+                                            ? '${profile.label} $_activeCodecLabel'
+                                            : profile.label,
+                                        icon: Icons.speed_rounded,
+                                        accent: accent,
+                                        onTap: _cycleFpsOverride,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                                      visualDensity: VisualDensity.compact,
+                                      color: _showKeyboard ? accent : Colors.white70,
+                                      icon: Icon(
+                                        _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                                        size: 18,
+                                      ),
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        setState(() => _showKeyboard = !_showKeyboard);
+                                        if (_showKeyboard) {
+                                          _kbFocusNode.requestFocus();
+                                        } else {
+                                          _kbFocusNode.unfocus();
+                                        }
+                                      },
                                     ),
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              if (_displays.isNotEmpty)
-                                DropdownButtonHideUnderline(
-                                  child: DropdownButton<int>(
-                                    value: _selectedDisplay.clamp(0, _displays.length - 1),
-                                    dropdownColor: const Color(0xFF14161B),
-                                    style: const TextStyle(color: Colors.white, fontSize: 11),
-                                    items: [
-                                      for (final d in _displays)
-                                        DropdownMenuItem(
-                                          value: d.index,
-                                          child: Text(d.displayLabel),
-                                        ),
-                                    ],
-                                    onChanged: (idx) {
-                                      if (idx != null) _switchDisplay(idx);
-                                    },
-                                  ),
-                                ),
-                              const SizedBox(width: 6),
-                              _ToolbarPill(
-                                label: DisplayTouchMapper.labelForFit(_fitMode),
-                                icon: Icons.aspect_ratio_rounded,
-                                accent: accent,
-                                onTap: _cycleFitMode,
-                              ),
-                              const SizedBox(width: 6),
-                              Tooltip(
-                                message: _activeEngineName.isEmpty
-                                    ? 'FPS & Codec'
-                                    : 'Engine: $_activeEngineName',
-                                child: _ToolbarPill(
-                                  label: _activeCodecLabel.isNotEmpty
-                                      ? '${profile.label} $_activeCodecLabel'
-                                      : profile.label,
-                                  icon: Icons.speed_rounded,
-                                  accent: accent,
-                                  onTap: _cycleFpsOverride,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              IconButton(
-                                tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                                visualDensity: VisualDensity.compact,
-                                color: _showKeyboard ? accent : Colors.white70,
-                                icon: Icon(
-                                  _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-                                  size: 18,
-                                ),
-                                onPressed: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() => _showKeyboard = !_showKeyboard);
-                                  if (_showKeyboard) {
-                                    _kbFocusNode.requestFocus();
-                                  } else {
-                                    _kbFocusNode.unfocus();
-                                  }
-                                },
-                              ),
-                              IconButton(
-                                tooltip: 'Keluar',
-                                visualDensity: VisualDensity.compact,
-                                color: Colors.white,
-                                icon: const Icon(Icons.close_rounded, size: 18),
-                                onPressed: () => Navigator.of(context).pop(),
-                              ),
-                            ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Material(
+                          color: const Color(0xDC14161B),
+                          shape: const CircleBorder(),
+                          child: IconButton(
+                            tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
+                            color: accent,
+                            icon: Icon(
+                              _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
+                              size: 18,
+                            ),
+                            onPressed: () => setState(() => _showOverlay = !_showOverlay),
                           ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  Material(
-                    color: const Color(0xDC14161B),
-                    shape: const CircleBorder(),
-                    child: IconButton(
-                      tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
-                      color: accent,
-                      icon: Icon(
-                        _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
-                        size: 18,
-                      ),
-                      onPressed: () => setState(() => _showOverlay = !_showOverlay),
+                      ],
                     ),
                   ),
                 ],
@@ -1154,12 +1318,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                           ),
                         ],
                       ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

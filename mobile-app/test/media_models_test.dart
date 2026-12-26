@@ -88,4 +88,48 @@ void main() {
     expect(zoomedTopLeft.dy, closeTo(0.25, 0.001));
     ctrl.dispose();
   });
+
+  test('DisplayTouchMapper.clampPanForViewport prevents right/left black gaps at 1.3x zoom on 20:9 landscape', () {
+    // Typical 20:9 phone in landscape (915x412) displaying 16:9 monitor (1920x1080) in Fit mode
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+    final rect = DisplayTouchMapper.computeRenderRect(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+
+    // At 1.3x, scaled video width (~952px) > 915px -> video must cover full screen width with ZERO black gap
+    final panRightAttempt = DisplayTouchMapper.clampPanForViewport(
+      pan: const Offset(-500, -100),
+      scale: 1.3,
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    final screenRightEdge = rect.right * 1.3 + panRightAttempt.dx;
+    expect(screenRightEdge, greaterThanOrEqualTo(box.width - 0.01));
+
+    final panLeftAttempt = DisplayTouchMapper.clampPanForViewport(
+      pan: const Offset(100, 100),
+      scale: 1.3,
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    final screenLeftEdge = rect.left * 1.3 + panLeftAttempt.dx;
+    expect(screenLeftEdge, lessThanOrEqualTo(0.01));
+
+    // At 1.1x, scaled video width (~805px) < 915px -> stays symmetrically centered
+    final panCentered = DisplayTouchMapper.clampPanForViewport(
+      pan: const Offset(-200, 0),
+      scale: 1.1,
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    final leftMargin = rect.left * 1.1 + panCentered.dx;
+    final rightMargin = box.width - (rect.right * 1.1 + panCentered.dx);
+    expect(leftMargin, closeTo(rightMargin, 0.01));
+  });
 }

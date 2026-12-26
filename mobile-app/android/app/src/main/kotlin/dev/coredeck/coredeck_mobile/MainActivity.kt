@@ -6,6 +6,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.BasicMessageChannel
+import io.flutter.plugin.common.BinaryCodec
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
@@ -13,14 +15,39 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
+        private const val H264_FRAME_CHANNEL = "dev.coredeck/h264_frame"
     }
 
+    @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val channel = MethodChannel(messenger, MEDIA_CHANNEL)
+
+        // Zero-copy raw binary channel on a background TaskQueue: H.264 frames bypass the Android Main UI thread!
+        val bgTaskQueue = messenger.makeBackgroundTaskQueue()
+        val h264FrameChannel = BasicMessageChannel(
+            messenger,
+            H264_FRAME_CHANNEL,
+            BinaryCodec.INSTANCE,
+            bgTaskQueue,
+        )
+        h264FrameChannel.setMessageHandler { message, reply ->
+            val decoder = activeDecoder
+            if (message != null && decoder != null) {
+                val len = message.remaining()
+                if (len > 0) {
+                    val bytes = ByteArray(len)
+                    message.get(bytes)
+                    decoder.enqueueFrame(bytes)
+                }
+            }
+            reply.reply(null)
+        }
+
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "h264Create" -> {
@@ -31,7 +58,21 @@ class MainActivity : FlutterActivity() {
                     activeDecoder = null
 
                     val entry = flutterEngine.renderer.createSurfaceTexture()
-                    val decoder = H264SurfaceDecoder(entry, width, height)
+                    val decoder = H264SurfaceDecoder(
+                        textureEntry = entry,
+                        width = width,
+                        height = height,
+                        onError = {
+                            runOnUiThread {
+                                channel.invokeMethod("h264Error", "decode_failed")
+                            }
+                        },
+                        onStats = { stats ->
+                            runOnUiThread {
+                                channel.invokeMethod("h264Stats", stats)
+                            }
+                        },
+                    )
                     if (decoder.start()) {
                         activeDecoder = decoder
                         result.success(decoder.textureId)
@@ -41,16 +82,13 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "h264Decode" -> {
+                    // Legacy MethodChannel fallback path
                     val bytes = call.argument<ByteArray>("bytes")
                     val decoder = activeDecoder
                     if (bytes == null || decoder == null) {
                         result.success(false)
                     } else {
-                        decoder.decodeAsync(bytes) {
-                            runOnUiThread {
-                                channel.invokeMethod("h264Error", "decode_failed")
-                            }
-                        }
+                        decoder.enqueueFrame(bytes)
                         result.success(true)
                     }
                 }
