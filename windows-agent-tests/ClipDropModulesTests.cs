@@ -68,5 +68,12 @@ public sealed class ClipDropModulesTests : IDisposable
         Assert.Null(svc.ResolveExistingFilePath("../report.txt"));
         Assert.Null(svc.ResolveExistingFilePath("..\\report.txt"));
         Assert.Null(svc.ResolveExistingFilePath("nonexistent.bin"));
+
+        // Safe delete (single & batch) blocks traversal and deletes valid files
+        Assert.False(svc.DeleteFile("../report.txt"));
+        Assert.True(svc.DeleteFile("report.txt"));
+        Assert.Single(svc.ListFiles());
+        Assert.Equal(1, svc.DeleteFiles(new[] { "report (1).txt", "missing.txt" }));
+        Assert.Empty(svc.ListFiles());
     }
 }

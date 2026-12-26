@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 namespace CoreDeck.Agent.Modules.ClipDrop;
 
 public sealed record PushClipboardRequest(string? Text);
+public sealed record DeleteFilesBatchRequest(List<string>? Names);
 
 public sealed class ClipDropModuleRouter : IDisposable
 {
@@ -118,6 +119,21 @@ public sealed class ClipDropModuleRouter : IDisposable
             }
 
             return Results.File(path, "application/octet-stream", Path.GetFileName(path));
+        });
+
+        app.MapDelete("/api/v1/clipdrop/files", (string? name) =>
+        {
+            var removed = _files.DeleteFile(name);
+            return removed
+                ? Results.Ok(new { ok = true, deleted = name })
+                : Results.NotFound(new { error = "file_not_found" });
+        });
+
+        app.MapPost("/api/v1/clipdrop/files/delete-batch", (DeleteFilesBatchRequest req) =>
+        {
+            var names = req.Names ?? new List<string>();
+            var count = _files.DeleteFiles(names);
+            return Results.Ok(new { ok = true, deletedCount = count });
         });
     }
 

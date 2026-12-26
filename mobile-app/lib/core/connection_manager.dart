@@ -8,11 +8,11 @@ import '../models/deck_models.dart';
 import 'api_client.dart';
 import 'secure_storage.dart';
 
-/// Manages active transport selection:
-/// 1. Fast USB probe (127.0.0.1:port, 400ms via adb reverse)
-/// 2. Fast LAN probe (paired IPv4s, 1.5s)
-/// 3. Cloud Broadcast fallback hook (Phase 2+)
-/// 4. Offline
+/// Manages active transport selection with smart auto-reconnect & seamless USB <-> LAN handoff:
+/// 1. Priority USB (127.0.0.1:port via adb reverse, 350ms fast probe)
+/// 2. Priority LAN (paired IPv4s, 1.5s fast probe)
+/// 3. Background USB upgrade watcher while on LAN (auto-switches to USB when cable is plugged in)
+/// 4. Automatic reconnect when USB is unplugged (drops back to LAN seamlessly) or while offline.
 class ConnectionManager extends ChangeNotifier {
   final SecureCredentialStore credentialStore;
   final CoreDeckApiClient apiClient;
@@ -23,9 +23,14 @@ class ConnectionManager extends ChangeNotifier {
     message: 'Belum dipasangkan dengan PC.',
   );
   bool _isConnecting = false;
+  bool _appInForeground = true;
+  bool _usbCheckInFlight = false;
+  bool _authRevoked = false;
+
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
   Timer? _pingTimer;
+  Timer? _autoMonitorTimer;
   DateTime? _lastPingSentAt;
   final StreamController<Map<String, dynamic>> _wsEventsController =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -45,13 +50,23 @@ class ConnectionManager extends ChangeNotifier {
   Future<void> initialize() async {
     _credentials = await credentialStore.loadCredentials();
     notifyListeners();
+    _startAutoMonitorLoop();
     if (isPaired) {
       await reconnect();
     }
   }
 
+  void setAppForeground(bool inForeground) {
+    if (_appInForeground == inForeground) return;
+    _appInForeground = inForeground;
+    if (inForeground && isPaired && !_authRevoked && !_status.isOnline && !_isConnecting) {
+      reconnect(silent: true);
+    }
+  }
+
   Future<void> pairWithQr(QrPairingPayload qr, {String deviceName = 'Android Phone'}) async {
     _isConnecting = true;
+    _authRevoked = false;
     notifyListeners();
     try {
       final creds = await apiClient.claimPairing(qr: qr, deviceName: deviceName);
@@ -67,7 +82,8 @@ class ConnectionManager extends ChangeNotifier {
     }
   }
 
-  Future<void> reconnect() async {
+  Future<void> reconnect({bool silent = false}) async {
+    if (_isConnecting) return;
     final creds = _credentials;
     if (creds == null || !creds.isValid) {
       _closeSocket();
@@ -79,15 +95,16 @@ class ConnectionManager extends ChangeNotifier {
       return;
     }
 
+    _authRevoked = false;
     _closeSocket();
-    _isConnecting = true;
+    _isConnecting = !silent;
     notifyListeners();
 
-    // 1. Priority USB bridge (adb reverse tcp:51820 tcp:51820) — 400ms fast probe
+    // 1. Priority USB bridge (adb reverse tcp:51820 tcp:51820) — 350ms fast probe
     final usbUrl = 'http://127.0.0.1:${creds.port}';
     final usbHealth = await apiClient.probeHealth(
       usbUrl,
-      timeout: const Duration(milliseconds: 400),
+      timeout: const Duration(milliseconds: 350),
     );
     if (usbHealth != null) {
       await _establishSignedSession(
@@ -117,14 +134,58 @@ class ConnectionManager extends ChangeNotifier {
       }
     }
 
-    // 3. Offline (Cloud Realtime Broadcast fallback will plug in here in Phase 2+)
+    // 3. Offline (auto-monitor will keep probing gently while app is in foreground)
     _isConnecting = false;
     _status = ConnectionStatusSnapshot(
       mode: TransportMode.offline,
       hostName: creds.hostName,
-      message: 'PC tidak terjangkau via USB maupun LAN.',
+      message: 'Mencari PC via USB / LAN...',
     );
     notifyListeners();
+  }
+
+  void _startAutoMonitorLoop() {
+    _autoMonitorTimer?.cancel();
+    _autoMonitorTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      _runAutoMonitorTick();
+    });
+  }
+
+  Future<void> _runAutoMonitorTick() async {
+    if (!_appInForeground || !isPaired || _isConnecting || _authRevoked || _usbCheckInFlight) {
+      return;
+    }
+
+    final creds = _credentials;
+    if (creds == null) return;
+
+    // Case A: Offline -> automatically try USB then LAN
+    if (!_status.isOnline) {
+      await reconnect(silent: true);
+      return;
+    }
+
+    // Case B: Currently on LAN -> probe USB silently to auto-upgrade when cable is plugged in
+    if (_status.mode == TransportMode.lan) {
+      _usbCheckInFlight = true;
+      try {
+        final usbUrl = 'http://127.0.0.1:${creds.port}';
+        final usbHealth = await apiClient.probeHealth(
+          usbUrl,
+          timeout: const Duration(milliseconds: 300),
+        );
+        if (usbHealth != null && _status.mode == TransportMode.lan && !_isConnecting) {
+          await _establishSignedSession(
+            baseUrl: usbUrl,
+            mode: TransportMode.usb,
+            creds: creds,
+            hostName: usbHealth['host']?.toString() ?? creds.hostName,
+          );
+        }
+      } finally {
+        _usbCheckInFlight = false;
+      }
+    }
   }
 
   Future<void> _establishSignedSession({
@@ -144,6 +205,9 @@ class ConnectionManager extends ChangeNotifier {
         baseUrl: baseUrl,
         creds: creds,
       );
+
+      // Swap socket seamlessly
+      _closeSocket();
       _wsChannel = channel;
       _wsSub = channel.stream.listen(
         (raw) {
@@ -165,8 +229,8 @@ class ConnectionManager extends ChangeNotifier {
             }
           } catch (_) {}
         },
-        onError: (_) => _markSocketDropped(hostName),
-        onDone: () => _markSocketDropped(hostName),
+        onError: (_) => _handleSocketDropped(hostName),
+        onDone: () => _handleSocketDropped(hostName),
       );
 
       void sendHeartbeatPing() {
@@ -176,10 +240,6 @@ class ConnectionManager extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // Immediate ping so latency badge appears right away, then every 5s
-      sendHeartbeatPing();
-      _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) => sendHeartbeatPing());
-
       _isConnecting = false;
       _status = ConnectionStatusSnapshot(
         mode: mode,
@@ -188,8 +248,15 @@ class ConnectionManager extends ChangeNotifier {
         message: 'Terhubung aman (HMAC-SHA256)',
       );
       notifyListeners();
+
+      // Immediate ping so latency badge appears right away, then every 5s
+      sendHeartbeatPing();
+      _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) => sendHeartbeatPing());
     } on CoreDeckApiException catch (e) {
       _isConnecting = false;
+      if (e.statusCode == 401) {
+        _authRevoked = true;
+      }
       _status = ConnectionStatusSnapshot(
         mode: TransportMode.offline,
         hostName: hostName,
@@ -203,20 +270,32 @@ class ConnectionManager extends ChangeNotifier {
       _status = ConnectionStatusSnapshot(
         mode: TransportMode.offline,
         hostName: hostName,
-        message: 'Gagal membuka WebSocket kontrol.',
+        message: 'Koneksi terputus. Menyambung ulang otomatis...',
       );
       notifyListeners();
     }
   }
 
-  void _markSocketDropped(String hostName) {
+  void _handleSocketDropped(String hostName) {
+    final prevMode = _status.mode;
     _closeSocket();
     _status = ConnectionStatusSnapshot(
       mode: TransportMode.offline,
       hostName: hostName,
-      message: 'Koneksi WebSocket terputus. Tap Refresh untuk menyambung ulang.',
+      message: prevMode == TransportMode.usb
+          ? 'USB terlepas, beralih ke LAN...'
+          : 'Koneksi terputus, menyambung ulang...',
     );
     notifyListeners();
+
+    // Immediately trigger seamless failover (e.g., USB unplugged -> instant LAN handoff)
+    if (_appInForeground && isPaired && !_authRevoked) {
+      Future<void>.delayed(const Duration(milliseconds: 250), () {
+        if (!_status.isOnline && !_isConnecting && _appInForeground) {
+          reconnect(silent: true);
+        }
+      });
+    }
   }
 
   void sendWsEvent(Map<String, dynamic> event) {
@@ -235,14 +314,13 @@ class ConnectionManager extends ChangeNotifier {
           pathAndQuery: '/api/v1/clients/${creds.clientId}',
           creds: creds,
         );
-      } catch (_) {
-        // Still clear local Keystore even if PC is currently offline.
-      }
+      } catch (_) {}
     }
 
     _closeSocket();
     await credentialStore.clearCredentials();
     _credentials = null;
+    _authRevoked = false;
     _status = const ConnectionStatusSnapshot(
       mode: TransportMode.offline,
       message: 'Perangkat dilepas. Scan QR untuk pairing baru.',
@@ -264,6 +342,8 @@ class ConnectionManager extends ChangeNotifier {
 
   @override
   void dispose() {
+    _autoMonitorTimer?.cancel();
+    _autoMonitorTimer = null;
     _closeSocket();
     _wsEventsController.close();
     apiClient.dispose();

@@ -120,4 +120,25 @@ class ClipDropService {
       timeout: const Duration(seconds: 45),
     );
   }
+
+  Future<void> deletePcFile(String fileName) async {
+    final (baseUrl, creds) = _requireOnline();
+    final encodedName = Uri.encodeQueryComponent(fileName);
+    await connectionManager.apiClient.signedDelete(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/clipdrop/files?name=$encodedName',
+      creds: creds,
+    );
+  }
+
+  Future<int> deletePcFilesBatch(List<String> names) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/clipdrop/files/delete-batch',
+      creds: creds,
+      payload: {'names': names},
+    );
+    return (json['deletedCount'] is int) ? json['deletedCount'] as int : 0;
+  }
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -32,6 +34,7 @@ class _DeckScreenState extends State<DeckScreen> {
     remainingSeconds: 0,
   );
   bool _micMuted = false;
+  bool _editShortcutsMode = false;
   bool _loadedForOnline = false;
 
   @override
@@ -391,6 +394,166 @@ class _DeckScreenState extends State<DeckScreen> {
     }
   }
 
+  bool _isAltTabShortcut(DeckShortcut sc) {
+    final up = sc.payload.toUpperCase();
+    return up.contains('ALT') && up.contains('TAB');
+  }
+
+  Future<void> _openAltTabHoldPeek() async {
+    HapticFeedback.mediumImpact();
+    List<WindowItem> windows = const [];
+    try {
+      windows = await _deckService.listWindows();
+    } catch (e) {
+      _showSnack('Gagal memuat window: $e');
+      return;
+    }
+    if (!mounted) return;
+
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Alt+Tab Peek',
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      transitionDuration: const Duration(milliseconds: 200),
+      pageBuilder: (ctx, _, __) {
+        final theme = Theme.of(ctx);
+        final accent = theme.colorScheme.primary;
+        return Center(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: MediaQuery.of(ctx).size.width * 0.88,
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.62),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: accent.withValues(alpha: 0.45), width: 1.2),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.swap_horiz_rounded, color: accent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Alt+Tab Peek (${windows.length})',
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 19),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: theme.dividerColor),
+                  if (windows.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        'Tidak ada window aktif.',
+                        style: TextStyle(color: theme.colorScheme.secondary),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.all(10),
+                        itemCount: windows.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 6),
+                        itemBuilder: (_, idx) {
+                          final w = windows[idx];
+                          Widget leading = Icon(Icons.web_asset_rounded, size: 20, color: accent);
+                          if (w.iconBase64 != null && w.iconBase64!.isNotEmpty) {
+                            try {
+                              leading = ClipRRect(
+                                borderRadius: BorderRadius.circular(5),
+                                child: Image.memory(
+                                  base64Decode(w.iconBase64!),
+                                  width: 22,
+                                  height: 22,
+                                  fit: BoxFit.contain,
+                                ),
+                              );
+                            } catch (_) {}
+                          }
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(11),
+                            onTap: () async {
+                              HapticFeedback.selectionClick();
+                              Navigator.of(ctx).pop();
+                              await _deckService.windowAction(w.hwnd, 'focus');
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: theme.scaffoldBackgroundColor,
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(color: theme.dividerColor),
+                              ),
+                              child: Row(
+                                children: [
+                                  leading,
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          w.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                        ),
+                                        Text(
+                                          w.processName,
+                                          style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(Icons.arrow_forward_ios_rounded, size: 13, color: theme.colorScheme.secondary),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (_, anim, __, child) {
+        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _confirmDeleteShortcut(DeckShortcut shortcut) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -699,6 +862,14 @@ class _DeckScreenState extends State<DeckScreen> {
                   ),
                 ),
               ),
+              if (_shortcuts.isNotEmpty)
+                TextButton(
+                  onPressed: () => setState(() => _editShortcutsMode = !_editShortcutsMode),
+                  child: Text(
+                    _editShortcutsMode ? 'Selesai' : 'Edit',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
               TextButton.icon(
                 onPressed: online ? _openAddShortcutDialog : null,
                 icon: const Icon(Icons.add_rounded, size: 18),
@@ -731,32 +902,57 @@ class _DeckScreenState extends State<DeckScreen> {
               ),
               itemBuilder: (_, i) {
                 final sc = _shortcuts[i];
+                final isAltTab = _isAltTabShortcut(sc);
                 return InkWell(
                   borderRadius: BorderRadius.circular(12),
-                  onTap: online ? () => _runShortcut(sc) : null,
-                  onLongPress: online ? () => _confirmDeleteShortcut(sc) : null,
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            _resolveShortcutIcon(sc.icon),
-                            color: online ? accent : theme.colorScheme.secondary,
-                            size: 22,
+                  onTap: !online
+                      ? null
+                      : (_editShortcutsMode
+                          ? () => _confirmDeleteShortcut(sc)
+                          : () => _runShortcut(sc)),
+                  onLongPress: !online
+                      ? null
+                      : (isAltTab && !_editShortcutsMode
+                          ? _openAltTabHoldPeek
+                          : () => _confirmDeleteShortcut(sc)),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                _resolveShortcutIcon(sc.icon),
+                                color: online ? accent : theme.colorScheme.secondary,
+                                size: 22,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                sc.label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                              ),
+                              if (isAltTab && !_editShortcutsMode)
+                                Text(
+                                  'Hold: Peek',
+                                  style: TextStyle(fontSize: 9.5, color: accent),
+                                ),
+                            ],
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            sc.label,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
+                      if (_editShortcutsMode)
+                        const Positioned(
+                          top: 4,
+                          right: 4,
+                          child: Icon(Icons.cancel_rounded, size: 17, color: Color(0xFFF87171)),
+                        ),
+                    ],
                   ),
                 );
               },

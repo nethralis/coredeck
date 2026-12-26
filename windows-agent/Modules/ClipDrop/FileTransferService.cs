@@ -129,6 +129,31 @@ public sealed class FileTransferService
         return File.Exists(fullTarget) ? fullTarget : null;
     }
 
+    public bool DeleteFile(string? rawFileName)
+    {
+        var path = ResolveExistingFilePath(rawFileName);
+        if (path is null) return false;
+        try
+        {
+            File.Delete(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public int DeleteFiles(IEnumerable<string> rawFileNames)
+    {
+        int deleted = 0;
+        foreach (var name in rawFileNames.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (DeleteFile(name)) deleted++;
+        }
+        return deleted;
+    }
+
     private string GetUniqueTargetPath(string safeName)
     {
         var candidate = Path.Combine(SharedFolderPath, safeName);

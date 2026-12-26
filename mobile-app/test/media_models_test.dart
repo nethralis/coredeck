@@ -70,5 +70,17 @@ void main() {
     );
     expect(fillTop.dx, closeTo(0.5, 0.001));
     expect(fillTop.dy, closeTo(112.5 / 1125.0, 0.001));
+
+    // Zoomed 2.0x with pan (-1000, -450) -> tapping screen center (1000, 450) still maps to content (1000, 450) -> (0.5, 0.5)
+    final zoomedCenter = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(1000, 450),
+      boxSize: wideBox,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      zoomScale: 2.0,
+      panOffset: const Offset(-1000, -450),
+    );
+    expect(zoomedCenter.dx, closeTo(0.5, 0.001));
+    expect(zoomedCenter.dy, closeTo(0.5, 0.001));
   });
 }

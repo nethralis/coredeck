@@ -83,4 +83,24 @@ public sealed class MediaModulesTests
         var len = await IntelQsvStreamRunner.ReadNextMpjpegFrameLengthAsync(ms, CancellationToken.None);
         Assert.Equal(12345, len);
     }
+
+    [Fact]
+    public void AnnexBAccessUnitSplitter_SplitsMultiChunkH264StreamByAud()
+    {
+        var splitter = new IntelQsvStreamRunner.AnnexBAccessUnitSplitter();
+        var frame1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0xAA, 0xBB };
+        var frame2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30, 0x00, 0x00, 0x00, 0x01, 0x41, 0xCC };
+        var frame3Start = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30 };
+
+        var combined = frame1.Concat(frame2).Concat(frame3Start).ToArray();
+
+        // Feed in two arbitrary split chunks
+        var out1 = splitter.Feed(combined.AsSpan(0, 10));
+        Assert.Empty(out1);
+
+        var out2 = splitter.Feed(combined.AsSpan(10));
+        Assert.Equal(2, out2.Count);
+        Assert.Equal(frame1, out2[0]);
+        Assert.Equal(frame2, out2[1]);
+    }
 }

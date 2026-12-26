@@ -216,17 +216,22 @@ public sealed class MediaModuleRouter
             ? dIdx
             : (displays.Count > 1 ? 1 : 0);
         int maxWidth = int.TryParse(ctx.Request.Query["maxWidth"].FirstOrDefault(), out var mw) ? mw : 1280;
-        long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 70L;
+        long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 72L;
         int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
-        bool preferQsv = string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45;
+        int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
+            ? Math.Clamp(br, 1500, 16000)
+            : (fps >= 45 ? 8000 : 4000);
+        var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
+        bool wantH264 = requestedCodec == "h264";
+        bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
         bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
 
-        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
+        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(wantH264 ? 4 : 1)
         {
-            FullMode = BoundedChannelFullMode.DropOldest,
+            FullMode = wantH264 ? BoundedChannelFullMode.Wait : BoundedChannelFullMode.DropOldest,
             SingleReader = true,
             SingleWriter = false
         });
@@ -235,12 +240,15 @@ public sealed class MediaModuleRouter
         var displaySwitchCts = new CancellationTokenSource();
         ulong lastHash = 0;
 
-        // Capture loop (uses Intel UHD QuickSync 60 FPS for high-FPS/USB profile, falls back smoothly to GDI + native cursor)
+        // Capture loop:
+        //   - codec=h264 -> Intel UHD QuickSync h264_qsv (BT.709 Full Range, ddagrab -> gdigrab fallback)
+        //   - codec=mjpeg -> Intel QSV mjpeg_qsv (60 FPS) or lightweight GDI + native cursor (30 FPS)
         var captureTask = Task.Run(async () =>
         {
             bool wasPausedForGame = false;
-            int? intelAdapterIdx = preferQsv ? IntelQsvStreamRunner.FindIntelDxgiAdapterIndex() : null;
-            bool qsvAvailable = preferQsv && intelAdapterIdx.HasValue && IntelQsvStreamRunner.IsFfmpegAvailable();
+            bool ffmpegOk = IntelQsvStreamRunner.IsFfmpegAvailable();
+            bool h264Allowed = wantH264 && ffmpegOk;
+            bool qsvMjpegAllowed = preferQsvMjpeg && ffmpegOk;
 
             while (!linkedCts.Token.IsCancellationRequested && socket.State == WebSocketState.Open)
             {
@@ -287,49 +295,42 @@ public sealed class MediaModuleRouter
 
                 var safeIdx = Math.Clamp(currentDisplay, 0, currentDisplays.Count - 1);
                 var targetDisplay = currentDisplays[safeIdx];
+                var bounds = new System.Drawing.Rectangle(
+                    targetDisplay.Left, targetDisplay.Top, targetDisplay.Width, targetDisplay.Height);
 
-                // Notify client of exact source monitor resolution & active engine for accurate Fit/Fill/Stretch touch mapping
-                await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                var intelDiscovery = (h264Allowed || qsvMjpegAllowed)
+                    ? IntelQsvStreamRunner.DiscoverIntelAdapter(bounds)
+                    : new IntelQsvStreamRunner.IntelDxgiDiscovery(null, null);
+
+                if (h264Allowed && intelDiscovery.IntelAdapterIndex.HasValue)
                 {
-                    type = "display_info",
-                    displayIndex = safeIdx,
-                    width = targetDisplay.Width,
-                    height = targetDisplay.Height,
-                    fps,
-                    engine = qsvAvailable ? "intel_qsv" : "gdi_cursor"
-                }), linkedCts.Token);
+                    var outW = Math.Min(targetDisplay.Width, Math.Clamp(currentWidth, 640, 1920));
+                    if (outW % 2 != 0) outW--;
+                    var outH = (int)Math.Round(targetDisplay.Height * ((double)outW / Math.Max(1, targetDisplay.Width)));
+                    if (outH % 2 != 0) outH--;
 
-                if (qsvAvailable && intelAdapterIdx.HasValue)
-                {
-                    using var runCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, switchToken);
-
-                    // Background watcher to interrupt QSV cleanly if a fullscreen game starts
-                    Task? gameWatcher = null;
-                    if (autoPauseOnGame)
+                    await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
                     {
-                        gameWatcher = Task.Run(async () =>
-                        {
-                            while (!runCts.Token.IsCancellationRequested)
-                            {
-                                try { await Task.Delay(1500, runCts.Token); } catch { break; }
-                                if (SecondScreenService.IsFullscreenGameRunning())
-                                {
-                                    runCts.Cancel();
-                                    break;
-                                }
-                            }
-                        }, runCts.Token);
-                    }
+                        type = "display_info",
+                        displayIndex = safeIdx,
+                        width = targetDisplay.Width,
+                        height = targetDisplay.Height,
+                        streamWidth = outW,
+                        streamHeight = outH,
+                        fps,
+                        codec = "h264",
+                        engine = intelDiscovery.IntelDdaOutputIndex.HasValue ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv"
+                    }), linkedCts.Token);
 
-                    var bounds = new System.Drawing.Rectangle(
-                        targetDisplay.Left, targetDisplay.Top, targetDisplay.Width, targetDisplay.Height);
+                    using var runCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, switchToken);
+                    Task? gameWatcher = StartGameWatcherIfNeeded(autoPauseOnGame, runCts);
 
-                    var ok = await IntelQsvStreamRunner.RunIntelQsvStreamAsync(
+                    var (ok, _) = await IntelQsvStreamRunner.RunIntelQsvH264StreamAsync(
                         bounds,
                         currentWidth,
-                        (int)currentQuality,
                         fps,
-                        intelAdapterIdx.Value,
+                        bitrateKbps,
+                        intelDiscovery,
                         frameChannel.Writer,
                         runCts.Token);
 
@@ -340,15 +341,55 @@ public sealed class MediaModuleRouter
                     if (switchToken.IsCancellationRequested) continue;
                     if (autoPauseOnGame && SecondScreenService.IsFullscreenGameRunning()) continue;
 
-                    // If QSV failed without producing frames, gracefully fall back to GDI + native cursor overlay
                     if (!ok)
                     {
-                        qsvAvailable = false;
+                        // H.264 QSV unavailable -> safely fall back to JPEG stream
+                        h264Allowed = false;
                     }
                     continue;
                 }
 
-                // Lightweight GDI + native cursor overlay loop (ideal for 30 FPS LAN or QSV fallback)
+                // Notify client of exact source monitor resolution & JPEG engine
+                await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                {
+                    type = "display_info",
+                    displayIndex = safeIdx,
+                    width = targetDisplay.Width,
+                    height = targetDisplay.Height,
+                    fps,
+                    codec = "mjpeg",
+                    engine = (qsvMjpegAllowed && intelDiscovery.IntelAdapterIndex.HasValue) ? "intel_qsv" : "gdi_cursor"
+                }), linkedCts.Token);
+
+                if (qsvMjpegAllowed && intelDiscovery.IntelAdapterIndex.HasValue)
+                {
+                    using var runCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, switchToken);
+                    Task? gameWatcher = StartGameWatcherIfNeeded(autoPauseOnGame, runCts);
+
+                    var ok = await IntelQsvStreamRunner.RunIntelQsvStreamAsync(
+                        bounds,
+                        currentWidth,
+                        (int)currentQuality,
+                        fps,
+                        intelDiscovery.IntelAdapterIndex.Value,
+                        frameChannel.Writer,
+                        runCts.Token);
+
+                    runCts.Cancel();
+                    if (gameWatcher is not null) { try { await gameWatcher; } catch { } }
+
+                    if (linkedCts.Token.IsCancellationRequested) break;
+                    if (switchToken.IsCancellationRequested) continue;
+                    if (autoPauseOnGame && SecondScreenService.IsFullscreenGameRunning()) continue;
+
+                    if (!ok)
+                    {
+                        qsvMjpegAllowed = false;
+                    }
+                    continue;
+                }
+
+                // Lightweight GDI + native cursor overlay loop
                 var frameIntervalMs = Math.Max(16, 1000 / Math.Clamp(fps, 5, 60));
                 while (!linkedCts.Token.IsCancellationRequested &&
                        !switchToken.IsCancellationRequested &&
@@ -366,7 +407,7 @@ public sealed class MediaModuleRouter
                     }
                     catch
                     {
-                        // Transient desktop switch (e.g. UAC/Lock screen) ignored cleanly.
+                        // Transient desktop switch ignored cleanly.
                     }
 
                     try { await Task.Delay(frameIntervalMs, linkedCts.Token); } catch { break; }
@@ -417,10 +458,11 @@ public sealed class MediaModuleRouter
                         var x = root.TryGetProperty("x", out var xEl) ? xEl.GetDouble() : 0.5;
                         var y = root.TryGetProperty("y", out var yEl) ? yEl.GetDouble() : 0.5;
                         var dy = root.TryGetProperty("dy", out var dyEl) ? dyEl.GetInt32() : 0;
+                        var dx = root.TryGetProperty("dx", out var dxEl) ? dxEl.GetInt32() : 0;
 
                         int curIdx;
                         lock (stateGate) curIdx = displayIndex;
-                        _touch.InjectTouch(curIdx, action, x, y, dy);
+                        _touch.InjectTouch(curIdx, action, x, y, dy, dx);
                     }
                     else if (type == "select_display" && root.TryGetProperty("displayIndex", out var idxEl))
                     {
@@ -447,6 +489,23 @@ public sealed class MediaModuleRouter
         frameChannel.Writer.TryComplete();
         try { await Task.WhenAll(captureTask, sendTask, recvTask); } catch { }
         try { displaySwitchCts.Dispose(); } catch { }
+    }
+
+    private static Task? StartGameWatcherIfNeeded(bool autoPauseOnGame, CancellationTokenSource runCts)
+    {
+        if (!autoPauseOnGame) return null;
+        return Task.Run(async () =>
+        {
+            while (!runCts.Token.IsCancellationRequested)
+            {
+                try { await Task.Delay(1500, runCts.Token); } catch { break; }
+                if (SecondScreenService.IsFullscreenGameRunning())
+                {
+                    runCts.Cancel();
+                    break;
+                }
+            }
+        }, runCts.Token);
     }
 
     private static async Task SendTextSafeAsync(WebSocket socket, string json, CancellationToken ct)
