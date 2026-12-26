@@ -1,0 +1,66 @@
+using System.Drawing;
+using CoreDeck.Agent.Modules.Media;
+using Xunit;
+
+namespace CoreDeck.Agent.Tests;
+
+public sealed class MediaModulesTests
+{
+    [Fact]
+    public async Task PhoneWebcamService_EnforcesEphemeralToken_ValidatesJpeg_AndCleansOnStop()
+    {
+        var svc = new PhoneWebcamService(51820);
+        Assert.False(svc.GetStatus().IsStreaming);
+        Assert.False(svc.ValidateLocalToken("any-token"));
+
+        var token = svc.BeginStreamSession();
+        Assert.True(svc.GetStatus().IsStreaming);
+        Assert.True(svc.ValidateLocalToken(token));
+        Assert.False(svc.ValidateLocalToken("wrong-token"));
+
+        // Non-JPEG garbage is ignored
+        svc.PushFrame(new byte[] { 0x00, 0x01, 0x02, 0x03 });
+        Assert.Equal(0, svc.GetStatus().FrameCount);
+
+        // Valid JPEG SOI frame is accepted and wakes waiting consumer
+        var fakeJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0xFF, 0xD9 };
+        svc.PushFrame(fakeJpeg);
+        var (frame, seq) = await svc.WaitForNextFrameAsync(0, CancellationToken.None);
+        Assert.NotNull(frame);
+        Assert.Equal(1, seq);
+        Assert.Equal(fakeJpeg.Length, frame!.Length);
+
+        // Ending stream invalidates token and clears buffer immediately
+        svc.EndStreamSession();
+        Assert.False(svc.GetStatus().IsStreaming);
+        Assert.False(svc.ValidateLocalToken(token));
+        Assert.Equal(0, svc.GetStatus().LatestFrameBytes);
+    }
+
+    [Fact]
+    public void TouchInputService_MapsMultiMonitorAndNegativeVirtualCoordinatesAccurately()
+    {
+        // 1. Single 1920x1080 display
+        var single = new Rectangle(0, 0, 1920, 1080);
+        var (cx, cy) = TouchInputService.MapNormalizedToVirtualDesktop(0.5, 0.5, single, single);
+        Assert.InRange(cx, 32760, 32775);
+        Assert.InRange(cy, 32760, 32775);
+
+        // 2. Right-side 2nd monitor (1920,0,1920,1080) inside 3840x1080 virtual desktop
+        var virtualRight = new Rectangle(0, 0, 3840, 1080);
+        var secondRight = new Rectangle(1920, 0, 1920, 1080);
+        var (rx1, ry1) = TouchInputService.MapNormalizedToVirtualDesktop(1.0, 1.0, secondRight, virtualRight);
+        Assert.Equal(65535, rx1);
+        Assert.Equal(65535, ry1);
+
+        var (rx0, _) = TouchInputService.MapNormalizedToVirtualDesktop(0.0, 0.5, secondRight, virtualRight);
+        Assert.InRange(rx0, 32760, 32785);
+
+        // 3. Left-side negative-coordinate 2nd monitor (-1920,0,1920,1080)
+        var virtualLeft = new Rectangle(-1920, 0, 3840, 1080);
+        var secondLeft = new Rectangle(-1920, 0, 1920, 1080);
+        var (lx0, ly0) = TouchInputService.MapNormalizedToVirtualDesktop(0.0, 0.0, secondLeft, virtualLeft);
+        Assert.Equal(0, lx0);
+        Assert.Equal(0, ly0);
+    }
+}

@@ -1,0 +1,71 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+
+namespace CoreDeck.Agent.Modules.ClipDrop;
+
+public sealed record ScreenshotCaptureResult(
+    byte[] JpegBytes,
+    int Width,
+    int Height,
+    DateTimeOffset CapturedAtUtc);
+
+/// <summary>
+/// On-demand primary screen capture via GDI CopyFromScreen (never initializes DirectX/NVML,
+/// keeping the GTX 1650 Ti asleep in D3cold).
+/// </summary>
+public sealed class ScreenshotService
+{
+    public ScreenshotCaptureResult CapturePrimaryScreenJpeg(int maxWidth = 1920, long quality = 82)
+    {
+        var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        using var fullBmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(fullBmp))
+        {
+            g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+        }
+
+        Bitmap outputBmp = fullBmp;
+        Bitmap? resizedBmp = null;
+        try
+        {
+            if (maxWidth > 0 && fullBmp.Width > maxWidth)
+            {
+                var scale = (double)maxWidth / fullBmp.Width;
+                var targetW = maxWidth;
+                var targetH = Math.Max(1, (int)Math.Round(fullBmp.Height * scale));
+                resizedBmp = new Bitmap(targetW, targetH, PixelFormat.Format24bppRgb);
+                using var rg = Graphics.FromImage(resizedBmp);
+                rg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                rg.DrawImage(fullBmp, 0, 0, targetW, targetH);
+                outputBmp = resizedBmp;
+            }
+
+            using var ms = new MemoryStream();
+            var jpegEncoder = ImageCodecInfo.GetImageEncoders()
+                .FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+
+            if (jpegEncoder is not null)
+            {
+                using var encParams = new EncoderParameters(1);
+                encParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 40L, 95L));
+                outputBmp.Save(ms, jpegEncoder, encParams);
+            }
+            else
+            {
+                outputBmp.Save(ms, ImageFormat.Jpeg);
+            }
+
+            return new ScreenshotCaptureResult(
+                ms.ToArray(),
+                outputBmp.Width,
+                outputBmp.Height,
+                DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            resizedBmp?.Dispose();
+        }
+    }
+}

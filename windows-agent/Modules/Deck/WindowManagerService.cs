@@ -1,0 +1,276 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace CoreDeck.Agent.Modules.Deck;
+
+public sealed record WindowItemInfo(
+    long Hwnd,
+    int Pid,
+    string Title,
+    string ProcessName,
+    bool IsMinimized,
+    bool IsMaximized,
+    bool IsProtected,
+    string? IconBase64);
+
+public sealed record BatchCloseResult(int ClosedCount, int SkippedProtectedCount);
+
+/// <summary>
+/// On-demand Window Manager (Alt+Tab) using EnumWindows + polite WM_CLOSE.
+/// Enforces a hard safety whitelist so CoreDeck and Windows Explorer/Taskbar can never be closed in bulk.
+/// </summary>
+public sealed class WindowManagerService
+{
+    private const int GwlExStyle = -20;
+    private const long WsExToolWindow = 0x00000080L;
+    private const int DwmwaCloaked = 14;
+    private const int SwMinimize = 6;
+    private const int SwMaximize = 3;
+    private const int SwRestore = 9;
+    private const int SwShow = 5;
+    private const uint WmClose = 0x0010;
+    private const int MaxIconCacheEntries = 64;
+
+    private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CoreDeck.Agent",
+        "explorer",
+        "SearchHost",
+        "StartMenuExperienceHost",
+        "ShellExperienceHost",
+        "TextInputHost",
+        "LockApp",
+        "dwm",
+        "csrss"
+    };
+
+    private static readonly HashSet<string> ProtectedClassNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Progman",
+        "WorkerW"
+    };
+
+    private readonly ConcurrentDictionary<string, string> _iconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsProtectedProcess(string? processName, string? className = null)
+    {
+        if (!string.IsNullOrWhiteSpace(processName) && ProtectedProcessNames.Contains(processName.Trim()))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(className) && ProtectedClassNames.Contains(className.Trim()))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public IReadOnlyList<WindowItemInfo> ListActiveWindows()
+    {
+        var items = new List<WindowItemInfo>();
+        var currentPid = Environment.ProcessId;
+
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+
+            var exStyle = GetWindowLongPtr(hWnd, GwlExStyle).ToInt64();
+            if ((exStyle & WsExToolWindow) != 0) return true;
+
+            if (IsCloakedWindow(hWnd)) return true;
+
+            var titleLen = GetWindowTextLength(hWnd);
+            if (titleLen <= 0) return true;
+
+            var sb = new StringBuilder(titleLen + 1);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            var title = sb.ToString().Trim();
+            if (string.IsNullOrEmpty(title)) return true;
+
+            var classSb = new StringBuilder(128);
+            GetClassName(hWnd, classSb, classSb.Capacity);
+            var className = classSb.ToString();
+            if (ProtectedClassNames.Contains(className)) return true;
+
+            GetWindowThreadProcessId(hWnd, out var pidUint);
+            var pid = (int)pidUint;
+            var (procName, exePath) = ResolveProcessMeta(pid);
+
+            var isProtected = pid == currentPid || IsProtectedProcess(procName, className);
+            var iconBase64 = ExtractCachedIconBase64(exePath);
+
+            items.Add(new WindowItemInfo(
+                hWnd.ToInt64(),
+                pid,
+                title,
+                procName,
+                IsIconic(hWnd),
+                IsZoomed(hWnd),
+                isProtected,
+                iconBase64));
+
+            return true;
+        }, IntPtr.Zero);
+
+        return items;
+    }
+
+    public bool FocusWindow(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        if (!IsWindow(hWnd)) return false;
+
+        if (IsIconic(hWnd))
+        {
+            ShowWindow(hWnd, SwRestore);
+        }
+        else
+        {
+            ShowWindow(hWnd, SwShow);
+        }
+
+        BringWindowToTop(hWnd);
+        return SetForegroundWindow(hWnd);
+    }
+
+    public bool MinimizeWindow(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        return IsWindow(hWnd) && ShowWindow(hWnd, SwMinimize);
+    }
+
+    public bool ToggleMaximizeWindow(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        if (!IsWindow(hWnd)) return false;
+        return ShowWindow(hWnd, IsZoomed(hWnd) ? SwRestore : SwMaximize);
+    }
+
+    public (bool Closed, bool WasProtected) CloseWindowPolitely(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        if (!IsWindow(hWnd)) return (false, false);
+
+        if (IsHandleProtected(hWnd))
+        {
+            return (false, true);
+        }
+
+        var posted = PostMessage(hWnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+        return (posted, false);
+    }
+
+    public BatchCloseResult CloseBatchPolitely(IReadOnlyList<long> hwndValues)
+    {
+        int closed = 0;
+        int skipped = 0;
+
+        foreach (var val in hwndValues.Distinct())
+        {
+            var (ok, wasProtected) = CloseWindowPolitely(val);
+            if (wasProtected) skipped++;
+            else if (ok) closed++;
+        }
+
+        return new BatchCloseResult(closed, skipped);
+    }
+
+    private static bool IsHandleProtected(IntPtr hWnd)
+    {
+        var classSb = new StringBuilder(128);
+        GetClassName(hWnd, classSb, classSb.Capacity);
+
+        GetWindowThreadProcessId(hWnd, out var pidUint);
+        var pid = (int)pidUint;
+        if (pid == Environment.ProcessId) return true;
+
+        var (procName, _) = ResolveProcessMeta(pid);
+        return IsProtectedProcess(procName, classSb.ToString());
+    }
+
+    private static (string ProcessName, string? ExePath) ResolveProcessMeta(int pid)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            string? path = null;
+            try { path = proc.MainModule?.FileName; } catch { }
+            return (proc.ProcessName, path);
+        }
+        catch
+        {
+            return ($"pid:{pid}", null);
+        }
+    }
+
+    private string? ExtractCachedIconBase64(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return null;
+        if (_iconCache.TryGetValue(exePath, out var cached)) return cached;
+
+        try
+        {
+            using var icon = Icon.ExtractAssociatedIcon(exePath);
+            if (icon is null) return null;
+
+            using var bmp = new Bitmap(24, 24);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawIcon(icon, new Rectangle(0, 0, 24, 24));
+            }
+
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            var b64 = Convert.ToBase64String(ms.ToArray());
+
+            if (_iconCache.Count >= MaxIconCacheEntries)
+            {
+                _iconCache.Clear();
+            }
+            _iconCache[exePath] = b64;
+            return b64;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsCloakedWindow(IntPtr hWnd)
+    {
+        try
+        {
+            var hr = DwmGetWindowAttribute(hWnd, DwmwaCloaked, out int cloaked, sizeof(int));
+            return hr == 0 && cloaked != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")] private static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+}

@@ -1,0 +1,50 @@
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+val newBuildDir: Directory =
+    rootProject.layout.buildDirectory
+        .dir("../../build")
+        .get()
+rootProject.layout.buildDirectory.value(newBuildDir)
+
+subprojects {
+    val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
+    project.layout.buildDirectory.value(newSubprojectBuildDir)
+}
+subprojects {
+    project.evaluationDependsOn(":app")
+}
+
+subprojects {
+    val fixCompileSdk: Project.() -> Unit = {
+        if (plugins.hasPlugin("com.android.library")) {
+            extensions.configure<com.android.build.gradle.LibraryExtension>("android") {
+                if (compileSdk == null || compileSdk!! < 36) {
+                    compileSdk = 36
+                }
+                lint {
+                    checkReleaseBuilds = false
+                    abortOnError = false
+                }
+            }
+        }
+        tasks.configureEach {
+            if (name.contains("lintVital", ignoreCase = true)) {
+                enabled = false
+            }
+        }
+    }
+    if (state.executed) {
+        fixCompileSdk()
+    } else {
+        afterEvaluate { fixCompileSdk() }
+    }
+}
+
+tasks.register<Delete>("clean") {
+    delete(rootProject.layout.buildDirectory)
+}

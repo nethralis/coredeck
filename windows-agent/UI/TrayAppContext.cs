@@ -1,0 +1,188 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using CoreDeck.Agent.Core.Network;
+using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Modules.Media;
+
+namespace CoreDeck.Agent.UI;
+
+public sealed class TrayAppContext : ApplicationContext
+{
+    private readonly NotifyIcon _trayIcon;
+    private readonly PairingService _pairingService;
+    private readonly DpapiSecretStore _secretStore;
+    private readonly LocalApiHost _apiHost;
+    private readonly int _port;
+    private readonly string? _clipDropFolder;
+    private readonly PhoneWebcamService? _phoneWebcam;
+    private QrPairingForm? _activeQrForm;
+
+    public TrayAppContext(
+        PairingService pairingService,
+        DpapiSecretStore secretStore,
+        LocalApiHost apiHost,
+        int port,
+        string? clipDropFolder = null,
+        PhoneWebcamService? phoneWebcam = null)
+    {
+        _pairingService = pairingService;
+        _secretStore = secretStore;
+        _apiHost = apiHost;
+        _port = port;
+        _clipDropFolder = clipDropFolder;
+        _phoneWebcam = phoneWebcam;
+
+        var menu = new ContextMenuStrip();
+
+        var headerItem = new ToolStripMenuItem($"CoreDeck Agent v{LocalApiHost.AgentVersion}")
+        {
+            Enabled = false
+        };
+        menu.Items.Add(headerItem);
+        menu.Items.Add(new ToolStripSeparator());
+
+        var pairItem = new ToolStripMenuItem("Pair New Device (QR)...", null, (_, _) => ShowPairingForm());
+        var usbItem = new ToolStripMenuItem("Setup USB Bridge (adb reverse)", null, async (_, _) => await RunUsbBridgeAsync());
+        var clipDropItem = new ToolStripMenuItem("Open ClipDrop Folder", null, (_, _) => OpenClipDropFolder());
+        var obsUrlItem = new ToolStripMenuItem("Copy OBS Phone Webcam URL", null, (_, _) => CopyObsWebcamUrl());
+        var statusItem = new ToolStripMenuItem("Status & Active IP...", null, (_, _) => ShowStatusDialog());
+        var exitItem = new ToolStripMenuItem("Exit CoreDeck", null, (_, _) => ExitThread());
+
+        menu.Items.Add(pairItem);
+        menu.Items.Add(usbItem);
+        menu.Items.Add(clipDropItem);
+        menu.Items.Add(obsUrlItem);
+        menu.Items.Add(statusItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(exitItem);
+
+        _trayIcon = new NotifyIcon
+        {
+            Icon = CreateCoreDeckIcon(),
+            Text = $"CoreDeck Agent (Port {_port})",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        _trayIcon.DoubleClick += (_, _) => ShowPairingForm();
+    }
+
+    private void ShowPairingForm()
+    {
+        if (_activeQrForm is not null && !_activeQrForm.IsDisposed)
+        {
+            _activeQrForm.Activate();
+            return;
+        }
+
+        _activeQrForm = new QrPairingForm(_pairingService, _port);
+        _activeQrForm.FormClosed += (_, _) => _activeQrForm = null;
+        _activeQrForm.Show();
+    }
+
+    private async Task RunUsbBridgeAsync()
+    {
+        var result = await UsbAdbBridge.SetupReverseAsync(_port);
+        _trayIcon.ShowBalloonTip(
+            3000,
+            "CoreDeck USB Bridge",
+            result.Message,
+            result.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+    }
+
+    private void OpenClipDropFolder()
+    {
+        if (string.IsNullOrWhiteSpace(_clipDropFolder)) return;
+        try
+        {
+            Directory.CreateDirectory(_clipDropFolder);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = _clipDropFolder,
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // Ignore shell open errors.
+        }
+    }
+
+    private void CopyObsWebcamUrl()
+    {
+        var st = _phoneWebcam?.GetStatus();
+        if (st is null || !st.IsStreaming || string.IsNullOrEmpty(st.LocalViewerUrl))
+        {
+            _trayIcon.ShowBalloonTip(
+                2500,
+                "CoreDeck Phone Webcam",
+                "Mulai stream Phone Webcam dari HP dulu untuk mendapatkan URL OBS.",
+                ToolTipIcon.Info);
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(st.LocalViewerUrl);
+            _trayIcon.ShowBalloonTip(
+                2500,
+                "OBS Browser Source URL Disalin",
+                "Paste URL ke OBS Browser Source lalu aktifkan OBS Virtual Camera.",
+                ToolTipIcon.Info);
+        }
+        catch
+        {
+            // Ignore clipboard contention.
+        }
+    }
+
+    private void ShowStatusDialog()
+    {
+        var ips = NetworkInterfaceHelper.GetActiveIpv4Addresses();
+        var ipText = ips.Count > 0 ? string.Join("\n  • ", ips) : "(Tidak ada IPv4 LAN aktif)";
+        var pairedCount = _secretStore.Count;
+        var wsCount = _apiHost.ConnectedWebSocketCount;
+
+        MessageBox.Show(
+            $"Host: {Environment.MachineName}\n" +
+            $"Port: {_port}\n" +
+            $"Paired Devices (DPAPI): {pairedCount}\n" +
+            $"Active WebSocket: {wsCount}\n\n" +
+            $"Active LAN IPv4:\n  • {ipText}",
+            "CoreDeck Status",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Information);
+    }
+
+    private static Icon CreateCoreDeckIcon()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+
+        using var bgBrush = new SolidBrush(Color.FromArgb(20, 22, 27));
+        using var borderPen = new Pen(Color.FromArgb(16, 185, 129), 2.5f);
+        g.FillEllipse(bgBrush, 2, 2, 28, 28);
+        g.DrawEllipse(borderPen, 2, 2, 28, 28);
+
+        using var accentBrush = new SolidBrush(Color.FromArgb(16, 185, 129));
+        g.FillRectangle(accentBrush, 9, 9, 6, 6);
+        g.FillRectangle(accentBrush, 17, 9, 6, 6);
+        g.FillRectangle(accentBrush, 9, 17, 6, 6);
+        using var mutedBrush = new SolidBrush(Color.FromArgb(148, 163, 184));
+        g.FillRectangle(mutedBrush, 17, 17, 6, 6);
+
+        var hIcon = bmp.GetHicon();
+        return Icon.FromHandle(hIcon);
+    }
+
+    protected override void ExitThreadCore()
+    {
+        _activeQrForm?.Close();
+        _trayIcon.Visible = false;
+        _trayIcon.Dispose();
+        base.ExitThreadCore();
+    }
+}
