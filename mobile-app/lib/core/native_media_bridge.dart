@@ -1,16 +1,29 @@
 import 'package:flutter/services.dart';
 
 /// Bridges Flutter to Android's native MediaCodec H.264 SurfaceTexture decoder
+/// (using a zero-copy raw BinaryCodec channel on a background TaskQueue)
 /// and MediaStore gallery image saver.
 class NativeMediaBridge {
   static const MethodChannel _channel = MethodChannel('dev.coredeck/native_media');
+  static const BasicMessageChannel<ByteData?> _h264FrameChannel =
+      BasicMessageChannel<ByteData?>('dev.coredeck/h264_frame', BinaryCodec());
 
-  static void setErrorCallback(VoidCallback? onDecodeError) {
+  static void setCallbacks({
+    VoidCallback? onDecodeError,
+    void Function(Map<String, dynamic> stats)? onDecodeStats,
+  }) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'h264Error') {
         onDecodeError?.call();
+      } else if (call.method == 'h264Stats' && call.arguments is Map) {
+        final map = Map<String, dynamic>.from(call.arguments as Map);
+        onDecodeStats?.call(map);
       }
     });
+  }
+
+  static void setErrorCallback(VoidCallback? onDecodeError) {
+    setCallbacks(onDecodeError: onDecodeError);
   }
 
   static Future<int?> createH264Decoder({
@@ -29,13 +42,12 @@ class NativeMediaBridge {
     }
   }
 
-  static Future<bool> decodeH264Frame(Uint8List bytes) async {
+  /// Sends a raw H.264 Annex-B Access Unit directly to Android's background MediaCodec thread
+  /// without Map/MethodCall serialization overhead.
+  static Future<void> decodeH264Frame(Uint8List bytes) async {
     try {
-      final ok = await _channel.invokeMethod<bool>('h264Decode', {'bytes': bytes});
-      return ok == true;
-    } catch (_) {
-      return false;
-    }
+      await _h264FrameChannel.send(ByteData.sublistView(bytes));
+    } catch (_) {}
   }
 
   static Future<void> disposeH264Decoder() async {

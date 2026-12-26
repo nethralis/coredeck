@@ -219,8 +219,8 @@ public sealed class MediaModuleRouter
         long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 72L;
         int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
         int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
-            ? Math.Clamp(br, 1500, 16000)
-            : (fps >= 45 ? 8000 : 4000);
+            ? Math.Clamp(br, 1500, 20000)
+            : (fps >= 45 ? 12000 : 5500);
         var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
         bool wantH264 = requestedCodec == "h264";
         bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
@@ -228,10 +228,13 @@ public sealed class MediaModuleRouter
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        using var h264Queue = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 2, maxFrameAgeMs: 120.0);
+        var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
+        var wsSendLock = new SemaphoreSlim(1, 1);
 
-        var frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(wantH264 ? 2 : 1)
+        var mjpegChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
-            FullMode = wantH264 ? BoundedChannelFullMode.Wait : BoundedChannelFullMode.DropOldest,
+            FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
             SingleWriter = false
         });
@@ -257,7 +260,7 @@ public sealed class MediaModuleRouter
                     if (!wasPausedForGame)
                     {
                         wasPausedForGame = true;
-                        await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                         {
                             type = "display_paused",
                             reason = "fullscreen_game"
@@ -271,7 +274,7 @@ public sealed class MediaModuleRouter
                 if (wasPausedForGame)
                 {
                     wasPausedForGame = false;
-                    await SendTextSafeAsync(socket, JsonSerializer.Serialize(new { type = "display_resumed" }), linkedCts.Token);
+                    await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new { type = "display_resumed" }), linkedCts.Token);
                 }
 
                 int currentDisplay;
@@ -309,7 +312,10 @@ public sealed class MediaModuleRouter
                     var outH = (int)Math.Round(targetDisplay.Height * ((double)outW / Math.Max(1, targetDisplay.Width)));
                     if (outH % 2 != 0) outH--;
 
-                    await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                    var engineName = intelDiscovery.IntelDdaOutputIndex.HasValue ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv";
+                    perfTracker.SetEngine(engineName);
+
+                    await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                     {
                         type = "display_info",
                         displayIndex = safeIdx,
@@ -318,8 +324,9 @@ public sealed class MediaModuleRouter
                         streamWidth = outW,
                         streamHeight = outH,
                         fps,
+                        bitrateKbps,
                         codec = "h264",
-                        engine = intelDiscovery.IntelDdaOutputIndex.HasValue ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv"
+                        engine = engineName
                     }), linkedCts.Token);
 
                     using var runCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, switchToken);
@@ -331,7 +338,8 @@ public sealed class MediaModuleRouter
                         fps,
                         bitrateKbps,
                         intelDiscovery,
-                        frameChannel.Writer,
+                        h264Queue,
+                        perfTracker,
                         runCts.Token);
 
                     runCts.Cancel();
@@ -350,7 +358,9 @@ public sealed class MediaModuleRouter
                 }
 
                 // Notify client of exact source monitor resolution & JPEG engine
-                await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                var jpegEngine = (qsvMjpegAllowed && intelDiscovery.IntelAdapterIndex.HasValue) ? "intel_qsv" : "gdi_cursor";
+                perfTracker.SetEngine(jpegEngine);
+                await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                 {
                     type = "display_info",
                     displayIndex = safeIdx,
@@ -358,7 +368,7 @@ public sealed class MediaModuleRouter
                     height = targetDisplay.Height,
                     fps,
                     codec = "mjpeg",
-                    engine = (qsvMjpegAllowed && intelDiscovery.IntelAdapterIndex.HasValue) ? "intel_qsv" : "gdi_cursor"
+                    engine = jpegEngine
                 }), linkedCts.Token);
 
                 if (qsvMjpegAllowed && intelDiscovery.IntelAdapterIndex.HasValue)
@@ -372,7 +382,7 @@ public sealed class MediaModuleRouter
                         (int)currentQuality,
                         fps,
                         intelDiscovery.IntelAdapterIndex.Value,
-                        frameChannel.Writer,
+                        mjpegChannel.Writer,
                         runCts.Token);
 
                     runCts.Cancel();
@@ -402,7 +412,7 @@ public sealed class MediaModuleRouter
                         var jpeg = SecondScreenService.CaptureDisplayJpeg(safeIdx, currentWidth, currentQuality, ref lastHash);
                         if (jpeg is not null)
                         {
-                            frameChannel.Writer.TryWrite(jpeg);
+                            mjpegChannel.Writer.TryWrite(jpeg);
                         }
                     }
                     catch
@@ -414,18 +424,87 @@ public sealed class MediaModuleRouter
                 }
             }
 
-            frameChannel.Writer.TryComplete();
+            h264Queue.Complete();
+            mjpegChannel.Writer.TryComplete();
         }, linkedCts.Token);
 
-        // Sender loop (binary JPEG frames -> phone)
-        var sendTask = Task.Run(async () =>
+        // Sender loop for H.264 Access Units (with drop-to-latest staleness guard & per-frame timing)
+        var sendH264Task = Task.Run(async () =>
         {
             try
             {
-                await foreach (var jpeg in frameChannel.Reader.ReadAllAsync(linkedCts.Token))
+                while (!linkedCts.Token.IsCancellationRequested && socket.State == WebSocketState.Open)
                 {
-                    if (socket.State != WebSocketState.Open) break;
-                    await socket.SendAsync(jpeg, WebSocketMessageType.Binary, true, linkedCts.Token);
+                    var packet = await h264Queue.DequeueAsync(linkedCts.Token);
+                    if (!packet.HasValue) break;
+
+                    var nowTicks = Stopwatch.GetTimestamp();
+                    var queueWaitMs = Stopwatch.GetElapsedTime(packet.Value.EnqueuedTicks, nowTicks).TotalMilliseconds;
+
+                    // If a non-keyframe waited too long in queue, discard and resync cleanly on next IDR
+                    if (!packet.Value.IsKeyFrame && queueWaitMs > 180.0)
+                    {
+                        var dropped = 1 + h264Queue.DropToNextKeyFrame();
+                        perfTracker.RecordSent(queueWaitMs, 0, dropped);
+                        continue;
+                    }
+
+                    var sendStart = Stopwatch.GetTimestamp();
+                    await wsSendLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (socket.State != WebSocketState.Open) break;
+                        await socket.SendAsync(packet.Value.Data, WebSocketMessageType.Binary, true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsSendLock.Release();
+                    }
+
+                    var sendMs = Stopwatch.GetElapsedTime(sendStart).TotalMilliseconds;
+                    perfTracker.RecordSent(queueWaitMs, sendMs);
+
+                    var perfSnap = perfTracker.TryFlushWindow(2.5);
+                    if (perfSnap is not null)
+                    {
+                        IntelQsvStreamRunner.StreamPerfTracker.AppendPerfLog(perfSnap);
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "stream_stats",
+                            engine = perfSnap.Engine,
+                            avgCaptureMs = perfSnap.AvgCaptureIntervalMs,
+                            avgQueueMs = perfSnap.AvgQueueWaitMs,
+                            avgSendMs = perfSnap.AvgSendMs,
+                            avgFrameKb = perfSnap.AvgFrameKb,
+                            sentFrames = perfSnap.SentFrames,
+                            droppedFrames = perfSnap.DroppedFrames
+                        }), linkedCts.Token);
+                    }
+                }
+            }
+            catch
+            {
+                // Expected on disconnect.
+            }
+        }, linkedCts.Token);
+
+        // Sender loop for MJPEG fallback frames
+        var sendMjpegTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var jpeg in mjpegChannel.Reader.ReadAllAsync(linkedCts.Token))
+                {
+                    await wsSendLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (socket.State != WebSocketState.Open) break;
+                        await socket.SendAsync(jpeg, WebSocketMessageType.Binary, true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsSendLock.Release();
+                    }
                 }
             }
             catch
@@ -484,11 +563,13 @@ public sealed class MediaModuleRouter
             }
         }, linkedCts.Token);
 
-        await Task.WhenAny(sendTask, recvTask);
+        await Task.WhenAny(sendH264Task, sendMjpegTask, recvTask);
         linkedCts.Cancel();
-        frameChannel.Writer.TryComplete();
-        try { await Task.WhenAll(captureTask, sendTask, recvTask); } catch { }
+        h264Queue.Complete();
+        mjpegChannel.Writer.TryComplete();
+        try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask); } catch { }
         try { displaySwitchCts.Dispose(); } catch { }
+        wsSendLock.Dispose();
     }
 
     private static Task? StartGameWatcherIfNeeded(bool autoPauseOnGame, CancellationTokenSource runCts)
@@ -508,12 +589,21 @@ public sealed class MediaModuleRouter
         }, runCts.Token);
     }
 
-    private static async Task SendTextSafeAsync(WebSocket socket, string json, CancellationToken ct)
+    private static async Task SendTextSafeAsync(WebSocket socket, SemaphoreSlim sendLock, string json, CancellationToken ct)
     {
         if (socket.State != WebSocketState.Open) return;
         try
         {
-            await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, ct);
+            await sendLock.WaitAsync(ct);
+            try
+            {
+                if (socket.State != WebSocketState.Open) return;
+                await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, ct);
+            }
+            finally
+            {
+                sendLock.Release();
+            }
         }
         catch
         {
