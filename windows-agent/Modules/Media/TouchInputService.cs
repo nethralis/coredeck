@@ -17,6 +17,7 @@ public sealed class TouchInputService
     private const uint MouseEventfRightDown = 0x0008;
     private const uint MouseEventfRightUp = 0x0010;
     private const uint MouseEventfWheel = 0x0800;
+    private const uint MouseEventfHWheel = 0x1000;
     private const uint MouseEventfVirtualDesk = 0x4000;
     private const uint MouseEventfAbsolute = 0x8000;
 
@@ -45,7 +46,7 @@ public sealed class TouchInputService
         return (Math.Clamp(absX, 0, 65535), Math.Clamp(absY, 0, 65535));
     }
 
-    public void InjectTouch(int displayIndex, string action, double normX, double normY, int scrollDy = 0)
+    public void InjectTouch(int displayIndex, string action, double normX, double normY, int scrollDy = 0, int scrollDx = 0)
     {
         var screens = Screen.AllScreens;
         if (screens.Length == 0) return;
@@ -82,9 +83,10 @@ public sealed class TouchInputService
 
             case "scroll":
                 SendMouseAbsolute(absX, absY, MouseEventfMove);
+                var wheels = new List<INPUT>(2);
                 if (scrollDy != 0)
                 {
-                    var wheel = new INPUT
+                    wheels.Add(new INPUT
                     {
                         type = InputMouse,
                         u = new InputUnion
@@ -95,8 +97,26 @@ public sealed class TouchInputService
                                 dwFlags = MouseEventfWheel
                             }
                         }
-                    };
-                    SendInput(1, new[] { wheel }, Marshal.SizeOf<INPUT>());
+                    });
+                }
+                if (scrollDx != 0)
+                {
+                    wheels.Add(new INPUT
+                    {
+                        type = InputMouse,
+                        u = new InputUnion
+                        {
+                            mi = new MOUSEINPUT
+                            {
+                                mouseData = unchecked((uint)Math.Clamp(scrollDx, -600, 600)),
+                                dwFlags = MouseEventfHWheel
+                            }
+                        }
+                    });
+                }
+                if (wheels.Count > 0)
+                {
+                    SendInput((uint)wheels.Count, wheels.ToArray(), Marshal.SizeOf<INPUT>());
                 }
                 break;
         }

@@ -1,5 +1,126 @@
 package dev.coredeck.coredeck_mobile
 
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
+    }
+
+    private var activeDecoder: H264SurfaceDecoder? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "h264Create" -> {
+                    val width = (call.argument<Int>("width") ?: 1280).coerceIn(320, 3840)
+                    val height = (call.argument<Int>("height") ?: 720).coerceIn(240, 2160)
+
+                    activeDecoder?.dispose()
+                    activeDecoder = null
+
+                    val entry = flutterEngine.renderer.createSurfaceTexture()
+                    val decoder = H264SurfaceDecoder(entry, width, height)
+                    if (decoder.start()) {
+                        activeDecoder = decoder
+                        result.success(decoder.textureId)
+                    } else {
+                        result.error("CODEC_INIT_FAILED", "MediaCodec H.264 init failed", null)
+                    }
+                }
+
+                "h264Decode" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val decoder = activeDecoder
+                    if (bytes == null || decoder == null) {
+                        result.success(false)
+                    } else {
+                        decoder.decodeAsync(bytes) {
+                            runOnUiThread {
+                                channel.invokeMethod("h264Error", "decode_failed")
+                            }
+                        }
+                        result.success(true)
+                    }
+                }
+
+                "h264Dispose" -> {
+                    activeDecoder?.dispose()
+                    activeDecoder = null
+                    result.success(true)
+                }
+
+                "saveToGallery" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val fileName = call.argument<String>("fileName") ?: "CoreDeck_${System.currentTimeMillis()}.jpg"
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.error("EMPTY_BYTES", "Image bytes empty", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val savedPath = saveJpegToGallery(bytes, fileName)
+                        result.success(savedPath)
+                    } catch (e: Exception) {
+                        result.error("SAVE_FAILED", e.message ?: "Failed saving image", null)
+                    }
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun saveJpegToGallery(bytes: ByteArray, fileName: String): String {
+        val cleanName = if (fileName.endsWith(".jpg", ignoreCase = true) ||
+            fileName.endsWith(".jpeg", ignoreCase = true)
+        ) fileName else "$fileName.jpg"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/CoreDeck")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert returned null")
+
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: throw IllegalStateException("Could not open MediaStore OutputStream")
+
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            contentResolver.update(uri, values, null, null)
+            return "Pictures/CoreDeck/$cleanName"
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "CoreDeck"
+            )
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, cleanName)
+            FileOutputStream(outFile).use { it.write(bytes) }
+            return outFile.absolutePath
+        }
+    }
+
+    override fun onDestroy() {
+        activeDecoder?.dispose()
+        activeDecoder = null
+        super.onDestroy()
+    }
+}

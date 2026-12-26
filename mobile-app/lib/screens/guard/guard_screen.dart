@@ -8,6 +8,8 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/guard_service.dart';
+import '../../core/native_media_bridge.dart';
+import '../image_preview_screen.dart';
 
 class GuardScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -165,6 +167,34 @@ class _GuardScreenState extends State<GuardScreen> {
       if (!mounted) return;
       setState(() => _capturingWebcam = false);
       _snack('Gagal jepret webcam: $e');
+    }
+  }
+
+  void _openWebcamFullscreen() {
+    final bytes = _webcamBytes;
+    if (bytes == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ImagePreviewScreen(
+          imageBytes: bytes,
+          title: 'Guard Webcam Snapshot',
+          filePrefix: 'CoreDeck_Guard',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _saveWebcamToGallery() async {
+    final bytes = _webcamBytes;
+    if (bytes == null) return;
+    try {
+      final saved = await NativeMediaBridge.saveJpegToGallery(
+        bytes: bytes,
+        fileName: 'CoreDeck_Guard_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      _snack('Foto webcam disimpan ke Galeri ($saved)');
+    } catch (e) {
+      _snack('Gagal simpan ke Galeri: $e');
     }
   }
 
@@ -377,9 +407,15 @@ class _GuardScreenState extends State<GuardScreen> {
                         ),
                       ),
                       if (_webcamBytes != null) ...[
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         IconButton.outlined(
-                          tooltip: 'Simpan / Share',
+                          tooltip: 'Save to Gallery',
+                          onPressed: _saveWebcamToGallery,
+                          icon: const Icon(Icons.save_alt_rounded, size: 19),
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton.outlined(
+                          tooltip: 'Share',
                           onPressed: _shareWebcamSnapshot,
                           icon: const Icon(Icons.share_rounded, size: 19),
                         ),
@@ -388,12 +424,39 @@ class _GuardScreenState extends State<GuardScreen> {
                   ),
                   if (_webcamBytes != null) ...[
                     const SizedBox(height: 12),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.memory(
-                        _webcamBytes!,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
+                    GestureDetector(
+                      onTap: _openWebcamFullscreen,
+                      child: Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.memory(
+                              _webcamBytes!,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Container(
+                            margin: const EdgeInsets.all(8),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.fullscreen_rounded, color: Colors.white, size: 15),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Tap untuk zoom',
+                                  style: TextStyle(color: Colors.white, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],

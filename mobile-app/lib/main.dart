@@ -89,7 +89,7 @@ class CoreDeckShell extends StatefulWidget {
   State<CoreDeckShell> createState() => _CoreDeckShellState();
 }
 
-class _CoreDeckShellState extends State<CoreDeckShell> {
+class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserver {
   final ConnectionManager _connectionManager = ConnectionManager();
   final QuickAccessController _quickAccessController = QuickAccessController();
   int _tabIndex = 0;
@@ -97,12 +97,19 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _connectionManager.initialize();
     _quickAccessController.load();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _connectionManager.setAppForeground(state == AppLifecycleState.resumed);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _connectionManager.dispose();
     _quickAccessController.dispose();
     super.dispose();
@@ -136,7 +143,6 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final accent = theme.colorScheme.primary;
     const titles = ['CoreDeck', 'ClipDrop', 'Monitor', 'Guard'];
 
@@ -180,16 +186,6 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                     tooltip: 'Pengaturan',
                     icon: const Icon(Icons.tune_rounded, size: 20),
                     onPressed: _openSettings,
-                  ),
-                  IconButton(
-                    tooltip: isDark ? 'Mode Terang' : 'Mode Gelap',
-                    icon: Icon(
-                      isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                      size: 20,
-                    ),
-                    onPressed: () {
-                      widget.onThemeModeChanged(isDark ? ThemeMode.light : ThemeMode.dark);
-                    },
                   ),
                 ],
               ),
