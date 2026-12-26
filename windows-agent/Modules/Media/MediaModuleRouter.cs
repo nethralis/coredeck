@@ -217,7 +217,8 @@ public sealed class MediaModuleRouter
             : (displays.Count > 1 ? 1 : 0);
         int maxWidth = int.TryParse(ctx.Request.Query["maxWidth"].FirstOrDefault(), out var mw) ? mw : 1280;
         long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 70L;
-        int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 24) : 15;
+        int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
+        bool preferQsv = string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45;
         bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
@@ -227,17 +228,19 @@ public sealed class MediaModuleRouter
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
-            SingleWriter = true
+            SingleWriter = false
         });
 
         var stateGate = new object();
+        var displaySwitchCts = new CancellationTokenSource();
         ulong lastHash = 0;
 
-        // Capture loop (bounded DropOldest so slow links never lag or eat RAM)
+        // Capture loop (uses Intel UHD QuickSync 60 FPS for high-FPS/USB profile, falls back smoothly to GDI + native cursor)
         var captureTask = Task.Run(async () =>
         {
             bool wasPausedForGame = false;
-            var frameIntervalMs = Math.Max(40, 1000 / fps);
+            int? intelAdapterIdx = preferQsv ? IntelQsvStreamRunner.FindIntelDxgiAdapterIndex() : null;
+            bool qsvAvailable = preferQsv && intelAdapterIdx.HasValue && IntelQsvStreamRunner.IsFfmpegAvailable();
 
             while (!linkedCts.Token.IsCancellationRequested && socket.State == WebSocketState.Open)
             {
@@ -266,27 +269,108 @@ public sealed class MediaModuleRouter
                 int currentDisplay;
                 int currentWidth;
                 long currentQuality;
+                CancellationToken switchToken;
                 lock (stateGate)
                 {
                     currentDisplay = displayIndex;
                     currentWidth = maxWidth;
                     currentQuality = quality;
+                    switchToken = displaySwitchCts.Token;
                 }
 
-                try
+                var currentDisplays = SecondScreenService.ListDisplays();
+                if (currentDisplays.Count == 0)
                 {
-                    var jpeg = SecondScreenService.CaptureDisplayJpeg(currentDisplay, currentWidth, currentQuality, ref lastHash);
-                    if (jpeg is not null)
+                    try { await Task.Delay(500, linkedCts.Token); } catch { break; }
+                    continue;
+                }
+
+                var safeIdx = Math.Clamp(currentDisplay, 0, currentDisplays.Count - 1);
+                var targetDisplay = currentDisplays[safeIdx];
+
+                // Notify client of exact source monitor resolution & active engine for accurate Fit/Fill/Stretch touch mapping
+                await SendTextSafeAsync(socket, JsonSerializer.Serialize(new
+                {
+                    type = "display_info",
+                    displayIndex = safeIdx,
+                    width = targetDisplay.Width,
+                    height = targetDisplay.Height,
+                    fps,
+                    engine = qsvAvailable ? "intel_qsv" : "gdi_cursor"
+                }), linkedCts.Token);
+
+                if (qsvAvailable && intelAdapterIdx.HasValue)
+                {
+                    using var runCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token, switchToken);
+
+                    // Background watcher to interrupt QSV cleanly if a fullscreen game starts
+                    Task? gameWatcher = null;
+                    if (autoPauseOnGame)
                     {
-                        frameChannel.Writer.TryWrite(jpeg);
+                        gameWatcher = Task.Run(async () =>
+                        {
+                            while (!runCts.Token.IsCancellationRequested)
+                            {
+                                try { await Task.Delay(1500, runCts.Token); } catch { break; }
+                                if (SecondScreenService.IsFullscreenGameRunning())
+                                {
+                                    runCts.Cancel();
+                                    break;
+                                }
+                            }
+                        }, runCts.Token);
                     }
-                }
-                catch
-                {
-                    // Transient desktop switch (e.g. UAC/Lock screen) ignored cleanly.
+
+                    var bounds = new System.Drawing.Rectangle(
+                        targetDisplay.Left, targetDisplay.Top, targetDisplay.Width, targetDisplay.Height);
+
+                    var ok = await IntelQsvStreamRunner.RunIntelQsvStreamAsync(
+                        bounds,
+                        currentWidth,
+                        (int)currentQuality,
+                        fps,
+                        intelAdapterIdx.Value,
+                        frameChannel.Writer,
+                        runCts.Token);
+
+                    runCts.Cancel();
+                    if (gameWatcher is not null) { try { await gameWatcher; } catch { } }
+
+                    if (linkedCts.Token.IsCancellationRequested) break;
+                    if (switchToken.IsCancellationRequested) continue;
+                    if (autoPauseOnGame && SecondScreenService.IsFullscreenGameRunning()) continue;
+
+                    // If QSV failed without producing frames, gracefully fall back to GDI + native cursor overlay
+                    if (!ok)
+                    {
+                        qsvAvailable = false;
+                    }
+                    continue;
                 }
 
-                try { await Task.Delay(frameIntervalMs, linkedCts.Token); } catch { break; }
+                // Lightweight GDI + native cursor overlay loop (ideal for 30 FPS LAN or QSV fallback)
+                var frameIntervalMs = Math.Max(16, 1000 / Math.Clamp(fps, 5, 60));
+                while (!linkedCts.Token.IsCancellationRequested &&
+                       !switchToken.IsCancellationRequested &&
+                       socket.State == WebSocketState.Open)
+                {
+                    if (autoPauseOnGame && SecondScreenService.IsFullscreenGameRunning()) break;
+
+                    try
+                    {
+                        var jpeg = SecondScreenService.CaptureDisplayJpeg(safeIdx, currentWidth, currentQuality, ref lastHash);
+                        if (jpeg is not null)
+                        {
+                            frameChannel.Writer.TryWrite(jpeg);
+                        }
+                    }
+                    catch
+                    {
+                        // Transient desktop switch (e.g. UAC/Lock screen) ignored cleanly.
+                    }
+
+                    try { await Task.Delay(frameIntervalMs, linkedCts.Token); } catch { break; }
+                }
             }
 
             frameChannel.Writer.TryComplete();
@@ -340,11 +424,15 @@ public sealed class MediaModuleRouter
                     }
                     else if (type == "select_display" && root.TryGetProperty("displayIndex", out var idxEl))
                     {
+                        CancellationTokenSource oldCts;
                         lock (stateGate)
                         {
                             displayIndex = idxEl.GetInt32();
                             lastHash = 0; // Force immediate keyframe on switch
+                            oldCts = displaySwitchCts;
+                            displaySwitchCts = new CancellationTokenSource();
                         }
+                        try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
                     }
                 }
             }
@@ -358,6 +446,7 @@ public sealed class MediaModuleRouter
         linkedCts.Cancel();
         frameChannel.Writer.TryComplete();
         try { await Task.WhenAll(captureTask, sendTask, recvTask); } catch { }
+        try { displaySwitchCts.Dispose(); } catch { }
     }
 
     private static async Task SendTextSafeAsync(WebSocket socket, string json, CancellationToken ct)

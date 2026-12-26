@@ -178,61 +178,209 @@ class _DeckScreenState extends State<DeckScreen> {
     }
   }
 
+  static const List<({String label, String icon, String payload, String hint})> _shortcutPresets = [
+    (label: 'Copy', icon: 'content_copy', payload: 'CTRL+C', hint: 'Ctrl+C'),
+    (label: 'Paste', icon: 'content_paste', payload: 'CTRL+V', hint: 'Ctrl+V'),
+    (label: 'Undo', icon: 'undo', payload: 'CTRL+Z', hint: 'Ctrl+Z'),
+    (label: 'Redo', icon: 'redo', payload: 'CTRL+Y', hint: 'Ctrl+Y'),
+    (label: 'Alt+Tab', icon: 'swap_horiz', payload: 'ALT+TAB', hint: 'Alt+Tab'),
+    (label: 'Desktop', icon: 'desktop_windows', payload: 'WIN+D', hint: 'Win+D'),
+    (label: 'Screenshot', icon: 'screenshot', payload: 'WIN+SHIFT+S', hint: 'Win+Shift+S'),
+    (label: 'Task Mgr', icon: 'memory', payload: 'CTRL+SHIFT+ESC', hint: 'Ctrl+Shift+Esc'),
+    (label: 'Explorer', icon: 'folder', payload: 'WIN+E', hint: 'Win+E'),
+    (label: 'Vol Up', icon: 'volume_up', payload: 'VOLUME_UP', hint: 'Volume +'),
+    (label: 'Vol Down', icon: 'volume_down', payload: 'VOLUME_DOWN', hint: 'Volume -'),
+    (label: 'Vol Mute', icon: 'volume_off', payload: 'VOLUME_MUTE', hint: 'Mute'),
+    (label: 'Play/Pause', icon: 'play_arrow', payload: 'MEDIA_PLAY_PAUSE', hint: 'Media'),
+    (label: 'Next Track', icon: 'skip_next', payload: 'MEDIA_NEXT', hint: 'Media'),
+    (label: 'Prev Track', icon: 'skip_previous', payload: 'MEDIA_PREV', hint: 'Media'),
+    (label: 'Enter', icon: 'keyboard_return', payload: 'ENTER', hint: 'Key'),
+    (label: 'Esc', icon: 'cancel', payload: 'ESC', hint: 'Key'),
+    (label: 'Space', icon: 'space_bar', payload: 'SPACE', hint: 'Key'),
+  ];
+
   Future<void> _openAddShortcutDialog() async {
     final labelCtrl = TextEditingController();
     final payloadCtrl = TextEditingController();
+    String tabMode = 'preset';
     String actionType = 'hotkey';
+    bool saving = false;
 
-    final created = await showDialog<bool>(
+    final created = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Tambah Shortcut'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: labelCtrl,
-                decoration: const InputDecoration(labelText: 'Nama Tombol (mis. Mute Meet)'),
-              ),
-              const SizedBox(height: 10),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'hotkey', label: Text('Hotkey')),
-                  ButtonSegment(value: 'url', label: Text('URL')),
+        builder: (ctx, setSheetState) {
+          final theme = Theme.of(ctx);
+          final accent = theme.colorScheme.primary;
+          return FractionallySizedBox(
+            heightFactor: 0.78,
+            child: Padding(
+              padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Tambah Shortcut',
+                            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                            value: 'preset',
+                            icon: Icon(Icons.grid_view_rounded, size: 16),
+                            label: Text('Preset (1-Tap)'),
+                          ),
+                          ButtonSegment(
+                            value: 'custom',
+                            icon: Icon(Icons.edit_rounded, size: 16),
+                            label: Text('Custom'),
+                          ),
+                        ],
+                        selected: {tabMode},
+                        onSelectionChanged: (s) => setSheetState(() => tabMode = s.first),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 1, color: theme.dividerColor),
+                  Expanded(
+                    child: tabMode == 'preset'
+                        ? GridView.builder(
+                            padding: const EdgeInsets.all(14),
+                            itemCount: _shortcutPresets.length,
+                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 3,
+                              mainAxisSpacing: 8,
+                              crossAxisSpacing: 8,
+                              childAspectRatio: 1.15,
+                            ),
+                            itemBuilder: (_, idx) {
+                              final p = _shortcutPresets[idx];
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: saving
+                                    ? null
+                                    : () async {
+                                        setSheetState(() => saving = true);
+                                        try {
+                                          HapticFeedback.selectionClick();
+                                          await _deckService.createShortcut(
+                                            label: p.label,
+                                            icon: p.icon,
+                                            actionType: 'hotkey',
+                                            payload: p.payload,
+                                          );
+                                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                        } catch (e) {
+                                          setSheetState(() => saving = false);
+                                          _showSnack('Gagal menambah preset: $e');
+                                        }
+                                      },
+                                child: Card(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(8),
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(_resolveShortcutIcon(p.icon), color: accent, size: 21),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          p.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                        ),
+                                        Text(
+                                          p.hint,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(fontSize: 10, color: theme.colorScheme.secondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          )
+                        : ListView(
+                            padding: const EdgeInsets.all(16),
+                            children: [
+                              TextField(
+                                controller: labelCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nama Tombol (mis. Mute Meet)',
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SegmentedButton<String>(
+                                segments: const [
+                                  ButtonSegment(value: 'hotkey', label: Text('Hotkey')),
+                                  ButtonSegment(value: 'url', label: Text('URL')),
+                                ],
+                                selected: {actionType},
+                                onSelectionChanged: (s) => setSheetState(() => actionType = s.first),
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: payloadCtrl,
+                                decoration: InputDecoration(
+                                  labelText: actionType == 'hotkey'
+                                      ? 'Kombinasi (mis. CTRL+SHIFT+M)'
+                                      : 'URL (https://...)',
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              FilledButton.icon(
+                                onPressed: saving
+                                    ? null
+                                    : () async {
+                                        setSheetState(() => saving = true);
+                                        try {
+                                          await _deckService.createShortcut(
+                                            label: labelCtrl.text.trim(),
+                                            icon: actionType == 'url' ? 'link' : 'bolt',
+                                            actionType: actionType,
+                                            payload: payloadCtrl.text.trim(),
+                                          );
+                                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                        } catch (e) {
+                                          setSheetState(() => saving = false);
+                                          _showSnack('Format tidak valid: $e');
+                                        }
+                                      },
+                                icon: const Icon(Icons.save_rounded, size: 18),
+                                label: const Text('Simpan Custom Shortcut'),
+                              ),
+                            ],
+                          ),
+                  ),
                 ],
-                selected: {actionType},
-                onSelectionChanged: (s) => setDialogState(() => actionType = s.first),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: payloadCtrl,
-                decoration: InputDecoration(
-                  labelText: actionType == 'hotkey' ? 'Kombinasi (mis. CTRL+SHIFT+M)' : 'URL (https://...)',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-            FilledButton(
-              onPressed: () async {
-                try {
-                  await _deckService.createShortcut(
-                    label: labelCtrl.text.trim(),
-                    icon: actionType == 'url' ? 'link' : 'bolt',
-                    actionType: actionType,
-                    payload: payloadCtrl.text.trim(),
-                  );
-                  if (ctx.mounted) Navigator.of(ctx).pop(true);
-                } catch (e) {
-                  _showSnack('Format tidak valid: $e');
-                }
-              },
-              child: const Text('Simpan'),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
 
@@ -269,6 +417,18 @@ class _DeckScreenState extends State<DeckScreen> {
       'screenshot' => Icons.screenshot_monitor_rounded,
       'memory' => Icons.memory_rounded,
       'link' => Icons.open_in_new_rounded,
+      'content_copy' => Icons.content_copy_rounded,
+      'content_paste' => Icons.content_paste_rounded,
+      'undo' => Icons.undo_rounded,
+      'redo' => Icons.redo_rounded,
+      'swap_horiz' => Icons.swap_horiz_rounded,
+      'folder' => Icons.folder_open_rounded,
+      'volume_up' => Icons.volume_up_rounded,
+      'volume_down' => Icons.volume_down_rounded,
+      'volume_off' => Icons.volume_off_rounded,
+      'keyboard_return' => Icons.keyboard_return_rounded,
+      'cancel' => Icons.cancel_outlined,
+      'space_bar' => Icons.space_bar_rounded,
       _ => Icons.bolt_rounded,
     };
   }

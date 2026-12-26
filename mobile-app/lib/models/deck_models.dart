@@ -130,4 +130,11 @@ class ConnectionStatusSnapshot {
         TransportMode.cloud => 'ONLINE • CLOUD',
         TransportMode.offline => 'OFFLINE',
       };
+
+  String get compactModeLabel => switch (mode) {
+        TransportMode.usb => 'USB',
+        TransportMode.lan => 'LAN',
+        TransportMode.cloud => 'CLOUD',
+        TransportMode.offline => 'OFFLINE',
+      };
 }

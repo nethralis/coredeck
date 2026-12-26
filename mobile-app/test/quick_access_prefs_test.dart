@@ -28,7 +28,7 @@ void main() {
     // Position clamps safely within viewport bounds
     await ctrl.setNormalizedPosition(2.0, -1.0);
     expect(ctrl.normX, inInclusiveRange(0.0, 1.0));
-    expect(ctrl.normY, inInclusiveRange(0.08, 0.92));
+    expect(ctrl.normY, inInclusiveRange(0.0, 1.0));
   });
 
   test('StatusBadge latency color thresholds match green/yellow/red', () {

@@ -98,7 +98,7 @@ class QuickAccessController extends ChangeNotifier {
   bool _enabled = true;
   List<QuickAccessActionId> _actions = List.of(defaultQuickAccessActions);
   double _normX = 1.0; // 0.0 = left edge, 1.0 = right edge
-  double _normY = 0.86; // Default: bottom-right right above floating pill navbar
+  double _normY = 1.0; // Default: bottom-right right above floating pill navbar
 
   bool get enabled => _enabled;
   List<QuickAccessActionId> get actions => List.unmodifiable(_actions);
@@ -109,7 +109,7 @@ class QuickAccessController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_prefEnabledKey) ?? true;
     _normX = (prefs.getDouble(_prefPosXKey) ?? 1.0).clamp(0.0, 1.0);
-    _normY = (prefs.getDouble(_prefPosYKey) ?? 0.86).clamp(0.08, 0.92);
+    _normY = (prefs.getDouble(_prefPosYKey) ?? 1.0).clamp(0.0, 1.0);
 
     final savedNames = prefs.getStringList(_prefActionsKey);
     if (savedNames != null && savedNames.isNotEmpty) {
@@ -153,12 +153,12 @@ class QuickAccessController extends ChangeNotifier {
 
   Future<void> setNormalizedPosition(double x, double y) async {
     _normX = x.clamp(0.0, 1.0);
-    _normY = y.clamp(0.08, 0.92);
+    _normY = y.clamp(0.0, 1.0);
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_prefPosXKey, _normX);
     await prefs.setDouble(_prefPosYKey, _normY);
   }
 
-  Future<void> resetPosition() => setNormalizedPosition(1.0, 0.86);
+  Future<void> resetPosition() => setNormalizedPosition(1.0, 1.0);
 }

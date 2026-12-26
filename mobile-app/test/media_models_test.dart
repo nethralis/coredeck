@@ -1,6 +1,8 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:coredeck_mobile/core/media_service.dart';
+import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
 
 void main() {
   test('DisplayDescriptorModel parses primary and virtual secondary display labels', () {
@@ -23,5 +25,50 @@ void main() {
 
     expect(d1.displayLabel, 'Monitor 1 (Utama · 1920x1080)');
     expect(d2.displayLabel, 'Monitor 2 (2nd / Virtual · 1280x720)');
+  });
+
+  test('DisplayTouchMapper maps Fit, Fill, and Stretch coordinates accurately', () {
+    // Source 16:9 (1600x900) inside wider phone 20:9 (2000x900) -> Fit has 200px pillarbox each side
+    const src = Size(1600, 900);
+    const wideBox = Size(2000, 900);
+
+    // Fit mode: x=200 is left edge of image (0.0), x=1800 is right edge (1.0), x=1000 is center (0.5)
+    final fitLeft = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(200, 450),
+      boxSize: wideBox,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    expect(fitLeft.dx, closeTo(0.0, 0.001));
+    expect(fitLeft.dy, closeTo(0.5, 0.001));
+
+    final fitCenter = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(1000, 450),
+      boxSize: wideBox,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    expect(fitCenter.dx, closeTo(0.5, 0.001));
+    expect(fitCenter.dy, closeTo(0.5, 0.001));
+
+    // Stretch mode: x=200 / 2000 = 0.1
+    final stretchPt = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(200, 450),
+      boxSize: wideBox,
+      sourceSize: src,
+      fitMode: DisplayFitMode.stretch,
+    );
+    expect(stretchPt.dx, closeTo(0.1, 0.001));
+    expect(stretchPt.dy, closeTo(0.5, 0.001));
+
+    // Fill mode: width matches 2000, scaled height = 1125 -> top/bottom cropped by 112.5px
+    final fillTop = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: const Offset(1000, 0),
+      boxSize: wideBox,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fill,
+    );
+    expect(fillTop.dx, closeTo(0.5, 0.001));
+    expect(fillTop.dy, closeTo(112.5 / 1125.0, 0.001));
   });
 }

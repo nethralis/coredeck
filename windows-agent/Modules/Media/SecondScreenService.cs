@@ -18,11 +18,14 @@ public sealed record DisplayDescriptor(
 
 /// <summary>
 /// Lightweight 2nd Monitor capture service designed for Intel UHD / DWM compositor (zero dGPU wake),
-/// with automatic fullscreen-game pause via SHQueryUserNotificationState and identical-frame skip.
+/// featuring native Windows cursor overlay (GetCursorInfo + DrawIconEx), fullscreen-game auto-pause,
+/// and identical-frame skip (including cursor movement detection).
 /// </summary>
 public sealed class SecondScreenService
 {
     private const int QunsRunningD3dFullScreen = 3;
+    private const int CursorShowing = 0x00000001;
+    private const uint DiNormal = 0x0003;
 
     public static IReadOnlyList<DisplayDescriptor> ListDisplays()
     {
@@ -43,6 +46,11 @@ public sealed class SecondScreenService
                 isVirtualLikely));
         }
         return list;
+    }
+
+    public static bool IsPointInsideBounds(int x, int y, Rectangle bounds)
+    {
+        return x >= bounds.Left && x < bounds.Right && y >= bounds.Top && y < bounds.Bottom;
     }
 
     /// <summary>
@@ -74,9 +82,13 @@ public sealed class SecondScreenService
         if (bounds.Width <= 0 || bounds.Height <= 0) return null;
 
         using var fullBmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+        int cursorRelX = -1;
+        int cursorRelY = -1;
+
         using (var g = Graphics.FromImage(fullBmp))
         {
             g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+            DrawCursorIfInsideBounds(g, bounds, out cursorRelX, out cursorRelY);
         }
 
         Bitmap targetBmp = fullBmp;
@@ -96,8 +108,8 @@ public sealed class SecondScreenService
                 targetBmp = scaledBmp;
             }
 
-            // Fast sampled pixel fingerprint to skip encoding/sending completely identical idle frames
-            var quickHash = ComputeFastFrameHash(targetBmp);
+            // Include cursor coordinates inside hash so mouse movement on a static screen renders immediately
+            var quickHash = ComputeFastFrameHash(targetBmp, cursorRelX, cursorRelY);
             if (quickHash == lastQuickHash && lastQuickHash != 0)
             {
                 return null;
@@ -110,7 +122,7 @@ public sealed class SecondScreenService
             if (jpegEncoder is not null)
             {
                 using var encParams = new EncoderParameters(1);
-                encParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 40L, 90L));
+                encParams.Param[0] = new EncoderParameter(Encoder.Quality, Math.Clamp(quality, 40L, 92L));
                 targetBmp.Save(ms, jpegEncoder, encParams);
             }
             else
@@ -126,13 +138,71 @@ public sealed class SecondScreenService
         }
     }
 
-    private static ulong ComputeFastFrameHash(Bitmap bmp)
+    private static void DrawCursorIfInsideBounds(
+        Graphics g,
+        Rectangle monitorBounds,
+        out int relX,
+        out int relY)
+    {
+        relX = -1;
+        relY = -1;
+
+        try
+        {
+            var pci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            if (!GetCursorInfo(ref pci)) return;
+            if ((pci.flags & CursorShowing) == 0 || pci.hCursor == IntPtr.Zero) return;
+            if (!IsPointInsideBounds(pci.ptScreenPos.X, pci.ptScreenPos.Y, monitorBounds)) return;
+
+            int hotspotX = 0;
+            int hotspotY = 0;
+            if (GetIconInfo(pci.hCursor, out var iconInfo))
+            {
+                try
+                {
+                    hotspotX = iconInfo.xHotspot;
+                    hotspotY = iconInfo.yHotspot;
+                }
+                finally
+                {
+                    if (iconInfo.hbmMask != IntPtr.Zero) DeleteObject(iconInfo.hbmMask);
+                    if (iconInfo.hbmColor != IntPtr.Zero) DeleteObject(iconInfo.hbmColor);
+                }
+            }
+
+            relX = pci.ptScreenPos.X - monitorBounds.Left;
+            relY = pci.ptScreenPos.Y - monitorBounds.Top;
+            int drawX = relX - hotspotX;
+            int drawY = relY - hotspotY;
+
+            var hdc = g.GetHdc();
+            try
+            {
+                DrawIconEx(hdc, drawX, drawY, pci.hCursor, 0, 0, 0, IntPtr.Zero, DiNormal);
+            }
+            finally
+            {
+                g.ReleaseHdc(hdc);
+            }
+        }
+        catch
+        {
+            // Never crash frame capture if cursor handle is transiently unavailable.
+        }
+    }
+
+    private static ulong ComputeFastFrameHash(Bitmap bmp, int cursorRelX, int cursorRelY)
     {
         var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
         var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
         try
         {
             ulong hash = 14695981039346656037UL;
+            hash ^= (ulong)(uint)cursorRelX;
+            hash *= 1099511628211UL;
+            hash ^= (ulong)(uint)cursorRelY;
+            hash *= 1099511628211UL;
+
             int stepY = Math.Max(1, bmp.Height / 24);
             int stepX = Math.Max(1, bmp.Width / 32);
             int stride = Math.Abs(data.Stride);
@@ -161,6 +231,53 @@ public sealed class SecondScreenService
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DrawIconEx(
+        IntPtr hdc,
+        int xLeft,
+        int yTop,
+        IntPtr hIcon,
+        int cxWidth,
+        int cyWidth,
+        uint istepIfAniCur,
+        IntPtr hbrFlickerFreeDraw,
+        uint diFlags);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteObject(IntPtr hObject);
 }

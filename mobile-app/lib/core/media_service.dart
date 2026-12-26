@@ -92,12 +92,13 @@ class MediaService {
     required int displayIndex,
     int maxWidth = 1280,
     int quality = 70,
-    int fps = 15,
+    int fps = 30,
+    String engine = 'auto',
     bool autoPauseGame = true,
   }) {
     final (baseUrl, creds) = _requireOnline();
     final path =
-        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&autoPauseGame=$autoPauseGame';
+        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&engine=$engine&autoPauseGame=$autoPauseGame';
     return connectionManager.apiClient.connectSignedSocket(
       baseUrl: baseUrl,
       pathAndQuery: path,
