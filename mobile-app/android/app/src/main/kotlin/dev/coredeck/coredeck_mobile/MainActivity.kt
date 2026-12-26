@@ -9,6 +9,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.BinaryCodec
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
 import java.io.File
 import java.io.FileOutputStream
 
@@ -57,9 +58,11 @@ class MainActivity : FlutterActivity() {
                     activeDecoder?.dispose()
                     activeDecoder = null
 
-                    val entry = flutterEngine.renderer.createSurfaceTexture()
+                    val producer = flutterEngine.renderer.createSurfaceProducer(
+                        TextureRegistry.SurfaceLifecycle.manual,
+                    )
                     val decoder = H264SurfaceDecoder(
-                        textureEntry = entry,
+                        surfaceProducer = producer,
                         width = width,
                         height = height,
                         onError = {

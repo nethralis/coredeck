@@ -1,7 +1,8 @@
 import 'package:flutter/services.dart';
 
-/// Bridges Flutter to Android's native MediaCodec H.264 SurfaceTexture decoder
-/// (using a zero-copy raw BinaryCodec channel on a background TaskQueue)
+/// Bridges Flutter to Android's native MediaCodec H.264 SurfaceProducer decoder
+/// (zero-copy ImageReader HardwareBuffer on Impeller / API 29+ with automatic SurfaceTexture
+/// fallback, using a raw BinaryCodec channel on a background TaskQueue)
 /// and MediaStore gallery image saver.
 class NativeMediaBridge {
   static const MethodChannel _channel = MethodChannel('dev.coredeck/native_media');
