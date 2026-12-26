@@ -95,13 +95,32 @@ class ConnectionStatusSnapshot {
   final String? activeBaseUrl;
   final String? hostName;
   final String? message;
+  final int? latencyMs;
 
   const ConnectionStatusSnapshot({
     required this.mode,
     this.activeBaseUrl,
     this.hostName,
     this.message,
+    this.latencyMs,
   });
+
+  ConnectionStatusSnapshot copyWith({
+    TransportMode? mode,
+    String? activeBaseUrl,
+    String? hostName,
+    String? message,
+    int? latencyMs,
+    bool clearLatency = false,
+  }) {
+    return ConnectionStatusSnapshot(
+      mode: mode ?? this.mode,
+      activeBaseUrl: activeBaseUrl ?? this.activeBaseUrl,
+      hostName: hostName ?? this.hostName,
+      message: message ?? this.message,
+      latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
+    );
+  }
 
   bool get isOnline => mode != TransportMode.offline;
 

@@ -14,11 +14,18 @@ class StatusBadge extends StatelessWidget {
     this.onTap,
   });
 
+  static Color latencyColorFor(int ms) {
+    if (ms < 60) return const Color(0xFF10B981); // Green: snappy LAN/USB
+    if (ms <= 150) return const Color(0xFFF59E0B); // Yellow/Amber: moderate
+    return const Color(0xFFEF4444); // Red: high latency
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final accent = theme.colorScheme.primary;
+    final ms = status.latencyMs;
 
     final Color dotColor;
     final Color borderColor;
@@ -31,9 +38,10 @@ class StatusBadge extends StatelessWidget {
       bgColor = dotColor.withValues(alpha: isDark ? 0.12 : 0.10);
       textColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
     } else if (status.isOnline) {
-      dotColor = accent;
-      borderColor = accent.withValues(alpha: 0.40);
-      bgColor = accent.withValues(alpha: isDark ? 0.14 : 0.10);
+      final latColor = ms != null ? latencyColorFor(ms) : accent;
+      dotColor = latColor;
+      borderColor = latColor.withValues(alpha: 0.40);
+      bgColor = latColor.withValues(alpha: isDark ? 0.14 : 0.10);
       textColor = accent;
     } else {
       dotColor = isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
@@ -45,7 +53,7 @@ class StatusBadge extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
           color: bgColor,
           borderRadius: BorderRadius.circular(10),
@@ -62,16 +70,27 @@ class StatusBadge extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Text(
               isConnecting ? 'CONNECTING...' : status.badgeLabel,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
+                letterSpacing: 0.3,
                 color: textColor,
               ),
             ),
+            if (!isConnecting && status.isOnline && ms != null) ...[
+              const SizedBox(width: 5),
+              Text(
+                '${ms}ms',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: dotColor,
+                ),
+              ),
+            ],
           ],
         ),
       ),

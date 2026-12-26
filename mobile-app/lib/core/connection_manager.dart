@@ -26,6 +26,7 @@ class ConnectionManager extends ChangeNotifier {
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
   Timer? _pingTimer;
+  DateTime? _lastPingSentAt;
   final StreamController<Map<String, dynamic>> _wsEventsController =
       StreamController<Map<String, dynamic>>.broadcast();
 
@@ -149,6 +150,17 @@ class ConnectionManager extends ChangeNotifier {
           try {
             final decoded = jsonDecode(raw.toString());
             if (decoded is Map<String, dynamic>) {
+              if (decoded['type'] == 'pong' && _lastPingSentAt != null) {
+                final rtt = DateTime.now()
+                    .difference(_lastPingSentAt!)
+                    .inMilliseconds
+                    .clamp(1, 9999);
+                _lastPingSentAt = null;
+                if (_status.isOnline && _status.latencyMs != rtt) {
+                  _status = _status.copyWith(latencyMs: rtt);
+                  notifyListeners();
+                }
+              }
               _wsEventsController.add(decoded);
             }
           } catch (_) {}
@@ -157,11 +169,16 @@ class ConnectionManager extends ChangeNotifier {
         onDone: () => _markSocketDropped(hostName),
       );
 
-      _pingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      void sendHeartbeatPing() {
         try {
+          _lastPingSentAt = DateTime.now();
           _wsChannel?.sink.add(jsonEncode({'type': 'ping'}));
         } catch (_) {}
-      });
+      }
+
+      // Immediate ping so latency badge appears right away, then every 5s
+      sendHeartbeatPing();
+      _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) => sendHeartbeatPing());
 
       _isConnecting = false;
       _status = ConnectionStatusSnapshot(
@@ -236,6 +253,7 @@ class ConnectionManager extends ChangeNotifier {
   void _closeSocket() {
     _pingTimer?.cancel();
     _pingTimer = null;
+    _lastPingSentAt = null;
     _wsSub?.cancel();
     _wsSub = null;
     try {
