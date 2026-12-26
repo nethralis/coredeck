@@ -228,7 +228,7 @@ public sealed class MediaModuleRouter
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-        using var h264Queue = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 2, maxFrameAgeMs: 120.0);
+        using var h264Queue = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 10, maxFrameAgeMs: 250.0);
         var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
         var wsSendLock = new SemaphoreSlim(1, 1);
 
@@ -442,7 +442,7 @@ public sealed class MediaModuleRouter
                     var queueWaitMs = Stopwatch.GetElapsedTime(packet.Value.EnqueuedTicks, nowTicks).TotalMilliseconds;
 
                     // If a non-keyframe waited too long in queue, discard and resync cleanly on next IDR
-                    if (!packet.Value.IsKeyFrame && queueWaitMs > 180.0)
+                    if (!packet.Value.IsKeyFrame && queueWaitMs > 260.0)
                     {
                         var dropped = 1 + h264Queue.DropToNextKeyFrame();
                         perfTracker.RecordSent(queueWaitMs, 0, dropped);
@@ -544,9 +544,10 @@ public sealed class MediaModuleRouter
                         lock (stateGate) curIdx = displayIndex;
                         _touch.InjectTouch(curIdx, action, x, y, dy, dx);
 
-                        // Event-driven I-beam check right after a tap: if Windows switched cursor to IDC_IBEAM,
-                        // notify the phone to auto-open the Android soft keyboard (zero continuous polling).
-                        if (string.Equals(action, "tap", StringComparison.OrdinalIgnoreCase))
+                        // Event-driven text input detection ~100ms after tap/mouse-up:
+                        // 1) Win32 GetCursorInfo (IDC_IBEAM), 2) Windows UI Automation (Edit/Document/ComboBox),
+                        // 3) Win32 GetGUIThreadInfo caret fallback. Zero polling, zero hooks, zero GPU wake.
+                        if (TextInputDetector.ShouldCheckAfterTouchAction(action))
                         {
                             try { tapCursorCheckCts?.Cancel(); tapCursorCheckCts?.Dispose(); } catch { }
                             tapCursorCheckCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token);
@@ -556,21 +557,14 @@ public sealed class MediaModuleRouter
                             {
                                 try
                                 {
-                                    // Give the target app ~45ms (and one +55ms retry for Electron/browsers) to update cursor via WM_SETCURSOR
-                                    await Task.Delay(45, checkToken);
-                                    bool isIBeam = TouchInputService.IsCurrentCursorIBeam();
-                                    if (!isIBeam)
-                                    {
-                                        await Task.Delay(55, checkToken);
-                                        isIBeam = TouchInputService.IsCurrentCursorIBeam();
-                                    }
-
-                                    if (isIBeam && !checkToken.IsCancellationRequested)
+                                    var detection = await TextInputDetector.DetectTextInputAsync(checkToken);
+                                    if (detection.IsTextInput && !checkToken.IsCancellationRequested)
                                     {
                                         await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                                         {
                                             type = "cursor_input",
-                                            cursor = "ibeam",
+                                            cursor = detection.Source == "ibeam" ? "ibeam" : "text_input",
+                                            source = detection.Source,
                                             showKeyboard = true
                                         }), checkToken);
                                     }

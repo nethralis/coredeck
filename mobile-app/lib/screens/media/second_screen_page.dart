@@ -156,6 +156,71 @@ class DisplayTouchMapper {
     return Offset(clampedX, clampedY);
   }
 
+  /// Computes the exact viewport-space rectangle of the rendered video surface for
+  /// a given [scale] and [pan] offset (strictly clamped via [clampPanForViewport]).
+  /// Rendering [Texture] directly via [Positioned.fromRect] avoids wrapping external
+  /// Android hardware textures in a [Transform] matrix layer (preventing Impeller
+  /// right-side clipping / solid black blocks during live pinch-to-zoom).
+  static Rect computeTransformedRect({
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    required double scale,
+    required Offset pan,
+  }) {
+    final baseRect = computeRenderRect(
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    if (baseRect == Rect.zero) return Rect.zero;
+    final safeScale = scale < 1.0 ? 1.0 : scale;
+    final clampedPan = clampPanForViewport(
+      pan: pan,
+      scale: safeScale,
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    return Rect.fromLTWH(
+      baseRect.left * safeScale + clampedPan.dx,
+      baseRect.top * safeScale + clampedPan.dy,
+      baseRect.width * safeScale,
+      baseRect.height * safeScale,
+    );
+  }
+
+  /// Computes the next clamped (scale, pan) state for a live pinch-to-zoom tick
+  /// anchored around [startFocalLocal] -> [currentFocalLocal].
+  static ({double scale, Offset pan}) computePinchStep({
+    required double startScale,
+    required Offset startPan,
+    required Offset startFocalLocal,
+    required double startDist,
+    required Offset currentFocalLocal,
+    required double currentDist,
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    double minScale = 1.0,
+    double maxScale = 3.5,
+  }) {
+    final safeStartDist = startDist < 1.0 ? 1.0 : startDist;
+    final safeCurDist = currentDist < 1.0 ? 1.0 : currentDist;
+    final safeStartScale = startScale < minScale ? minScale : startScale;
+    final nextScale = (safeStartScale * (safeCurDist / safeStartDist)).clamp(minScale, maxScale);
+    final focalInContent = (startFocalLocal - startPan) / safeStartScale;
+    final rawPan = currentFocalLocal - focalInContent * nextScale;
+    final clampedPan = clampPanForViewport(
+      pan: rawPan,
+      scale: nextScale,
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    return (scale: nextScale, pan: clampedPan);
+  }
+
   /// Convenience mapper accepting either a TransformationController or explicit zoom/pan.
   static Offset mapTouchToNormalized({
     required Offset localPos,
@@ -225,6 +290,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   late final DeckService _deckService;
   final GlobalKey _videoViewportKey = GlobalKey();
   final TransformationController _transformController = TransformationController();
+  final ValueNotifier<({double scale, Offset pan})> _viewportZoomNotifier =
+      ValueNotifier<({double scale, Offset pan})>((scale: 1.0, pan: Offset.zero));
   final ValueNotifier<Offset?> _holdRingNotifier = ValueNotifier<Offset?>(null);
   final TextEditingController _kbController = TextEditingController();
   final FocusNode _kbFocusNode = FocusNode();
@@ -240,6 +307,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   int? _h264TextureId;
   int _h264TexWidth = 0;
   int _h264TexHeight = 0;
+  bool _h264Initializing = false;
+  int _h264InitGen = 0;
+  final List<Uint8List> _pendingInitH264Frames = [];
   bool _h264FallbackTriggered = false;
   String _activeCodecLabel = '';
   String _activeEngineName = '';
@@ -316,6 +386,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     NativeMediaBridge.setErrorCallback(null);
     NativeMediaBridge.disposeH264Decoder();
     _transformController.dispose();
+    _viewportZoomNotifier.dispose();
     _holdRingNotifier.dispose();
     _kbController.dispose();
     _kbFocusNode.dispose();
@@ -326,11 +397,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   void _applyZoomPan(double scale, Offset pan) {
-    _zoomScale = scale;
-    _panOffset = pan;
+    final safeScale = scale < 1.0 ? 1.0 : scale;
+    final safePan = safeScale <= 1.0001 ? Offset.zero : pan;
+    _zoomScale = safeScale;
+    _panOffset = safePan;
+    _viewportZoomNotifier.value = (scale: safeScale, pan: safePan);
     final matrix = Matrix4.identity()
-      ..translateByDouble(pan.dx, pan.dy, 0, 1)
-      ..scaleByDouble(scale, scale, 1, 1);
+      ..translateByDouble(safePan.dx, safePan.dy, 0, 1)
+      ..scaleByDouble(safeScale, safeScale, 1, 1);
     _transformController.value = matrix;
   }
 
@@ -354,6 +428,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     if (!mounted || _h264FallbackTriggered) return;
     _h264FallbackTriggered = true;
     _preferH264 = false;
+    _h264Initializing = false;
+    _h264InitGen++;
+    _pendingInitH264Frames.clear();
     NativeMediaBridge.disposeH264Decoder();
     setState(() {
       _h264TextureId = null;
@@ -424,7 +501,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
         fps: 60,
         maxWidth: 1920,
         quality: 86,
-        bitrateKbps: 12000,
+        bitrateKbps: isUsb ? 16000 : 12000,
         label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·60' : '60',
       );
     }
@@ -432,7 +509,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       fps: 30,
       maxWidth: 1280,
       quality: 74,
-      bitrateKbps: 5500,
+      bitrateKbps: isUsb ? 7500 : 5500,
       label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·30' : '30',
     );
   }
@@ -441,11 +518,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     if (!mounted) return;
     if (!_showKeyboard) {
       setState(() => _showKeyboard = true);
+    } else if (_kbFocusNode.hasFocus) {
+      // If Android IME was dismissed via system Back/hide button while TextField kept focus,
+      // unfocus first so EditableText cleanly re-attaches TextInputConnection on next frame.
+      _kbFocusNode.unfocus();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_showKeyboard) return;
-      _kbFocusNode.requestFocus();
-      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      FocusScope.of(context).requestFocus(_kbFocusNode);
+      // Wait briefly for Flutter's focus microtask -> TextInput.setClient before TextInput.show
+      Future<void>.delayed(const Duration(milliseconds: 60), () {
+        if (!mounted || !_showKeyboard) return;
+        if (!_kbFocusNode.hasFocus) {
+          FocusScope.of(context).requestFocus(_kbFocusNode);
+        }
+        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      });
     });
   }
 
@@ -494,10 +582,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     if (_h264TextureId != null && _h264TexWidth == width && _h264TexHeight == height) {
       return;
     }
+    if (_h264Initializing && _h264TexWidth == width && _h264TexHeight == height) {
+      return;
+    }
+
+    final gen = ++_h264InitGen;
+    _h264Initializing = true;
+    _h264TexWidth = width;
+    _h264TexHeight = height;
 
     final texId = await NativeMediaBridge.createH264Decoder(width: width, height: height);
-    if (!mounted) return;
+    if (!mounted || gen != _h264InitGen) return;
+    _h264Initializing = false;
     if (texId != null) {
+      final buffered = List<Uint8List>.from(_pendingInitH264Frames);
+      _pendingInitH264Frames.clear();
       setState(() {
         _h264TextureId = texId;
         _h264TexWidth = width;
@@ -505,7 +604,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
         _currentJpegFrame = null;
         _statusMessage = null;
       });
+      // Immediately feed buffered initial keyframe + frames so video renders without waiting for 2nd IDR
+      for (final frame in buffered) {
+        NativeMediaBridge.decodeH264Frame(frame);
+      }
     } else {
+      _pendingInitH264Frames.clear();
       _handleH264DecodeError();
     }
   }
@@ -554,6 +658,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                   _pausedForGame = false;
                 });
               }
+            } else if (_preferH264) {
+              // Buffer initial H.264 frames while MediaCodec SurfaceProducer finishes async init
+              if (_pendingInitH264Frames.length >= 6) {
+                _pendingInitH264Frames.removeAt(0);
+              }
+              _pendingInitH264Frames.add(bytes);
             }
           } else {
             try {
@@ -578,6 +688,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                   if (codec == 'h264') {
                     _ensureH264Decoder(sw, sh);
                   } else {
+                    _h264Initializing = false;
+                    _h264InitGen++;
+                    _pendingInitH264Frames.clear();
                     NativeMediaBridge.disposeH264Decoder();
                     if (mounted) setState(() => _h264TextureId = null);
                   }
@@ -626,6 +739,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   Future<void> _closeStream() async {
+    _pendingInitH264Frames.clear();
     await _wsSub?.cancel();
     _wsSub = null;
     try {
@@ -662,14 +776,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       _lastMoveSent = now;
     }
 
-    // Exact RenderBox local position -> TransformationController.toScene -> Fit/Fill/Stretch rect
+    // Exact RenderBox local position -> current clamped (zoomScale, panOffset) -> Fit/Fill/Stretch rect
     final localInViewport = box.globalToLocal(globalPos);
     final norm = DisplayTouchMapper.mapTouchToNormalized(
       localPos: localInViewport,
       boxSize: box.size,
       sourceSize: _sourceSize,
       fitMode: _fitMode,
-      controller: _transformController,
+      zoomScale: _zoomScale,
+      panOffset: _panOffset,
     );
 
     ws.sink.add(jsonEncode({
@@ -727,7 +842,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     }
   }
 
-  // --- Natural Mobile Pointer State Machine (RenderBox + TransformationController.toScene) ---
+  void _anchorPinchFromActivePointers() {
+    if (_activePointersGlobal.length < 2) return;
+    final box = _getVideoRenderBox();
+    final pts = _activePointersGlobal.values.take(2).toList();
+    final p0 = box != null ? box.globalToLocal(pts[0]) : pts[0];
+    final p1 = box != null ? box.globalToLocal(pts[1]) : pts[1];
+
+    _pinchStartDist = (p0 - p1).distance.clamp(1.0, 10000.0);
+    _pinchStartScale = _zoomScale;
+    _pinchStartFocalLocal = (p0 + p1) / 2.0;
+    _pinchStartPan = _panOffset;
+  }
+
+  // --- Natural Mobile Pointer State Machine (RenderBox + direct screen-space rect zoom) ---
   void _onPointerDown(PointerDownEvent e) {
     _activePointersGlobal[e.pointer] = e.position;
 
@@ -738,16 +866,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       }
       _holdRingNotifier.value = null;
       _gestureState = _SingleGestureState.pinching;
-
-      final box = _getVideoRenderBox();
-      final pts = _activePointersGlobal.values.take(2).toList();
-      final p0 = box != null ? box.globalToLocal(pts[0]) : pts[0];
-      final p1 = box != null ? box.globalToLocal(pts[1]) : pts[1];
-
-      _pinchStartDist = (p0 - p1).distance.clamp(1.0, 10000.0);
-      _pinchStartScale = _zoomScale;
-      _pinchStartFocalLocal = (p0 + p1) / 2.0;
-      _pinchStartPan = _panOffset;
+      _anchorPinchFromActivePointers();
       return;
     }
 
@@ -784,13 +903,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       final curDist = (p0 - p1).distance.clamp(1.0, 10000.0);
       final curFocal = (p0 + p1) / 2.0;
 
-      final nextScale = (_pinchStartScale * (curDist / _pinchStartDist)).clamp(1.0, 3.5);
-      final focalInContent = (_pinchStartFocalLocal - _pinchStartPan) / _pinchStartScale;
-      final rawPan = curFocal - focalInContent * nextScale;
-      final clampedPan = _clampPan(rawPan, nextScale, box.size);
+      final step = DisplayTouchMapper.computePinchStep(
+        startScale: _pinchStartScale,
+        startPan: _pinchStartPan,
+        startFocalLocal: _pinchStartFocalLocal,
+        startDist: _pinchStartDist,
+        currentFocalLocal: curFocal,
+        currentDist: curDist,
+        boxSize: box.size,
+        sourceSize: _sourceSize,
+        fitMode: _fitMode,
+      );
 
-      // Update TransformationController directly -> zero Scaffold rebuilds during pinch!
-      _applyZoomPan(nextScale, clampedPan);
+      // Update viewport rect notifier directly -> zero Scaffold rebuilds & zero Transform layer on Texture!
+      _applyZoomPan(step.scale, step.pan);
       return;
     }
 
@@ -853,6 +979,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     if (_gestureState == _SingleGestureState.pinching) {
       if (_activePointersGlobal.isEmpty) {
         _gestureState = _SingleGestureState.idle;
+      } else if (_activePointersGlobal.length >= 2) {
+        // Re-anchor cleanly when a 3rd+ finger lifts while 2 fingers remain pinching
+        _anchorPinchFromActivePointers();
       }
       return;
     }
@@ -885,56 +1014,54 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   Widget _buildDisplaySurface(Size boxSize) {
-    final rect = DisplayTouchMapper.computeRenderRect(
-      boxSize: boxSize,
-      sourceSize: _sourceSize,
-      fitMode: _fitMode,
-    );
-
-    if (_h264TextureId != null) {
-      return SizedBox(
-        width: boxSize.width,
-        height: boxSize.height,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fromRect(
-              rect: rect,
-              child: Texture(
-                textureId: _h264TextureId!,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-          ],
+    if (_h264TextureId == null && _currentJpegFrame == null) {
+      return Center(
+        child: Text(
+          _statusMessage ?? 'Menunggu frame...',
+          style: const TextStyle(color: Colors.white70, fontSize: 13),
         ),
       );
     }
 
-    if (_currentJpegFrame != null) {
-      return SizedBox(
-        width: boxSize.width,
-        height: boxSize.height,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Positioned.fromRect(
-              rect: rect,
-              child: Image.memory(
-                _currentJpegFrame!,
-                fit: BoxFit.fill,
-                gaplessPlayback: true,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
+    final Widget mediaChild = _h264TextureId != null
+        ? Texture(
+            key: ValueKey<int>(_h264TextureId!),
+            textureId: _h264TextureId!,
+            filterQuality: FilterQuality.medium,
+          )
+        : Image.memory(
+            _currentJpegFrame!,
+            fit: BoxFit.fill,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+          );
 
-    return Center(
-      child: Text(
-        _statusMessage ?? 'Menunggu frame...',
-        style: const TextStyle(color: Colors.white70, fontSize: 13),
+    // Direct screen-space Positioned.fromRect layout (ZERO Transform matrix layer and ZERO
+    // redundant outer RepaintBoundary around TextureBox) so Android Impeller composites the
+    // hardware SurfaceProducer texture at exact viewport pixel bounds without right-side clipping.
+    return ClipRect(
+      child: ValueListenableBuilder<({double scale, Offset pan})>(
+        valueListenable: _viewportZoomNotifier,
+        child: mediaChild,
+        builder: (_, viewport, child) {
+          final rect = DisplayTouchMapper.computeTransformedRect(
+            boxSize: boxSize,
+            sourceSize: _sourceSize,
+            fitMode: _fitMode,
+            scale: viewport.scale,
+            pan: viewport.pan,
+          );
+          return Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fromRect(
+                rect: rect,
+                child: child!,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -991,19 +1118,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        RepaintBoundary(
-                          child: ClipRect(
-                            child: ValueListenableBuilder<Matrix4>(
-                              valueListenable: _transformController,
-                              child: videoChild,
-                              builder: (_, matrix, child) => Transform(
-                                alignment: Alignment.topLeft,
-                                transform: matrix,
-                                child: child,
-                              ),
-                            ),
-                          ),
-                        ),
+                        videoChild,
                         ValueListenableBuilder<Offset?>(
                           valueListenable: _holdRingNotifier,
                           builder: (_, ringPos, __) {
@@ -1304,6 +1419,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                             child: TextField(
                               controller: _kbController,
                               focusNode: _kbFocusNode,
+                              autofocus: true,
                               style: const TextStyle(color: Colors.white, fontSize: 13.5),
                               textInputAction: TextInputAction.send,
                               decoration: InputDecoration(

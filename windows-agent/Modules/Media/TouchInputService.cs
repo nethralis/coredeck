@@ -35,6 +35,18 @@ public sealed class TouchInputService
     }
 
     /// <summary>
+    /// Returns true for touch actions that end a click/tap interaction and should trigger
+    /// an event-driven text-input check to auto-show the Android soft keyboard.
+    /// </summary>
+    public static bool ShouldCheckTextInputAfterAction(string? action)
+    {
+        if (string.IsNullOrWhiteSpace(action)) return false;
+        var normalized = action.Trim();
+        return string.Equals(normalized, "tap", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(normalized, "up", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Event-driven Win32 GetCursorInfo check (zero polling / zero hooks) to detect if Windows
     /// is currently displaying the standard I-beam text input cursor (IDC_IBEAM).
     /// </summary>
@@ -104,6 +116,9 @@ public sealed class TouchInputService
                 break;
 
             case "tap":
+                // Deliver hover/WM_SETCURSOR at the target coordinates first so modern apps
+                // (Chrome/Edge/Electron/WinUI) update cursor shape cleanly on single-tap.
+                SendMouseAbsolute(absX, absY, MouseEventfMove);
                 SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftDown);
                 SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftUp);
                 break;

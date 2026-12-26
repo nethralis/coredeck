@@ -90,46 +90,93 @@ public sealed class MediaModulesTests
         var splitter = new IntelQsvStreamRunner.AnnexBAccessUnitSplitter();
         var frame1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0xAA, 0xBB };
         var frame2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30, 0x00, 0x00, 0x00, 0x01, 0x41, 0xCC };
-        var frame3Start = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30 };
+        var frame3 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30, 0x00, 0x00, 0x00, 0x01, 0x41, 0xDD, 0xEE };
+        var frame4Start = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x09, 0x30 };
 
-        var combined = frame1.Concat(frame2).Concat(frame3Start).ToArray();
+        var combined = frame1.Concat(frame2).Concat(frame3).Concat(frame4Start).ToArray();
 
-        // Feed in two arbitrary split chunks
+        // Feed across arbitrary chunk boundaries including splitting right inside a 5-byte AUD start code
         var out1 = splitter.Feed(combined.AsSpan(0, 10));
         Assert.Empty(out1);
 
-        var out2 = splitter.Feed(combined.AsSpan(10));
-        Assert.Equal(2, out2.Count);
-        Assert.Equal(frame1, out2[0]);
-        Assert.Equal(frame2, out2[1]);
+        var out2 = splitter.Feed(combined.AsSpan(10, frame1.Length + 2 - 10)); // splits frame2's AUD across chunks
+        Assert.Empty(out2);
+
+        var out3 = splitter.Feed(combined.AsSpan(frame1.Length + 2));
+        Assert.Equal(3, out3.Count);
+        Assert.Equal(frame1, out3[0]);
+        Assert.Equal(frame2, out3[1]);
+        Assert.Equal(frame3, out3[2]);
     }
 
     [Fact]
-    public void IntelQsvStreamRunner_LowLatencyH264Args_IncludeStableRateControlAndHardwareVpp()
+    public void IntelQsvStreamRunner_LowLatencyH264Args_UseQvbrHighProfileAndAccurateBt709Swscale()
     {
-        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1920, 60, 12000, 14400, 15000, 120);
-        var gdi = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1920, 60, 12000, 14400, 15000, 120);
+        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1920, 60, 12000, 16000, 24000, 90);
+        var gdiNative = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1920, 60, 12000, 16000, 24000, 90);
+        var gdiScaled = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1280, 30, 5500, 8500, 12000, 45);
 
-        foreach (var args in new[] { dda, gdi })
+        foreach (var args in new[] { dda, gdiNative })
         {
+            Assert.Contains("-loglevel info -nostats", args);
+            Assert.Contains("-preset fast", args);
+            Assert.Contains("-profile:v high", args);
             Assert.Contains("-async_depth 1", args);
             Assert.Contains("-look_ahead 0", args);
-            Assert.Contains("-g 120", args);
+            Assert.Contains("-mbbrc 1", args);
+            Assert.Contains("-rdo 1", args);
+            Assert.Contains("-g 90", args);
             Assert.Contains("-forced_idr 1", args);
-            Assert.Contains("-bufsize 15000k", args);
+            Assert.Contains("-aud 1", args);
+            Assert.Contains("-global_quality 18", args);
+            Assert.Contains("-b:v 12000k -maxrate 16000k -bufsize 24000k", args);
             Assert.Contains("-fps_mode passthrough", args);
-            Assert.DoesNotContain("-low_delay_brc 1", args);
+            Assert.DoesNotContain("-low_delay_brc", args);
+            Assert.DoesNotContain("-qmin", args);
+            Assert.DoesNotContain("-qmax", args);
+            Assert.DoesNotContain("vpp_qsv", args);
+            Assert.Contains("out_color_matrix=bt709:out_range=full", args);
             Assert.Contains("extra_hw_frames=8", args);
             Assert.Contains("color_range pc", args);
             Assert.Contains("colorspace bt709", args);
         }
 
-        Assert.Contains("vpp_qsv=w=1920:h=1080:format=nv12:out_color_matrix=bt709:out_range=full", gdi);
+        // Native 1:1 skips redundant luma scaling; downscale specifies explicit target dimensions and q=20 for <=10Mbps
+        Assert.Contains("scale=out_color_matrix=bt709:out_range=full,format=nv12", gdiNative);
+        Assert.Contains("scale=1280:720:out_color_matrix=bt709:out_range=full,format=nv12", gdiScaled);
+        Assert.Contains("-global_quality 20", gdiScaled);
     }
 
     [Fact]
-    public async Task LowLatencyH264FrameQueue_DropsStalePFramesAndResyncsCleanlyOnKeyframe()
+    public async Task LowLatencyH264FrameQueue_ToleratesNormalBursts_DropsStalePFrames_AndResyncsCleanlyOnKeyframe()
     {
+        // 1. Default queue absorbs a 6-frame pipe/network micro-burst without falsely dropping the GOP
+        using (var defaultQ = new IntelQsvStreamRunner.LowLatencyH264FrameQueue())
+        {
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var idr = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x01 };
+            var p = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x02 };
+
+            Assert.Equal(0, defaultQ.Enqueue(idr, true, t0));
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.Equal(0, defaultQ.Enqueue(p, false, t0));
+            }
+            // Fresh IDR arriving with <=2 fresh frames preserves order without dropping
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.NotNull(await defaultQ.DequeueAsync(CancellationToken.None));
+            }
+            Assert.Equal(0, defaultQ.Enqueue(idr, true, t0));
+            var first = await defaultQ.DequeueAsync(CancellationToken.None);
+            var second = await defaultQ.DequeueAsync(CancellationToken.None);
+            Assert.NotNull(first);
+            Assert.False(first!.Value.IsKeyFrame);
+            Assert.NotNull(second);
+            Assert.True(second!.Value.IsKeyFrame);
+        }
+
+        // 2. When buffer capacity is exceeded, drops stale P-frames and resyncs cleanly on next IDR
         using var q = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 2, maxFrameAgeMs: 120);
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -157,6 +204,28 @@ public sealed class MediaModulesTests
         Assert.NotNull(dequeued);
         Assert.True(dequeued!.Value.IsKeyFrame);
         Assert.Equal(key2, dequeued.Value.Data);
+    }
+
+    [Fact]
+    public void IntelQsvStreamRunner_RuntimeLog_WritesAndCapsFileSafely()
+    {
+        var tempLog = Path.Combine(Path.GetTempPath(), $"coredeck_ffmpeg_test_{Guid.NewGuid():N}.log");
+        try
+        {
+            IntelQsvStreamRunner.AppendFfmpegRuntimeLog("CMD: ffmpeg -c:v h264_qsv -global_quality 18\n", tempLog);
+            Assert.True(File.Exists(tempLog));
+            Assert.Contains("-global_quality 18", File.ReadAllText(tempLog));
+
+            // Write > 256 KB to verify safe overwrite cap
+            File.WriteAllText(tempLog, new string('x', 300 * 1024));
+            IntelQsvStreamRunner.AppendFfmpegRuntimeLog("NEW_SESSION\n", tempLog);
+            var after = File.ReadAllText(tempLog);
+            Assert.Equal("NEW_SESSION\n", after);
+        }
+        finally
+        {
+            try { if (File.Exists(tempLog)) File.Delete(tempLog); } catch { }
+        }
     }
 
     [Fact]

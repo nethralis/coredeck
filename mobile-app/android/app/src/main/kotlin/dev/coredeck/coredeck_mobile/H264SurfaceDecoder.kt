@@ -5,6 +5,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import android.view.Surface
@@ -16,17 +17,20 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Ultra-low-latency asynchronous hardware H.264 Annex-B decoder rendering directly
- * into a Flutter SurfaceTexture via MediaCodec.Callback on an URGENT_DISPLAY HandlerThread.
+ * into a Flutter SurfaceProducer (ImageReader HardwareBuffer on Impeller / API 29+,
+ * automatic SurfaceTexture fallback on older APIs) via MediaCodec.Callback on an
+ * URGENT_DISPLAY HandlerThread.
  *
  * Key properties:
  * - Zero polling delay: onOutputBufferAvailable renders the microsecond hardware finishes decoding.
- * - Strict GOP-aware drop-to-latest: never queues > 2 frames (<= ~33ms max buffer), resyncs cleanly
- *   on SPS/IDR keyframes so P-frame chains never corrupt into blocky artifacts.
- * - BT.709 Full Range + KEY_LOW_LATENCY + KEY_OPERATING_RATE (max clock).
+ * - Burst-tolerant GOP-aware drop-to-latest: absorbs normal 60 FPS TCP/Wi-Fi micro-bursts
+ *   (up to 8 frames / 220ms) without triggering false IDR resync freezes or sharp/blurry flashes,
+ *   while still preventing latency drift on genuine stalls.
+ * - BT.709 Full Range + KEY_LOW_LATENCY + KEY_OPERATING_RATE (with safe fallback on picky SoCs).
  * - Measures & logs per-frame queue + hardware decode latency every 2.5s.
  */
 class H264SurfaceDecoder(
-    private val textureEntry: TextureRegistry.SurfaceTextureEntry,
+    private val surfaceProducer: TextureRegistry.SurfaceProducer,
     private val width: Int,
     private val height: Int,
     private val onError: (() -> Unit)? = null,
@@ -34,8 +38,11 @@ class H264SurfaceDecoder(
 ) {
     companion object {
         private const val TAG = "CoreDeckH264"
-        private const val MAX_QUEUED_FRAMES = 2
-        private const val MAX_QUEUE_AGE_NS = 100_000_000L // 100 ms
+        // Absorb normal 60 FPS TCP/Wi-Fi A-MPDU bursts (3-6 frames arriving within a few ms)
+        // so we don't spuriously drop P-frames and freeze until the next IDR (up to 2s later).
+        private const val MAX_QUEUED_FRAMES = 8
+        private const val MAX_QUEUE_AGE_NS = 220_000_000L // 220 ms
+        private const val IDR_FLUSH_AGE_NS = 50_000_000L // 50 ms
         private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
     }
 
@@ -50,7 +57,7 @@ class H264SurfaceDecoder(
     private val frameCounter = AtomicLong(0)
 
     private val queueLock = Any()
-    private val pendingFrames = ArrayDeque<PendingFrame>(4)
+    private val pendingFrames = ArrayDeque<PendingFrame>(12)
     private val availableInputIndices = ArrayDeque<Int>(8)
     private var waitingForKeyFrame = true
 
@@ -67,38 +74,21 @@ class H264SurfaceDecoder(
 
     private var codecThread: HandlerThread? = null
     private var codecHandler: Handler? = null
-    private var surface: Surface? = null
     private var codec: MediaCodec? = null
 
     val textureId: Long
-        get() = textureEntry.id()
+        get() = surfaceProducer.id()
 
     fun start(): Boolean {
         return try {
-            textureEntry.surfaceTexture().setDefaultBufferSize(width, height)
-            val s = Surface(textureEntry.surfaceTexture())
-            surface = s
+            surfaceProducer.setSize(width, height)
+            val s = surfaceProducer.getSurface()
 
             val thread = HandlerThread("CoreDeckH264Codec", Process.THREAD_PRIORITY_URGENT_DISPLAY)
             thread.start()
             val handler = Handler(thread.looper)
             codecThread = thread
             codecHandler = handler
-
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-                format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-            }
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
 
             val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             mc.setCallback(object : MediaCodec.Callback() {
@@ -125,7 +115,7 @@ class H264SurfaceDecoder(
                     val queueWaitNs = queueWaitTimesNs.remove(info.presentationTimeUs)
 
                     try {
-                        // Immediately render to SurfaceTexture on the exact microsecond decode completes
+                        // Immediately render to SurfaceProducer on the exact microsecond decode completes
                         mcRef.releaseOutputBuffer(index, true)
                     } catch (_: Throwable) {
                         triggerFailure()
@@ -153,9 +143,14 @@ class H264SurfaceDecoder(
                 }
             }, handler)
 
-            mc.configure(format, s, null, 0)
+            configureCodecWithFallback(mc, s)
             mc.start()
             codec = mc
+            Log.i(
+                TAG,
+                "Started H264SurfaceDecoder ${width}x${height} producer=${surfaceProducer.javaClass.simpleName} " +
+                    "handlesCrop=${surfaceProducer.handlesCropAndRotation()}",
+            )
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start H264SurfaceDecoder: ${t.message}")
@@ -165,9 +160,39 @@ class H264SurfaceDecoder(
         }
     }
 
+    private fun buildMediaFormat(includeLowLatencyHints: Boolean): MediaFormat {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        }
+        if (includeLowLatencyHints) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            }
+        }
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
+        return format
+    }
+
+    private fun configureCodecWithFallback(mc: MediaCodec, surface: Surface) {
+        try {
+            mc.configure(buildMediaFormat(includeLowLatencyHints = true), surface, null, 0)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Low-latency MediaCodec configure failed (${e.message}), retrying base format")
+            mc.reset()
+            mc.configure(buildMediaFormat(includeLowLatencyHints = false), surface, null, 0)
+        }
+    }
+
     /**
      * Thread-safe, non-blocking frame ingress (invoked on Flutter's background BinaryMessenger thread).
-     * Never blocks the caller and never lets stale frames accumulate.
+     * Never blocks the caller and absorbs brief 60 FPS network bursts without spurious IDR drops.
      */
     fun enqueueFrame(data: ByteArray) {
         if (disposed.get() || failed.get() || data.isEmpty()) return
@@ -179,9 +204,16 @@ class H264SurfaceDecoder(
             if (disposed.get() || failed.get()) return
 
             if (isKey) {
-                // Fresh SPS/IDR supersedes any stale queued frames immediately
-                droppedCount += pendingFrames.size
-                pendingFrames.clear()
+                // Only flush pending frames ahead of an IDR when recovering or genuinely backed up;
+                // preserves smooth motion if 1-2 fresh P-frames (<50ms) arrived in the same burst.
+                if (pendingFrames.isNotEmpty()) {
+                    val head = pendingFrames.peekFirst()
+                    val headAgeNs = if (head != null) (nowNs - head.enqueuedNs) else 0L
+                    if (waitingForKeyFrame || pendingFrames.size >= 3 || headAgeNs > IDR_FLUSH_AGE_NS) {
+                        droppedCount += pendingFrames.size
+                        pendingFrames.clear()
+                    }
+                }
                 waitingForKeyFrame = false
                 pendingFrames.addLast(PendingFrame(data, true, nowNs))
             } else {
@@ -193,7 +225,7 @@ class H264SurfaceDecoder(
                 val head = pendingFrames.peekFirst()
                 val staleHead = head != null && (nowNs - head.enqueuedNs) > MAX_QUEUE_AGE_NS
                 if (pendingFrames.size >= MAX_QUEUED_FRAMES || staleHead) {
-                    // Decoder fell behind -> drop stale P-frames and resync cleanly on next IDR
+                    // Decoder genuinely fell behind -> drop stale P-frames and resync cleanly on next IDR
                     droppedCount += pendingFrames.size + 1
                     pendingFrames.clear()
                     waitingForKeyFrame = true
@@ -313,10 +345,16 @@ class H264SurfaceDecoder(
         try { codec?.release() } catch (_: Throwable) {}
         codec = null
 
-        try { surface?.release() } catch (_: Throwable) {}
-        surface = null
-
-        try { textureEntry.release() } catch (_: Throwable) {}
+        // SurfaceProducer owns its Surface (ImageReader or SurfaceTexture) and must be
+        // released on the main thread for FlutterJNI texture unregistration safety.
+        val mainLooper = Looper.getMainLooper()
+        if (Looper.myLooper() == mainLooper) {
+            try { surfaceProducer.release() } catch (_: Throwable) {}
+        } else {
+            Handler(mainLooper).post {
+                try { surfaceProducer.release() } catch (_: Throwable) {}
+            }
+        }
 
         try { codecThread?.quitSafely() } catch (_: Throwable) {}
         codecThread = null

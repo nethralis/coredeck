@@ -158,4 +158,146 @@ void main() {
       isFalse,
     );
   });
+
+  test('DisplayTouchMapper.computeTransformedRect keeps bounds clean at 1.0x, 1.15x, 1.3x, 2.0x on 20:9 landscape', () {
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+
+    // 1.0x Fit: centered 16:9 inside 20:9 with equal pillarboxes
+    final r10 = DisplayTouchMapper.computeTransformedRect(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      scale: 1.0,
+      pan: const Offset(-250, 90),
+    );
+    expect(r10.height, closeTo(412.0, 0.01));
+    expect(r10.width, closeTo(412.0 * 16 / 9, 0.01));
+    expect(r10.left, closeTo(box.width - r10.right, 0.01));
+
+    // 1.15x Fit: scaled width (~842px) < 915px -> symmetrically centered horizontally, full coverage vertically
+    final r115 = DisplayTouchMapper.computeTransformedRect(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      scale: 1.15,
+      pan: const Offset(-400, -100),
+    );
+    expect(r115.left, closeTo(box.width - r115.right, 0.01));
+    expect(r115.top, lessThanOrEqualTo(0.01));
+    expect(r115.bottom, greaterThanOrEqualTo(box.height - 0.01));
+
+    // 1.3x Fit: scaled width (~952px) > 915px -> zero right OR left black gap even under extreme pan attempts
+    for (final extremePan in const [
+      Offset(-999, -999),
+      Offset(999, 999),
+      Offset(-135, -60),
+      Offset.zero,
+    ]) {
+      final r13 = DisplayTouchMapper.computeTransformedRect(
+        boxSize: box,
+        sourceSize: src,
+        fitMode: DisplayFitMode.fit,
+        scale: 1.3,
+        pan: extremePan,
+      );
+      expect(r13.left, lessThanOrEqualTo(0.01));
+      expect(r13.right, greaterThanOrEqualTo(box.width - 0.01));
+      expect(r13.top, lessThanOrEqualTo(0.01));
+      expect(r13.bottom, greaterThanOrEqualTo(box.height - 0.01));
+    }
+
+    // 2.0x Fit, Fill, Stretch: full viewport coverage on all 4 edges
+    for (final mode in DisplayFitMode.values) {
+      final r20 = DisplayTouchMapper.computeTransformedRect(
+        boxSize: box,
+        sourceSize: src,
+        fitMode: mode,
+        scale: 2.0,
+        pan: const Offset(-1200, -600),
+      );
+      expect(r20.left, lessThanOrEqualTo(0.01));
+      expect(r20.right, greaterThanOrEqualTo(box.width - 0.01));
+      expect(r20.top, lessThanOrEqualTo(0.01));
+      expect(r20.bottom, greaterThanOrEqualTo(box.height - 0.01));
+    }
+  });
+
+  test('DisplayTouchMapper.computePinchStep live pinch ticks never produce right-side black blocks and preserve touch mapping', () {
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+
+    // Simulate continuous live pinch from 1.0x -> 1.15x -> 1.3x -> 2.0x anchored at center, left, and right
+    for (final focal in const [
+      Offset(457.5, 206.0),
+      Offset(120.0, 180.0),
+      Offset(810.0, 260.0),
+    ]) {
+      for (final targetScale in const [1.0, 1.15, 1.3, 2.0]) {
+        final step = DisplayTouchMapper.computePinchStep(
+          startScale: 1.0,
+          startPan: Offset.zero,
+          startFocalLocal: focal,
+          startDist: 100.0,
+          currentFocalLocal: focal,
+          currentDist: 100.0 * targetScale,
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+        );
+        expect(step.scale, closeTo(targetScale, 0.0001));
+
+        final rect = DisplayTouchMapper.computeTransformedRect(
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+          scale: step.scale,
+          pan: step.pan,
+        );
+
+        if (rect.width >= box.width) {
+          expect(rect.left, lessThanOrEqualTo(0.01));
+          expect(rect.right, greaterThanOrEqualTo(box.width - 0.01));
+        } else {
+          expect(rect.left, closeTo(box.width - rect.right, 0.01));
+        }
+        expect(rect.top, lessThanOrEqualTo(0.01));
+        expect(rect.bottom, greaterThanOrEqualTo(box.height - 0.01));
+
+        // Round-trip hitbox check: tapping an arbitrary normalized point rendered inside transformedRect
+        // must map back to the exact same normalized coordinates via both explicit (scale, pan) and Matrix4!
+        const expectedNorm = Offset(0.72, 0.35);
+        final screenPt = Offset(
+          rect.left + expectedNorm.dx * rect.width,
+          rect.top + expectedNorm.dy * rect.height,
+        );
+        final mappedDirect = DisplayTouchMapper.mapTouchToNormalized(
+          localPos: screenPt,
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+          zoomScale: step.scale,
+          panOffset: step.pan,
+        );
+        expect(mappedDirect.dx, closeTo(expectedNorm.dx, 0.001));
+        expect(mappedDirect.dy, closeTo(expectedNorm.dy, 0.001));
+
+        final ctrl = TransformationController(
+          Matrix4.identity()
+            ..translateByDouble(step.pan.dx, step.pan.dy, 0, 1)
+            ..scaleByDouble(step.scale, step.scale, 1, 1),
+        );
+        final mappedMatrix = DisplayTouchMapper.mapTouchToNormalized(
+          localPos: screenPt,
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+          controller: ctrl,
+        );
+        expect(mappedMatrix.dx, closeTo(expectedNorm.dx, 0.001));
+        expect(mappedMatrix.dy, closeTo(expectedNorm.dy, 0.001));
+        ctrl.dispose();
+      }
+    }
+  });
 }
