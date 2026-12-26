@@ -32,7 +32,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
     with TickerProviderStateMixin {
   static const double _btnSize = 52.0;
   static const double _edgeMargin = 14.0;
-  static const double _navClearance = 88.0;
+  static const double _navClearance = 78.0;
 
   late final AnimationController _snapCtrl;
   late final AnimationController _menuCtrl;
@@ -199,8 +199,9 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
 
     _snapCtrl.forward(from: 0).whenComplete(() {
       if (!mounted) return;
+      HapticFeedback.selectionClick();
       final normX = snapRight ? 1.0 : 0.0;
-      final normY = bounds.height > 0 ? ((target.dy - bounds.top) / bounds.height) : 0.86;
+      final normY = bounds.height > 0 ? ((target.dy - bounds.top) / bounds.height) : 1.0;
       widget.controller.setNormalizedPosition(normX, normY);
     });
   }
@@ -382,6 +383,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                       _setExpanded(!_expanded);
                     },
                     onPanStart: (_) {
+                      HapticFeedback.lightImpact();
                       _snapCtrl.stop();
                       if (_expanded) _setExpanded(false);
                       setState(() => _isDragging = true);
@@ -400,9 +402,9 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                       _animateEdgeSnap(cur, bounds, d.velocity.pixelsPerSecond);
                     },
                     child: AnimatedScale(
-                      scale: _isDragging ? 0.92 : 1.0,
-                      duration: const Duration(milliseconds: 120),
-                      curve: Curves.easeOut,
+                      scale: _isDragging ? 1.12 : 1.0,
+                      duration: const Duration(milliseconds: 140),
+                      curve: Curves.easeOutBack,
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
                         width: _btnSize,
@@ -411,26 +413,38 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                           color: _expanded
                               ? accent
                               : (isDark
-                                  ? const Color(0xF014161B)
-                                  : const Color(0xF5FFFFFF)),
+                                  ? const Color(0xF5161920)
+                                  : const Color(0xFAFFFFFF)),
                           shape: BoxShape.circle,
                           border: Border.all(
-                            color: _expanded
+                            color: _expanded || _isDragging
                                 ? accent
                                 : (online
                                     ? accent.withValues(alpha: 0.65)
                                     : theme.dividerColor),
-                            width: _expanded ? 1.8 : 1.4,
+                            width: _expanded || _isDragging ? 2.0 : 1.4,
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: (_expanded || online)
-                                  ? accent.withValues(alpha: isDark ? 0.25 : 0.16)
-                                  : Colors.black.withValues(alpha: isDark ? 0.40 : 0.12),
-                              blurRadius: _isDragging ? 18 : 14,
-                              spreadRadius: _isDragging ? 1 : 0,
-                              offset: const Offset(0, 4),
+                              color: Colors.black.withValues(
+                                alpha: _isDragging
+                                    ? (isDark ? 0.62 : 0.24)
+                                    : (isDark ? 0.42 : 0.14),
+                              ),
+                              blurRadius: _isDragging ? 24 : 14,
+                              spreadRadius: _isDragging ? 2 : 0,
+                              offset: Offset(0, _isDragging ? 10 : 5),
                             ),
+                            if (_expanded || _isDragging || online)
+                              BoxShadow(
+                                color: accent.withValues(
+                                  alpha: _isDragging
+                                      ? (isDark ? 0.34 : 0.22)
+                                      : (isDark ? 0.18 : 0.10),
+                                ),
+                                blurRadius: _isDragging ? 20 : 12,
+                                spreadRadius: 0,
+                              ),
                           ],
                         ),
                         child: Center(

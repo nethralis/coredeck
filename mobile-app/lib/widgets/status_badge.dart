@@ -30,30 +30,33 @@ class StatusBadge extends StatelessWidget {
     final Color dotColor;
     final Color borderColor;
     final Color bgColor;
-    final Color textColor;
+    final Color primaryTextColor;
 
     if (isConnecting) {
       dotColor = const Color(0xFFF59E0B);
       borderColor = dotColor.withValues(alpha: 0.35);
       bgColor = dotColor.withValues(alpha: isDark ? 0.12 : 0.10);
-      textColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      primaryTextColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
     } else if (status.isOnline) {
       final latColor = ms != null ? latencyColorFor(ms) : accent;
       dotColor = latColor;
-      borderColor = latColor.withValues(alpha: 0.40);
+      borderColor = latColor.withValues(alpha: 0.42);
       bgColor = latColor.withValues(alpha: isDark ? 0.14 : 0.10);
-      textColor = accent;
+      primaryTextColor = accent;
     } else {
       dotColor = isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
       borderColor = theme.dividerColor;
       bgColor = theme.colorScheme.surface;
-      textColor = theme.colorScheme.secondary;
+      primaryTextColor = theme.colorScheme.secondary;
     }
+
+    final modeText = isConnecting ? 'CONNECTING' : status.compactModeLabel;
+    final showLatency = !isConnecting && status.isOnline && ms != null;
 
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
           color: bgColor,
           borderRadius: BorderRadius.circular(10),
@@ -70,27 +73,36 @@ class StatusBadge extends StatelessWidget {
                 shape: BoxShape.circle,
               ),
             ),
-            const SizedBox(width: 5),
-            Text(
-              isConnecting ? 'CONNECTING...' : status.badgeLabel,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.3,
-                color: textColor,
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: modeText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.35,
+                        color: primaryTextColor,
+                      ),
+                    ),
+                    if (showLatency)
+                      TextSpan(
+                        text: ' · ${ms}ms',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: dotColor,
+                        ),
+                      ),
+                  ],
+                ),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (!isConnecting && status.isOnline && ms != null) ...[
-              const SizedBox(width: 5),
-              Text(
-                '${ms}ms',
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: dotColor,
-                ),
-              ),
-            ],
           ],
         ),
       ),

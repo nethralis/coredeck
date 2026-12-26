@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Text;
 using CoreDeck.Agent.Modules.Media;
 using Xunit;
 
@@ -62,5 +63,24 @@ public sealed class MediaModulesTests
         var (lx0, ly0) = TouchInputService.MapNormalizedToVirtualDesktop(0.0, 0.0, secondLeft, virtualLeft);
         Assert.Equal(0, lx0);
         Assert.Equal(0, ly0);
+    }
+
+    [Fact]
+    public void SecondScreenService_ChecksCursorBoundsStrictly()
+    {
+        var mon2 = new Rectangle(1920, 0, 1920, 1080);
+        Assert.False(SecondScreenService.IsPointInsideBounds(500, 500, mon2));
+        Assert.True(SecondScreenService.IsPointInsideBounds(1920, 0, mon2));
+        Assert.True(SecondScreenService.IsPointInsideBounds(2500, 540, mon2));
+        Assert.False(SecondScreenService.IsPointInsideBounds(3840, 540, mon2));
+    }
+
+    [Fact]
+    public async Task IntelQsvStreamRunner_ParsesMpjpegContentLengthHeader()
+    {
+        var raw = Encoding.ASCII.GetBytes("--ffmpeg\r\nContent-type: image/jpeg\r\nContent-length: 12345\r\n\r\nPAYLOAD");
+        await using var ms = new MemoryStream(raw);
+        var len = await IntelQsvStreamRunner.ReadNextMpjpegFrameLengthAsync(ms, CancellationToken.None);
+        Assert.Equal(12345, len);
     }
 }

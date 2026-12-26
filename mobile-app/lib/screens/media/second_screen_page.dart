@@ -3,11 +3,101 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/media_service.dart';
+import '../../models/deck_models.dart';
+
+enum DisplayFitMode {
+  fit,
+  fill,
+  stretch,
+}
+
+enum DisplayFpsOverride {
+  auto,
+  fps30,
+  fps60,
+}
+
+class DisplayTouchMapper {
+  static BoxFit boxFitFor(DisplayFitMode mode) => switch (mode) {
+        DisplayFitMode.fit => BoxFit.contain,
+        DisplayFitMode.fill => BoxFit.cover,
+        DisplayFitMode.stretch => BoxFit.fill,
+      };
+
+  static String labelForFit(DisplayFitMode mode) => switch (mode) {
+        DisplayFitMode.fit => 'Fit',
+        DisplayFitMode.fill => 'Fill',
+        DisplayFitMode.stretch => 'Stretch',
+      };
+
+  /// Maps a tap/pan position in widget coordinates to exact [0..1] normalized coordinates
+  /// on the target PC display, accurately handling Fit (letterbox/pillarbox), Fill (cropped),
+  /// and Stretch modes.
+  static Offset mapTouchToNormalized({
+    required Offset localPos,
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+  }) {
+    if (boxSize.width <= 0 || boxSize.height <= 0) {
+      return const Offset(0.5, 0.5);
+    }
+
+    if (fitMode == DisplayFitMode.stretch ||
+        sourceSize.width <= 0 ||
+        sourceSize.height <= 0) {
+      return Offset(
+        (localPos.dx / boxSize.width).clamp(0.0, 1.0),
+        (localPos.dy / boxSize.height).clamp(0.0, 1.0),
+      );
+    }
+
+    final srcAspect = sourceSize.width / sourceSize.height;
+    final boxAspect = boxSize.width / boxSize.height;
+
+    double renderW;
+    double renderH;
+    double offsetX;
+    double offsetY;
+
+    if (fitMode == DisplayFitMode.fit) {
+      if (boxAspect > srcAspect) {
+        renderH = boxSize.height;
+        renderW = renderH * srcAspect;
+        offsetX = (boxSize.width - renderW) / 2.0;
+        offsetY = 0;
+      } else {
+        renderW = boxSize.width;
+        renderH = renderW / srcAspect;
+        offsetX = 0;
+        offsetY = (boxSize.height - renderH) / 2.0;
+      }
+    } else {
+      // DisplayFitMode.fill (BoxFit.cover)
+      if (boxAspect > srcAspect) {
+        renderW = boxSize.width;
+        renderH = renderW / srcAspect;
+        offsetX = 0;
+        offsetY = (boxSize.height - renderH) / 2.0;
+      } else {
+        renderH = boxSize.height;
+        renderW = renderH * srcAspect;
+        offsetX = (boxSize.width - renderW) / 2.0;
+        offsetY = 0;
+      }
+    }
+
+    final nx = ((localPos.dx - offsetX) / renderW).clamp(0.0, 1.0);
+    final ny = ((localPos.dy - offsetY) / renderH).clamp(0.0, 1.0);
+    return Offset(nx, ny);
+  }
+}
 
 class SecondScreenPage extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -19,17 +109,26 @@ class SecondScreenPage extends StatefulWidget {
 }
 
 class _SecondScreenPageState extends State<SecondScreenPage> {
+  static const _prefFitModeKey = 'coredeck_2nd_screen_fit_v1';
+  static const _prefFpsOverrideKey = 'coredeck_2nd_screen_fps_v1';
+
   late final MediaService _mediaService;
   late final DeckService _deckService;
   final TextEditingController _kbController = TextEditingController();
   final FocusNode _kbFocusNode = FocusNode();
+
   List<DisplayDescriptorModel> _displays = const [];
   int _selectedDisplay = 0;
+  Size _sourceSize = const Size(1920, 1080);
+  DisplayFitMode _fitMode = DisplayFitMode.fit;
+  DisplayFpsOverride _fpsOverride = DisplayFpsOverride.auto;
+  String _activeEngineLabel = '';
+
   WebSocketChannel? _ws;
   StreamSubscription? _wsSub;
   Uint8List? _currentFrame;
   bool _showOverlay = true;
-  bool _scrollMode = true; // Default ON: 1-finger swipe sends mouse wheel scroll instead of drag-hold
+  bool _scrollMode = true;
   bool _showKeyboard = false;
   bool _pausedForGame = false;
   String? _statusMessage = 'Menghubungkan ke layar PC...';
@@ -46,7 +145,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       DeviceOrientation.landscapeRight,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _initAndConnect();
+    _initPrefsAndConnect();
   }
 
   @override
@@ -57,6 +156,80 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     super.dispose();
+  }
+
+  Future<void> _initPrefsAndConnect() async {
+    final prefs = await SharedPreferences.getInstance();
+    final savedFit = prefs.getString(_prefFitModeKey);
+    final savedFps = prefs.getString(_prefFpsOverrideKey);
+
+    if (mounted) {
+      setState(() {
+        _fitMode = switch (savedFit) {
+          'fill' => DisplayFitMode.fill,
+          'stretch' => DisplayFitMode.stretch,
+          _ => DisplayFitMode.fit,
+        };
+        _fpsOverride = switch (savedFps) {
+          'fps30' => DisplayFpsOverride.fps30,
+          'fps60' => DisplayFpsOverride.fps60,
+          _ => DisplayFpsOverride.auto,
+        };
+      });
+    }
+
+    await _initAndConnect();
+  }
+
+  Future<void> _cycleFitMode() async {
+    final next = switch (_fitMode) {
+      DisplayFitMode.fit => DisplayFitMode.fill,
+      DisplayFitMode.fill => DisplayFitMode.stretch,
+      DisplayFitMode.stretch => DisplayFitMode.fit,
+    };
+    HapticFeedback.selectionClick();
+    setState(() => _fitMode = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefFitModeKey, next.name);
+  }
+
+  Future<void> _cycleFpsOverride() async {
+    final next = switch (_fpsOverride) {
+      DisplayFpsOverride.auto => DisplayFpsOverride.fps30,
+      DisplayFpsOverride.fps30 => DisplayFpsOverride.fps60,
+      DisplayFpsOverride.fps60 => DisplayFpsOverride.auto,
+    };
+    HapticFeedback.selectionClick();
+    setState(() => _fpsOverride = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefFpsOverrideKey, next.name);
+    await _openStream(_selectedDisplay);
+  }
+
+  ({int fps, int maxWidth, int quality, String engine, String label}) _resolveStreamProfile() {
+    final isUsb = widget.connectionManager.status.mode == TransportMode.usb;
+    final useHigh60 = switch (_fpsOverride) {
+      DisplayFpsOverride.fps60 => true,
+      DisplayFpsOverride.fps30 => false,
+      DisplayFpsOverride.auto => isUsb,
+    };
+
+    if (useHigh60) {
+      return (
+        fps: 60,
+        maxWidth: 1600,
+        quality: 82,
+        engine: 'qsv',
+        label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·60' : '60 FPS',
+      );
+    }
+    return (
+      fps: 30,
+      maxWidth: 1280,
+      quality: 68,
+      engine: 'auto',
+      label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto·30' : '30 FPS',
+    );
   }
 
   void _sendKeyboardText({bool withEnter = false}) {
@@ -74,11 +247,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     try {
       final (displays, recommended) = await _mediaService.listDisplays();
       if (!mounted) return;
+      final recIdx = displays.isEmpty ? 0 : recommended.clamp(0, displays.length - 1);
+      final recDisp = displays.isNotEmpty ? displays[recIdx] : null;
       setState(() {
         _displays = displays;
-        _selectedDisplay = recommended;
+        _selectedDisplay = recIdx;
+        if (recDisp != null) {
+          _sourceSize = Size(recDisp.width.toDouble(), recDisp.height.toDouble());
+        }
       });
-      await _openStream(recommended);
+      await _openStream(recIdx);
     } catch (e) {
       if (!mounted) return;
       setState(() => _statusMessage = 'Gagal memuat daftar layar: $e');
@@ -87,17 +265,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
 
   Future<void> _openStream(int displayIndex) async {
     await _closeStream();
+    final profile = _resolveStreamProfile();
+
     setState(() {
       _pausedForGame = false;
-      _statusMessage = 'Menyambung ke Monitor ${displayIndex + 1}...';
+      _statusMessage = 'Menyambung ke Monitor ${displayIndex + 1} (${profile.fps} FPS)...';
     });
 
     try {
       final ws = await _mediaService.connectDisplayStream(
         displayIndex: displayIndex,
-        maxWidth: 1280,
-        quality: 70,
-        fps: 16,
+        maxWidth: profile.maxWidth,
+        quality: profile.quality,
+        fps: profile.fps,
+        engine: profile.engine,
       );
       _ws = ws;
       _wsSub = ws.stream.listen(
@@ -122,14 +303,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
             try {
               final map = jsonDecode(event.toString());
               if (map is Map<String, dynamic>) {
-                if (map['type'] == 'display_paused') {
+                final type = map['type']?.toString();
+                if (type == 'display_info') {
+                  final w = (map['width'] is num) ? (map['width'] as num).toDouble() : _sourceSize.width;
+                  final h = (map['height'] is num) ? (map['height'] as num).toDouble() : _sourceSize.height;
+                  final eng = map['engine']?.toString() ?? '';
+                  if (mounted) {
+                    setState(() {
+                      if (w > 0 && h > 0) _sourceSize = Size(w, h);
+                      _activeEngineLabel = eng == 'intel_qsv' ? 'QSV' : 'GDI';
+                    });
+                  }
+                } else if (type == 'display_paused') {
                   if (mounted) {
                     setState(() {
                       _pausedForGame = true;
                       _statusMessage = 'Auto-paused saat game fullscreen aktif (hemat GPU/FPS).';
                     });
                   }
-                } else if (map['type'] == 'display_resumed') {
+                } else if (type == 'display_resumed') {
                   if (mounted) setState(() => _pausedForGame = false);
                 }
               }
@@ -158,7 +350,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   }
 
   void _switchDisplay(int index) {
-    setState(() => _selectedDisplay = index);
+    final disp = (index >= 0 && index < _displays.length) ? _displays[index] : null;
+    setState(() {
+      _selectedDisplay = index;
+      if (disp != null) {
+        _sourceSize = Size(disp.width.toDouble(), disp.height.toDouble());
+      }
+    });
     _ws?.sink.add(jsonEncode({'type': 'select_display', 'displayIndex': index}));
   }
 
@@ -168,17 +366,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
 
     if (action == 'move') {
       final now = DateTime.now();
-      if (now.difference(_lastMoveSent).inMilliseconds < 16) return;
+      if (now.difference(_lastMoveSent).inMilliseconds < 14) return;
       _lastMoveSent = now;
     }
 
-    final nx = (localPos.dx / boxSize.width).clamp(0.0, 1.0);
-    final ny = (localPos.dy / boxSize.height).clamp(0.0, 1.0);
+    final norm = DisplayTouchMapper.mapTouchToNormalized(
+      localPos: localPos,
+      boxSize: boxSize,
+      sourceSize: _sourceSize,
+      fitMode: _fitMode,
+    );
+
     ws.sink.add(jsonEncode({
       'type': 'touch',
       'action': action,
-      'x': nx,
-      'y': ny,
+      'x': norm.dx,
+      'y': norm.dy,
       if (dy != 0) 'dy': dy,
     }));
   }
@@ -187,6 +390,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
+    final profile = _resolveStreamProfile();
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -194,7 +398,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Interactive Display Canvas
+          // Interactive Display Canvas with Fit / Fill / Stretch
           LayoutBuilder(
             builder: (context, constraints) {
               final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
@@ -231,7 +435,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                 child: _currentFrame != null
                     ? Image.memory(
                         _currentFrame!,
-                        fit: BoxFit.fill,
+                        width: boxSize.width,
+                        height: boxSize.height,
+                        fit: DisplayTouchMapper.boxFitFor(_fitMode),
                         gaplessPlayback: true,
                         filterQuality: FilterQuality.low,
                       )
@@ -275,7 +481,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xCC14161B),
+                        color: const Color(0xD914161B),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: const Color(0xFF23262F)),
                       ),
@@ -287,7 +493,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                               child: DropdownButton<int>(
                                 value: _selectedDisplay.clamp(0, _displays.length - 1),
                                 dropdownColor: const Color(0xFF14161B),
-                                style: const TextStyle(color: Colors.white, fontSize: 12),
+                                style: const TextStyle(color: Colors.white, fontSize: 11.5),
                                 items: [
                                   for (final d in _displays)
                                     DropdownMenuItem(
@@ -300,6 +506,24 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                                 },
                               ),
                             ),
+                          const SizedBox(width: 6),
+                          // Fit / Fill / Stretch toggle chip
+                          _ToolbarPill(
+                            label: DisplayTouchMapper.labelForFit(_fitMode),
+                            icon: Icons.aspect_ratio_rounded,
+                            accent: accent,
+                            onTap: _cycleFitMode,
+                          ),
+                          const SizedBox(width: 6),
+                          // Auto / 30 / 60 FPS override chip
+                          _ToolbarPill(
+                            label: _activeEngineLabel.isNotEmpty
+                                ? '${profile.label} $_activeEngineLabel'
+                                : profile.label,
+                            icon: Icons.speed_rounded,
+                            accent: accent,
+                            onTap: _cycleFpsOverride,
+                          ),
                           const SizedBox(width: 4),
                           IconButton(
                             tooltip: _scrollMode ? 'Mode: Scroll (tap untuk Drag)' : 'Mode: Drag (tap untuk Scroll)',
@@ -314,7 +538,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                               setState(() => _scrollMode = !_scrollMode);
                             },
                           ),
-                          const SizedBox(width: 4),
                           IconButton(
                             tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
                             visualDensity: VisualDensity.compact,
@@ -333,7 +556,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                               }
                             },
                           ),
-                          const SizedBox(width: 4),
                           IconButton(
                             tooltip: 'Keluar',
                             visualDensity: VisualDensity.compact,
@@ -347,7 +569,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                     const SizedBox(width: 6),
                   ],
                   Material(
-                    color: const Color(0xCC14161B),
+                    color: const Color(0xD914161B),
                     shape: const CircleBorder(),
                     child: IconButton(
                       tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
@@ -484,6 +706,51 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ToolbarPill extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _ToolbarPill({
+    required this.label,
+    required this.icon,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0A0B0E),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: accent.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: accent),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
