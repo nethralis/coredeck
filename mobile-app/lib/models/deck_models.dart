@@ -94,6 +94,7 @@ class ConnectionStatusSnapshot {
   final TransportMode mode;
   final String? activeBaseUrl;
   final String? hostName;
+  final String? agentVersion;
   final String? message;
   final int? latencyMs;
 
@@ -101,6 +102,7 @@ class ConnectionStatusSnapshot {
     required this.mode,
     this.activeBaseUrl,
     this.hostName,
+    this.agentVersion,
     this.message,
     this.latencyMs,
   });
@@ -109,6 +111,7 @@ class ConnectionStatusSnapshot {
     TransportMode? mode,
     String? activeBaseUrl,
     String? hostName,
+    String? agentVersion,
     String? message,
     int? latencyMs,
     bool clearLatency = false,
@@ -117,6 +120,7 @@ class ConnectionStatusSnapshot {
       mode: mode ?? this.mode,
       activeBaseUrl: activeBaseUrl ?? this.activeBaseUrl,
       hostName: hostName ?? this.hostName,
+      agentVersion: agentVersion ?? this.agentVersion,
       message: message ?? this.message,
       latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
     );

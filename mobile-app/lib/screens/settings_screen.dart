@@ -176,18 +176,27 @@ class SettingsScreen extends StatelessWidget {
                     style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 10),
-                  if (creds == null)
+                  if (creds == null) ...[
                     Text(
                       'Belum ada PC yang dipasangkan.',
                       style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
-                    )
-                  else ...[
+                    ),
+                    const SizedBox(height: 8),
+                    const _InfoRow(label: 'Versi App', value: 'v0.6.0 (build 10)'),
+                  ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(label: 'LAN IP', value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', ')),
                     _InfoRow(label: 'Port', value: '${creds.port}'),
                     _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.5.4 (build 9)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.6.0 (build 10)'),
+                    _InfoRow(
+                      label: 'Versi Agent PC',
+                      value: connectionManager.status.agentVersion != null &&
+                              connectionManager.status.agentVersion!.isNotEmpty
+                          ? 'v${connectionManager.status.agentVersion}'
+                          : (connectionManager.status.isOnline ? 'Terhubung' : 'Offline'),
+                    ),
                   ],
                   const SizedBox(height: 14),
                   Row(

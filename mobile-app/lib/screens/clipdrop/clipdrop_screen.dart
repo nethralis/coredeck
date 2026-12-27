@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../core/clipboard_smart_parser.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/native_media_bridge.dart';
@@ -344,12 +345,28 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     }
   }
 
+  Future<void> _openSmartUrl(String url) async {
+    HapticFeedback.selectionClick();
+    final opened = await NativeMediaBridge.openExternalUrl(url);
+    if (!opened) {
+      await Clipboard.setData(ClipboardData(text: url));
+      _snack('Tidak ada browser tersedia — link disalin ke clipboard.');
+    }
+  }
+
+  Future<void> _copySmartOtp(String code) async {
+    HapticFeedback.lightImpact();
+    await Clipboard.setData(ClipboardData(text: code));
+    _snack('Kode OTP $code disalin ke HP!');
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
     final online = widget.connectionManager.status.isOnline;
     final visibleFiles = _visibleFiles;
+    final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
 
     return RefreshIndicator(
       onRefresh: () => _refreshAll(clearHidden: true),
@@ -409,6 +426,39 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                       ),
                     ),
                   ),
+                  if (smartMatches.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final code in smartMatches.otpCodes)
+                          ActionChip(
+                            avatar: Icon(Icons.password_rounded, size: 16, color: accent),
+                            label: Text(
+                              'Copy Kode · $code',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            backgroundColor: accent.withValues(alpha: 0.12),
+                            side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            onPressed: () => _copySmartOtp(code),
+                          ),
+                        for (final url in smartMatches.urls)
+                          ActionChip(
+                            avatar: Icon(Icons.open_in_new_rounded, size: 16, color: accent),
+                            label: Text(
+                              'Buka Link · ${ClipboardSmartParser.shortDisplayHost(url)}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            backgroundColor: theme.scaffoldBackgroundColor,
+                            side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            onPressed: () => _openSmartUrl(url),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
