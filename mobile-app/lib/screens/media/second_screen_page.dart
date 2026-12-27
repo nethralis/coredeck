@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -331,6 +332,7 @@ class DisplayTouchMapper {
 
   /// Computes floating-control safe bounds strictly inside the rendered video rectangle
   /// AND strictly clear of punch-hole camera / display-cutout insets on all 4 edges.
+  /// Flush horizontally to the video edge so toolbar & Nara orb dock neatly without floating inward.
   static Rect computeSafeVideoBounds({
     required Size boxSize,
     required Size sourceSize,
@@ -342,17 +344,16 @@ class DisplayTouchMapper {
       sourceSize: sourceSize,
       fitMode: fitMode,
     );
-    final left = (videoRect.left > safePadding.left ? videoRect.left : safePadding.left) + 8.0;
-    final right = ((videoRect.right < boxSize.width - safePadding.right
-                ? videoRect.right
-                : boxSize.width - safePadding.right) -
-            8.0)
+    final left = videoRect.left > safePadding.left ? videoRect.left : safePadding.left;
+    final right = (videoRect.right < boxSize.width - safePadding.right
+            ? videoRect.right
+            : boxSize.width - safePadding.right)
         .clamp(left + 60.0, boxSize.width);
-    final top = (videoRect.top > safePadding.top ? videoRect.top : safePadding.top) + 6.0;
+    final top = (videoRect.top > safePadding.top ? videoRect.top : safePadding.top) + 4.0;
     final bottom = ((videoRect.bottom < boxSize.height - safePadding.bottom
                 ? videoRect.bottom
                 : boxSize.height - safePadding.bottom) -
-            8.0)
+            4.0)
         .clamp(top + 60.0, boxSize.height);
     return Rect.fromLTRB(left, top, right, bottom);
   }
@@ -402,7 +403,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   static const _prefGpuModeKey = 'coredeck_2nd_screen_gpu_v1';
   static const _prefInputModeKey = 'coredeck_2nd_screen_input_v1';
   static const _prefTouchpadSensKey = 'coredeck_touchpad_sensitivity_v1';
-  static const _toolbarAutoHideDuration = Duration(milliseconds: 3400);
+  static const _toolbarAutoHideDuration = Duration(milliseconds: 4200);
+  static const _collapsedToolbarStripW = 14.0;
+  static const _collapsedToolbarStripH = 44.0;
   static const _holdDuration = Duration(milliseconds: 450);
   static const _doubleTapWindow = Duration(milliseconds: 195);
   static const _doubleTapSlopPx = 34.0;
@@ -699,13 +702,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (!_showOverlay || _showKeyboard || _monitorMenuOpen || _rightUtilityOpen || _draggingToolbar) return;
     _toolbarAutoHideTimer = Timer(_toolbarAutoHideDuration, () {
       if (!mounted || !_showOverlay || _showKeyboard || _monitorMenuOpen || _rightUtilityOpen || _draggingToolbar) return;
-      // Snap neatly to nearest horizontal side edge inside video display area when collapsing on idle
+      // Snap flush to nearest horizontal edge of the video display area as a thin dim strip
       if (_lastSafeVideoBounds != Rect.zero) {
         final b = _lastSafeVideoBounds;
         final snapLeft = (_toolbarPos.dx - b.left) < (b.right - _toolbarPos.dx);
         _toolbarPos = Offset(
-          snapLeft ? b.left : (b.right - 38.0).clamp(b.left, b.right),
-          _toolbarPos.dy.clamp(b.top, (b.bottom - 38.0).clamp(b.top, b.bottom)),
+          snapLeft ? b.left : (b.right - _collapsedToolbarStripW).clamp(b.left, b.right),
+          _toolbarPos.dy.clamp(b.top, (b.bottom - _collapsedToolbarStripH).clamp(b.top, b.bottom)),
         );
       }
       setState(() => _showOverlay = false);
@@ -2408,11 +2411,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   _lastMediaPadding = pad;
                   _lastMediaSize = boxSize;
                   if (_toolbarPosInitialized) {
-                    const edgeW = 38.0;
+                    const edgeW = _collapsedToolbarStripW;
                     final bMinX = safeVideo.left;
                     final bMaxX = (safeVideo.right - edgeW).clamp(bMinX, boxSize.width);
                     final bMinY = safeVideo.top;
-                    final bMaxY = (safeVideo.bottom - edgeW).clamp(bMinY, boxSize.height);
+                    final bMaxY = (safeVideo.bottom - _collapsedToolbarStripH).clamp(bMinY, boxSize.height);
                     if (!_showOverlay && oldBounds != Rect.zero) {
                       final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
                       _toolbarPos = Offset(wasLeft ? bMinX : bMaxX, _toolbarPos.dy.clamp(bMinY, bMaxY));
@@ -2431,31 +2434,52 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 }
 
                 const bubbleSize = 44.0;
-                const miniSize = 38.0;
+                const miniStripW = _collapsedToolbarStripW;
                 if (!_toolbarPosInitialized) {
                   _toolbarPosInitialized = true;
                   _toolbarPos = Offset(safeVideo.left, safeVideo.top);
                 }
 
                 final minX = safeVideo.left;
-                final maxX = (safeVideo.right - bubbleSize).clamp(minX, boxSize.width);
+                final maxX = (safeVideo.right - (_draggingToolbar ? bubbleSize : miniStripW))
+                    .clamp(minX, boxSize.width);
                 final minY = safeVideo.top;
-                final maxY = (safeVideo.bottom - bubbleSize).clamp(minY, boxSize.height);
+                final maxY = (safeVideo.bottom - (_draggingToolbar ? bubbleSize : _collapsedToolbarStripH))
+                    .clamp(minY, boxSize.height);
 
                 final clampedX = _toolbarPos.dx.clamp(minX, maxX);
                 final clampedY = _toolbarPos.dy.clamp(minY, maxY);
 
                 final bool showFullBar = _showOverlay && !_draggingToolbar;
-                final double barLeft = showFullBar ? safeVideo.left : clampedX;
+                final bool collapsedLeftEdge = (clampedX - minX) <= (maxX - clampedX);
+                final double barLeft = showFullBar
+                    ? safeVideo.left
+                    : (_draggingToolbar
+                        ? clampedX
+                        : (collapsedLeftEdge ? safeVideo.left : (safeVideo.right - miniStripW).clamp(minX, boxSize.width)));
                 final double barTop = showFullBar
                     ? clampedY.clamp(minY, (safeVideo.bottom - 52).clamp(minY, boxSize.height))
                     : clampedY;
 
+                // Right scroll pad / handle goes in the RIGHT BLACK BAR (outside video display),
+                // strictly clear of camera punch-hole safePadding!
+                final rawVideoRect = DisplayTouchMapper.computeRenderRect(
+                  boxSize: boxSize,
+                  sourceSize: _sourceSize,
+                  fitMode: _fitMode,
+                );
+                const handleHitW = 24.0;
+                final rightSafeEdge = boxSize.width - pad.right;
+                final rightBlackBarW = rightSafeEdge - rawVideoRect.right;
+                final double rightHandleLeft = rightBlackBarW >= handleHitW
+                    ? rawVideoRect.right + (rightBlackBarW - handleHitW) / 2.0
+                    : (rightSafeEdge - handleHitW).clamp(pad.left, rightSafeEdge);
+
                 return Stack(
                   children: [
-                    // Subtle right edge handle inside video display area (Positioned MUST be direct child of Stack!)
+                    // Right scroll/audio handle placed in the right BLACK BAR (outside video, punch-hole safe!)
                     Positioned(
-                      left: (safeVideo.right - 26).clamp(safeVideo.left, safeVideo.right),
+                      left: rightHandleLeft,
                       top: safeVideo.top,
                       height: safeVideo.height,
                       child: ValueListenableBuilder<({double scale, Offset pan})>(
@@ -2518,7 +2542,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       curve: Curves.easeOutCubic,
                       left: barLeft,
                       top: barTop,
-                      width: showFullBar ? safeVideo.width : (_draggingToolbar ? bubbleSize : miniSize),
+                      width: showFullBar ? safeVideo.width : (_draggingToolbar ? bubbleSize : miniStripW),
                       child: GestureDetector(
                         onPanStart: (_) {
                           HapticFeedback.lightImpact();
@@ -2572,24 +2596,48 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   child: Icon(Icons.open_with_rounded, size: 19, color: accent),
                                 )
                               : (!showFullBar
-                                  ? InkWell(
-                                      key: const ValueKey('toolbar_mini_bubble'),
-                                      borderRadius: BorderRadius.circular(20),
+                                  ? GestureDetector(
+                                      key: const ValueKey('toolbar_mini_strip'),
+                                      behavior: HitTestBehavior.opaque,
                                       onTap: () {
                                         HapticFeedback.selectionClick();
                                         _revealToolbar();
                                       },
-                                      child: Container(
-                                        width: miniSize,
-                                        height: miniSize,
-                                        decoration: BoxDecoration(
-                                          color: const Color(0x9914161B),
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: Colors.white.withValues(alpha: 0.18),
+                                      child: SizedBox(
+                                        width: miniStripW,
+                                        height: _collapsedToolbarStripH,
+                                        child: Align(
+                                          alignment: collapsedLeftEdge
+                                              ? Alignment.centerLeft
+                                              : Alignment.centerRight,
+                                          child: Opacity(
+                                            opacity: 0.32,
+                                            child: Container(
+                                              width: 8,
+                                              height: _collapsedToolbarStripH,
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFF14161B),
+                                                borderRadius: collapsedLeftEdge
+                                                    ? const BorderRadius.horizontal(right: Radius.circular(8))
+                                                    : const BorderRadius.horizontal(left: Radius.circular(8)),
+                                                border: Border.all(
+                                                  color: accent.withValues(alpha: 0.55),
+                                                  width: 1,
+                                                ),
+                                              ),
+                                              child: Center(
+                                                child: Container(
+                                                  width: 2.5,
+                                                  height: 18,
+                                                  decoration: BoxDecoration(
+                                                    color: accent,
+                                                    borderRadius: BorderRadius.circular(999),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                         ),
-                                        child: Icon(Icons.tune_rounded, size: 17, color: accent),
                                       ),
                                     )
                                   : Row(
@@ -2762,7 +2810,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                           _audioSectionExpanded = false;
                                                           _showOverlay = false;
                                                           _toolbarPos = Offset(
-                                                            snapLeft ? minX : (safeVideo.right - miniSize).clamp(minX, maxX),
+                                                            snapLeft ? minX : (safeVideo.right - miniStripW).clamp(minX, maxX),
                                                             clampedY,
                                                           );
                                                         });
@@ -2807,128 +2855,138 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             ),
           ),
 
-          // Simplified 4-Button Keyboard Overlay (Copy, Paste, Backspace icon, Enter icon)
+          // Simplified 4-Button Keyboard Overlay — symmetrically centered horizontally on screen!
           if (_showKeyboard)
             Positioned(
-              left: DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left + 12,
-              right: DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right + 12,
+              left: math.max(
+                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left,
+                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right,
+                  ) +
+                  12,
+              right: math.max(
+                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left,
+                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right,
+                  ) +
+                  12,
               bottom: MediaQuery.of(context).viewInsets.bottom + 8,
-              child: SafeArea(
-                top: false,
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xEE14161B),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFF23262F)),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _QuickKeyButton(
-                              label: 'Copy',
-                              icon: Icons.content_copy_rounded,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                _deckService.sendKeyboardCombo(const ['CTRL', 'C']);
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: _QuickKeyButton(
-                              label: 'Paste',
-                              icon: Icons.content_paste_rounded,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                _deckService.sendKeyboardCombo(const ['CTRL', 'V']);
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: _QuickKeyButton(
-                              tooltip: 'Backspace',
-                              icon: Icons.backspace_outlined,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                _deckService.sendKeyboardCombo(const ['BACKSPACE']);
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: _QuickKeyButton(
-                              tooltip: 'Enter',
-                              icon: Icons.keyboard_return_rounded,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                _deckService.sendKeyboardCombo(const ['ENTER']);
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _kbController,
-                              focusNode: _kbFocusNode,
-                              autofocus: true,
-                              style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                              textInputAction: TextInputAction.send,
-                              decoration: InputDecoration(
-                                hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
-                                hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
-                                filled: true,
-                                fillColor: const Color(0xFF0A0B0E),
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                  borderSide: const BorderSide(color: Color(0xFF23262F)),
-                                ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                  borderSide: const BorderSide(color: Color(0xFF23262F)),
-                                ),
-                                focusedBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                  borderSide: BorderSide(color: accent),
-                                ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xEE14161B),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF23262F)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _QuickKeyButton(
+                                label: 'Copy',
+                                icon: Icons.content_copy_rounded,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  _deckService.sendKeyboardCombo(const ['CTRL', 'C']);
+                                },
                               ),
-                              onSubmitted: (_) => _sendKeyboardText(withEnter: true),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              minimumSize: Size.zero,
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: _QuickKeyButton(
+                                label: 'Paste',
+                                icon: Icons.content_paste_rounded,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  _deckService.sendKeyboardCombo(const ['CTRL', 'V']);
+                                },
+                              ),
                             ),
-                            onPressed: () => _sendKeyboardText(withEnter: false),
-                            child: const Text('Kirim', style: TextStyle(fontSize: 12.5)),
-                          ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            tooltip: 'Tutup Keyboard',
-                            visualDensity: VisualDensity.compact,
-                            color: Colors.white70,
-                            icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
-                            onPressed: _closeSoftKeyboard,
-                          ),
-                        ],
-                      ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: _QuickKeyButton(
+                                tooltip: 'Backspace',
+                                icon: Icons.backspace_outlined,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  _deckService.sendKeyboardCombo(const ['BACKSPACE']);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: _QuickKeyButton(
+                                tooltip: 'Enter',
+                                icon: Icons.keyboard_return_rounded,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  _deckService.sendKeyboardCombo(const ['ENTER']);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _kbController,
+                                focusNode: _kbFocusNode,
+                                autofocus: true,
+                                style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                                textInputAction: TextInputAction.send,
+                                decoration: InputDecoration(
+                                  hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
+                                  hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+                                  filled: true,
+                                  fillColor: const Color(0xFF0A0B0E),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: const BorderSide(color: Color(0xFF23262F)),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: const BorderSide(color: Color(0xFF23262F)),
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    borderSide: BorderSide(color: accent),
+                                  ),
+                                ),
+                                onSubmitted: (_) => _sendKeyboardText(withEnter: true),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                minimumSize: Size.zero,
+                              ),
+                              onPressed: () => _sendKeyboardText(withEnter: false),
+                              child: const Text('Kirim', style: TextStyle(fontSize: 12.5)),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Tutup Keyboard',
+                              visualDensity: VisualDensity.compact,
+                              color: Colors.white70,
+                              icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
+                              onPressed: _closeSoftKeyboard,
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
                 ),
               ),
+            ),
           ],
         ),
       ),

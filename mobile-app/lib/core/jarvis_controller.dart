@@ -17,6 +17,7 @@ enum JarvisVisualState {
   idle,
   listening,
   thinking,
+  scanning,
   confirming,
   speaking,
   success,
@@ -133,6 +134,7 @@ class JarvisController extends ChangeNotifier {
   JarvisVisualState _visualState = JarvisVisualState.idle;
   String _liveTranscript = '';
   String _responseText = '';
+  String _scanningAppName = '';
   double _soundLevel = 0.0;
   JarvisIntent? _pendingConfirmIntent;
   int _confirmCountdownSec = 0;
@@ -180,6 +182,7 @@ class JarvisController extends ChangeNotifier {
   bool get isActive => _visualState != JarvisVisualState.idle;
   String get liveTranscript => _liveTranscript;
   String get responseText => _responseText;
+  String get scanningAppName => _scanningAppName;
   double get soundLevel => _soundLevel;
   JarvisIntent? get pendingConfirmIntent => _pendingConfirmIntent;
   int get confirmCountdownSec => _confirmCountdownSec;
@@ -214,14 +217,18 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  List<Map<String, String>> _buildHistoryPayload({int maxItems = 8}) {
+  List<Map<String, String>> _buildHistoryPayload({int maxItems = 14}) {
     if (_messages.isEmpty) return const [];
     final start = _messages.length > maxItems ? _messages.length - maxItems : 0;
     return [
       for (var i = start; i < _messages.length; i++)
         {
           'role': _messages[i].role == NaraMessageRole.user ? 'user' : 'assistant',
-          'text': _messages[i].text,
+          'text': (_messages[i].role == NaraMessageRole.assistant &&
+                  _messages[i].actionsSummary != null &&
+                  _messages[i].actionsSummary!.trim().isNotEmpty)
+              ? '${_messages[i].text} [Aksi: ${_messages[i].actionsSummary!.trim()}]'
+              : _messages[i].text,
         },
     ];
   }
@@ -843,8 +850,8 @@ class JarvisController extends ChangeNotifier {
     _lastHandledKey = dedupKey;
     _lastHandledAt = now;
 
-    // Record user turn before invoking AI fallback (history payload excludes the current prompt)
-    final priorHistory = _buildHistoryPayload(maxItems: 8);
+    // Record user turn before invoking AI fallback (history payload keeps full prior context + action summaries)
+    final priorHistory = _buildHistoryPayload(maxItems: 14);
     _appendMessage(NaraMessageRole.user, clean);
     notifyListeners();
 
@@ -1287,13 +1294,74 @@ class JarvisController extends ChangeNotifier {
           message: isEnglish ? 'Tab closed.' : 'Tab ditutup.',
         );
 
+      case JarvisIntentType.scanScreen:
+        final dispIdx = (intent.numberValue ?? 0).clamp(0, 3);
+        final appName = await deck.getActiveAppName();
+        _scanningAppName = appName;
+        _visualState = JarvisVisualState.scanning;
+        _responseText = isEnglish ? 'Scanning $appName...' : 'Scan $appName...';
+        notifyListeners();
+        final scan = await deck.scanScreen(displayIndex: dispIdx);
+        _scanningAppName = '';
+        return (
+          ok: scan.ok,
+          label: 'Scan ${scan.appName} (${scan.elementCount})',
+          message: scan.ok
+              ? (isEnglish
+                  ? 'Scan done (${scan.elementCount} elements)'
+                  : 'Scan selesai (${scan.elementCount} elemen)')
+              : scan.message,
+        );
+
       case JarvisIntentType.clickOnScreen:
         final desc = (intent.target ?? intent.secondaryTarget ?? intent.rawTranscript).trim();
         final dispIdx = (intent.numberValue ?? 0).clamp(0, 3);
         final res = await deck.clickOnScreen(desc, displayIndex: dispIdx);
         return (
           ok: res.ok,
-          label: res.label?.isNotEmpty == true ? 'Klik ${res.label}' : 'Klik Layar',
+          label: res.label?.isNotEmpty == true
+              ? (res.fromCache ? 'Klik ${res.label} (cache)' : 'Klik ${res.label}')
+              : 'Klik Layar',
+          message: res.message,
+        );
+
+      case JarvisIntentType.scrollUp:
+      case JarvisIntentType.scrollDown:
+      case JarvisIntentType.scrollLeft:
+      case JarvisIntentType.scrollRight:
+        final dir = switch (intent.type) {
+          JarvisIntentType.scrollUp => 'up',
+          JarvisIntentType.scrollLeft => 'left',
+          JarvisIntentType.scrollRight => 'right',
+          _ => 'down',
+        };
+        final mult = (intent.numberValue ?? 1).clamp(1, 5);
+        await deck.sendScroll(dir, multiplier: mult);
+        final dirLabel = switch (dir) {
+          'up' => 'atas',
+          'left' => 'kiri',
+          'right' => 'kanan',
+          _ => 'bawah',
+        };
+        return (
+          ok: true,
+          label: 'Scroll $dirLabel',
+          message: isEnglish ? 'Scrolled $dir.' : 'Scroll $dirLabel.',
+        );
+
+      case JarvisIntentType.scrollSensitivityUp:
+        final res = await deck.adjustScrollSensitivity('increase');
+        return (
+          ok: res.ok,
+          label: 'Scroll ${res.scrollStep}',
+          message: res.message,
+        );
+
+      case JarvisIntentType.scrollSensitivityDown:
+        final res = await deck.adjustScrollSensitivity('decrease');
+        return (
+          ok: res.ok,
+          label: 'Scroll ${res.scrollStep}',
           message: res.message,
         );
 
@@ -1403,6 +1471,7 @@ class JarvisController extends ChangeNotifier {
     _visualState = JarvisVisualState.idle;
     _liveTranscript = '';
     _responseText = '';
+    _scanningAppName = '';
     _pendingConfirmIntent = null;
     _soundLevel = 0.0;
     _isFollowUpListening = false;

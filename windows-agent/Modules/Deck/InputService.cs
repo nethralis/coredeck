@@ -128,7 +128,7 @@ public sealed class InputService
                 {
                     mi = new MOUSEINPUT
                     {
-                        mouseData = unchecked((uint)Math.Clamp(dy, -600, 600)),
+                        mouseData = unchecked((uint)Math.Clamp(dy, -2400, 2400)),
                         dwFlags = MouseEventfWheel
                     }
                 }
@@ -143,7 +143,7 @@ public sealed class InputService
                 {
                     mi = new MOUSEINPUT
                     {
-                        mouseData = unchecked((uint)Math.Clamp(dx, -600, 600)),
+                        mouseData = unchecked((uint)Math.Clamp(dx, -2400, 2400)),
                         dwFlags = MouseEventfHWheel
                     }
                 }

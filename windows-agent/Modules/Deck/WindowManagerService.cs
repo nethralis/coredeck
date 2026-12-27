@@ -21,6 +21,12 @@ public sealed record WindowItemInfo(
 
 public sealed record BatchCloseResult(int ClosedCount, int SkippedProtectedCount);
 
+public sealed record ForegroundWindowMeta(
+    long Hwnd,
+    string ProcessName,
+    string AppName,
+    string Title);
+
 /// <summary>
 /// On-demand Window Manager (Alt+Tab) using EnumWindows + polite WM_CLOSE.
 /// Enforces a hard safety whitelist so CoreDeck and Windows Explorer/Taskbar can never be closed in bulk.
@@ -259,7 +265,66 @@ public sealed class WindowManagerService
         }
     }
 
+    public ForegroundWindowMeta GetForegroundWindowMeta()
+    {
+        try
+        {
+            var hWnd = GetForegroundWindow();
+            if (hWnd == IntPtr.Zero)
+            {
+                return new ForegroundWindowMeta(0, "Desktop", "Desktop", "Desktop");
+            }
+
+            var titleLen = GetWindowTextLength(hWnd);
+            var sb = new StringBuilder(Math.Max(1, titleLen + 1));
+            if (titleLen > 0)
+            {
+                GetWindowText(hWnd, sb, sb.Capacity);
+            }
+            var title = sb.ToString().Trim();
+
+            GetWindowThreadProcessId(hWnd, out var pidUint);
+            var (procName, exePath) = ResolveProcessMeta((int)pidUint);
+
+            string appName = procName;
+            if (!string.IsNullOrWhiteSpace(exePath) &&
+                (exePath.Contains(@"\Helium\", StringComparison.OrdinalIgnoreCase) ||
+                 exePath.Contains(@"/Helium/", StringComparison.OrdinalIgnoreCase)))
+            {
+                appName = "Helium";
+            }
+            else if (string.Equals(procName, "chrome", StringComparison.OrdinalIgnoreCase))
+            {
+                appName = "Chrome";
+            }
+            else if (string.Equals(procName, "msedge", StringComparison.OrdinalIgnoreCase))
+            {
+                appName = "Edge";
+            }
+            else if (string.Equals(procName, "code", StringComparison.OrdinalIgnoreCase))
+            {
+                appName = "VS Code";
+            }
+            else if (string.Equals(procName, "explorer", StringComparison.OrdinalIgnoreCase))
+            {
+                appName = "Explorer";
+            }
+
+            return new ForegroundWindowMeta(
+                hWnd.ToInt64(),
+                procName,
+                string.IsNullOrWhiteSpace(appName) ? "Windows" : appName,
+                string.IsNullOrWhiteSpace(title) ? appName : title);
+        }
+        catch
+        {
+            return new ForegroundWindowMeta(0, "Windows", "Windows", "Windows");
+        }
+    }
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);

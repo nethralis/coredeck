@@ -312,9 +312,9 @@ class DeckService {
     );
   }
 
-  /// Captures active monitor in RAM on PC, asks Gemini Vision for normalized (x, y),
-  /// and clicks the target UI element via Win32 SendInput.
-  Future<({bool ok, bool found, String message, String? label})> clickOnScreen(
+  /// Captures active monitor in RAM on PC, checks universal scan cache first, then falls back
+  /// to Gemini Vision for normalized (x, y), and clicks the target UI element via Win32 SendInput.
+  Future<({bool ok, bool found, bool fromCache, String message, String? label})> clickOnScreen(
     String target, {
     int displayIndex = 0,
   }) async {
@@ -327,13 +327,95 @@ class DeckService {
         'target': target,
         'displayIndex': displayIndex,
       },
-      timeout: const Duration(seconds: 28),
+      timeout: const Duration(seconds: 32),
     );
     return (
       ok: json['ok'] == true,
       found: json['found'] == true,
+      fromCache: json['fromCache'] == true,
       label: json['label']?.toString(),
       message: (json['message'] ?? 'Mencari elemen di layar...').toString(),
+    );
+  }
+
+  /// Universal screen scan in RAM: maps clickable UI elements on the active window and caches them on PC.
+  Future<({bool ok, String appName, String windowTitle, int elementCount, String message})> scanScreen({
+    int displayIndex = 0,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/scan-screen',
+      creds: creds,
+      payload: {'displayIndex': displayIndex},
+      timeout: const Duration(seconds: 34),
+    );
+    return (
+      ok: json['ok'] == true,
+      appName: (json['appName'] ?? 'PC').toString(),
+      windowTitle: (json['windowTitle'] ?? '').toString(),
+      elementCount: (json['elementCount'] is int) ? json['elementCount'] as int : 0,
+      message: (json['message'] ?? 'Scan selesai.').toString(),
+    );
+  }
+
+  /// Returns the current foreground app name on PC (used for subtle scanning indicator).
+  Future<String> getActiveAppName() async {
+    try {
+      final (baseUrl, creds) = _requireOnline();
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/active-app',
+        creds: creds,
+      );
+      final name = (json['appName'] ?? '').toString().trim();
+      return name.isNotEmpty ? name : 'layar';
+    } catch (_) {
+      return 'layar';
+    }
+  }
+
+  /// Instant 0ms SendInput scroll using the PC's persisted scroll sensitivity (`app_prefs`).
+  Future<({bool ok, int scrollStep})> sendScroll(
+    String direction, {
+    int multiplier = 1,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/input/scroll',
+      creds: creds,
+      payload: {
+        'direction': direction,
+        'multiplier': multiplier.clamp(1, 5),
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      scrollStep: (json['scrollStep'] is int) ? json['scrollStep'] as int : 360,
+    );
+  }
+
+  /// Adjusts & persists scroll sensitivity permanently in PC SQLite `app_prefs`.
+  Future<({bool ok, int scrollStep, String message})> adjustScrollSensitivity(
+    String action, {
+    int? value,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/input/scroll-sensitivity',
+      creds: creds,
+      payload: {
+        'action': action,
+        if (value != null) 'value': value,
+      },
+    );
+    final step = (json['scrollStep'] is int) ? json['scrollStep'] as int : 360;
+    return (
+      ok: json['ok'] == true,
+      scrollStep: step,
+      message: (json['message'] ?? 'Tersimpan: scroll $step').toString(),
     );
   }
 
