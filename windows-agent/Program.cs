@@ -27,6 +27,15 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Handle Windows Explorer right-click "Send to CoreDeck" (--send-file "<path>") immediately,
+        // even if another CoreDeck.Agent instance is already running!
+        var sendFileIdx = Array.FindIndex(args, a => string.Equals(a, "--send-file", StringComparison.OrdinalIgnoreCase));
+        if (sendFileIdx >= 0 && sendFileIdx + 1 < args.Length)
+        {
+            HandleSendFileCli(args[sendFileIdx + 1]);
+            return;
+        }
+
         using var singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isFirstInstance);
         if (!isFirstInstance)
         {
@@ -53,13 +62,16 @@ internal static class Program
         using var discordIpc = new DiscordIpcService();
         var screenshotService = new ScreenshotService();
         var touchInputService = new TouchInputService();
+        var fileTransferService = new FileTransferService();
+        var fileBrowserService = new FileBrowserService();
+        using var automationsService = new AutomationsService(dbStore, audioMixer, windowManager, inputService, fileTransferService);
         using var deckRouter = new DeckModuleRouter(
             powerService, audioMixer, inputService, windowManager, dbStore,
-            discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService);
+            discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService, automations: automationsService);
 
         using var clipboardService = new ClipboardSyncService();
-        var fileTransferService = new FileTransferService();
-        using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService);
+        using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService, fileBrowserService, automationsService);
+        automationsService.RunStartupMaintenance();
 
         using var telemetryService = new HardwareTelemetryService();
         using var monitorEngine = new MonitorEngine(telemetryService, powerService);
@@ -123,6 +135,24 @@ internal static class Program
         {
             apiHost.DisposeAsync().AsTask().GetAwaiter().GetResult();
             singleInstanceMutex.ReleaseMutex();
+        }
+    }
+
+    private static void HandleSendFileCli(string rawPath)
+    {
+        try
+        {
+            var path = rawPath.Trim().Trim('"');
+            if (!File.Exists(path)) return;
+            var db = new AppDbStore();
+            var autoSortRaw = db.GetPref("automation.autoSortFiles");
+            var autoSort = !bool.TryParse(autoSortRaw, out var parsed) || parsed;
+            var files = new FileTransferService();
+            files.ImportLocalFile(path, autoSort: autoSort);
+        }
+        catch
+        {
+            // Ignore shell drop errors silently.
         }
     }
 

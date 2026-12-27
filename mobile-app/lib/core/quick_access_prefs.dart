@@ -65,8 +65,8 @@ const List<QuickAccessActionMeta> allQuickAccessActions = [
   ),
   QuickAccessActionMeta(
     id: QuickAccessActionId.secondScreen,
-    label: '2nd Monitor + Touch',
-    shortLabel: '2nd Scr',
+    label: 'Monitor + Touch',
+    shortLabel: 'Monitor',
     icon: Icons.cast_connected_rounded,
   ),
   QuickAccessActionMeta(

@@ -307,6 +307,68 @@ public sealed class AppLauncherService
         return null;
     }
 
+    /// <summary>
+    /// Strictly validates arbitrary HTTPS URLs: allows any valid `https://` URL with a real host
+    /// while blocking `file://`, `javascript:`, `data:`, `vbscript:`, `http://`, or control chars.
+    /// </summary>
+    public static bool TryValidateSafeHttpsUrl(string? rawUrl, out Uri? safeUri)
+    {
+        safeUri = null;
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        var clean = rawUrl.Trim();
+        if (clean.Length > 2048 || clean.Any(char.IsControl)) return false;
+
+        if (!Uri.TryCreate(clean, UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.IsNullOrWhiteSpace(uri.Host) || uri.Host.Contains(' ')) return false;
+        if (uri.IsFile || uri.IsUnc) return false;
+
+        safeUri = uri;
+        return true;
+    }
+
+    public static WebSearchResult OpenUrl(string? rawUrl, string? preferredBrowser = null)
+    {
+        if (!TryValidateSafeHttpsUrl(rawUrl, out var uri) || uri is null)
+        {
+            return new WebSearchResult(false, "url", null, "URL tidak valid (hanya https:// yang diizinkan).");
+        }
+
+        try
+        {
+            LaunchUriInPreferredBrowser(uri, preferredBrowser);
+            return new WebSearchResult(true, "url", uri.AbsoluteUri, $"Membuka {uri.Host} di browser.");
+        }
+        catch (Exception ex)
+        {
+            return new WebSearchResult(false, "url", uri.AbsoluteUri, $"Gagal membuka URL: {ex.Message}");
+        }
+    }
+
+    private static void LaunchUriInPreferredBrowser(Uri uri, string? preferredBrowser)
+    {
+        var browserExe = ResolveUrlBrowserExecutable(preferredBrowser);
+        if (!string.IsNullOrWhiteSpace(browserExe) && File.Exists(browserExe))
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = browserExe,
+                WorkingDirectory = Path.GetDirectoryName(browserExe) ?? string.Empty,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add(uri.AbsoluteUri);
+            Process.Start(psi);
+        }
+        else
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true
+            });
+        }
+    }
+
     public static WebSearchResult OpenSearchUrl(string? engine, string? query, string? preferredBrowser = null)
     {
         if (!TryBuildSafeSearchUrl(engine, query, out var uri, out var normalizedEngine) || uri is null)
@@ -316,26 +378,7 @@ public sealed class AppLauncherService
 
         try
         {
-            var browserExe = ResolveUrlBrowserExecutable(preferredBrowser);
-            if (!string.IsNullOrWhiteSpace(browserExe) && File.Exists(browserExe))
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = browserExe,
-                    WorkingDirectory = Path.GetDirectoryName(browserExe) ?? string.Empty,
-                    UseShellExecute = false
-                };
-                psi.ArgumentList.Add(uri.AbsoluteUri);
-                Process.Start(psi);
-            }
-            else
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = uri.AbsoluteUri,
-                    UseShellExecute = true
-                });
-            }
+            LaunchUriInPreferredBrowser(uri, preferredBrowser);
 
             var cleanQuery = (query ?? string.Empty).Trim();
             var msg = string.IsNullOrEmpty(cleanQuery)

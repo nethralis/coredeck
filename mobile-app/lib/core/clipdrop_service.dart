@@ -4,6 +4,90 @@ import '../models/deck_models.dart';
 import 'api_client.dart';
 import 'connection_manager.dart';
 
+class ClipboardHistoryItem {
+  final String text;
+  final String source;
+  final String updatedAtUtc;
+
+  const ClipboardHistoryItem({
+    required this.text,
+    required this.source,
+    required this.updatedAtUtc,
+  });
+
+  factory ClipboardHistoryItem.fromJson(Map<String, dynamic> json) {
+    return ClipboardHistoryItem(
+      text: (json['text'] ?? '').toString(),
+      source: (json['source'] ?? 'pc').toString(),
+      updatedAtUtc: (json['updatedAtUtc'] ?? '').toString(),
+    );
+  }
+}
+
+class BrowseRootItem {
+  final String id;
+  final String label;
+  final String path;
+  final bool exists;
+
+  const BrowseRootItem({
+    required this.id,
+    required this.label,
+    required this.path,
+    required this.exists,
+  });
+
+  factory BrowseRootItem.fromJson(Map<String, dynamic> json) {
+    return BrowseRootItem(
+      id: (json['id'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      path: (json['path'] ?? '').toString(),
+      exists: json['exists'] == true,
+    );
+  }
+}
+
+class BrowseFileEntry {
+  final String name;
+  final String relativePath;
+  final bool isDirectory;
+  final int sizeBytes;
+  final String modifiedAtUtc;
+  final String mimeType;
+  final String category;
+
+  const BrowseFileEntry({
+    required this.name,
+    required this.relativePath,
+    required this.isDirectory,
+    required this.sizeBytes,
+    required this.modifiedAtUtc,
+    required this.mimeType,
+    required this.category,
+  });
+
+  factory BrowseFileEntry.fromJson(Map<String, dynamic> json) {
+    return BrowseFileEntry(
+      name: (json['name'] ?? '').toString(),
+      relativePath: (json['relativePath'] ?? '').toString(),
+      isDirectory: json['isDirectory'] == true,
+      sizeBytes: (json['sizeBytes'] is int)
+          ? json['sizeBytes'] as int
+          : int.tryParse('${json['sizeBytes']}') ?? 0,
+      modifiedAtUtc: (json['modifiedAtUtc'] ?? '').toString(),
+      mimeType: (json['mimeType'] ?? 'application/octet-stream').toString(),
+      category: (json['category'] ?? 'other').toString(),
+    );
+  }
+
+  String get formattedSize {
+    if (isDirectory) return 'Folder';
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+}
+
 class SharedFileItem {
   final String name;
   final int sizeBytes;
@@ -46,18 +130,30 @@ class ClipDropService {
     return (baseUrl, creds);
   }
 
-  Future<String?> pullClipboard() async {
+  Future<({String? latest, List<ClipboardHistoryItem> history})> pullClipboardWithHistory() async {
     final (baseUrl, creds) = _requireOnline();
     final json = await connectionManager.apiClient.signedGet(
       baseUrl: baseUrl,
       pathAndQuery: '/api/v1/clipdrop/clipboard',
       creds: creds,
     );
+    String? latestText;
     final latest = json['latest'];
     if (latest is Map<String, dynamic>) {
-      return latest['text']?.toString();
+      latestText = latest['text']?.toString();
     }
-    return null;
+    final rawHist = json['history'] is List ? json['history'] as List : const [];
+    final history = rawHist
+        .whereType<Map<String, dynamic>>()
+        .map(ClipboardHistoryItem.fromJson)
+        .where((e) => e.text.isNotEmpty)
+        .toList();
+    return (latest: latestText, history: history);
+  }
+
+  Future<String?> pullClipboard() async {
+    final res = await pullClipboardWithHistory();
+    return res.latest;
   }
 
   Future<void> pushClipboard(String text) async {
@@ -149,5 +245,74 @@ class ClipDropService {
       payload: {'names': names},
     );
     return (json['deletedCount'] is int) ? json['deletedCount'] as int : 0;
+  }
+
+  // --- Browse PC (Whitelisted Roots + Search + HTTP Range Streaming) ---
+  Future<List<BrowseRootItem>> listBrowseRoots() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/files/browse/roots',
+      creds: creds,
+    );
+    final raw = json['roots'] is List ? json['roots'] as List : const [];
+    return raw.whereType<Map<String, dynamic>>().map(BrowseRootItem.fromJson).toList();
+  }
+
+  Future<({String currentPath, List<BrowseFileEntry> entries})> browsePcFolder({
+    required String root,
+    String path = '',
+    String query = '',
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final qBuf = StringBuffer('/api/v1/files/browse?root=${Uri.encodeQueryComponent(root)}');
+    if (path.isNotEmpty) qBuf.write('&path=${Uri.encodeQueryComponent(path)}');
+    if (query.trim().isNotEmpty) qBuf.write('&q=${Uri.encodeQueryComponent(query.trim())}');
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: qBuf.toString(),
+      creds: creds,
+    );
+    final raw = json['entries'] is List ? json['entries'] as List : const [];
+    final entries = raw.whereType<Map<String, dynamic>>().map(BrowseFileEntry.fromJson).toList();
+    return (
+      currentPath: (json['currentPath'] ?? path).toString(),
+      entries: entries,
+    );
+  }
+
+  Future<Uint8List> fetchBrowseFileBytes({
+    required String root,
+    required String path,
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final q = '/api/v1/files/browse/content?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}';
+    return connectionManager.apiClient.signedGetBytes(
+      baseUrl: baseUrl,
+      pathAndQuery: q,
+      creds: creds,
+      timeout: timeout,
+    );
+  }
+
+  Future<({String streamUrl, String fileName, String contentType})> createBrowseVideoStreamUrl({
+    required String root,
+    required String path,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/files/browse/stream-token',
+      creds: creds,
+      payload: {'root': root, 'path': path},
+    );
+    final relPath = (json['streamUrlPath'] ?? '').toString();
+    final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    return (
+      streamUrl: '$cleanBase$relPath',
+      fileName: (json['fileName'] ?? 'Video PC').toString(),
+      contentType: (json['contentType'] ?? 'video/mp4').toString(),
+    );
   }
 }

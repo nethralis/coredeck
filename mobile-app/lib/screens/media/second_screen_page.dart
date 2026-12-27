@@ -965,18 +965,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   Future<void> _initAndConnect() async {
     try {
-      final (displays, recommended) = await _mediaService.listDisplays();
+      final (displays, _) = await _mediaService.listDisplays();
       if (!mounted) return;
-      final recIdx = displays.isEmpty ? 0 : recommended.clamp(0, displays.length - 1);
-      final recDisp = displays.isNotEmpty ? displays[recIdx] : null;
+      // ALWAYS default to Monitor 1 (primary display) when opened; switching to Monitor 2 is manual!
+      int primaryIdx = displays.indexWhere((d) => d.isPrimary);
+      if (primaryIdx < 0) primaryIdx = 0;
+      final defaultDisp = displays.isNotEmpty ? displays[primaryIdx] : null;
       setState(() {
         _displays = displays;
-        _selectedDisplay = recIdx;
-        if (recDisp != null) {
-          _sourceSize = Size(recDisp.width.toDouble(), recDisp.height.toDouble());
+        _selectedDisplay = primaryIdx;
+        if (defaultDisp != null) {
+          _sourceSize = Size(defaultDisp.width.toDouble(), defaultDisp.height.toDouble());
         }
       });
-      await _openStream(recIdx);
+      await _openStream(primaryIdx);
     } catch (e) {
       if (!mounted) return;
       setState(() => _statusMessage = 'Gagal memuat daftar layar: $e');
@@ -1281,7 +1283,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           side: const BorderSide(color: Color(0xFF23262F)),
         ),
         title: const Text(
-          'Keluar dari 2nd Monitor?',
+          'Keluar dari Monitor?',
           style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
         ),
         content: const Text(
@@ -2652,7 +2654,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                               side: const BorderSide(color: Color(0xFF23262F)),
                                             ),
                                             child: IconButton(
-                                              tooltip: 'Keluar dari 2nd Monitor',
+                                              tooltip: 'Keluar dari Monitor',
                                               visualDensity: VisualDensity.compact,
                                               color: Colors.white,
                                               icon: const Icon(Icons.arrow_back_rounded, size: 19),

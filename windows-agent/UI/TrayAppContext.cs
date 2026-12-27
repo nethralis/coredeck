@@ -5,6 +5,7 @@ using System.Windows.Forms;
 using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Update;
+using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
 
 namespace CoreDeck.Agent.UI;
@@ -49,7 +50,18 @@ public sealed class TrayAppContext : ApplicationContext
 
         var pairItem = new ToolStripMenuItem("Pair New Device (QR)...", null, (_, _) => ShowPairingForm());
         var usbItem = new ToolStripMenuItem("Setup USB Bridge (adb reverse)", null, async (_, _) => await RunUsbBridgeAsync());
-        var clipDropItem = new ToolStripMenuItem("Open ClipDrop Folder", null, (_, _) => OpenClipDropFolder());
+        var filesFolderItem = new ToolStripMenuItem("Open CoreDeck Files Folder", null, (_, _) => OpenClipDropFolder());
+        var sendToItem = new ToolStripMenuItem("Enable 'Send to CoreDeck' Right-Click Menu")
+        {
+            Checked = WindowsContextMenuService.IsRegistered(),
+            CheckOnClick = true
+        };
+        sendToItem.Click += (_, _) =>
+        {
+            var (ok, msg) = WindowsContextMenuService.SetRegistered(sendToItem.Checked);
+            if (!ok) sendToItem.Checked = WindowsContextMenuService.IsRegistered();
+            _trayIcon?.ShowBalloonTip(2500, "CoreDeck Explorer Menu", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        };
         var obsUrlItem = new ToolStripMenuItem("Copy OBS Phone Webcam URL", null, (_, _) => CopyObsWebcamUrl());
         var statusItem = new ToolStripMenuItem("Status & Active IP...", null, (_, _) => ShowStatusDialog());
         var updateItem = new ToolStripMenuItem("Check for Updates...", null, async (_, _) => await CheckForUpdatesAsync());
@@ -57,7 +69,8 @@ public sealed class TrayAppContext : ApplicationContext
 
         menu.Items.Add(pairItem);
         menu.Items.Add(usbItem);
-        menu.Items.Add(clipDropItem);
+        menu.Items.Add(filesFolderItem);
+        menu.Items.Add(sendToItem);
         menu.Items.Add(obsUrlItem);
         menu.Items.Add(statusItem);
         menu.Items.Add(updateItem);

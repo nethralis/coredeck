@@ -30,12 +30,43 @@ class MainActivity : FlutterActivity() {
     private val pcmAudioPlayer = PcmAudioPlayer()
     @Volatile
     private var ttsMediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var pendingSharedText: String? = null
+    private var mediaChannel: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureSharedTextIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedTextIntent(intent)
+    }
+
+    private fun captureSharedTextIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!shared.isNullOrEmpty()) {
+                pendingSharedText = shared
+                val ch = mediaChannel
+                if (ch != null) {
+                    runOnUiThread {
+                        ch.invokeMethod("sharedTextReceived", shared)
+                    }
+                }
+            }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val channel = MethodChannel(messenger, MEDIA_CHANNEL)
+        mediaChannel = channel
 
         // Zero-copy raw binary channel on a background TaskQueue: H.264 frames bypass the Android Main UI thread!
         val bgTaskQueue = messenger.makeBackgroundTaskQueue()
@@ -256,6 +287,31 @@ class MainActivity : FlutterActivity() {
                 "stopTtsAudio" -> {
                     stopTtsMediaPlayer()
                     result.success(true)
+                }
+
+                "getPendingSharedText" -> {
+                    val value = pendingSharedText
+                    pendingSharedText = null
+                    result.success(value)
+                }
+
+                "openVideoStream" -> {
+                    val url = call.argument<String>("url")?.trim() ?: ""
+                    val title = call.argument<String>("title")?.trim() ?: "Video PC"
+                    if (url.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(this, VideoStreamActivity::class.java).apply {
+                            putExtra(VideoStreamActivity.EXTRA_URL, url)
+                            putExtra(VideoStreamActivity.EXTRA_TITLE, title)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
                 }
 
                 else -> result.notImplemented()

@@ -123,6 +123,14 @@ public sealed class HmacAuthMiddleware
             return ip is not null && IPAddress.IsLoopback(ip);
         }
 
+        // Ephemeral 256-bit single-file stream token (minted via HMAC POST /api/v1/files/browse/stream-token)
+        // allows Android native VideoView to perform HTTP Range seeking over LAN/USB securely.
+        if ((HttpMethods.IsGet(method) || HttpMethods.IsHead(method)) &&
+            path.StartsWith("/api/v1/files/stream/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         return false;
     }
 

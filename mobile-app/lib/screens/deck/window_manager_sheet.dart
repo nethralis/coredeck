@@ -35,6 +35,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
   final Set<int> _selectedHwnds = {};
   bool _multiSelectMode = false;
   bool _loading = true;
+  int _restorableCount = 0;
   String? _error;
 
   @override
@@ -50,10 +51,12 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
     });
     try {
       final list = await widget.deckService.listWindows();
+      final restorable = await widget.deckService.getLastClosedWindowsCount();
       if (!mounted) return;
       final validHwnds = list.where((w) => !w.isProtected).map((w) => w.hwnd).toSet();
       setState(() {
         _windows = list;
+        _restorableCount = restorable;
         _selectedHwnds.removeWhere((h) => !validHwnds.contains(h));
         _loading = false;
       });
@@ -151,6 +154,12 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                 ? 'Menutup $closed window ($skipped dilindungi whitelist).'
                 : 'Menutup $closed window.',
           ),
+          action: closed > 0
+              ? SnackBarAction(
+                  label: 'Restore All',
+                  onPressed: _restoreLastClosed,
+                )
+              : null,
         ),
       );
       await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -160,6 +169,19 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menutup batch: $e')),
       );
+    }
+  }
+
+  Future<void> _restoreLastClosed() async {
+    try {
+      final res = await widget.deckService.restoreLastClosedWindows();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.message)));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal restore: $e')));
     }
   }
 
@@ -194,6 +216,12 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                   style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
               ),
+              if (_restorableCount > 0)
+                TextButton.icon(
+                  onPressed: _restoreLastClosed,
+                  icon: const Icon(Icons.restore_rounded, size: 16),
+                  label: const Text('Restore All'),
+                ),
               TextButton(
                 onPressed: closableCount == 0 ? null : _selectAllSafe,
                 child: Text(

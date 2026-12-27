@@ -76,4 +76,54 @@ public sealed class ClipDropModulesTests : IDisposable
         Assert.Equal(1, svc.DeleteFiles(new[] { "report (1).txt", "missing.txt" }));
         Assert.Empty(svc.ListFiles());
     }
+
+    [Fact]
+    public void FileBrowserService_EnforcesWhitelist_BlocksTraversal_AndMintsStreamTokens()
+    {
+        var rootDir = Path.Combine(_tempDir, "BrowseRoot");
+        var subDir = Path.Combine(rootDir, "Videos");
+        Directory.CreateDirectory(subDir);
+        var videoFile = Path.Combine(subDir, "clip.mp4");
+        File.WriteAllText(videoFile, "fake-mp4-data");
+
+        var browser = new FileBrowserService(new Dictionary<string, (string Label, string FullPath)>
+        {
+            ["downloads"] = ("Downloads", rootDir)
+        });
+
+        Assert.Single(browser.ListRoots());
+        Assert.Null(browser.ResolveSafePath("system32", "", out _));
+        Assert.Null(browser.ResolveSafePath("downloads", "../outside.txt", out _));
+        Assert.Null(browser.ResolveSafePath("downloads", "Videos/../../outside.txt", out _));
+
+        var (ok, _, entries, err) = browser.Browse("downloads", "", "clip");
+        Assert.True(ok, err);
+        Assert.Single(entries);
+        Assert.Equal("clip.mp4", entries[0].Name);
+        Assert.Equal("video", entries[0].Category);
+        Assert.Equal("video/mp4", entries[0].MimeType);
+
+        var minted = browser.CreateStreamToken("downloads", "Videos/clip.mp4");
+        Assert.NotNull(minted);
+        var valid = browser.ValidateStreamToken(minted!.Value.Token);
+        Assert.NotNull(valid);
+        Assert.Equal("video/mp4", valid!.ContentType);
+        Assert.Null(browser.ValidateStreamToken("invalid_token"));
+    }
+
+    [Fact]
+    public void AutoSortSubfolders_HttpsUrlValidation_AndReadLaterWorkCleanly()
+    {
+        var ts = new DateTimeOffset(2026, 12, 27, 10, 0, 0, TimeSpan.Zero);
+        Assert.Equal(Path.Combine("Screenshots", "2026-12"), FileTransferService.ResolveAutoSortSubfolder("CoreDeck_Screen_1.jpg", ts));
+        Assert.Equal("Images", FileTransferService.ResolveAutoSortSubfolder("photo.png", ts));
+        Assert.Equal("Documents", FileTransferService.ResolveAutoSortSubfolder("notes.pdf", ts));
+        Assert.Equal("Archives", FileTransferService.ResolveAutoSortSubfolder("backup.zip", ts));
+
+        Assert.True(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("https://github.com/nethralis/coredeck", out var okUri));
+        Assert.Equal("github.com", okUri!.Host);
+        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("file:///C:/Windows/win.ini", out _));
+        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("javascript:alert(1)", out _));
+        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("http://example.com", out _));
+    }
 }

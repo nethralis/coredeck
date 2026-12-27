@@ -133,7 +133,7 @@ public sealed class NaraAssistantService
         "clickOnScreen", "scanScreen",
         "scrollUp", "scrollDown", "scrollLeft", "scrollRight",
         "scrollSensitivityUp", "scrollSensitivityDown",
-        "webSearch",
+        "webSearch", "openUrl",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
     };
@@ -1089,6 +1089,14 @@ public sealed class NaraAssistantService
             // Allow empty secondaryTarget so "open YouTube" opens YouTube homepage cleanly!
             secondary = string.IsNullOrWhiteSpace(secondary) ? string.Empty : secondary;
         }
+        else if (matchedIntent == "openUrl")
+        {
+            if (!AppLauncherService.TryValidateSafeHttpsUrl(target, out var safeUri) || safeUri is null)
+            {
+                return null;
+            }
+            target = safeUri.AbsoluteUri;
+        }
         else if (matchedIntent == "setVolume")
         {
             if (!num.HasValue) return null;
@@ -1139,6 +1147,7 @@ public sealed class NaraAssistantService
             - scrollSensitivityUp ("kurang jauh", "naikin sensitivitas scroll", "scroll lebih jauh")
             - scrollSensitivityDown ("kecepetan", "kejauhan", "turunin sensitivitas scroll", "scroll kurang pelan")
             - webSearch (target: "google"|"youtube", secondaryTarget: search query, or "" to open YouTube/Google homepage directly)
+            - openUrl (target: ANY valid "https://..." website URL like "https://github.com", "https://tiktok.com", "https://reddit.com"; secondaryTarget: optional "chrome" ONLY if user explicitly says "di Chrome", otherwise null so it opens in Helium)
             - discordSearchGuild (target: server name)
             - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
             - discordLeaveVoice

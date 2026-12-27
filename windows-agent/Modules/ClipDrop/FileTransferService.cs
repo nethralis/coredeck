@@ -62,6 +62,26 @@ public sealed class FileTransferService
         return cleaned;
     }
 
+    public static string? ResolveAutoSortSubfolder(string safeFileName, DateTimeOffset? timestampUtc = null)
+    {
+        var ext = Path.GetExtension(safeFileName).ToLowerInvariant();
+        var lower = safeFileName.ToLowerInvariant();
+        if ((ext is ".jpg" or ".jpeg" or ".png" or ".webp") &&
+            (lower.Contains("screenshot") || lower.Contains("coredeck_screen") || lower.Contains("coredeck_allscreens") || lower.Contains("autoclip_")))
+        {
+            var ts = timestampUtc ?? DateTimeOffset.UtcNow;
+            return Path.Combine("Screenshots", ts.ToString("yyyy-MM"));
+        }
+
+        return ext switch
+        {
+            ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" => "Images",
+            ".pdf" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".txt" or ".md" or ".csv" or ".json" or ".log" => "Documents",
+            ".zip" or ".rar" or ".7z" or ".tar" or ".gz" => "Archives",
+            _ => null
+        };
+    }
+
     public IReadOnlyList<SharedFileInfo> ListFiles()
     {
         if (!Directory.Exists(SharedFolderPath))
@@ -69,23 +89,34 @@ public sealed class FileTransferService
             return Array.Empty<SharedFileInfo>();
         }
 
-        return new DirectoryInfo(SharedFolderPath)
-            .EnumerateFiles()
+        var fullRoot = Path.GetFullPath(SharedFolderPath);
+        return new DirectoryInfo(fullRoot)
+            .EnumerateFiles("*", SearchOption.AllDirectories)
             .Where(f => !f.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Take(50)
+            .Take(80)
             .Select(f => new SharedFileInfo(
-                f.Name,
+                Path.GetRelativePath(fullRoot, f.FullName).Replace('\\', '/'),
                 f.Length,
                 new DateTimeOffset(f.LastWriteTimeUtc, TimeSpan.Zero)))
             .ToList();
     }
 
-    public async Task<SharedFileInfo> SaveIncomingFileAsync(string? rawFileName, Stream contentStream, CancellationToken ct = default)
+    public async Task<SharedFileInfo> SaveIncomingFileAsync(
+        string? rawFileName,
+        Stream contentStream,
+        CancellationToken ct = default,
+        bool autoSort = false)
     {
         EnsureFolderExists();
         var safeName = SanitizeFileName(rawFileName);
-        var finalPath = GetUniqueTargetPath(safeName);
+        var subFolder = autoSort ? ResolveAutoSortSubfolder(safeName) : null;
+        var targetDir = string.IsNullOrEmpty(subFolder)
+            ? SharedFolderPath
+            : Path.Combine(SharedFolderPath, subFolder);
+        Directory.CreateDirectory(targetDir);
+
+        var finalPath = GetUniqueTargetPathInDir(targetDir, safeName);
         var tempPath = finalPath + ".tmp";
 
         try
@@ -97,8 +128,9 @@ public sealed class FileTransferService
 
             File.Move(tempPath, finalPath, overwrite: false);
             var info = new FileInfo(finalPath);
+            var relName = Path.GetRelativePath(Path.GetFullPath(SharedFolderPath), info.FullName).Replace('\\', '/');
             return new SharedFileInfo(
-                info.Name,
+                relName,
                 info.Length,
                 new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero));
         }
@@ -109,18 +141,71 @@ public sealed class FileTransferService
         }
     }
 
+    public SharedFileInfo? ImportLocalFile(string sourcePath, bool autoSort = true)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath)) return null;
+        EnsureFolderExists();
+        var safeName = SanitizeFileName(Path.GetFileName(sourcePath));
+        var subFolder = autoSort ? ResolveAutoSortSubfolder(safeName) : null;
+        var targetDir = string.IsNullOrEmpty(subFolder)
+            ? SharedFolderPath
+            : Path.Combine(SharedFolderPath, subFolder);
+        Directory.CreateDirectory(targetDir);
+
+        var finalPath = GetUniqueTargetPathInDir(targetDir, safeName);
+        File.Copy(sourcePath, finalPath, overwrite: false);
+        var info = new FileInfo(finalPath);
+        var relName = Path.GetRelativePath(Path.GetFullPath(SharedFolderPath), info.FullName).Replace('\\', '/');
+        return new SharedFileInfo(relName, info.Length, new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero));
+    }
+
+    public int CleanOldFiles(int maxAgeDays = 7)
+    {
+        if (!Directory.Exists(SharedFolderPath)) return 0;
+        var cutoff = DateTime.UtcNow.AddDays(-Math.Max(1, maxAgeDays));
+        int deleted = 0;
+        try
+        {
+            foreach (var f in new DirectoryInfo(SharedFolderPath).EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                bool isTempOrDrop = f.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Name.StartsWith("AutoClip_", StringComparison.OrdinalIgnoreCase) ||
+                                    f.Name.StartsWith("coredeck-screen-", StringComparison.OrdinalIgnoreCase);
+                if (isTempOrDrop && f.LastWriteTimeUtc < cutoff)
+                {
+                    try
+                    {
+                        f.Delete();
+                        deleted++;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        return deleted;
+    }
+
     public string? ResolveExistingFilePath(string? rawFileName)
     {
         if (string.IsNullOrWhiteSpace(rawFileName)) return null;
-        var safeName = SanitizeFileName(rawFileName);
-        if (!string.Equals(safeName, rawFileName.Trim(), StringComparison.Ordinal))
+        var trimmed = rawFileName.Trim().Replace('\\', '/');
+        if (trimmed.Contains('\0') || trimmed.Contains(':') || trimmed.StartsWith('/')) return null;
+
+        var segments = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return null;
+
+        foreach (var seg in segments)
         {
-            // Reject any path traversal attempt outright on download.
-            return null;
+            if (seg is "." or "..") return null;
+            if (!string.Equals(SanitizeFileName(seg), seg, StringComparison.Ordinal))
+            {
+                return null;
+            }
         }
 
-        var fullRoot = Path.GetFullPath(SharedFolderPath);
-        var fullTarget = Path.GetFullPath(Path.Combine(fullRoot, safeName));
+        var fullRoot = Path.GetFullPath(SharedFolderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullTarget = Path.GetFullPath(Path.Combine(fullRoot, Path.Combine(segments)));
         if (!fullTarget.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
             return null;
@@ -154,19 +239,19 @@ public sealed class FileTransferService
         return deleted;
     }
 
-    private string GetUniqueTargetPath(string safeName)
+    private static string GetUniqueTargetPathInDir(string dir, string safeName)
     {
-        var candidate = Path.Combine(SharedFolderPath, safeName);
+        var candidate = Path.Combine(dir, safeName);
         if (!File.Exists(candidate)) return candidate;
 
         var stem = Path.GetFileNameWithoutExtension(safeName);
         var ext = Path.GetExtension(safeName);
         for (int i = 1; i <= 999; i++)
         {
-            var next = Path.Combine(SharedFolderPath, $"{stem} ({i}){ext}");
+            var next = Path.Combine(dir, $"{stem} ({i}){ext}");
             if (!File.Exists(next)) return next;
         }
 
-        return Path.Combine(SharedFolderPath, $"{stem}_{Guid.NewGuid().ToString("N")[..6]}{ext}");
+        return Path.Combine(dir, $"{stem}_{Guid.NewGuid().ToString("N")[..6]}{ext}");
     }
 }
