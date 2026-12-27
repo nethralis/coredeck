@@ -67,6 +67,10 @@ class JarvisController extends ChangeNotifier {
   /// Fires when Nara asks to switch 2nd Monitor display (0 = Mon 1, 1 = Mon 2).
   final ValueNotifier<int?> monitorSwitchRequest = ValueNotifier<int?>(null);
 
+  /// When 2nd Monitor is open, constrains the floating Nara Orb inside the rendered video rect
+  /// (never stuck in letterbox black bars) while still respecting SafeArea/punch-hole.
+  final ValueNotifier<Rect?> activeVideoBounds = ValueNotifier<Rect?>(null);
+
   /// Optional callback wired from MaterialApp to open Discord sheet with fuzzy search.
   void Function(String? guildQuery)? onOpenDiscordSheet;
 
@@ -88,9 +92,11 @@ class JarvisController extends ChangeNotifier {
   JarvisIntent? _pendingConfirmIntent;
   int _confirmCountdownSec = 0;
 
-  // Strict single-execution lock to completely prevent duplicate/repeating TTS replies!
+  // Strict single-execution & speech cancellation locks to completely prevent duplicate/cut-off TTS!
   bool _isHandlingCommand = false;
+  bool _finalHandledForCurrentSession = false;
   int _sessionGen = 0;
+  int _speechRequestId = 0;
   String _lastHandledKey = '';
   DateTime _lastHandledAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _speechInProgress = false;
@@ -228,6 +234,8 @@ class JarvisController extends ChangeNotifier {
     try {
       await _tts.stop();
     } catch (_) {}
+    // Brief settle so Android AudioFocus / MediaPlayer releases cleanly before next utterance
+    await Future<void>.delayed(const Duration(milliseconds: 45));
   }
 
   void _onNativeSpeechCompleted() {
@@ -241,13 +249,15 @@ class JarvisController extends ChangeNotifier {
   }
 
   /// Speaks strictly ONCE using Microsoft Edge Neural TTS (`id-ID-GadisNeural` / `en-GB-SoniaNeural`)
-  /// via Windows Agent, falling back cleanly to `flutter_tts` only if offline or unavailable.
+  /// via Windows Agent, falling back cleanly to `flutter_tts` ONLY if offline or unavailable.
+  /// Uses [_speechRequestId] so superseded/in-flight requests are always cancelled and NEVER overlap.
   Future<void> _speakOnce(String text, {required int gen, bool enterSpeakingVisual = true}) async {
     final clean = text.trim();
     if (clean.isEmpty || gen != _sessionGen) return;
 
+    final reqId = ++_speechRequestId;
     await _stopAllSpeech();
-    if (gen != _sessionGen) return;
+    if (reqId != _speechRequestId || gen != _sessionGen) return;
 
     _speechInProgress = true;
     if (enterSpeakingVisual && _visualState != JarvisVisualState.confirming) {
@@ -259,11 +269,15 @@ class JarvisController extends ChangeNotifier {
     if (connectionManager.status.isOnline) {
       final deck = DeckService(connectionManager);
       final mp3 = await deck.synthesizeNaraTts(clean, locale: _localeId);
-      if (gen != _sessionGen) return;
+      // Cancel cleanly if a newer speech request started while edge-tts was in flight!
+      if (reqId != _speechRequestId || gen != _sessionGen) return;
       if (mp3 != null && mp3.isNotEmpty) {
         final played = await NativeMediaBridge.playTtsAudioBytes(mp3);
+        if (reqId != _speechRequestId || gen != _sessionGen) {
+          await NativeMediaBridge.stopTtsAudio();
+          return;
+        }
         if (played) {
-          // Safety fallback auto-collapse in case MediaPlayer completion doesn't fire
           _autoCollapseTimer?.cancel();
           _autoCollapseTimer = Timer(const Duration(seconds: 9), _collapseToIdle);
           return;
@@ -271,9 +285,10 @@ class JarvisController extends ChangeNotifier {
       }
     }
 
-    // 2. Fallback to Android local flutter_tts ONLY when offline or Edge-TTS unavailable
-    if (gen != _sessionGen) return;
+    // 2. Fallback to Android local flutter_tts ONLY when offline or Edge-TTS failed
+    if (reqId != _speechRequestId || gen != _sessionGen) return;
     await _ensureTtsReady();
+    if (reqId != _speechRequestId || gen != _sessionGen) return;
     try {
       await _tts.stop();
       await _tts.speak(clean);
@@ -324,6 +339,8 @@ class JarvisController extends ChangeNotifier {
     _confirmTimer?.cancel();
     _pendingConfirmIntent = null;
     _isHandlingCommand = false;
+    _finalHandledForCurrentSession = false;
+    _speechRequestId++;
     final gen = ++_sessionGen;
 
     HapticFeedback.mediumImpact();
@@ -491,10 +508,12 @@ class JarvisController extends ChangeNotifier {
 
   Future<void> cancel() async {
     _sessionGen++;
+    _speechRequestId++;
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
     _pendingConfirmIntent = null;
     _isHandlingCommand = false;
+    _finalHandledForCurrentSession = false;
     try {
       await _stt.cancel();
     } catch (_) {}
@@ -503,7 +522,7 @@ class JarvisController extends ChangeNotifier {
   }
 
   Future<void> _handleFinalTranscript(String transcript, int gen) async {
-    if (_isHandlingCommand || gen != _sessionGen) return;
+    if (_finalHandledForCurrentSession || _isHandlingCommand || gen != _sessionGen) return;
 
     final clean = transcript.trim();
     if (clean.isEmpty) {
@@ -511,12 +530,13 @@ class JarvisController extends ChangeNotifier {
       return;
     }
 
-    // Debounce identical rapid callbacks from Android SpeechRecognizer
+    // Strict single-fire guard per listening session + rapid callback debounce
     final dedupKey = clean.toLowerCase();
     final now = DateTime.now();
-    if (dedupKey == _lastHandledKey && now.difference(_lastHandledAt).inMilliseconds < 1400) {
+    if (dedupKey == _lastHandledKey && now.difference(_lastHandledAt).inMilliseconds < 1800) {
       return;
     }
+    _finalHandledForCurrentSession = true;
     _isHandlingCommand = true;
     _lastHandledKey = dedupKey;
     _lastHandledAt = now;
@@ -884,6 +904,7 @@ class JarvisController extends ChangeNotifier {
     _confirmTimer?.cancel();
     _wakeRestartTimer?.cancel();
     monitorSwitchRequest.dispose();
+    activeVideoBounds.dispose();
     try {
       _stt.cancel();
       _tts.stop();

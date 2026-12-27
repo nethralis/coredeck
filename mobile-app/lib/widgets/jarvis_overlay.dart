@@ -6,14 +6,12 @@ import 'package:flutter/services.dart';
 
 import '../core/jarvis_controller.dart';
 
-/// Global Nara Floating Orb Overlay (Siri-style 3-layer organic waving aura ring):
-/// - Idle: stops AnimationController completely (0% CPU/GPU), dims/shrinks subtly after idle,
-///   freely draggable + spring edge-snap, respects punch-hole SafeArea padding.
+/// Global Nara Floating Orb Overlay — 100% matched to `nara_orb_preview.html`:
+/// - `drawEdgeWaveRing`: 3 organic multi-lobe perimeter wave rings (#10B981, #22D3EE, #A7F3D0)
+///   with soft glow + dark glass radial core (#1B2430 -> #0C0F14) + 2 breathing aurora blobs.
+/// - Idle: stops AnimationController completely (0% CPU/GPU), shrinks/dims neatly to edge.
+/// - Stays strictly inside active 2nd Monitor video display area (never in black bars) and respects punch-hole SafeArea.
 /// - Auto-hides smoothly (`viewInsets.bottom > 0`) whenever soft keyboard is open.
-/// - Listening: expands to bottom-center organic Siri aura orb whose 3 layered rings
-///   (emerald #10B981, cyan #22D3EE, mint #A7F3D0) ripple live with microphone `soundLevel`
-///   plus live partial transcript bubble.
-/// - Speaking / Done: gentle rhythmic breathing pulse synced to Nara's voice.
 class JarvisOverlay extends StatefulWidget {
   final JarvisController controller;
 
@@ -24,8 +22,8 @@ class JarvisOverlay extends StatefulWidget {
 }
 
 class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateMixin {
-  static const double _orbSize = 48.0;
-  static const double _activeOrbSize = 74.0;
+  static const double _orbCanvasSize = 104.0; // Base canvas size (scales 0.56 idle -> 1.0 listening -> 0.92 speaking)
+  static const double _idleVisualSize = 54.0;
   static const double _edgeMargin = 12.0;
   static const double _navClearance = 82.0;
 
@@ -37,6 +35,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   bool _idleDimmed = false;
   Timer? _idleDimTimer;
   Size _lastViewport = Size.zero;
+
+  // Continuous phase accumulator matching preview's `t += speed` while active (frozen at 0% CPU when idle!)
+  double _phaseT = 0.0;
+  Duration _lastTick = Duration.zero;
 
   @override
   void initState() {
@@ -53,10 +55,19 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     // Stopped completely when idle so GPU/CPU usage is strictly 0%!
     _auraCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    );
+      duration: const Duration(seconds: 60),
+    )..addListener(() {
+        final now = _auraCtrl.lastElapsedDuration ?? Duration.zero;
+        final dtSec = ((now - _lastTick).inMicroseconds / 1e6).clamp(0.0, 0.05);
+        _lastTick = now;
+        final state = widget.controller.visualState;
+        // Match preview speeds: listen = 0.085/frame (~5.1 rad/s), active/speaking = 0.05/frame (~3.0 rad/s)
+        final radPerSec = state == JarvisVisualState.listening ? 5.1 : 3.0;
+        _phaseT += radPerSec * dtSec;
+      });
 
     widget.controller.addListener(_onControllerUpdated);
+    widget.controller.activeVideoBounds.addListener(_onBoundsChanged);
     _syncAuraAnimation();
     _armIdleDimTimer();
   }
@@ -65,15 +76,23 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   void dispose() {
     _idleDimTimer?.cancel();
     widget.controller.removeListener(_onControllerUpdated);
+    widget.controller.activeVideoBounds.removeListener(_onBoundsChanged);
     _snapCtrl.dispose();
     _auraCtrl.dispose();
     _liveDragPos.dispose();
     super.dispose();
   }
 
+  void _onBoundsChanged() {
+    if (mounted && !_isDragging) {
+      _liveDragPos.value = null;
+      setState(() {});
+    }
+  }
+
   void _armIdleDimTimer() {
     _idleDimTimer?.cancel();
-    if (_idleDimmed) {
+    if (_idleDimmed && mounted) {
       setState(() => _idleDimmed = false);
     }
     _idleDimTimer = Timer(const Duration(seconds: 5), () {
@@ -89,12 +108,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       _idleDimTimer?.cancel();
       if (_idleDimmed && mounted) setState(() => _idleDimmed = false);
       if (!_auraCtrl.isAnimating) {
+        _lastTick = Duration.zero;
         _auraCtrl.repeat();
       }
     } else {
       if (_auraCtrl.isAnimating) {
         _auraCtrl.stop();
-        _auraCtrl.value = 0.0;
       }
       _armIdleDimTimer();
     }
@@ -109,14 +128,24 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
   Rect _dragBounds(Size viewport, EdgeInsets safePadding) {
     final isLandscape = viewport.width > viewport.height;
-    final bottomClear = isLandscape ? 16.0 : _navClearance;
-    // Respect horizontal punch-hole / notch padding in both landscapeLeft & landscapeRight!
-    final minX = safePadding.left + _edgeMargin;
-    final maxX = (viewport.width - safePadding.right - _orbSize - _edgeMargin)
+    final bottomClear = isLandscape ? 14.0 : _navClearance;
+
+    double minX = safePadding.left + _edgeMargin;
+    double maxX = (viewport.width - safePadding.right - _idleVisualSize - _edgeMargin)
         .clamp(minX, viewport.width);
-    final minY = safePadding.top + 14.0;
-    final maxY = (viewport.height - safePadding.bottom - bottomClear - _orbSize)
+    double minY = safePadding.top + 14.0;
+    double maxY = (viewport.height - safePadding.bottom - bottomClear - _idleVisualSize)
         .clamp(minY, viewport.height);
+
+    // Stay strictly inside the active 2nd Monitor video display area (never in letterbox black bars!)
+    final videoRect = widget.controller.activeVideoBounds.value;
+    if (videoRect != null && videoRect.width > _idleVisualSize + 24 && videoRect.height > _idleVisualSize + 24) {
+      minX = math.max(minX, videoRect.left + 8.0);
+      maxX = math.min(maxX, videoRect.right - _idleVisualSize - 8.0).clamp(minX, viewport.width);
+      minY = math.max(minY, videoRect.top + 8.0);
+      maxY = math.min(maxY, videoRect.bottom - _idleVisualSize - 8.0).clamp(minY, viewport.height);
+    }
+
     return Rect.fromLTRB(minX, minY, maxX, maxY);
   }
 
@@ -128,8 +157,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   }
 
   void _snapToEdge(Offset current, Rect bounds) {
-    final centerX = current.dx + _orbSize / 2;
-    final snapLeft = centerX < (bounds.left + bounds.right + _orbSize) / 2;
+    final centerX = current.dx + _idleVisualSize / 2;
+    final snapLeft = centerX < (bounds.left + bounds.right + _idleVisualSize) / 2;
     final targetX = snapLeft ? bounds.left : bounds.right;
     final targetY = current.dy.clamp(bounds.top, bounds.bottom);
     final target = Offset(targetX, targetY);
@@ -160,7 +189,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         }
         _lastViewport = viewport;
 
-        // Auto-hide smoothly whenever the soft keyboard is open so Nara never overlaps typing/Send!
         final keyboardOpen = mq.viewInsets.bottom > 0;
         final bounds = _dragBounds(viewport, mq.padding);
         final isLandscape = viewport.width > viewport.height;
@@ -168,12 +196,24 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         final state = ctrl.visualState;
 
         final isAmber = state == JarvisVisualState.warning || state == JarvisVisualState.confirming;
-        final accent = isAmber ? const Color(0xFFF59E0B) : const Color(0xFF10B981);
+        final accent = isAmber
+            ? const Color(0xFFF59E0B)
+            : (state == JarvisVisualState.speaking || state == JarvisVisualState.success
+                ? const Color(0xFF22D3EE)
+                : const Color(0xFF10B981));
 
-        final activeBottomOffset = mq.padding.bottom + (isLandscape ? 16.0 : 84.0);
-        final activeTop = (viewport.height - activeBottomOffset - _activeOrbSize)
-            .clamp(mq.padding.top + 60.0, viewport.height - _activeOrbSize - 12.0);
-        final activeLeft = (viewport.width - _activeOrbSize) / 2.0;
+        // Center active orb horizontally within video display rect (or screen)
+        final videoRect = ctrl.activeVideoBounds.value;
+        final activeCenterX = (videoRect != null && videoRect.width > _orbCanvasSize)
+            ? videoRect.center.dx
+            : viewport.width / 2.0;
+        final activeBottomEdge = (videoRect != null && videoRect.height > _orbCanvasSize)
+            ? math.min(videoRect.bottom - 10.0, viewport.height - mq.padding.bottom - 10.0)
+            : viewport.height - mq.padding.bottom - (isLandscape ? 14.0 : 80.0);
+
+        final activeSize = state == JarvisVisualState.listening ? _orbCanvasSize : _orbCanvasSize * 0.92;
+        final activeLeft = (activeCenterX - activeSize / 2.0).clamp(mq.padding.left + 8.0, viewport.width - activeSize - mq.padding.right - 8.0);
+        final activeTop = (activeBottomEdge - activeSize).clamp(mq.padding.top + 56.0, viewport.height - activeSize - 8.0);
 
         return IgnorePointer(
           ignoring: keyboardOpen,
@@ -191,37 +231,41 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                 final double targetLeft = isActive ? activeLeft : clampedIdle.dx;
                 final double targetTop = isActive ? activeTop : clampedIdle.dy;
-                final double targetSize = isActive ? _activeOrbSize : _orbSize;
+                final double targetSize = isActive ? activeSize : _idleVisualSize;
 
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Live transcript / response / 5s confirmation bubble floating above the Siri orb
+                    // Floating pill/card transcript & confirmation bubble above the Siri Orb
                     if (isActive)
                       Positioned(
                         left: mq.padding.left + 18,
                         right: mq.padding.right + 18,
-                        bottom: viewport.height - targetTop + 12,
+                        bottom: viewport.height - targetTop + 8,
                         child: Center(
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 360),
+                            constraints: const BoxConstraints(maxWidth: 340),
                             child: Material(
                               color: Colors.transparent,
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 220),
                                 curve: Curves.easeOutCubic,
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xF00C0F14),
-                                  borderRadius: BorderRadius.circular(15),
+                                  color: const Color(0xF214161B),
+                                  borderRadius: BorderRadius.circular(
+                                    state == JarvisVisualState.confirming ? 15 : 22,
+                                  ),
                                   border: Border.all(
-                                    color: accent.withValues(alpha: 0.55),
+                                    color: isAmber
+                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.6)
+                                        : const Color(0xFF23262F),
                                     width: 1.1,
                                   ),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.52),
-                                      blurRadius: 20,
+                                      color: Colors.black.withValues(alpha: 0.50),
+                                      blurRadius: 18,
                                       offset: const Offset(0, 6),
                                     ),
                                   ],
@@ -231,36 +275,43 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Row(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Container(
-                                          width: 7,
-                                          height: 7,
+                                          width: 8,
+                                          height: 8,
                                           decoration: BoxDecoration(
                                             color: accent,
                                             shape: BoxShape.circle,
                                           ),
                                         ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          switch (state) {
-                                            JarvisVisualState.listening =>
-                                              'NARA · ${ctrl.isEnglish ? "EN" : "ID"} MENDENGARKAN',
-                                            JarvisVisualState.thinking => 'NARA · MEMPROSES',
-                                            JarvisVisualState.speaking => 'NARA · BERBICARA',
-                                            JarvisVisualState.confirming =>
-                                              'NARA · KONFIRMASI (${ctrl.confirmCountdownSec}d)',
-                                            JarvisVisualState.success => 'NARA · SELESAI',
-                                            JarvisVisualState.warning => 'NARA · INFO',
-                                            JarvisVisualState.idle => 'NARA',
-                                          },
-                                          style: TextStyle(
-                                            color: accent,
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w700,
-                                            letterSpacing: 0.8,
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            switch (state) {
+                                              JarvisVisualState.listening =>
+                                                ctrl.liveTranscript.isEmpty
+                                                    ? (ctrl.isEnglish
+                                                        ? 'Nara · Listening...'
+                                                        : 'Nara · Mendengarkan...')
+                                                    : 'Nara · "${ctrl.liveTranscript}"',
+                                              JarvisVisualState.thinking => 'Nara · Memproses...',
+                                              JarvisVisualState.confirming =>
+                                                'Nara · ${ctrl.responseText}',
+                                              JarvisVisualState.speaking || JarvisVisualState.success =>
+                                                '✓ Nara · "${ctrl.responseText}"',
+                                              JarvisVisualState.warning => 'Nara · ${ctrl.responseText}',
+                                              JarvisVisualState.idle => 'Nara',
+                                            },
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w500,
+                                              height: 1.35,
+                                            ),
                                           ),
                                         ),
-                                        const Spacer(),
+                                        const SizedBox(width: 6),
                                         GestureDetector(
                                           onTap: ctrl.cancel,
                                           child: const Icon(
@@ -270,22 +321,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                           ),
                                         ),
                                       ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      state == JarvisVisualState.listening
-                                          ? (ctrl.liveTranscript.isEmpty
-                                              ? (ctrl.isEnglish
-                                                  ? 'Listening... speak a command'
-                                                  : 'Ucapkan perintah untuk Nara...')
-                                              : '"${ctrl.liveTranscript}"')
-                                          : ctrl.responseText,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w500,
-                                        height: 1.35,
-                                      ),
                                     ),
                                     if (state == JarvisVisualState.confirming) ...[
                                       const SizedBox(height: 10),
@@ -337,7 +372,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         ),
                       ),
 
-                    // Siri-Style Organic Aura Orb (Idle static 0% CPU <-> Active bottom-center waving aura)
+                    // Exact Preview-Matched Nara Floating Orb (Static 0% CPU Idle <-> Live Edge-Wave Active)
                     AnimatedPositioned(
                       duration: _isDragging
                           ? Duration.zero
@@ -398,25 +433,29 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               : null,
                           child: AnimatedOpacity(
                             duration: const Duration(milliseconds: 350),
-                            opacity: (!isActive && _idleDimmed && !_isDragging) ? 0.56 : 1.0,
+                            opacity: (!isActive && _idleDimmed && !_isDragging) ? 0.58 : 1.0,
                             child: AnimatedScale(
                               scale: _isDragging
                                   ? 1.12
-                                  : (!isActive && _idleDimmed ? 0.90 : 1.0),
+                                  : (!isActive && _idleDimmed ? 0.88 : 1.0),
                               duration: const Duration(milliseconds: 220),
                               curve: Curves.easeOutCubic,
                               child: isActive
                                   ? AnimatedBuilder(
                                       animation: _auraCtrl,
-                                      builder: (_, __) => _buildAuraOrb(
-                                        phase: _auraCtrl.value,
+                                      builder: (_, __) => _buildOrbCanvas(
+                                        t: _phaseT,
                                         state: state,
                                         soundLevel: ctrl.soundLevel,
                                         isAmber: isAmber,
-                                        accent: accent,
                                       ),
                                     )
-                                  : _buildStaticIdleOrb(accent),
+                                  : _buildOrbCanvas(
+                                      t: 0.4,
+                                      state: JarvisVisualState.idle,
+                                      soundLevel: 0.0,
+                                      isAmber: false,
+                                    ),
                             ),
                           ),
                         ),
@@ -432,165 +471,210 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     );
   }
 
-  /// Zero-animation static glass orb for idle state (strictly 0% CPU/GPU).
-  Widget _buildStaticIdleOrb(Color accent) {
-    return Container(
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: const Color(0xEB0C0F14),
-        border: Border.all(color: accent.withValues(alpha: 0.65), width: 1.3),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF10B981).withValues(alpha: 0.22),
-            blurRadius: 12,
-            spreadRadius: 0.5,
-          ),
-        ],
-      ),
-      child: Center(
-        child: Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(
-              colors: [
-                const Color(0xFF22D3EE).withValues(alpha: 0.28),
-                const Color(0xFF10B981).withValues(alpha: 0.14),
-                Colors.transparent,
-              ],
-            ),
-          ),
-          child: const Icon(
-            Icons.auto_awesome_rounded,
-            size: 17,
-            color: Color(0xFFA7F3D0),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAuraOrb({
-    required double phase,
+  Widget _buildOrbCanvas({
+    required double t,
     required JarvisVisualState state,
     required double soundLevel,
     required bool isAmber,
-    required Color accent,
   }) {
-    final speakPulse = state == JarvisVisualState.speaking || state == JarvisVisualState.success
-        ? 1.0 + 0.045 * math.sin(phase * 2 * math.pi * 2)
+    final isIdle = state == JarvisVisualState.idle;
+    final isListen = state == JarvisVisualState.listening;
+    final ampScale = isIdle
+        ? 0.22
+        : (isListen ? (0.65 + soundLevel * 0.65).clamp(0.65, 1.35) : 0.60);
+    final speakPulse = (state == JarvisVisualState.speaking || state == JarvisVisualState.success)
+        ? 1.0 + 0.035 * math.sin(t * 2.2)
         : 1.0;
-
-    final icon = switch (state) {
-      JarvisVisualState.listening => Icons.mic_rounded,
-      JarvisVisualState.thinking => Icons.auto_awesome_rounded,
-      JarvisVisualState.speaking => Icons.graphic_eq_rounded,
-      JarvisVisualState.confirming => Icons.shield_outlined,
-      JarvisVisualState.success => Icons.check_rounded,
-      JarvisVisualState.warning => Icons.priority_high_rounded,
-      JarvisVisualState.idle => Icons.auto_awesome_rounded,
-    };
 
     return Transform.scale(
       scale: speakPulse,
       child: CustomPaint(
-        painter: _NaraSiriAuraPainter(
-          phase: phase,
-          amplitude: state == JarvisVisualState.listening
-              ? (0.28 + soundLevel * 0.72)
-              : (state == JarvisVisualState.speaking ? 0.36 : 0.24),
+        painter: _NaraPreviewOrbPainter(
+          t: t,
+          ampScale: ampScale,
+          isIdle: isIdle,
           isAmber: isAmber,
-        ),
-        child: Center(
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xF50C0F14),
-              border: Border.all(
-                color: accent.withValues(alpha: 0.55),
-                width: 1.0,
-              ),
-            ),
-            child: Icon(
-              icon,
-              size: 21,
-              color: isAmber ? const Color(0xFFFCD34D) : const Color(0xFFA7F3D0),
-            ),
-          ),
         ),
       ),
     );
   }
 }
 
-/// CustomPainter rendering 3 layered organic Siri-style waving aura rings around the orb:
-/// emerald (#10B981), cyan (#22D3EE), and mint (#A7F3D0) over dark glass core (#0C0F14).
-class _NaraSiriAuraPainter extends CustomPainter {
-  final double phase;
-  final double amplitude;
+/// 1:1 Flutter translation of `nara_orb_preview.html`:
+/// - Soft radial outer halo (#10B981 28% -> #22D3EE 12% -> transparent 72%)
+/// - Dark glass center core (#1B2430 -> #0C0F14)
+/// - 2 breathing aurora blobs clipped inside the glass core
+/// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (96 steps, glow + crisp stroke)
+class _NaraPreviewOrbPainter extends CustomPainter {
+  final double t;
+  final double ampScale;
+  final bool isIdle;
   final bool isAmber;
 
-  const _NaraSiriAuraPainter({
-    required this.phase,
-    required this.amplitude,
+  const _NaraPreviewOrbPainter({
+    required this.t,
+    required this.ampScale,
+    required this.isIdle,
     required this.isAmber,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final baseRadius = (math.min(size.width, size.height) / 2) - 8.0;
-    final theta = phase * 2 * math.pi;
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2.0;
+    final cy = h / 2.0;
+    final s = math.min(w, h) / 128.0; // Exact 128px preview coordinate scale
+    final r = 42.0 * s;
 
-    final colors = isAmber
-        ? const [Color(0xFFF59E0B), Color(0xFFFBBF24), Color(0xFFFDE68A)]
-        : const [Color(0xFF10B981), Color(0xFF22D3EE), Color(0xFFA7F3D0)];
+    final c1 = isAmber ? const Color(0xFFF59E0B) : const Color(0xFF10B981);
+    final c2 = isAmber ? const Color(0xFFFBBF24) : const Color(0xFF22D3EE);
+    final c3 = isAmber ? const Color(0xFFFDE68A) : const Color(0xFFA7F3D0);
 
-    // Soft outer ambient halo
-    final haloPaint = Paint()
-      ..color = colors[0].withValues(alpha: 0.16 + amplitude * 0.12)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12);
-    canvas.drawCircle(center, baseRadius + 4.0 * amplitude, haloPaint);
+    // 1. Outer ambient radial glow (matches #orb-glow)
+    final glowOpacity = isIdle ? 0.35 : 1.0;
+    final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: (isIdle ? 52.0 : 68.0) * s);
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          c1.withValues(alpha: 0.28 * glowOpacity),
+          c2.withValues(alpha: 0.12 * glowOpacity),
+          Colors.transparent,
+        ],
+        stops: const [0.0, 0.45, 0.72],
+      ).createShader(glowRect);
+    canvas.drawCircle(Offset(cx, cy), (isIdle ? 52.0 : 68.0) * s, glowPaint);
 
-    for (int layer = 0; layer < 3; layer++) {
-      final path = Path();
-      const segments = 48;
-      final freq1 = 3 + layer;
-      final freq2 = 2 + (layer % 2);
-      final dir = layer.isEven ? 1.0 : -1.0;
-      final maxWave = (2.8 + layer * 1.1) * amplitude;
+    // 2. Soft dark glass center core (#1B2430 -> #0C0F14) + 2 breathing aurora blobs
+    canvas.save();
+    final corePath = Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r - 2.0 * s));
+    canvas.clipPath(corePath);
 
-      for (int i = 0; i <= segments; i++) {
-        final angle = (i / segments) * 2 * math.pi;
-        final w1 = math.sin(angle * freq1 + theta * dir * (1.2 + layer * 0.35));
-        final w2 = math.cos(angle * freq2 - theta * (0.9 + layer * 0.25));
-        final r = baseRadius + (w1 * 0.65 + w2 * 0.35) * maxWave;
-        final x = center.dx + r * math.cos(angle);
-        final y = center.dy + r * math.sin(angle);
-        if (i == 0) {
-          path.moveTo(x, y);
-        } else {
-          path.lineTo(x, y);
-        }
+    final bgShader = RadialGradient(
+      center: const Alignment(0.0, -0.24),
+      radius: 1.05,
+      colors: const [Color(0xFF1B2430), Color(0xFF0C0F14)],
+    ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r));
+    canvas.drawCircle(Offset(cx, cy), r, Paint()..shader = bgShader);
+
+    // Aurora blob 1 (emerald)
+    final b1 = Offset(cx + math.cos(t * 0.7) * 12.0 * s, cy + math.sin(t * 0.9) * 10.0 * s);
+    final b1Alpha = (0.38 * ampScale + 0.08).clamp(0.0, 0.85);
+    canvas.drawCircle(
+      b1,
+      34.0 * s,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [c1.withValues(alpha: b1Alpha), c1.withValues(alpha: 0.0)],
+        ).createShader(Rect.fromCircle(center: b1, radius: 34.0 * s)),
+    );
+
+    // Aurora blob 2 (cyan)
+    final b2 = Offset(cx + math.cos(-t * 0.6 + 2.2) * 14.0 * s, cy + math.sin(-t * 0.8 + 1.1) * 10.0 * s);
+    final b2Alpha = (0.32 * ampScale + 0.05).clamp(0.0, 0.80);
+    canvas.drawCircle(
+      b2,
+      30.0 * s,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [c2.withValues(alpha: b2Alpha), c2.withValues(alpha: 0.0)],
+        ).createShader(Rect.fromCircle(center: b2, radius: 30.0 * s)),
+    );
+    canvas.restore();
+
+    // 3. Exact `drawEdgeWaveRing` x 3 layers around the perimeter
+    _drawEdgeWaveRing(
+      canvas,
+      cx: cx,
+      cy: cy,
+      baseR: r + 1.0 * s,
+      phase: t * 1.4,
+      amp: 5.2 * ampScale * s,
+      lobes: 3,
+      color: c1,
+      alpha: isIdle ? 0.45 : 0.92,
+      lineWidth: 2.4 * s,
+      blurSigma: 6.0 * s,
+    );
+    _drawEdgeWaveRing(
+      canvas,
+      cx: cx,
+      cy: cy,
+      baseR: r + 2.0 * s,
+      phase: -t * 1.1 + 1.6,
+      amp: 4.4 * ampScale * s,
+      lobes: 4,
+      color: c2,
+      alpha: isIdle ? 0.30 : 0.78,
+      lineWidth: 2.0 * s,
+      blurSigma: 5.5 * s,
+    );
+    _drawEdgeWaveRing(
+      canvas,
+      cx: cx,
+      cy: cy,
+      baseR: r,
+      phase: t * 0.9 + 3.1,
+      amp: 3.0 * ampScale * s,
+      lobes: 5,
+      color: c3,
+      alpha: isIdle ? 0.20 : 0.60,
+      lineWidth: 1.4 * s,
+      blurSigma: 4.5 * s,
+    );
+  }
+
+  void _drawEdgeWaveRing(
+    Canvas canvas, {
+    required double cx,
+    required double cy,
+    required double baseR,
+    required double phase,
+    required double amp,
+    required int lobes,
+    required Color color,
+    required double alpha,
+    required double lineWidth,
+    required double blurSigma,
+  }) {
+    const steps = 96;
+    final path = Path();
+    for (int i = 0; i <= steps; i++) {
+      final a = (i / steps) * math.pi * 2.0;
+      final wobble = math.sin(a * lobes + phase) * amp +
+          math.sin(a * (lobes + 2) - phase * 1.35) * (amp * 0.45);
+      final rr = baseR + wobble;
+      final x = cx + math.cos(a) * rr;
+      final y = cy + math.sin(a) * rr;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
       }
-      path.close();
-
-      final ringPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = layer == 2 ? 1.6 : 2.3
-        ..color = colors[layer].withValues(alpha: layer == 0 ? 0.85 : (layer == 1 ? 0.72 : 0.62))
-        ..maskFilter = layer < 2 ? const MaskFilter.blur(BlurStyle.normal, 3.0) : null;
-      canvas.drawPath(path, ringPaint);
     }
+    path.close();
+
+    // Soft glow pass (matches canvas shadowColor + shadowBlur: 12)
+    final glowPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = lineWidth + 1.2
+      ..color = color.withValues(alpha: alpha * 0.55)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma);
+    canvas.drawPath(path, glowPaint);
+
+    // Crisp organic perimeter wave stroke
+    final strokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = lineWidth
+      ..color = color.withValues(alpha: alpha);
+    canvas.drawPath(path, strokePaint);
   }
 
   @override
-  bool shouldRepaint(covariant _NaraSiriAuraPainter oldDelegate) {
-    return oldDelegate.phase != phase ||
-        oldDelegate.amplitude != amplitude ||
+  bool shouldRepaint(covariant _NaraPreviewOrbPainter oldDelegate) {
+    return oldDelegate.t != t ||
+        oldDelegate.ampScale != ampScale ||
+        oldDelegate.isIdle != isIdle ||
         oldDelegate.isAmber != isAmber;
   }
 }
