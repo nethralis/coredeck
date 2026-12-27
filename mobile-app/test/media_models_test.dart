@@ -387,4 +387,40 @@ void main() {
     expect(AudioRoutingMode.phone.wireValue, 'phone');
     expect(AudioRoutingMode.both.shortLabel, 'Keduanya');
   });
+
+  test('DisplayTouchMapper.computeSafeVideoBounds respects punch-hole padding in both landscapeLeft and landscapeRight', () {
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+
+    // landscapeLeft: punch-hole cutout on left (42dp) in Fill mode
+    const padLeft = EdgeInsets.only(left: 42);
+    final boundsLeft = DisplayTouchMapper.computeSafeVideoBounds(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fill,
+      safePadding: padLeft,
+    );
+    expect(boundsLeft.left, greaterThanOrEqualTo(42.0 + 8.0));
+    expect(boundsLeft.right, lessThanOrEqualTo(box.width - 8.0));
+
+    // landscapeRight (180° flip): punch-hole cutout flips to right (42dp)
+    const padRight = EdgeInsets.only(right: 42);
+    final boundsRight = DisplayTouchMapper.computeSafeVideoBounds(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fill,
+      safePadding: padRight,
+    );
+    expect(boundsRight.left, greaterThanOrEqualTo(8.0));
+    expect(boundsRight.right, lessThanOrEqualTo(box.width - 42.0 - 8.0));
+
+    // effectiveSafePadding preserves viewPadding cutout even when immersiveSticky zeroes padding
+    const mq = MediaQueryData(
+      size: box,
+      padding: EdgeInsets.zero,
+      viewPadding: EdgeInsets.only(right: 42),
+    );
+    final eff = DisplayTouchMapper.effectiveSafePadding(mq);
+    expect(eff.right, 42.0);
+  });
 }

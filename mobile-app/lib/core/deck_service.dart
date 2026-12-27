@@ -411,7 +411,36 @@ class DeckService {
     );
   }
 
-  // --- Nara Voice Assistant: Edge Neural TTS & On-Demand Ollama Fallback ---
+  // --- Nara Voice & AI Assistant: Edge Neural TTS, Config & Multi-Step Intent Resolve ---
+  Future<NaraConfigModel> getNaraConfig() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/config',
+      creds: creds,
+    );
+    return NaraConfigModel.fromJson(json);
+  }
+
+  Future<NaraConfigModel> updateNaraConfig({
+    String? provider,
+    String? geminiApiKey,
+    String? groqApiKey,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final payload = <String, dynamic>{};
+    if (provider != null) payload['provider'] = provider;
+    if (geminiApiKey != null) payload['geminiApiKey'] = geminiApiKey;
+    if (groqApiKey != null) payload['groqApiKey'] = groqApiKey;
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/config',
+      creds: creds,
+      payload: payload,
+    );
+    return NaraConfigModel.fromJson(json);
+  }
+
   Future<Uint8List?> synthesizeNaraTts(String text, {String locale = 'id_ID'}) async {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
@@ -430,9 +459,10 @@ class DeckService {
     }
   }
 
-  Future<Map<String, dynamic>?> resolveNaraIntentViaOllama(
+  Future<Map<String, dynamic>?> resolveNaraIntent(
     String transcript, {
     String locale = 'id_ID',
+    List<Map<String, String>>? history,
   }) async {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
@@ -442,12 +472,53 @@ class DeckService {
         baseUrl: baseUrl,
         pathAndQuery: '/api/v1/nara/resolve',
         creds: creds,
-        payload: {'transcript': transcript, 'locale': locale},
-        timeout: const Duration(seconds: 35),
+        payload: {
+          'transcript': transcript,
+          'locale': locale,
+          if (history != null && history.isNotEmpty) 'history': history,
+        },
+        timeout: const Duration(seconds: 25),
       );
     } catch (_) {
       return null;
     }
+  }
+
+  Future<Map<String, dynamic>?> resolveNaraIntentViaOllama(
+    String transcript, {
+    String locale = 'id_ID',
+    List<Map<String, String>>? history,
+  }) {
+    return resolveNaraIntent(transcript, locale: locale, history: history);
+  }
+}
+
+class NaraConfigModel {
+  final String provider;
+  final bool geminiConfigured;
+  final String? geminiKeyHint;
+  final bool groqConfigured;
+  final String? groqKeyHint;
+  final String ttsVoice;
+
+  const NaraConfigModel({
+    required this.provider,
+    required this.geminiConfigured,
+    this.geminiKeyHint,
+    required this.groqConfigured,
+    this.groqKeyHint,
+    required this.ttsVoice,
+  });
+
+  factory NaraConfigModel.fromJson(Map<String, dynamic> json) {
+    return NaraConfigModel(
+      provider: (json['provider'] ?? 'auto').toString(),
+      geminiConfigured: json['geminiConfigured'] == true,
+      geminiKeyHint: json['geminiKeyHint']?.toString(),
+      groqConfigured: json['groqConfigured'] == true,
+      groqKeyHint: json['groqKeyHint']?.toString(),
+      ttsVoice: (json['ttsVoice'] ?? 'en-US-AvaMultilingualNeural').toString(),
+    );
   }
 }
 

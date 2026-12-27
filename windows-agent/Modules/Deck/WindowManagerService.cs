@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -15,7 +16,8 @@ public sealed record WindowItemInfo(
     bool IsMinimized,
     bool IsMaximized,
     bool IsProtected,
-    string? IconBase64);
+    string? IconBase64,
+    [property: JsonIgnore] string? ExePath = null);
 
 public sealed record BatchCloseResult(int ClosedCount, int SkippedProtectedCount);
 
@@ -113,7 +115,8 @@ public sealed class WindowManagerService
                 IsIconic(hWnd),
                 IsZoomed(hWnd),
                 isProtected,
-                iconBase64));
+                iconBase64,
+                exePath));
 
             return true;
         }, IntPtr.Zero);

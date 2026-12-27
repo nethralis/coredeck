@@ -26,7 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
  * - Burst-tolerant GOP-aware drop-to-latest: absorbs normal 60 FPS TCP/Wi-Fi micro-bursts
  *   (up to 8 frames / 220ms) without triggering false IDR resync freezes or sharp/blurry flashes,
  *   while still preventing latency drift on genuine stalls.
- * - BT.709 Full Range + KEY_LOW_LATENCY + KEY_OPERATING_RATE (with safe fallback on picky SoCs).
+ * - BT.709 Limited Range (tv, matching Windows IntelQsvStreamRunner) + KEY_LOW_LATENCY +
+ *   KEY_OPERATING_RATE (with safe fallback on picky SoCs).
  * - Measures & logs per-frame queue + hardware decode latency every 2.5s.
  */
 class H264SurfaceDecoder(
@@ -139,7 +140,16 @@ class H264SurfaceDecoder(
                 }
 
                 override fun onOutputFormatChanged(mcRef: MediaCodec, format: MediaFormat) {
-                    Log.i(TAG, "MediaCodec output format: $format")
+                    val std = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        format.containsKey(MediaFormat.KEY_COLOR_STANDARD)
+                    ) format.getInteger(MediaFormat.KEY_COLOR_STANDARD) else -1
+                    val rng = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        format.containsKey(MediaFormat.KEY_COLOR_RANGE)
+                    ) format.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
+                    val trc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+                    ) format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
+                    Log.i(TAG, "MediaCodec output format (std=$std rng=$rng trc=$trc): $format")
                 }
             }, handler)
 
@@ -163,8 +173,10 @@ class H264SurfaceDecoder(
     private fun buildMediaFormat(includeLowLatencyHints: Boolean): MediaFormat {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            // Strictly match Windows IntelQsvStreamRunner BT.709 Limited Range (tv, video_full_range_flag=0)
+            // so Android MediaCodec + Impeller Vulkan SurfaceProducer render crisp true blacks with zero fog.
             format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         }
         if (includeLowLatencyHints) {

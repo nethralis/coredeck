@@ -1,61 +1,89 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using CoreDeck.Agent.Core.Security;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
-public sealed record NaraOllamaIntentResult(
+public sealed record NaraHistoryTurn(
+    string? Role,
+    string? Text);
+
+public sealed record NaraActionStep(
+    string Intent,
+    string? Target,
+    string? SecondaryTarget,
+    int? NumberValue);
+
+public sealed record NaraResolveResult(
     bool Ok,
     string Intent,
     string? Target,
     string? SecondaryTarget,
     int? NumberValue,
     string? Reply,
-    string? Provider);
+    string? Provider,
+    IReadOnlyList<NaraActionStep> Actions);
+
+public sealed record NaraPublicConfig(
+    string Provider,
+    bool GeminiConfigured,
+    string? GeminiKeyHint,
+    bool GroqConfigured,
+    string? GroqKeyHint,
+    string TtsVoice);
 
 /// <summary>
-/// Free, on-demand backend for Nara Voice Assistant:
+/// Cloud-powered, zero-local-VRAM backend for Nara Assistant:
 /// 1. Microsoft Edge Neural TTS (`en-US-AvaMultilingualNeural`, natural ID + EN, zero API key)
-///    with lightweight in-memory phrase cache.
-/// 2. Silent on-demand Ollama local LLM fallback (`qwen2.5:3b` on http://127.0.0.1:11434) with
-///    short `keep_alive` so RAM/GPU stay completely clean when idle.
+///    with fast native C# WebSocket streaming, emoji/markdown sanitization, and phrase caching.
+/// 2. Google Gemini Flash primary (`gemini-2.5-flash` with automatic `gemini-2.0-flash` fallback)
+///    + optional Groq (`llama-3.3-70b-versatile`) with API keys stored strictly in Windows DPAPI.
 /// </summary>
 public sealed class NaraAssistantService
 {
     public const string DefaultIndonesianVoice = "en-US-AvaMultilingualNeural";
     public const string DefaultEnglishVoice = "en-US-AvaMultilingualNeural";
-    public const string DefaultOllamaModel = "qwen2.5:3b";
-    public const string OllamaBaseUrl = "http://127.0.0.1:11434";
 
-    private static readonly HttpClient OllamaHttp = new() { Timeout = TimeSpan.FromSeconds(35) };
-    private static readonly HttpClient PingHttp = new() { Timeout = TimeSpan.FromMilliseconds(1200) };
+    public const string GeminiPrimaryModel = "gemini-2.5-flash";
+    public const string GeminiFallbackModel = "gemini-2.0-flash";
+    public const string GroqDefaultModel = "llama-3.3-70b-versatile";
 
-    public static string OllamaLogPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
-        "logs",
-        "nara_ollama.log");
+    public const string GeminiSecretKey = "nara.gemini_api_key";
+    public const string GroqSecretKey = "nara.groq_api_key";
+    public const string ProviderSecretKey = "nara.provider";
 
-    private static void AppendOllamaLog(string line)
+    private const string GeminiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/models";
+    private const string GroqChatCompletionsUrl = "https://api.groq.com/openai/v1/chat/completions";
+
+    private const string EdgeTrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+    private const string EdgeSecMsGecVersion = "1-130.0.2849.68";
+    private const int MaxTtsCacheEntries = 64;
+    private const int MaxMultiStepActions = 6;
+
+    private static readonly HttpClient SharedAiHttp = new()
     {
-        try
-        {
-            var path = OllamaLogPath;
-            var dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            if (File.Exists(path) && new FileInfo(path).Length > 128 * 1024)
-            {
-                File.WriteAllText(path, string.Empty);
-            }
-            File.AppendAllText(path, $"[{DateTimeOffset.Now:HH:mm:ss.fff}] {line}{Environment.NewLine}");
-        }
-        catch { }
-    }
+        Timeout = TimeSpan.FromSeconds(18)
+    };
+
+    private static readonly Regex SecretRedactionRegex = new(
+        @"(AQ\.[A-Za-z0-9._\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|gsk_[0-9A-Za-z_\-]{12,}|Bearer\s+[A-Za-z0-9._\-]+|key=[^&\s""']+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex MarkdownInlineRegex = new(
+        @"(\*\*|__|~~|`|#{1,6}\s*)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex WhitespaceCollapseRegex = new(
+        @"\s+",
+        RegexOptions.Compiled);
 
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -65,14 +93,50 @@ public sealed class NaraAssistantService
         "screenshot", "screenshotAll", "applyProfile",
         "mediaPlayPause", "mediaNext", "mediaPrev",
         "switchMonitor",
-        "openApp", "focusApp", "closeApp",
+        "openApp", "focusApp", "closeApp", "closeTab",
         "webSearch",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
     };
 
+    private readonly DpapiSecretStore _secretStore;
+    private readonly HttpClient _http;
     private readonly ConcurrentDictionary<string, byte[]> _ttsCache = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _ollamaStartLock = new(1, 1);
+
+    public NaraAssistantService(DpapiSecretStore? secretStore = null, HttpClient? httpClient = null)
+    {
+        _secretStore = secretStore ?? new DpapiSecretStore();
+        _http = httpClient ?? SharedAiHttp;
+    }
+
+    public static string AiLogPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CoreDeck",
+        "logs",
+        "nara_ai.log");
+
+    public static string SanitizeLogText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        return SecretRedactionRegex.Replace(text, "[REDACTED]");
+    }
+
+    private static void AppendAiLog(string line)
+    {
+        try
+        {
+            var path = AiLogPath;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (File.Exists(path) && new FileInfo(path).Length > 128 * 1024)
+            {
+                File.WriteAllText(path, string.Empty);
+            }
+            var safe = SanitizeLogText(line);
+            File.AppendAllText(path, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {safe}{Environment.NewLine}");
+        }
+        catch { }
+    }
 
     public static string ResolveVoiceForLocale(string? locale)
     {
@@ -80,21 +144,156 @@ public sealed class NaraAssistantService
         return clean.StartsWith("en") ? DefaultEnglishVoice : DefaultIndonesianVoice;
     }
 
-    private const string EdgeTrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-    private const string EdgeSecMsGecVersion = "1-130.0.2849.68";
+    public static string NormalizeProvider(string? provider)
+    {
+        return (provider ?? "auto").Trim().ToLowerInvariant() switch
+        {
+            "gemini" => "gemini",
+            "groq" => "groq",
+            _ => "auto"
+        };
+    }
+
+    /// <summary>
+    /// Validates BOTH new Gemini API key format (`AQ...`) and classic format (`AIza...`).
+    /// Rejects whitespace, control chars, or suspiciously short tokens.
+    /// </summary>
+    public static bool IsValidGeminiApiKey(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return false;
+        var key = rawKey.Trim();
+        if (key.Length is < 16 or > 256) return false;
+        if (key.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
+        return key.StartsWith("AQ", StringComparison.Ordinal) ||
+               key.StartsWith("AIza", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Validates Groq API keys (`gsk_...`).
+    /// </summary>
+    public static bool IsValidGroqApiKey(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return false;
+        var key = rawKey.Trim();
+        if (key.Length is < 16 or > 256) return false;
+        if (key.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
+        return key.StartsWith("gsk_", StringComparison.Ordinal);
+    }
+
+    public NaraPublicConfig GetPublicConfig()
+    {
+        var provider = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var groqKey = _secretStore.GetSecret(GroqSecretKey);
+
+        return new NaraPublicConfig(
+            Provider: provider,
+            GeminiConfigured: !string.IsNullOrWhiteSpace(geminiKey),
+            GeminiKeyHint: DpapiSecretStore.MaskApiKeyHint(geminiKey),
+            GroqConfigured: !string.IsNullOrWhiteSpace(groqKey),
+            GroqKeyHint: DpapiSecretStore.MaskApiKeyHint(groqKey),
+            TtsVoice: DefaultIndonesianVoice);
+    }
+
+    public (bool Ok, NaraPublicConfig Config, string? Error) UpdateConfig(
+        string? provider,
+        string? geminiApiKey,
+        string? groqApiKey)
+    {
+        // Validate any newly supplied non-empty keys before persisting anything.
+        if (geminiApiKey is not null && geminiApiKey.Length > 0 && !IsValidGeminiApiKey(geminiApiKey))
+        {
+            return (false, GetPublicConfig(), "Format Gemini API key tidak valid (harus diawali AQ... atau AIza...).");
+        }
+
+        if (groqApiKey is not null && groqApiKey.Length > 0 && !IsValidGroqApiKey(groqApiKey))
+        {
+            return (false, GetPublicConfig(), "Format Groq API key tidak valid (harus diawali gsk_...).");
+        }
+
+        if (provider is not null)
+        {
+            _secretStore.SetSecret(ProviderSecretKey, NormalizeProvider(provider));
+        }
+
+        if (geminiApiKey is not null)
+        {
+            _secretStore.SetSecret(GeminiSecretKey, geminiApiKey.Length == 0 ? null : geminiApiKey.Trim());
+        }
+
+        if (groqApiKey is not null)
+        {
+            _secretStore.SetSecret(GroqSecretKey, groqApiKey.Length == 0 ? null : groqApiKey.Trim());
+        }
+
+        var updated = GetPublicConfig();
+        AppendAiLog($"CONFIG updated provider={updated.Provider} gemini={updated.GeminiConfigured} groq={updated.GroqConfigured}");
+        return (true, updated, null);
+    }
+
+    /// <summary>
+    /// Cleans text before Edge Neural TTS synthesis: strips emojis, variation selectors,
+    /// markdown tokens, bullet glyphs, and collapses extra whitespace so Nara speaks cleanly and quickly.
+    /// </summary>
+    public static string SanitizeTextForTts(string? rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText)) return string.Empty;
+
+        var stripped = MarkdownInlineRegex.Replace(rawText, " ");
+        var sb = new StringBuilder(stripped.Length);
+
+        for (int i = 0; i < stripped.Length; i++)
+        {
+            var ch = stripped[i];
+            if (char.IsHighSurrogate(ch))
+            {
+                // Skip surrogate pairs (emojis & supplementary pictographs)
+                if (i + 1 < stripped.Length && char.IsLowSurrogate(stripped[i + 1])) i++;
+                sb.Append(' ');
+                continue;
+            }
+            if (char.IsLowSurrogate(ch)) continue;
+
+            // Strip variation selectors, zero-width joiner, dingbats, misc symbols, bullet glyphs
+            if (ch is '\uFE0E' or '\uFE0F' or '\u200D' or '\u200B' or '\u2022' or '\u25CF' or '\u2713' or '\u2714')
+            {
+                sb.Append(' ');
+                continue;
+            }
+            if (ch >= '\u2600' && ch <= '\u27BF')
+            {
+                sb.Append(' ');
+                continue;
+            }
+            if (ch == '*')
+            {
+                sb.Append(' ');
+                continue;
+            }
+
+            sb.Append(ch);
+        }
+
+        var cleaned = WhitespaceCollapseRegex.Replace(sb.ToString(), " ").Trim();
+        if (cleaned.Length > 320)
+        {
+            var cut = cleaned.LastIndexOf(' ', 320);
+            cleaned = cut >= 240 ? cleaned[..cut].TrimEnd(',', ';', ':') : cleaned[..320];
+        }
+        return cleaned;
+    }
 
     public async Task<(bool Ok, byte[] AudioBytes, string Voice, string? Error)> SynthesizeNeuralTtsAsync(
         string? rawText,
         string? locale,
         CancellationToken ct = default)
     {
-        var text = (rawText ?? string.Empty).Trim();
+        var text = SanitizeTextForTts(rawText);
         var voice = ResolveVoiceForLocale(locale);
         if (string.IsNullOrWhiteSpace(text))
         {
             return (false, Array.Empty<byte>(), voice, "Teks kosong.");
         }
-        if (text.Length > 320) text = text[..320];
 
         var cacheKey = $"{voice}|{text}";
         if (_ttsCache.TryGetValue(cacheKey, out var cached) && cached.Length > 0)
@@ -102,14 +301,13 @@ public sealed class NaraAssistantService
             return (true, cached, voice, null);
         }
 
-        // 1. Primary: Pure C# native Microsoft Edge Neural TTS WebSocket (zero Python/API key needed!)
+        // 1. Primary: Fast pure-C# native Microsoft Edge Neural TTS WebSocket (zero Python / zero API key)
         try
         {
             var nativeMp3 = await SynthesizeViaNativeEdgeWebSocketAsync(voice, text, ct);
             if (nativeMp3.Length >= 128)
             {
-                if (_ttsCache.Count >= 32) _ttsCache.Clear();
-                _ttsCache[cacheKey] = nativeMp3;
+                CacheTtsAudio(cacheKey, nativeMp3);
                 return (true, nativeMp3, voice, null);
             }
         }
@@ -134,8 +332,7 @@ public sealed class NaraAssistantService
                 return (false, Array.Empty<byte>(), voice, "Audio TTS kosong.");
             }
 
-            if (_ttsCache.Count >= 32) _ttsCache.Clear();
-            _ttsCache[cacheKey] = bytes;
+            CacheTtsAudio(cacheKey, bytes);
             return (true, bytes, voice, null);
         }
         catch (Exception ex)
@@ -146,6 +343,15 @@ public sealed class NaraAssistantService
         {
             try { if (File.Exists(tempMp3)) File.Delete(tempMp3); } catch { }
         }
+    }
+
+    private void CacheTtsAudio(string key, byte[] bytes)
+    {
+        if (_ttsCache.Count >= MaxTtsCacheEntries)
+        {
+            _ttsCache.Clear();
+        }
+        _ttsCache[key] = bytes;
     }
 
     public static string GenerateEdgeSecMsGecToken(DateTimeOffset utcNow)
@@ -175,13 +381,14 @@ public sealed class NaraAssistantService
             $"&ConnectionId={connId}");
 
         using var ws = new ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.Zero;
         ws.Options.SetRequestHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold");
         ws.Options.SetRequestHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0");
         ws.Options.SetRequestHeader("Pragma", "no-cache");
         ws.Options.SetRequestHeader("Cache-Control", "no-cache");
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(6));
         var token = timeoutCts.Token;
 
         await ws.ConnectAsync(uri, token);
@@ -203,7 +410,7 @@ public sealed class NaraAssistantService
             : (voice.StartsWith("en-GB", StringComparison.OrdinalIgnoreCase) ? "en-GB" : "id-ID");
         var ssml =
             $"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{lang}'>" +
-            $"<voice name='{voice}'><prosody pitch='+0Hz' rate='+4%' volume='+0%'>{escapedText}</prosody></voice></speak>";
+            $"<voice name='{voice}'><prosody pitch='+0Hz' rate='+5%' volume='+0%'>{escapedText}</prosody></voice></speak>";
 
         var ssmlMsg =
             $"X-RequestId:{connId}\r\n" +
@@ -269,90 +476,346 @@ public sealed class NaraAssistantService
         return audioOut.ToArray();
     }
 
-    public async Task<NaraOllamaIntentResult> ResolveIntentWithOllamaAsync(
+    public async Task<NaraResolveResult> ResolveIntentAsync(
         string? rawTranscript,
         string? locale,
+        IReadOnlyList<NaraHistoryTurn>? history = null,
         CancellationToken ct = default)
     {
         var transcript = (rawTranscript ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(transcript) || transcript.Length > 300)
+        if (string.IsNullOrWhiteSpace(transcript) || transcript.Length > 600)
         {
-            return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama");
+            return new NaraResolveResult(false, "unknown", null, null, null, null, "invalid_input", Array.Empty<NaraActionStep>());
         }
 
         var isEn = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en");
+        var providerPref = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var groqKey = _secretStore.GetSecret(GroqSecretKey);
+        var hasGemini = !string.IsNullOrWhiteSpace(geminiKey);
+        var hasGroq = !string.IsNullOrWhiteSpace(groqKey);
 
+        if (!hasGemini && !hasGroq)
+        {
+            AppendAiLog($"RESOLVE unconfigured locale={locale} len={transcript.Length}");
+            return new NaraResolveResult(false, "unknown", null, null, null, null, "unconfigured", Array.Empty<NaraActionStep>());
+        }
+
+        var cleanHistory = NormalizeHistory(history);
+        var systemPrompt = BuildIntentSystemPrompt(isEn);
+
+        AppendAiLog($"RESOLVE start pref={providerPref} hasGemini={hasGemini} hasGroq={hasGroq} hist={cleanHistory.Count} locale={locale}");
+
+        // Decide ordered provider attempts:
+        // - "groq": Groq first (fallback to Gemini only if Groq not configured)
+        // - "gemini": Gemini only
+        // - "auto": Gemini primary, automatic fallback to Groq if Gemini fails & Groq configured
+        var attempts = new List<string>(2);
+        if (providerPref == "groq")
+        {
+            if (hasGroq) attempts.Add("groq");
+            else if (hasGemini) attempts.Add("gemini");
+        }
+        else if (providerPref == "gemini")
+        {
+            if (hasGemini) attempts.Add("gemini");
+        }
+        else
+        {
+            if (hasGemini) attempts.Add("gemini");
+            if (hasGroq) attempts.Add("groq");
+        }
+
+        NaraResolveResult? lastFailure = null;
+        foreach (var provider in attempts)
+        {
+            NaraResolveResult res = provider == "gemini"
+                ? await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, ct)
+                : await CallGroqAsync(groqKey!, systemPrompt, cleanHistory, transcript, ct);
+
+            if (res.Ok)
+            {
+                AppendAiLog($"RESOLVE ok provider={res.Provider} intent={res.Intent} actions={res.Actions.Count}");
+                return res;
+            }
+            lastFailure = res;
+        }
+
+        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "ai_error", Array.Empty<NaraActionStep>());
+    }
+
+    private async Task<NaraResolveResult> CallGeminiWithFallbackAsync(
+        string apiKey,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        CancellationToken ct)
+    {
+        var primary = await CallGeminiModelAsync(GeminiPrimaryModel, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: true, ct);
+        if (primary.Result.Ok)
+        {
+            return primary.Result;
+        }
+
+        // Automatic fallback to gemini-2.0-flash on 404 or model-related 400 error
+        if (primary.ShouldFallbackModel)
+        {
+            AppendAiLog($"GEMINI fallback {GeminiPrimaryModel} -> {GeminiFallbackModel} (status={primary.StatusCode})");
+            var fallback = await CallGeminiModelAsync(GeminiFallbackModel, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, ct);
+            return fallback.Result;
+        }
+
+        return primary.Result;
+    }
+
+    private async Task<(NaraResolveResult Result, bool ShouldFallbackModel, int StatusCode)> CallGeminiModelAsync(
+        string model,
+        string apiKey,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        bool includeZeroThinkingBudget,
+        CancellationToken ct)
+    {
+        var providerTag = $"gemini:{model}";
         try
         {
-            AppendOllamaLog($"RESOLVE start transcript=\"{transcript}\" locale={locale}");
-            var ready = await EnsureOllamaRunningOnDemandAsync(ct);
-            AppendOllamaLog($"RESOLVE ollama_ready={ready}");
-            if (!ready)
+            var contents = new List<object>(history.Count + 1);
+            foreach (var h in history)
             {
-                return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_offline");
+                var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
+                    ? "model"
+                    : "user";
+                contents.Add(new { role, parts = new[] { new { text = h.Text } } });
             }
+            contents.Add(new { role = "user", parts = new[] { new { text = transcript } } });
 
-            var systemPrompt = BuildIntentSystemPrompt(isEn);
-            var reqBody = JsonSerializer.Serialize(new
-            {
-                model = DefaultOllamaModel,
-                stream = false,
-                format = "json",
-                keep_alive = "2m",
-                options = new
+            object genConfig = includeZeroThinkingBudget
+                ? new
                 {
-                    temperature = 0.25,
-                    num_predict = 180
-                },
-                messages = new object[]
-                {
-                    new { role = "system", content = systemPrompt },
-                    new { role = "user", content = transcript }
+                    temperature = 0.2,
+                    maxOutputTokens = 512,
+                    responseMimeType = "application/json",
+                    thinkingConfig = new { thinkingBudget = 0 }
                 }
-            });
+                : new
+                {
+                    temperature = 0.2,
+                    maxOutputTokens = 512,
+                    responseMimeType = "application/json"
+                };
 
-            using var content = new StringContent(reqBody, Encoding.UTF8, "application/json");
-            using var resp = await OllamaHttp.PostAsync($"{OllamaBaseUrl}/api/chat", content, ct);
+            var payload = new
+            {
+                systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+                contents,
+                generationConfig = genConfig
+            };
+
+            var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("x-goog-api-key", apiKey);
+
+            using var resp = await _http.SendAsync(req, ct);
             var rawJson = await resp.Content.ReadAsStringAsync(ct);
-            AppendOllamaLog($"RESOLVE http={(int)resp.StatusCode} bodyLen={rawJson.Length}");
+            var status = (int)resp.StatusCode;
+
             if (!resp.IsSuccessStatusCode)
             {
-                AppendOllamaLog($"RESOLVE http_error body={rawJson}");
-                return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_http_error");
+                var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
+                AppendAiLog($"GEMINI http_error model={model} status={status} body={snippet}");
+                bool modelError = resp.StatusCode == HttpStatusCode.NotFound ||
+                                  (resp.StatusCode == HttpStatusCode.BadRequest &&
+                                   (rawJson.Contains("model", StringComparison.OrdinalIgnoreCase) ||
+                                    rawJson.Contains("thinkingConfig", StringComparison.OrdinalIgnoreCase) ||
+                                    rawJson.Contains("not found", StringComparison.OrdinalIgnoreCase)));
+                return (
+                    new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>()),
+                    modelError,
+                    status);
             }
 
-            using var doc = JsonDocument.Parse(rawJson);
-            string? modelContent = null;
-            if (doc.RootElement.TryGetProperty("message", out var msgEl) &&
-                msgEl.TryGetProperty("content", out var cntEl))
-            {
-                modelContent = cntEl.GetString();
-            }
-
-            AppendOllamaLog($"RESOLVE model_json={modelContent}");
-            var parsed = ParseOllamaModelJson(modelContent);
-            AppendOllamaLog($"RESOLVE parsed ok={parsed.Ok} intent={parsed.Intent} target={parsed.Target} secondary={parsed.SecondaryTarget} num={parsed.NumberValue} reply={parsed.Reply}");
-            return parsed;
+            var modelText = ExtractGeminiText(rawJson);
+            var parsed = ParseAiModelJson(modelText, providerTag);
+            return (parsed, false, status);
         }
         catch (Exception ex)
         {
-            AppendOllamaLog($"RESOLVE exception={ex.GetType().Name}: {ex.Message}");
-            return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_error");
+            AppendAiLog($"GEMINI exception model={model} type={ex.GetType().Name} msg={ex.Message}");
+            return (
+                new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>()),
+                false,
+                0);
         }
     }
 
-    public static NaraOllamaIntentResult ParseOllamaModelJson(string? modelJson)
+    private async Task<NaraResolveResult> CallGroqAsync(
+        string apiKey,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        CancellationToken ct)
+    {
+        var providerTag = $"groq:{GroqDefaultModel}";
+        try
+        {
+            var messages = new List<object>(history.Count + 2)
+            {
+                new { role = "system", content = systemPrompt }
+            };
+            foreach (var h in history)
+            {
+                var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
+                    ? "assistant"
+                    : "user";
+                messages.Add(new { role, content = h.Text });
+            }
+            messages.Add(new { role = "user", content = transcript });
+
+            var payload = new
+            {
+                model = GroqDefaultModel,
+                temperature = 0.2,
+                max_tokens = 512,
+                response_format = new { type = "json_object" },
+                messages
+            };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, GroqChatCompletionsUrl)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("Authorization", $"Bearer {apiKey}");
+
+            using var resp = await _http.SendAsync(req, ct);
+            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            var status = (int)resp.StatusCode;
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
+                AppendAiLog($"GROQ http_error status={status} body={snippet}");
+                return new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>());
+            }
+
+            var modelText = ExtractGroqText(rawJson);
+            return ParseAiModelJson(modelText, providerTag);
+        }
+        catch (Exception ex)
+        {
+            AppendAiLog($"GROQ exception type={ex.GetType().Name} msg={ex.Message}");
+            return new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>());
+        }
+    }
+
+    private static string? ExtractGeminiText(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (!doc.RootElement.TryGetProperty("candidates", out var candidates) ||
+                candidates.ValueKind != JsonValueKind.Array ||
+                candidates.GetArrayLength() == 0)
+            {
+                return null;
+            }
+
+            var first = candidates[0];
+            if (!first.TryGetProperty("content", out var content) ||
+                !content.TryGetProperty("parts", out var parts) ||
+                parts.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var sb = new StringBuilder();
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (part.TryGetProperty("thought", out var thoughtEl) &&
+                    thoughtEl.ValueKind == JsonValueKind.True)
+                {
+                    continue;
+                }
+                if (part.TryGetProperty("text", out var textEl) && textEl.ValueKind == JsonValueKind.String)
+                {
+                    sb.Append(textEl.GetString());
+                }
+            }
+            return sb.Length > 0 ? sb.ToString() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ExtractGroqText(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
+                choices.ValueKind != JsonValueKind.Array ||
+                choices.GetArrayLength() == 0)
+            {
+                return null;
+            }
+            if (choices[0].TryGetProperty("message", out var msg) &&
+                msg.TryGetProperty("content", out var contentEl) &&
+                contentEl.ValueKind == JsonValueKind.String)
+            {
+                return contentEl.GetString();
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<NaraHistoryTurn> NormalizeHistory(IReadOnlyList<NaraHistoryTurn>? history)
+    {
+        if (history is null || history.Count == 0) return Array.Empty<NaraHistoryTurn>();
+
+        var result = new List<NaraHistoryTurn>(Math.Min(history.Count, 10));
+        var start = Math.Max(0, history.Count - 10);
+        for (int i = start; i < history.Count; i++)
+        {
+            var h = history[i];
+            var text = (h.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (text.Length > 400) text = text[..400];
+            var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
+                ? "assistant"
+                : "user";
+            result.Add(new NaraHistoryTurn(role, text));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Parses & strictly validates single-step or multi-step (`actions[]`) JSON output from Gemini / Groq.
+    /// Rejects non-whitelisted apps, clamps numeric fields, and keeps top-level fields populated for
+    /// 100% backward compatibility.
+    /// </summary>
+    public static NaraResolveResult ParseAiModelJson(string? modelJson, string provider = "gemini:gemini-2.5-flash")
     {
         if (string.IsNullOrWhiteSpace(modelJson))
         {
-            return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama");
+            return new NaraResolveResult(false, "unknown", null, null, null, null, provider, Array.Empty<NaraActionStep>());
         }
 
         try
         {
             var trimmed = modelJson.Trim();
-            // Strip optional markdown code fences if model emits them
-            if (trimmed.StartsWith("```"))
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
             {
                 var firstNewline = trimmed.IndexOf('\n');
                 var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
@@ -364,200 +827,213 @@ public sealed class NaraAssistantService
 
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
-
-            var intentRaw = root.TryGetProperty("intent", out var iEl) ? (iEl.GetString() ?? "unknown").Trim() : "unknown";
-            var matchedIntent = AllowedIntents.FirstOrDefault(a => string.Equals(a, intentRaw, StringComparison.OrdinalIgnoreCase))
-                                ?? "unknown";
-
-            string? target = root.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String
-                ? tEl.GetString()?.Trim()
-                : null;
-            string? secondary = root.TryGetProperty("secondaryTarget", out var sEl) && sEl.ValueKind == JsonValueKind.String
-                ? sEl.GetString()?.Trim()
-                : null;
-            int? num = null;
-            if (root.TryGetProperty("numberValue", out var nEl))
+            if (root.ValueKind != JsonValueKind.Object)
             {
-                if (nEl.ValueKind == JsonValueKind.Number && nEl.TryGetInt32(out var iv)) num = iv;
-                else if (nEl.ValueKind == JsonValueKind.String && int.TryParse(nEl.GetString(), out var pv)) num = pv;
+                return new NaraResolveResult(false, "unknown", null, null, null, null, $"{provider}:parse_error", Array.Empty<NaraActionStep>());
             }
+
             string? reply = root.TryGetProperty("reply", out var rEl) && rEl.ValueKind == JsonValueKind.String
                 ? rEl.GetString()?.Trim()
                 : null;
-            if (reply is not null && reply.Length > 320) reply = reply[..320];
+            if (reply is not null && reply.Length > 360) reply = reply[..360];
 
-            if (string.Equals(matchedIntent, "chat", StringComparison.OrdinalIgnoreCase))
-            {
-                matchedIntent = "reply";
-            }
-            else if (string.Equals(matchedIntent, "unknown", StringComparison.OrdinalIgnoreCase) &&
-                     !string.IsNullOrWhiteSpace(reply))
-            {
-                matchedIntent = "reply";
-            }
+            var validatedActions = new List<NaraActionStep>();
 
-            // Extra safety: validate whitelisted apps & profiles
-            if (matchedIntent is "openApp" or "focusApp" or "closeApp")
+            // 1. Multi-step `actions` array if provided
+            if (root.TryGetProperty("actions", out var actionsEl) && actionsEl.ValueKind == JsonValueKind.Array)
             {
-                var app = AppLauncherService.ResolveWhitelistedApp(target);
-                if (app is null)
+                foreach (var item in actionsEl.EnumerateArray())
                 {
-                    return new NaraOllamaIntentResult(false, "unknown", null, null, null, reply, "ollama");
-                }
-                target = app.Id;
-            }
-            else if (matchedIntent == "applyProfile")
-            {
-                target = (target ?? "").ToLowerInvariant() switch
-                {
-                    "gaming" or "game" => "gaming",
-                    "watch" or "nonton" => "watch",
-                    _ => "work"
-                };
-            }
-            else if (matchedIntent == "webSearch")
-            {
-                target = (target ?? "google").ToLowerInvariant() is "youtube" or "yt" ? "youtube" : "google";
-                if (string.IsNullOrWhiteSpace(secondary))
-                {
-                    return new NaraOllamaIntentResult(false, "unknown", null, null, null, reply, "ollama");
+                    if (validatedActions.Count >= MaxMultiStepActions) break;
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var step = TryParseAndValidateStep(item);
+                    if (step is not null &&
+                        !string.Equals(step.Intent, "reply", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(step.Intent, "unknown", StringComparison.OrdinalIgnoreCase))
+                    {
+                        validatedActions.Add(step);
+                    }
                 }
             }
 
-            var ok = !string.Equals(matchedIntent, "unknown", StringComparison.OrdinalIgnoreCase);
-            return new NaraOllamaIntentResult(ok, matchedIntent, target, secondary, num, reply, "ollama:qwen2.5:3b");
+            // 2. Fallback to single top-level intent object if `actions` had no executable steps
+            if (validatedActions.Count == 0)
+            {
+                var topStep = TryParseAndValidateStep(root);
+                if (topStep is not null)
+                {
+                    if (string.Equals(topStep.Intent, "reply", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new NaraResolveResult(
+                            Ok: !string.IsNullOrWhiteSpace(reply),
+                            Intent: "reply",
+                            Target: null,
+                            SecondaryTarget: null,
+                            NumberValue: null,
+                            Reply: reply,
+                            Provider: provider,
+                            Actions: Array.Empty<NaraActionStep>());
+                    }
+
+                    if (!string.Equals(topStep.Intent, "unknown", StringComparison.OrdinalIgnoreCase))
+                    {
+                        validatedActions.Add(topStep);
+                    }
+                }
+            }
+
+            if (validatedActions.Count > 0)
+            {
+                var first = validatedActions[0];
+                return new NaraResolveResult(
+                    Ok: true,
+                    Intent: first.Intent,
+                    Target: first.Target,
+                    SecondaryTarget: first.SecondaryTarget,
+                    NumberValue: first.NumberValue,
+                    Reply: reply,
+                    Provider: provider,
+                    Actions: validatedActions);
+            }
+
+            // If a conversational reply was provided with no valid tool action, treat as reply ONLY
+            // when the model didn't attempt a disallowed app/command (avoid turning rejected app into ok=true).
+            var rawIntent = root.TryGetProperty("intent", out var rawI) && rawI.ValueKind == JsonValueKind.String
+                ? rawI.GetString()?.Trim()
+                : null;
+            bool attemptedBlockedTool = rawIntent is not null &&
+                (string.Equals(rawIntent, "openApp", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(rawIntent, "focusApp", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(rawIntent, "closeApp", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(rawIntent, "webSearch", StringComparison.OrdinalIgnoreCase));
+
+            if (!attemptedBlockedTool && !string.IsNullOrWhiteSpace(reply))
+            {
+                return new NaraResolveResult(true, "reply", null, null, null, reply, provider, Array.Empty<NaraActionStep>());
+            }
+
+            return new NaraResolveResult(false, "unknown", null, null, null, reply, provider, Array.Empty<NaraActionStep>());
         }
         catch
         {
-            return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_parse_error");
+            return new NaraResolveResult(false, "unknown", null, null, null, null, $"{provider}:parse_error", Array.Empty<NaraActionStep>());
         }
+    }
+
+    private static NaraActionStep? TryParseAndValidateStep(JsonElement obj)
+    {
+        var intentRaw = obj.TryGetProperty("intent", out var iEl) && iEl.ValueKind == JsonValueKind.String
+            ? (iEl.GetString() ?? "unknown").Trim()
+            : "unknown";
+
+        var matchedIntent = AllowedIntents.FirstOrDefault(a => string.Equals(a, intentRaw, StringComparison.OrdinalIgnoreCase))
+                            ?? "unknown";
+
+        if (string.Equals(matchedIntent, "chat", StringComparison.OrdinalIgnoreCase))
+        {
+            matchedIntent = "reply";
+        }
+
+        string? target = obj.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String
+            ? tEl.GetString()?.Trim()
+            : null;
+        string? secondary = obj.TryGetProperty("secondaryTarget", out var sEl) && sEl.ValueKind == JsonValueKind.String
+            ? sEl.GetString()?.Trim()
+            : null;
+        int? num = null;
+        if (obj.TryGetProperty("numberValue", out var nEl))
+        {
+            if (nEl.ValueKind == JsonValueKind.Number && nEl.TryGetInt32(out var iv)) num = iv;
+            else if (nEl.ValueKind == JsonValueKind.String && int.TryParse(nEl.GetString(), out var pv)) num = pv;
+        }
+
+        if (matchedIntent is "openApp" or "focusApp" or "closeApp")
+        {
+            var app = AppLauncherService.ResolveWhitelistedApp(target);
+            if (app is null) return null;
+            target = app.Id;
+        }
+        else if (matchedIntent == "closeTab")
+        {
+            target = null;
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "applyProfile")
+        {
+            target = (target ?? string.Empty).ToLowerInvariant() switch
+            {
+                "gaming" or "game" => "gaming",
+                "watch" or "nonton" => "watch",
+                _ => "work"
+            };
+        }
+        else if (matchedIntent == "webSearch")
+        {
+            target = (target ?? "google").ToLowerInvariant() is "youtube" or "yt" ? "youtube" : "google";
+            if (string.IsNullOrWhiteSpace(secondary)) return null;
+        }
+        else if (matchedIntent == "setVolume")
+        {
+            if (!num.HasValue) return null;
+            num = Math.Clamp(num.Value, 0, 100);
+        }
+        else if (matchedIntent == "switchMonitor")
+        {
+            num = Math.Clamp(num ?? 0, 0, 3);
+        }
+
+        return new NaraActionStep(matchedIntent, target, secondary, num);
     }
 
     private static string BuildIntentSystemPrompt(bool isEnglish)
     {
-        var defaultLang = isEnglish ? "English" : "casual polite Indonesian";
+        var defaultLang = isEnglish ? "concise, natural English" : "natural casual Indonesian (friendly, relaxed, mixed ID/EN ok)";
         return $$"""
-            You are Nara, a friendly, concise, natural AI voice assistant inside CoreDeck for Windows.
-            Map the user's utterance strictly into ONE JSON object with keys:
-            {"intent": string, "target": string|null, "secondaryTarget": string|null, "numberValue": int|null, "reply": string|null}
+            You are Nara, a friendly, concise AI assistant inside CoreDeck for Windows.
+            You understand natural mixed Indonesian and English (including casual Indonesian/Jaksel phrasing) and multi-step requests.
+
+            Respond with STRICTLY ONE valid JSON object:
+            {
+              "intent": string,
+              "target": string|null,
+              "secondaryTarget": string|null,
+              "numberValue": int|null,
+              "reply": string|null,
+              "actions": [
+                {"intent": string, "target": string|null, "secondaryTarget": string|null, "numberValue": int|null}
+              ]
+            }
 
             Allowed "intent" values ONLY:
             - muteMic, unmuteMic, toggleMic
             - setVolume (numberValue: 0..100), volumeUp, volumeDown
             - lockPc, sleepPc, shutdownPc, restartPc
             - screenshot (primary screen only)
-            - screenshotAll (capture all monitors / virtual desktop, e.g. "screenshot semua", "ss semua", "screenshot all screens")
+            - screenshotAll (all monitors / virtual desktop, e.g. "screenshot semua", "ss semua layar", "screenshot all screens")
             - applyProfile (target: "gaming"|"work"|"watch")
             - mediaPlayPause, mediaNext, mediaPrev
-            - switchMonitor (numberValue: 0 for Mon 1, 1 for Mon 2)
-            - openApp, focusApp, closeApp (target ONLY: "chrome"|"discord"|"spotify"|"vscode"|"antigravity"|"explorer"|"settings"|"obs")
+            - switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
+            - openApp, focusApp, closeApp (target ONLY: "helium"|"chrome"|"discord"|"spotify"|"vscode"|"antigravity"|"explorer"|"settings"|"obs")
+              CRITICAL: "helium" (Helium Browser) and "chrome" (Google Chrome) are STRICTLY DIFFERENT apps. Never substitute "chrome" when user says "helium"!
+            - closeTab (closes ONLY the active browser/editor tab via Ctrl+W, e.g. "tutup tab", "close tab", "tutup tab ini" — NEVER use closeApp for closing a tab!)
             - webSearch (target: "google"|"youtube", secondaryTarget: search query)
             - discordSearchGuild (target: server name)
             - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
             - discordLeaveVoice
-            - reply (for ANY general question, greeting, chat, or capability question like "apa aja yang bisa kamu lakuin?" / "what can you do?". Write a natural, concise 1-2 sentence answer in "reply" matching the user's language, defaulting to {{defaultLang}}. CoreDeck capabilities you can mention: kontrol audio/mic, lock/sleep/shutdown PC, buka/tutup app, screenshot 1 atau semua layar, kontrol media, pindah monitor, cari web, dan Discord voice.)
-            - unknown (ONLY if the transcript is empty gibberish)
+            - reply (for general questions, greetings, chat, explanations, or capability questions. Put a natural 1-2 sentence answer in "reply" matching the user's language, defaulting to {{defaultLang}}. Set "actions": [].)
+            - unknown (ONLY if transcript is pure gibberish)
 
-            Prefer "reply" over "unknown" whenever the user asks a normal question or chats with Nara.
-            Output ONLY valid JSON. Never include shell commands or unsafe paths.
+            Multi-step tool calling rules:
+            - When the user asks for multiple actions in one sentence (e.g. "buka Helium terus cari lofi di YouTube terus tutup tab"), put EVERY step in order inside "actions", set top-level "intent"/"target"/"secondaryTarget"/"numberValue" to the first step, and write a brief natural 1-sentence confirmation in "reply".
+            - Never include emojis or markdown asterisks/bullets in "reply" so voice TTS reads smoothly.
+            - Never invent shell commands, file paths, or non-whitelisted apps.
+            - Output ONLY raw valid JSON.
             """;
-    }
-
-    private async Task<bool> EnsureOllamaRunningOnDemandAsync(CancellationToken ct)
-    {
-        if (await IsOllamaReachableAsync(ct)) return true;
-
-        await _ollamaStartLock.WaitAsync(ct);
-        try
-        {
-            if (await IsOllamaReachableAsync(ct)) return true;
-
-            var ollamaExe = FindOllamaExecutable();
-            AppendOllamaLog($"START_ONDEMAND exe={ollamaExe ?? "(null)"}");
-            if (ollamaExe is null) return false;
-
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = ollamaExe,
-                    Arguments = "serve",
-                    WorkingDirectory = Path.GetDirectoryName(ollamaExe) ?? string.Empty,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                });
-            }
-            catch (Exception ex)
-            {
-                AppendOllamaLog($"START_ONDEMAND failed={ex.Message}");
-                return false;
-            }
-
-            // Wait up to 10s (25 x 400ms) for cold-start ollama serve to bind 127.0.0.1:11434
-            for (int i = 0; i < 25; i++)
-            {
-                await Task.Delay(400, ct);
-                if (await IsOllamaReachableAsync(ct))
-                {
-                    AppendOllamaLog($"START_ONDEMAND ready_after_ms={(i + 1) * 400}");
-                    return true;
-                }
-            }
-            AppendOllamaLog("START_ONDEMAND timeout_waiting_for_port_11434");
-            return false;
-        }
-        finally
-        {
-            _ollamaStartLock.Release();
-        }
-    }
-
-    private static async Task<bool> IsOllamaReachableAsync(CancellationToken ct)
-    {
-        try
-        {
-            using var resp = await PingHttp.GetAsync($"{OllamaBaseUrl}/api/tags", ct);
-            return resp.IsSuccessStatusCode;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static string? FindOllamaExecutable()
-    {
-        var candidates = new List<string>
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Ollama", "ollama.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local", "Programs", "Ollama", "ollama.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Ollama", "ollama.exe")
-        };
-
-        var localAppEnv = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        if (!string.IsNullOrWhiteSpace(localAppEnv))
-        {
-            candidates.Insert(0, Path.Combine(localAppEnv, "Programs", "Ollama", "ollama.exe"));
-        }
-
-        foreach (var c in candidates)
-        {
-            if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
-        }
-
-        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var cand = Path.Combine(dir.Trim(), "ollama.exe");
-            if (File.Exists(cand)) return cand;
-        }
-        return null;
     }
 
     private static async Task<bool> RunEdgeTtsProcessAsync(string voice, string text, string outputMp3, CancellationToken ct)
     {
-        // Try `python -m edge_tts` first (uses ArgumentList -> zero shell injection!)
         var candidates = new List<(string FileName, string[] PrefixArgs)>
         {
             ("python", new[] { "-m", "edge_tts" }),
@@ -580,7 +1056,7 @@ public sealed class NaraAssistantService
                 foreach (var a in prefixArgs) psi.ArgumentList.Add(a);
                 psi.ArgumentList.Add("--voice");
                 psi.ArgumentList.Add(voice);
-                psi.ArgumentList.Add("--rate=+4%");
+                psi.ArgumentList.Add("--rate=+5%");
                 psi.ArgumentList.Add("--text");
                 psi.ArgumentList.Add(text);
                 psi.ArgumentList.Add("--write-media");
@@ -590,7 +1066,7 @@ public sealed class NaraAssistantService
                 if (proc is null) continue;
 
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(6));
                 await proc.WaitForExitAsync(timeoutCts.Token);
 
                 if (proc.ExitCode == 0 && File.Exists(outputMp3))

@@ -12,6 +12,7 @@ import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/media_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../models/deck_feature_models.dart';
 import '../../models/deck_models.dart';
 import '../../widgets/status_badge.dart';
 
@@ -315,6 +316,46 @@ class DisplayTouchMapper {
     );
     return (scale: nextScale, pan: clampedPan);
   }
+
+  /// Combines [MediaQueryData.padding] and [MediaQueryData.viewPadding] component-wise
+  /// so physical camera punch-hole cutouts remain respected in both `landscapeLeft` and
+  /// `landscapeRight` even under `SystemUiMode.immersiveSticky`.
+  static EdgeInsets effectiveSafePadding(MediaQueryData mq) {
+    return EdgeInsets.fromLTRB(
+      mq.padding.left > mq.viewPadding.left ? mq.padding.left : mq.viewPadding.left,
+      mq.padding.top > mq.viewPadding.top ? mq.padding.top : mq.viewPadding.top,
+      mq.padding.right > mq.viewPadding.right ? mq.padding.right : mq.viewPadding.right,
+      mq.padding.bottom > mq.viewPadding.bottom ? mq.padding.bottom : mq.viewPadding.bottom,
+    );
+  }
+
+  /// Computes floating-control safe bounds strictly inside the rendered video rectangle
+  /// AND strictly clear of punch-hole camera / display-cutout insets on all 4 edges.
+  static Rect computeSafeVideoBounds({
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    required EdgeInsets safePadding,
+  }) {
+    final videoRect = computeRenderRect(
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    final left = (videoRect.left > safePadding.left ? videoRect.left : safePadding.left) + 8.0;
+    final right = ((videoRect.right < boxSize.width - safePadding.right
+                ? videoRect.right
+                : boxSize.width - safePadding.right) -
+            8.0)
+        .clamp(left + 60.0, boxSize.width);
+    final top = (videoRect.top > safePadding.top ? videoRect.top : safePadding.top) + 6.0;
+    final bottom = ((videoRect.bottom < boxSize.height - safePadding.bottom
+                ? videoRect.bottom
+                : boxSize.height - safePadding.bottom) -
+            8.0)
+        .clamp(top + 60.0, boxSize.height);
+    return Rect.fromLTRB(left, top, right, bottom);
+  }
 }
 
 enum DisplayGpuMode {
@@ -388,11 +429,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Timer? _toolbarAutoHideTimer;
   bool _monitorMenuOpen = false;
 
-  // Right utility + unified Audio popover & free-drag toolbar state
+  // Right utility + unified full Audio Mixer popover & free-drag toolbar state
   int _pcVolumePercent = 60;
   bool _pcMicMuted = false;
+  List<AudioAppSession> _audioSessions = const [];
+  bool _loadingAudioSessions = false;
   int _lastVolumeHapticStep = 12;
   Timer? _volumeDebounce;
+  final Map<int, Timer> _appVolumeDebounces = {};
+  final Map<int, int> _appHapticSteps = {};
   double _stripScrollAccum = 0;
   double _stripHapticAccum = 0;
   bool _rightUtilityOpen = false;
@@ -520,7 +565,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (mq == null || mq.size.width <= 0 || mq.size.height <= 0) return;
 
     final newSize = mq.size;
-    final newPad = mq.padding;
+    final newPad = DisplayTouchMapper.effectiveSafePadding(mq);
     final sizeChanged = newSize != _lastMediaSize;
     final padChanged = newPad != _lastMediaPadding;
     if (!sizeChanged && !padChanged) return;
@@ -586,6 +631,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _holdTimer?.cancel();
     _singleTapTimer?.cancel();
     _volumeDebounce?.cancel();
+    for (final t in _appVolumeDebounces.values) {
+      t.cancel();
+    }
+    _appVolumeDebounces.clear();
     _toolbarAutoHideTimer?.cancel();
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setErrorCallback(null);
@@ -692,7 +741,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     await prefs.setString(_prefInputModeKey, next.name);
   }
 
-  Future<void> _loadAudioQuickState() async {
+  Future<void> _loadAudioQuickState({bool showLoading = false}) async {
+    if (showLoading && mounted) {
+      setState(() => _loadingAudioSessions = true);
+    }
     try {
       final snap = await _deckService.getAudioSnapshot();
       if (!mounted) return;
@@ -700,7 +752,51 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         _pcVolumePercent = snap.masterVolumePercent.clamp(0, 100);
         _lastVolumeHapticStep = _pcVolumePercent ~/ 5;
         _pcMicMuted = snap.micMuted;
+        _audioSessions = snap.sessions;
+        _loadingAudioSessions = false;
       });
+    } catch (_) {
+      if (mounted && _loadingAudioSessions) {
+        setState(() => _loadingAudioSessions = false);
+      }
+    }
+  }
+
+  void _onAppVolumeChanged(AudioAppSession session, double rawPercent) {
+    final pct = rawPercent.round().clamp(0, 100);
+    final step = pct ~/ 5;
+    if (_appHapticSteps[session.pid] != step) {
+      _appHapticSteps[session.pid] = step;
+      HapticFeedback.selectionClick();
+    }
+    setState(() {
+      _audioSessions = [
+        for (final s in _audioSessions)
+          if (s.pid == session.pid)
+            s.copyWith(volumePercent: pct, muted: pct == 0 ? true : false)
+          else
+            s,
+      ];
+    });
+    _appVolumeDebounces[session.pid]?.cancel();
+    _appVolumeDebounces[session.pid] = Timer(const Duration(milliseconds: 70), () {
+      _deckService
+          .setAppAudio(pid: session.pid, volumePercent: pct, mute: pct == 0 ? true : false)
+          .catchError((_) {});
+    });
+  }
+
+  Future<void> _toggleAppMute(AudioAppSession session) async {
+    final nextMuted = !session.muted;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _audioSessions = [
+        for (final s in _audioSessions)
+          if (s.pid == session.pid) s.copyWith(muted: nextMuted) else s,
+      ];
+    });
+    try {
+      await _deckService.setAppAudio(pid: session.pid, mute: nextMuted);
     } catch (_) {}
   }
 
@@ -1513,10 +1609,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   Widget _buildDisplaySurface(Size boxSize) {
     if (_h264TextureId == null && _currentJpegFrame == null) {
-      return Center(
-        child: Text(
-          _statusMessage ?? 'Menunggu frame...',
-          style: const TextStyle(color: Colors.white70, fontSize: 13),
+      return ColoredBox(
+        color: Colors.black,
+        child: Center(
+          child: Text(
+            _statusMessage ?? 'Menunggu frame...',
+            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          ),
         ),
       );
     }
@@ -1534,32 +1633,35 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             filterQuality: FilterQuality.medium,
           );
 
-    // Direct screen-space Positioned.fromRect layout (ZERO Transform matrix layer and ZERO
-    // redundant outer RepaintBoundary around TextureBox) so Android Impeller composites the
-    // hardware SurfaceProducer texture at exact viewport pixel bounds without right-side clipping.
-    return ClipRect(
-      child: ValueListenableBuilder<({double scale, Offset pan})>(
-        valueListenable: _viewportZoomNotifier,
-        child: mediaChild,
-        builder: (_, viewport, child) {
-          final rect = DisplayTouchMapper.computeTransformedRect(
-            boxSize: boxSize,
-            sourceSize: _sourceSize,
-            fitMode: _fitMode,
-            scale: viewport.scale,
-            pan: viewport.pan,
-          );
-          return Stack(
-            fit: StackFit.expand,
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fromRect(
-                rect: rect,
-                child: child!,
-              ),
-            ],
-          );
-        },
+    // Strictly opaque black canvas behind Texture (ZERO Opacity, ColorFilter, or light scrim),
+    // and direct screen-space Positioned.fromRect layout (ZERO Transform matrix layer) so Android
+    // Impeller composites the hardware SurfaceProducer texture accurately with crisp true blacks.
+    return ColoredBox(
+      color: Colors.black,
+      child: ClipRect(
+        child: ValueListenableBuilder<({double scale, Offset pan})>(
+          valueListenable: _viewportZoomNotifier,
+          child: mediaChild,
+          builder: (_, viewport, child) {
+            final rect = DisplayTouchMapper.computeTransformedRect(
+              boxSize: boxSize,
+              sourceSize: _sourceSize,
+              fitMode: _fitMode,
+              scale: viewport.scale,
+              pan: viewport.pan,
+            );
+            return Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fromRect(
+                  rect: rect,
+                  child: child!,
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -1679,20 +1781,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   /// Computes safe floating-control bounds strictly inside the rendered video display area
-  /// AND respecting horizontal/vertical SafeArea (punch-hole camera safe in both landscape sides!).
+  /// AND respecting horizontal/vertical SafeArea + displayCutout (punch-hole safe in both landscape sides!).
   Rect _computeSafeVideoBounds(Size boxSize, EdgeInsets pad) {
-    final videoRect = DisplayTouchMapper.computeRenderRect(
+    return DisplayTouchMapper.computeSafeVideoBounds(
       boxSize: boxSize,
       sourceSize: _sourceSize,
       fitMode: _fitMode,
+      safePadding: pad,
     );
-    final left = (videoRect.left > pad.left ? videoRect.left : pad.left) + 8.0;
-    final right = ((videoRect.right < boxSize.width - pad.right ? videoRect.right : boxSize.width - pad.right) - 8.0)
-        .clamp(left + 60.0, boxSize.width);
-    final top = (videoRect.top > pad.top ? videoRect.top : pad.top) + 6.0;
-    final bottom = ((videoRect.bottom < boxSize.height - pad.bottom ? videoRect.bottom : boxSize.height - pad.bottom) - 8.0)
-        .clamp(top + 60.0, boxSize.height);
-    return Rect.fromLTRB(left, top, right, bottom);
   }
 
   /// Ultra-thin right edge handle docked cleanly INSIDE the video display area (never in black bar!).
@@ -1733,22 +1829,26 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  /// Compact unified right popover INSIDE video display bounds:
-  /// - Vertical Scroll Strip + Mini App Text Zoom (+ / 0 / -)
-  /// - Volume icon button that smoothly expands the Audio panel (PC Volume slider + Mute Mic +
-  ///   clean Material icon Audio Routing: laptop_windows / smartphone / devices).
-  Widget _buildUnifiedRightPopover(Rect safeVideo, Color accent) {
+  /// Unified right popover INSIDE punch-hole-safe video display bounds:
+  /// - Compact strip: Audio Mixer toggle + Vertical Scroll Strip + Mini App Text Zoom (+ / 0 / -)
+  /// - Expanded Full Audio Mixer: Master Volume + Mute Mic + 3-mode Audio Routing (Material icons only)
+  ///   + Per-App Audio Mixer list (fetched via getAudioSnapshot, controlled via setAppAudio).
+  Widget _buildUnifiedRightPopover(Rect safeVideo, Size boxSize, Color accent) {
     final routingCtrl = widget.audioRoutingController;
-    final panelRight = safeVideo.right - 6;
-    final panelW = _audioSectionExpanded ? 244.0 : 54.0;
+    final maxExpandedW = (safeVideo.width - 12.0).clamp(54.0, 284.0);
+    final panelW = _audioSectionExpanded ? maxExpandedW : 54.0;
+    final panelRight = safeVideo.right - 6.0;
     final panelLeft = (panelRight - panelW).clamp(safeVideo.left, safeVideo.right);
+    final panelTop = safeVideo.top + 44.0;
+    final panelBottom = (boxSize.height - safeVideo.bottom) + 6.0;
+    final panelMaxH = (safeVideo.height - 52.0).clamp(180.0, 340.0);
 
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       left: panelLeft,
-      top: safeVideo.top + 48,
-      bottom: 12,
+      top: panelTop,
+      bottom: panelBottom,
       child: Align(
         alignment: Alignment.centerRight,
         child: Material(
@@ -1757,15 +1857,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
             width: panelW,
-            constraints: const BoxConstraints(maxHeight: 290),
+            constraints: BoxConstraints(maxHeight: panelMaxH),
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: const Color(0xF214161B),
+              color: const Color(0xF514161B),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: const Color(0xFF23262F)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.50),
+                  color: Colors.black.withValues(alpha: 0.52),
                   blurRadius: 18,
                   offset: const Offset(0, 6),
                 ),
@@ -1774,7 +1874,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Expandable Audio Controls Section (opens on-demand when Volume icon is tapped)
+                // Expandable Complete Audio Mixer Section
                 if (_audioSectionExpanded)
                   Expanded(
                     child: Padding(
@@ -1784,6 +1884,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            // Master Volume header + refresh button
                             Row(
                               children: [
                                 Icon(
@@ -1794,13 +1895,31 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 const SizedBox(width: 5),
                                 const Expanded(
                                   child: Text(
-                                    'Audio',
-                                    style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+                                    'Audio Mixer',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                                 Text(
                                   '$_pcVolumePercent%',
                                   style: TextStyle(color: accent, fontSize: 11.5, fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _loadAudioQuickState(showLoading: true);
+                                  },
+                                  child: const Padding(
+                                    padding: EdgeInsets.all(3),
+                                    child: Icon(Icons.refresh_rounded, size: 14, color: Color(0xFF94A3B8)),
+                                  ),
                                 ),
                               ],
                             ),
@@ -1854,8 +1973,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 ),
                               ),
                             ),
+
+                            // 3-Mode Audio Routing (Clean Material Icons Only, Zero Emojis)
                             if (routingCtrl != null) ...[
                               const SizedBox(height: 8),
+                              const Text(
+                                'Output Audio',
+                                style: TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
                               AnimatedBuilder(
                                 animation: routingCtrl,
                                 builder: (_, __) {
@@ -1876,7 +2006,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       routingCtrl.setMode(m);
                                                     },
                                               child: Container(
-                                                padding: const EdgeInsets.symmetric(vertical: 7),
+                                                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
                                                 alignment: Alignment.center,
                                                 decoration: BoxDecoration(
                                                   color: cur == m
@@ -1887,14 +2017,34 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     color: cur == m ? accent : const Color(0xFF23262F),
                                                   ),
                                                 ),
-                                                child: Icon(
-                                                  switch (m) {
-                                                    AudioRoutingMode.pc => Icons.laptop_windows_rounded,
-                                                    AudioRoutingMode.phone => Icons.smartphone_rounded,
-                                                    AudioRoutingMode.both => Icons.devices_rounded,
-                                                  },
-                                                  size: 16,
-                                                  color: cur == m ? accent : Colors.white70,
+                                                child: Column(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      switch (m) {
+                                                        AudioRoutingMode.pc => Icons.laptop_windows_rounded,
+                                                        AudioRoutingMode.phone => Icons.smartphone_rounded,
+                                                        AudioRoutingMode.both => Icons.devices_rounded,
+                                                      },
+                                                      size: 15,
+                                                      color: cur == m ? accent : Colors.white70,
+                                                    ),
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      switch (m) {
+                                                        AudioRoutingMode.pc => 'PC',
+                                                        AudioRoutingMode.phone => 'HP',
+                                                        AudioRoutingMode.both => 'Keduanya',
+                                                      },
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 9.5,
+                                                        fontWeight: cur == m ? FontWeight.w700 : FontWeight.w500,
+                                                        color: cur == m ? accent : const Color(0xFF94A3B8),
+                                                      ),
+                                                    ),
+                                                  ],
                                                 ),
                                               ),
                                             ),
@@ -1906,24 +2056,150 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 },
                               ),
                             ],
+
+                            // Per-App Audio Mixer Section
+                            const SizedBox(height: 10),
+                            const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                const Icon(Icons.tune_rounded, size: 13, color: Color(0xFF94A3B8)),
+                                const SizedBox(width: 5),
+                                const Expanded(
+                                  child: Text(
+                                    'Mixer Per-Aplikasi',
+                                    style: TextStyle(
+                                      color: Color(0xFF94A3B8),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (_loadingAudioSessions)
+                                  SizedBox(
+                                    width: 11,
+                                    height: 11,
+                                    child: CircularProgressIndicator(strokeWidth: 1.8, color: accent),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (_audioSessions.isEmpty)
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0A0B0E),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFF23262F)),
+                                ),
+                                child: Text(
+                                  _loadingAudioSessions
+                                      ? 'Memuat sesi audio PC...'
+                                      : 'Belum ada aplikasi bersuara aktif.',
+                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+                                ),
+                              )
+                            else
+                              for (final session in _audioSessions)
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 6),
+                                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0A0B0E),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(color: const Color(0xFF23262F)),
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(6),
+                                            onTap: () => _toggleAppMute(session),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(2),
+                                              child: Icon(
+                                                session.muted || session.volumePercent == 0
+                                                    ? Icons.volume_off_rounded
+                                                    : Icons.volume_up_rounded,
+                                                size: 14,
+                                                color: session.muted || session.volumePercent == 0
+                                                    ? const Color(0xFFF87171)
+                                                    : accent,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              session.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: session.muted ? const Color(0xFF94A3B8) : Colors.white,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            session.muted ? 'Mute' : '${session.volumePercent}%',
+                                            style: TextStyle(
+                                              color: session.muted
+                                                  ? const Color(0xFFF87171)
+                                                  : const Color(0xFF94A3B8),
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      SliderTheme(
+                                        data: SliderTheme.of(context).copyWith(
+                                          trackHeight: 3,
+                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                                          activeTrackColor:
+                                              session.muted ? const Color(0xFF475569) : accent,
+                                          inactiveTrackColor: const Color(0xFF23262F),
+                                          thumbColor:
+                                              session.muted ? const Color(0xFF64748B) : accent,
+                                        ),
+                                        child: Slider(
+                                          value: session.volumePercent.clamp(0, 100).toDouble(),
+                                          min: 0,
+                                          max: 100,
+                                          onChanged: (v) => _onAppVolumeChanged(session, v),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                           ],
                         ),
                       ),
                     ),
                   ),
 
-                // Compact Right Strip: Volume Toggle Icon + Scroll Strip + App Text Zoom (+ / 0 / -)
+                // Compact Right Strip: Audio Mixer Toggle + Scroll Strip + App Text Zoom (+ / 0 / -)
                 SizedBox(
                   width: 38,
                   child: Column(
                     children: [
                       Tooltip(
-                        message: 'Kontrol Audio PC & Routing',
+                        message: 'Audio Mixer PC & Routing',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            setState(() => _audioSectionExpanded = !_audioSectionExpanded);
+                            final willExpand = !_audioSectionExpanded;
+                            setState(() => _audioSectionExpanded = willExpand);
+                            if (willExpand) {
+                              _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
+                            }
                           },
                           child: Container(
                             width: 38,
@@ -2121,7 +2397,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             child: LayoutBuilder(
               builder: (ctx, constraints) {
                 final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
-                final pad = MediaQuery.of(ctx).padding;
+                final pad = DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(ctx));
                 final safeVideo = _computeSafeVideoBounds(boxSize, pad);
                 if (_lastSafeVideoBounds != safeVideo ||
                     _lastMediaPadding != pad ||
@@ -2208,7 +2484,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                    if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, accent),
+                    if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, boxSize, accent),
 
                     if (_pausedForGame)
                       Container(
@@ -2528,8 +2804,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           // Simplified 4-Button Keyboard Overlay (Copy, Paste, Backspace icon, Enter icon)
           if (_showKeyboard)
             Positioned(
-              left: 12,
-              right: 12,
+              left: DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left + 12,
+              right: DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right + 12,
               bottom: MediaQuery.of(context).viewInsets.bottom + 8,
               child: SafeArea(
                 top: false,

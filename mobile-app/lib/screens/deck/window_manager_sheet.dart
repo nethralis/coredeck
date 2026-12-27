@@ -366,7 +366,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                                               size: 18,
                                               color: item.isProtected
                                                   ? theme.colorScheme.secondary.withValues(alpha: 0.35)
-                                                  : const Color(0xFFF87171),
+                                                  : theme.colorScheme.error,
                                             ),
                                             onPressed: item.isProtected
                                                 ? null

@@ -23,33 +23,68 @@ enum JarvisVisualState {
   warning,
 }
 
-/// On-demand silent Ollama fallback via Windows Agent (`/api/v1/nara/resolve`, `qwen2.5:3b`).
-/// Only invoked when the local deterministic parser does not recognize the utterance.
-class AgentOllamaVoiceFallback implements VoiceIntentFallback {
+enum NaraMessageRole {
+  user,
+  assistant,
+}
+
+class NaraChatMessage {
+  final String id;
+  final NaraMessageRole role;
+  final String text;
+  final DateTime timestamp;
+  final bool isError;
+  final String? actionsSummary;
+
+  const NaraChatMessage({
+    required this.id,
+    required this.role,
+    required this.text,
+    required this.timestamp,
+    this.isError = false,
+    this.actionsSummary,
+  });
+}
+
+/// Cloud AI fallback via Windows Agent (`/api/v1/nara/resolve`, Gemini Flash / Groq).
+/// Invoked when the local deterministic parser does not recognize the utterance or
+/// detects a multi-step natural language chain.
+class AgentNaraVoiceFallback implements VoiceIntentFallback {
   final ConnectionManager connectionManager;
 
-  AgentOllamaVoiceFallback(this.connectionManager);
+  AgentNaraVoiceFallback(this.connectionManager);
 
   @override
   bool get isEnabled => connectionManager.status.isOnline;
 
   @override
-  String get providerName => 'ollama:qwen2.5:3b';
+  String get providerName => 'nara:cloud';
 
   @override
-  Future<JarvisIntent?> resolve(String transcript, {String locale = 'id_ID'}) async {
+  Future<JarvisIntent?> resolve(
+    String transcript, {
+    String locale = 'id_ID',
+    List<Map<String, String>> history = const [],
+  }) async {
     if (!connectionManager.status.isOnline) return null;
     final deck = DeckService(connectionManager);
-    final json = await deck.resolveNaraIntentViaOllama(transcript, locale: locale);
-    return JarvisIntentParser.fromOllamaJson(transcript, json);
+    final json = await deck.resolveNaraIntent(
+      transcript,
+      locale: locale,
+      history: history,
+    );
+    return JarvisIntentParser.fromNaraJson(transcript, json);
   }
 }
 
-/// Manages Nara Voice Assistant:
-/// - Microsoft Edge Neural TTS (`id-ID-GadisNeural` / `en-GB-SoniaNeural`) via Windows Agent
-///   with clean fallback to Android `flutter_tts`.
-/// - Strict `isHandlingCommand` lock + debounce so 1 command is ALWAYS answered strictly ONCE.
-/// - Silent on-demand Ollama (`qwen2.5:3b`) fallback when local parser misses.
+/// Backward-compatible alias for [AgentNaraVoiceFallback].
+typedef AgentOllamaVoiceFallback = AgentNaraVoiceFallback;
+
+/// Manages Nara Voice & Chat Assistant:
+/// - Microsoft Edge Neural TTS via Windows Agent with clean fallback to Android `flutter_tts`.
+/// - Strict single-execution & speech dedup lock so 1 command is ALWAYS answered strictly ONCE.
+/// - Cloud AI resolution (Gemini Flash / Groq) via Windows Agent with multi-step `actions[]`.
+/// - In-memory chat history (`messages`) + typed text command execution (`sendTextCommand`).
 /// - Optional foreground-only wake word ("Nara") that stops completely when app leaves foreground.
 class JarvisController extends ChangeNotifier {
   static const _prefEnabledKey = 'coredeck_jarvis_enabled_v1';
@@ -57,6 +92,8 @@ class JarvisController extends ChangeNotifier {
   static const _prefPosYKey = 'coredeck_jarvis_pos_y_v1';
   static const _prefLocaleKey = 'coredeck_jarvis_locale_v1';
   static const _prefWakeWordKey = 'coredeck_nara_wake_word_v1';
+  static const _maxHistoryMessages = 60;
+  static const _multiStepDelay = Duration(milliseconds: 450);
 
   final ConnectionManager connectionManager;
   late final VoiceIntentFallback fallback;
@@ -100,13 +137,20 @@ class JarvisController extends ChangeNotifier {
   JarvisIntent? _pendingConfirmIntent;
   int _confirmCountdownSec = 0;
 
+  final List<NaraChatMessage> _messages = [];
+  int _messageSeq = 0;
+
   // Strict single-execution & speech cancellation locks to completely prevent duplicate/cut-off TTS!
   bool _isHandlingCommand = false;
   bool _finalHandledForCurrentSession = false;
   int _sessionGen = 0;
+  int _lastHandledSessionGen = -1;
   int _speechRequestId = 0;
   String _lastHandledKey = '';
   DateTime _lastHandledAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _lastSpokenGen = -1;
+  String _lastSpokenText = '';
+  DateTime _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _speechInProgress = false;
 
   Timer? _autoCollapseTimer;
@@ -117,7 +161,7 @@ class JarvisController extends ChangeNotifier {
     this.connectionManager, {
     VoiceIntentFallback? fallback,
   }) {
-    this.fallback = fallback ?? AgentOllamaVoiceFallback(connectionManager);
+    this.fallback = fallback ?? AgentNaraVoiceFallback(connectionManager);
     NativeMediaBridge.setNaraTtsDoneCallback(_onNativeSpeechCompleted);
   }
 
@@ -135,6 +179,48 @@ class JarvisController extends ChangeNotifier {
   double get soundLevel => _soundLevel;
   JarvisIntent? get pendingConfirmIntent => _pendingConfirmIntent;
   int get confirmCountdownSec => _confirmCountdownSec;
+  List<NaraChatMessage> get messages => List.unmodifiable(_messages);
+
+  void clearHistory() {
+    if (_messages.isEmpty) return;
+    _messages.clear();
+    notifyListeners();
+  }
+
+  void _appendMessage(
+    NaraMessageRole role,
+    String text, {
+    bool isError = false,
+    String? actionsSummary,
+  }) {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    _messages.add(
+      NaraChatMessage(
+        id: 'nara_${++_messageSeq}',
+        role: role,
+        text: clean,
+        timestamp: DateTime.now(),
+        isError: isError,
+        actionsSummary: actionsSummary,
+      ),
+    );
+    if (_messages.length > _maxHistoryMessages) {
+      _messages.removeRange(0, _messages.length - _maxHistoryMessages);
+    }
+  }
+
+  List<Map<String, String>> _buildHistoryPayload({int maxItems = 8}) {
+    if (_messages.isEmpty) return const [];
+    final start = _messages.length > maxItems ? _messages.length - maxItems : 0;
+    return [
+      for (var i = start; i < _messages.length; i++)
+        {
+          'role': _messages[i].role == NaraMessageRole.user ? 'user' : 'assistant',
+          'text': _messages[i].text,
+        },
+    ];
+  }
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -256,12 +342,29 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  /// Speaks strictly ONCE using Microsoft Edge Neural TTS (`id-ID-GadisNeural` / `en-GB-SoniaNeural`)
-  /// via Windows Agent, falling back cleanly to `flutter_tts` ONLY if offline or unavailable.
-  /// Uses [_speechRequestId] so superseded/in-flight requests are always cancelled and NEVER overlap.
+  static String _sanitizeForSpeech(String text) {
+    return text
+        .replaceAll(RegExp(r'[*_`#]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Speaks strictly ONCE using Microsoft Edge Neural TTS via Windows Agent,
+  /// falling back cleanly to `flutter_tts` ONLY if offline or Edge-TTS failed.
+  /// Guarded by both [_speechRequestId] cancellation and `(gen, text)` dedup so TTS NEVER repeats 2x.
   Future<void> _speakOnce(String text, {required int gen, bool enterSpeakingVisual = true}) async {
-    final clean = text.trim();
+    final clean = _sanitizeForSpeech(text);
     if (clean.isEmpty || gen != _sessionGen) return;
+
+    final now = DateTime.now();
+    if (_lastSpokenGen == gen &&
+        _lastSpokenText == clean &&
+        now.difference(_lastSpokenAt).inMilliseconds < 3500) {
+      return;
+    }
+    _lastSpokenGen = gen;
+    _lastSpokenText = clean;
+    _lastSpokenAt = now;
 
     final reqId = ++_speechRequestId;
     await _stopAllSpeech();
@@ -277,7 +380,6 @@ class JarvisController extends ChangeNotifier {
     if (connectionManager.status.isOnline) {
       final deck = DeckService(connectionManager);
       final mp3 = await deck.synthesizeNaraTts(clean, locale: _localeId);
-      // Cancel cleanly if a newer speech request started while edge-tts was in flight!
       if (reqId != _speechRequestId || gen != _sessionGen) return;
       if (mp3 != null && mp3.isNotEmpty) {
         final played = await NativeMediaBridge.playTtsAudioBytes(mp3);
@@ -320,14 +422,17 @@ class JarvisController extends ChangeNotifier {
             _scheduleWakeWordLoop(delayMs: 1800);
             return;
           }
-          if (_visualState == JarvisVisualState.listening && !_isHandlingCommand) {
+          if (_visualState == JarvisVisualState.listening &&
+              !_isHandlingCommand &&
+              !_finalHandledForCurrentSession) {
             if (_liveTranscript.trim().isNotEmpty) {
-              _handleFinalTranscript(_liveTranscript, _sessionGen);
+              _handleFinalTranscript(_liveTranscript, _sessionGen, speakReply: true);
             } else {
               _showResult(
                 JarvisVisualState.warning,
                 isEnglish ? 'No speech detected.' : 'Tidak ada suara terdeteksi.',
                 speak: false,
+                recordInHistory: false,
                 gen: _sessionGen,
               );
             }
@@ -338,6 +443,35 @@ class JarvisController extends ChangeNotifier {
       _sttInitialized = false;
     }
     return _sttInitialized;
+  }
+
+  /// Executes a typed text command from NaraChatSheet through the exact same
+  /// local parser -> AI fallback -> guardrail -> multi-step execution pipeline.
+  Future<void> sendTextCommand(String text, {bool speakReply = false}) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+
+    _stopWakeWordListening();
+    _autoCollapseTimer?.cancel();
+    _confirmTimer?.cancel();
+    _pendingConfirmIntent = null;
+    _isHandlingCommand = false;
+    _finalHandledForCurrentSession = false;
+    _speechRequestId++;
+    final gen = ++_sessionGen;
+
+    try {
+      await _stt.cancel();
+    } catch (_) {}
+    await _stopAllSpeech();
+    if (gen != _sessionGen) return;
+
+    _liveTranscript = clean;
+    _visualState = JarvisVisualState.thinking;
+    _responseText = isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...';
+    notifyListeners();
+
+    await _handleFinalTranscript(clean, gen, speakReply: speakReply);
   }
 
   Future<void> startListening() async {
@@ -363,6 +497,7 @@ class JarvisController extends ChangeNotifier {
             ? 'Speech recognition unavailable.'
             : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.',
         speak: false,
+        recordInHistory: false,
         gen: gen,
       );
       return;
@@ -397,11 +532,11 @@ class JarvisController extends ChangeNotifier {
           }
         },
         onResult: (result) {
-          if (gen != _sessionGen || _isHandlingCommand) return;
+          if (gen != _sessionGen || _isHandlingCommand || _finalHandledForCurrentSession) return;
           _liveTranscript = result.recognizedWords;
           notifyListeners();
           if (result.finalResult) {
-            _handleFinalTranscript(result.recognizedWords, gen);
+            _handleFinalTranscript(result.recognizedWords, gen, speakReply: true);
           }
         },
       );
@@ -410,6 +545,7 @@ class JarvisController extends ChangeNotifier {
         JarvisVisualState.warning,
         isEnglish ? 'Failed to start listening.' : 'Gagal mulai mendengarkan.',
         speak: false,
+        recordInHistory: false,
         gen: gen,
       );
     }
@@ -428,9 +564,10 @@ class JarvisController extends ChangeNotifier {
 
     if ((status == 'done' || status == 'notListening') &&
         _visualState == JarvisVisualState.listening &&
-        !_isHandlingCommand) {
+        !_isHandlingCommand &&
+        !_finalHandledForCurrentSession) {
       if (_liveTranscript.trim().isNotEmpty) {
-        _handleFinalTranscript(_liveTranscript, _sessionGen);
+        _handleFinalTranscript(_liveTranscript, _sessionGen, speakReply: true);
       } else {
         _collapseToIdle();
       }
@@ -472,11 +609,12 @@ class JarvisController extends ChangeNotifier {
             _stopWakeWordListening();
             final afterNara = lower.replaceFirst(RegExp(r'^.*?\bnara\b'), '').trim();
             if (afterNara.length >= 3 && result.finalResult) {
+              _finalHandledForCurrentSession = false;
               final gen = ++_sessionGen;
               _visualState = JarvisVisualState.thinking;
               _liveTranscript = result.recognizedWords;
               notifyListeners();
-              _handleFinalTranscript(result.recognizedWords, gen);
+              _handleFinalTranscript(result.recognizedWords, gen, speakReply: true);
             } else {
               startListening();
             }
@@ -505,9 +643,9 @@ class JarvisController extends ChangeNotifier {
     try {
       await _stt.stop();
     } catch (_) {}
-    if (!_isHandlingCommand) {
+    if (!_isHandlingCommand && !_finalHandledForCurrentSession) {
       if (_liveTranscript.trim().isNotEmpty) {
-        await _handleFinalTranscript(_liveTranscript, _sessionGen);
+        await _handleFinalTranscript(_liveTranscript, _sessionGen, speakReply: true);
       } else {
         _collapseToIdle();
       }
@@ -529,8 +667,17 @@ class JarvisController extends ChangeNotifier {
     _collapseToIdle();
   }
 
-  Future<void> _handleFinalTranscript(String transcript, int gen) async {
-    if (_finalHandledForCurrentSession || _isHandlingCommand || gen != _sessionGen) return;
+  Future<void> _handleFinalTranscript(
+    String transcript,
+    int gen, {
+    required bool speakReply,
+  }) async {
+    if (gen == _lastHandledSessionGen ||
+        _finalHandledForCurrentSession ||
+        _isHandlingCommand ||
+        gen != _sessionGen) {
+      return;
+    }
 
     final clean = transcript.trim();
     if (clean.isEmpty) {
@@ -541,13 +688,19 @@ class JarvisController extends ChangeNotifier {
     // Strict single-fire guard per listening session + rapid callback debounce
     final dedupKey = clean.toLowerCase();
     final now = DateTime.now();
-    if (dedupKey == _lastHandledKey && now.difference(_lastHandledAt).inMilliseconds < 1800) {
+    if (speakReply && dedupKey == _lastHandledKey && now.difference(_lastHandledAt).inMilliseconds < 1800) {
       return;
     }
+    _lastHandledSessionGen = gen;
     _finalHandledForCurrentSession = true;
     _isHandlingCommand = true;
     _lastHandledKey = dedupKey;
     _lastHandledAt = now;
+
+    // Record user turn before invoking AI fallback (history payload excludes the current prompt)
+    final priorHistory = _buildHistoryPayload(maxItems: 8);
+    _appendMessage(NaraMessageRole.user, clean);
+    notifyListeners();
 
     try {
       await _stt.stop();
@@ -556,13 +709,17 @@ class JarvisController extends ChangeNotifier {
     // 1. Instant offline local parser first
     var intent = JarvisIntentParser.parseLocal(clean);
 
-    // 2. If local parser missed, SILENTLY query on-demand Ollama (qwen2.5:3b) — NEVER speak error before trying!
+    // 2. If local parser missed (or multi-step chain), SILENTLY query Nara AI (Gemini Flash / Groq)
     if (!intent.isKnown && fallback.isEnabled) {
       _visualState = JarvisVisualState.thinking;
       _responseText = isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...';
       notifyListeners();
 
-      final resolved = await fallback.resolve(clean, locale: _localeId);
+      final resolved = await fallback.resolve(
+        clean,
+        locale: _localeId,
+        history: priorHistory,
+      );
       if (gen != _sessionGen) {
         _isHandlingCommand = false;
         return;
@@ -584,18 +741,20 @@ class JarvisController extends ChangeNotifier {
         isEnglish
             ? 'Sorry, I did not catch that command.'
             : 'Maaf, Nara belum menangkap perintahnya.',
-        speak: true,
+        speak: speakReply,
         gen: gen,
       );
       return;
     }
 
-    if (intent.type == JarvisIntentType.chat) {
-      final reply = (intent.secondaryTarget?.trim().isNotEmpty == true)
-          ? intent.secondaryTarget!.trim()
-          : (isEnglish ? 'Nara is ready.' : 'Nara siap membantu.');
+    if (intent.type == JarvisIntentType.chat && !intent.isMultiStep) {
+      final reply = (intent.reply?.trim().isNotEmpty == true)
+          ? intent.reply!.trim()
+          : ((intent.secondaryTarget?.trim().isNotEmpty == true)
+              ? intent.secondaryTarget!.trim()
+              : (isEnglish ? 'Nara is ready.' : 'Nara siap membantu.'));
       _isHandlingCommand = false;
-      _showResult(JarvisVisualState.success, reply, speak: true, gen: gen);
+      _showResult(JarvisVisualState.success, reply, speak: speakReply, gen: gen);
       return;
     }
 
@@ -606,7 +765,7 @@ class JarvisController extends ChangeNotifier {
         isEnglish
             ? 'PC is offline. Connect via USB or LAN first.'
             : 'Laptop sedang offline. Hubungkan via USB atau LAN dulu ya.',
-        speak: true,
+        speak: speakReply,
         gen: gen,
       );
       return;
@@ -615,22 +774,24 @@ class JarvisController extends ChangeNotifier {
     // Security Guardrail: heavy commands MUST confirm via Ya / Batal (5s countdown) + voice prompt
     if (intent.requiresConfirmation) {
       _isHandlingCommand = false;
-      _enterConfirmationGuardrail(intent, gen);
+      _enterConfirmationGuardrail(intent, gen, speakPrompt: speakReply);
       return;
     }
 
-    await _executeIntent(intent, gen);
+    await _executeIntent(intent, gen, speakReply: speakReply);
     _isHandlingCommand = false;
   }
 
-  void _enterConfirmationGuardrail(JarvisIntent intent, int gen) {
+  void _enterConfirmationGuardrail(JarvisIntent intent, int gen, {required bool speakPrompt}) {
     HapticFeedback.heavyImpact();
     _pendingConfirmIntent = intent;
     _confirmCountdownSec = 5;
     _visualState = JarvisVisualState.confirming;
     _responseText = intent.confirmationPrompt ?? 'Konfirmasi perintah berat ini?';
     notifyListeners();
-    _speakOnce(_responseText, gen: gen, enterSpeakingVisual: false);
+    if (speakPrompt) {
+      _speakOnce(_responseText, gen: gen, enterSpeakingVisual: false);
+    }
 
     _confirmTimer?.cancel();
     _confirmTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -645,7 +806,7 @@ class JarvisController extends ChangeNotifier {
         _showResult(
           JarvisVisualState.warning,
           isEnglish ? 'Cancelled.' : 'Perintah dibatalkan.',
-          speak: true,
+          speak: speakPrompt,
           gen: gen,
           autoHideMs: 1800,
         );
@@ -662,7 +823,7 @@ class JarvisController extends ChangeNotifier {
     _pendingConfirmIntent = null;
     _isHandlingCommand = true;
     HapticFeedback.mediumImpact();
-    await _executeIntent(intent, _sessionGen);
+    await _executeIntent(intent, _sessionGen, speakReply: true);
     _isHandlingCommand = false;
   }
 
@@ -679,223 +840,361 @@ class JarvisController extends ChangeNotifier {
     );
   }
 
-  Future<void> _executeIntent(JarvisIntent intent, int gen) async {
+  Future<void> _executeIntent(
+    JarvisIntent intent,
+    int gen, {
+    required bool speakReply,
+  }) async {
     final deck = DeckService(connectionManager);
     try {
-      switch (intent.type) {
-        case JarvisIntentType.muteMic:
-          await deck.toggleMicMute(mute: true, toggle: false);
-          _showResult(JarvisVisualState.success, 'Mikrofon dimatikan.', gen: gen);
-          break;
+      // Multi-step sequential execution (e.g. openApp(helium) -> webSearch(youtube, ...) -> closeTab)
+      if (intent.actions.length > 1) {
+        final stepLabels = <String>[];
+        var anyFailed = false;
+        String? lastErrorMessage;
 
-        case JarvisIntentType.unmuteMic:
-          await deck.toggleMicMute(mute: false, toggle: false);
-          _showResult(JarvisVisualState.success, 'Mikrofon diaktifkan.', gen: gen);
-          break;
-
-        case JarvisIntentType.toggleMic:
-          final muted = await deck.toggleMicMute(toggle: true);
-          _showResult(JarvisVisualState.success, muted ? 'Mikrofon dimatikan.' : 'Mikrofon diaktifkan.', gen: gen);
-          break;
-
-        case JarvisIntentType.setVolume:
-          final pct = (intent.numberValue ?? 50).clamp(0, 100);
-          await deck.setMasterAudio(volumePercent: pct, mute: pct == 0 ? true : false);
-          _showResult(JarvisVisualState.success, 'Volume diatur ke $pct persen.', gen: gen);
-          break;
-
-        case JarvisIntentType.volumeUp:
-          final snap = await deck.getAudioSnapshot();
-          final next = (snap.masterVolumePercent + 10).clamp(0, 100);
-          await deck.setMasterAudio(volumePercent: next, mute: false);
-          _showResult(JarvisVisualState.success, 'Volume dinaikkan ke $next persen.', gen: gen);
-          break;
-
-        case JarvisIntentType.volumeDown:
-          final snap = await deck.getAudioSnapshot();
-          final next = (snap.masterVolumePercent - 10).clamp(0, 100);
-          await deck.setMasterAudio(volumePercent: next, mute: next == 0 ? true : false);
-          _showResult(JarvisVisualState.success, 'Volume diturunkan ke $next persen.', gen: gen);
-          break;
-
-        case JarvisIntentType.lockPc:
-          await deck.sendPowerAction('lock');
-          _showResult(JarvisVisualState.success, 'Laptop dikunci.', gen: gen);
-          break;
-
-        case JarvisIntentType.sleepPc:
-          await deck.sendPowerAction('sleep');
-          _showResult(JarvisVisualState.success, 'Menidurkan laptop ke mode Sleep.', gen: gen);
-          break;
-
-        case JarvisIntentType.shutdownPc:
-          await deck.sendPowerAction('shutdown');
-          _showResult(JarvisVisualState.success, 'Mematikan laptop sekarang.', gen: gen);
-          break;
-
-        case JarvisIntentType.restartPc:
-          await deck.sendPowerAction('restart');
-          _showResult(JarvisVisualState.success, 'Merestart laptop sekarang.', gen: gen);
-          break;
-
-        case JarvisIntentType.screenshot:
-          final clip = ClipDropService(connectionManager);
-          final bytes = await clip.captureScreenshot();
-          await NativeMediaBridge.saveJpegToGallery(
-            bytes: bytes,
-            fileName: 'CoreDeck_Nara_${DateTime.now().millisecondsSinceEpoch}.jpg',
-          );
-          _showResult(JarvisVisualState.success, 'Screenshot disimpan ke galeri.', gen: gen);
-          break;
-
-        case JarvisIntentType.screenshotAll:
-          final clip = ClipDropService(connectionManager);
-          final bytes = await clip.captureScreenshot(
-            maxWidth: 3840,
-            quality: 84,
-            allScreens: true,
-            saveToClipDrop: true,
-          );
-          try {
-            await NativeMediaBridge.saveJpegToGallery(
-              bytes: bytes,
-              fileName: 'CoreDeck_AllScreens_${DateTime.now().millisecondsSinceEpoch}.jpg',
-            );
-          } catch (_) {}
-          latestClipDropScreenshot.value = (
-            bytes: bytes,
-            title: 'Semua Layar PC',
-            seq: ++_screenshotSeq,
-          );
-          onShowScreenshotPreview?.call(bytes, 'Semua Layar PC');
-          _showResult(
-            JarvisVisualState.success,
-            isEnglish
-                ? 'All screens captured and saved to ClipDrop.'
-                : 'Screenshot semua layar disimpan ke ClipDrop.',
-            gen: gen,
-          );
-          break;
-
-        case JarvisIntentType.applyProfile:
-          final id = intent.target ?? 'work';
-          final profiles = await QuickProfilesStore.loadProfiles();
-          final profile = profiles.firstWhere(
-            (p) => p.id == id,
-            orElse: () => profiles.first,
-          );
-          try {
-            final audio = await deck.getAudioSnapshot();
-            final targetOut = profile.resolveAudioOutput(audio.outputDevices);
-            if (targetOut != null && !targetOut.isDefault) {
-              await deck.switchAudioOutput(targetOut.id);
-            }
-          } catch (_) {}
-          try {
-            await deck.toggleMicMute(mute: profile.muteMic, toggle: false);
-          } catch (_) {}
-          if (profile.masterVolume != null) {
-            try {
-              await deck.setMasterAudio(volumePercent: profile.masterVolume, mute: false);
-            } catch (_) {}
+        for (var i = 0; i < intent.actions.length; i++) {
+          if (gen != _sessionGen) return;
+          final step = intent.actions[i];
+          final outcome = await _executeSingleAction(step, deck);
+          if (outcome.label.isNotEmpty) {
+            stepLabels.add(outcome.label);
           }
-          final hk = profile.parseHotkeyTokens();
-          if (hk.isNotEmpty) deck.sendKeyboardCombo(hk);
-          _showResult(JarvisVisualState.success, '${profile.name} diaktifkan.', gen: gen);
-          break;
+          if (!outcome.ok) {
+            anyFailed = true;
+            lastErrorMessage = outcome.message;
+          }
+          if (i < intent.actions.length - 1) {
+            await Future<void>.delayed(_multiStepDelay);
+          }
+        }
 
-        case JarvisIntentType.mediaPlayPause:
-          deck.sendKeyboardCombo(const ['MEDIA_PLAY_PAUSE']);
-          _showResult(JarvisVisualState.success, 'Media diputar atau dijeda.', gen: gen);
-          break;
+        if (gen != _sessionGen) return;
+        final summary = stepLabels.join(' · ');
+        final customReply = intent.reply?.trim();
+        final finalReply = (customReply != null && customReply.isNotEmpty)
+            ? customReply
+            : (anyFailed && lastErrorMessage != null
+                ? lastErrorMessage
+                : (isEnglish
+                    ? 'Completed ${intent.actions.length} actions.'
+                    : 'Selesai menjalankan ${intent.actions.length} langkah.'));
 
-        case JarvisIntentType.mediaNext:
-          deck.sendKeyboardCombo(const ['MEDIA_NEXT']);
-          _showResult(JarvisVisualState.success, 'Lagu berikutnya.', gen: gen);
-          break;
-
-        case JarvisIntentType.mediaPrev:
-          deck.sendKeyboardCombo(const ['MEDIA_PREV']);
-          _showResult(JarvisVisualState.success, 'Lagu sebelumnya.', gen: gen);
-          break;
-
-        case JarvisIntentType.switchMonitor:
-          final idx = (intent.numberValue ?? 0).clamp(0, 1);
-          monitorSwitchRequest.value = idx;
-          deck.sendKeyboardCombo(['WIN', 'SHIFT', idx == 0 ? 'LEFT' : 'RIGHT']);
-          _showResult(JarvisVisualState.success, 'Pindah ke Monitor ${idx + 1}.', gen: gen);
-          break;
-
-        case JarvisIntentType.openApp:
-        case JarvisIntentType.focusApp:
-        case JarvisIntentType.closeApp:
-          final act = switch (intent.type) {
-            JarvisIntentType.closeApp => 'close',
-            JarvisIntentType.focusApp => 'focus',
-            _ => 'open',
-          };
-          final res = await deck.executeAppAction(intent.target ?? '', action: act);
-          _showResult(
-            res.ok ? JarvisVisualState.success : JarvisVisualState.warning,
-            res.message,
-            gen: gen,
-          );
-          break;
-
-        case JarvisIntentType.webSearch:
-          final res = await deck.openWebSearch(
-            intent.secondaryTarget ?? '',
-            engine: intent.target ?? 'google',
-          );
-          _showResult(
-            res.ok ? JarvisVisualState.success : JarvisVisualState.warning,
-            res.message,
-            gen: gen,
-          );
-          break;
-
-        case JarvisIntentType.discordSearchGuild:
-          final q = intent.target ?? '';
-          onOpenDiscordSheet?.call(q);
-          _showResult(JarvisVisualState.success, 'Mencari server Discord $q.', gen: gen);
-          break;
-
-        case JarvisIntentType.discordJoinVoice:
-          final res = await deck.selectDiscordVoice(
-            guildQuery: intent.target,
-            channelQuery: intent.secondaryTarget,
-          );
-          _showResult(
-            res.ok ? JarvisVisualState.success : JarvisVisualState.warning,
-            res.message,
-            gen: gen,
-          );
-          break;
-
-        case JarvisIntentType.discordLeaveVoice:
-          final res = await deck.selectDiscordVoice(disconnect: true);
-          _showResult(
-            res.ok ? JarvisVisualState.success : JarvisVisualState.warning,
-            res.message,
-            gen: gen,
-          );
-          break;
-
-        case JarvisIntentType.chat:
-          _showResult(JarvisVisualState.success, intent.secondaryTarget ?? 'Nara siap.', gen: gen);
-          break;
-
-        case JarvisIntentType.unknown:
-          _showResult(JarvisVisualState.warning, 'Maaf, Nara belum menangkap perintahnya.', gen: gen);
-          break;
+        _showResult(
+          anyFailed ? JarvisVisualState.warning : JarvisVisualState.success,
+          finalReply,
+          speak: speakReply,
+          gen: gen,
+          actionsSummary: summary.isNotEmpty ? summary : null,
+        );
+        return;
       }
+
+      // Single-step execution
+      final single = intent.actions.length == 1 ? intent.actions.first : intent;
+      final outcome = await _executeSingleAction(single, deck);
+      if (gen != _sessionGen) return;
+      final customReply = intent.reply?.trim();
+      final msg = (outcome.ok && customReply != null && customReply.isNotEmpty)
+          ? customReply
+          : outcome.message;
+      _showResult(
+        outcome.ok ? JarvisVisualState.success : JarvisVisualState.warning,
+        msg,
+        speak: speakReply,
+        gen: gen,
+        actionsSummary: outcome.label.isNotEmpty ? outcome.label : null,
+      );
     } catch (e) {
       _showResult(
         JarvisVisualState.warning,
         'Gagal menjalankan perintah: ${e.toString().replaceFirst("Exception: ", "")}',
-        speak: true,
+        speak: speakReply,
         gen: gen,
       );
+    }
+  }
+
+  Future<({bool ok, String label, String message})> _executeSingleAction(
+    JarvisIntent intent,
+    DeckService deck,
+  ) async {
+    switch (intent.type) {
+      case JarvisIntentType.muteMic:
+        await deck.toggleMicMute(mute: true, toggle: false);
+        return (
+          ok: true,
+          label: 'Mute Mic',
+          message: isEnglish ? 'Microphone muted.' : 'Mikrofon dimatikan.',
+        );
+
+      case JarvisIntentType.unmuteMic:
+        await deck.toggleMicMute(mute: false, toggle: false);
+        return (
+          ok: true,
+          label: 'Unmute Mic',
+          message: isEnglish ? 'Microphone enabled.' : 'Mikrofon diaktifkan.',
+        );
+
+      case JarvisIntentType.toggleMic:
+        final muted = await deck.toggleMicMute(toggle: true);
+        return (
+          ok: true,
+          label: muted ? 'Mute Mic' : 'Unmute Mic',
+          message: muted
+              ? (isEnglish ? 'Microphone muted.' : 'Mikrofon dimatikan.')
+              : (isEnglish ? 'Microphone enabled.' : 'Mikrofon diaktifkan.'),
+        );
+
+      case JarvisIntentType.setVolume:
+        final pct = (intent.numberValue ?? 50).clamp(0, 100);
+        await deck.setMasterAudio(volumePercent: pct, mute: pct == 0 ? true : false);
+        return (
+          ok: true,
+          label: 'Volume $pct%',
+          message: isEnglish ? 'Volume set to $pct percent.' : 'Volume diatur ke $pct persen.',
+        );
+
+      case JarvisIntentType.volumeUp:
+        final snap = await deck.getAudioSnapshot();
+        final next = (snap.masterVolumePercent + 10).clamp(0, 100);
+        await deck.setMasterAudio(volumePercent: next, mute: false);
+        return (
+          ok: true,
+          label: 'Volume $next%',
+          message: isEnglish ? 'Volume raised to $next percent.' : 'Volume dinaikkan ke $next persen.',
+        );
+
+      case JarvisIntentType.volumeDown:
+        final snap = await deck.getAudioSnapshot();
+        final next = (snap.masterVolumePercent - 10).clamp(0, 100);
+        await deck.setMasterAudio(volumePercent: next, mute: next == 0 ? true : false);
+        return (
+          ok: true,
+          label: 'Volume $next%',
+          message: isEnglish ? 'Volume lowered to $next percent.' : 'Volume diturunkan ke $next persen.',
+        );
+
+      case JarvisIntentType.lockPc:
+        await deck.sendPowerAction('lock');
+        return (
+          ok: true,
+          label: 'Lock PC',
+          message: isEnglish ? 'PC locked.' : 'Laptop dikunci.',
+        );
+
+      case JarvisIntentType.sleepPc:
+        await deck.sendPowerAction('sleep');
+        return (
+          ok: true,
+          label: 'Sleep PC',
+          message: isEnglish ? 'Putting PC to sleep.' : 'Menidurkan laptop ke mode Sleep.',
+        );
+
+      case JarvisIntentType.shutdownPc:
+        await deck.sendPowerAction('shutdown');
+        return (
+          ok: true,
+          label: 'Shutdown PC',
+          message: isEnglish ? 'Shutting down PC now.' : 'Mematikan laptop sekarang.',
+        );
+
+      case JarvisIntentType.restartPc:
+        await deck.sendPowerAction('restart');
+        return (
+          ok: true,
+          label: 'Restart PC',
+          message: isEnglish ? 'Restarting PC now.' : 'Merestart laptop sekarang.',
+        );
+
+      case JarvisIntentType.screenshot:
+        final clip = ClipDropService(connectionManager);
+        final bytes = await clip.captureScreenshot();
+        await NativeMediaBridge.saveJpegToGallery(
+          bytes: bytes,
+          fileName: 'CoreDeck_Nara_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        );
+        return (
+          ok: true,
+          label: 'Screenshot',
+          message: isEnglish ? 'Screenshot saved to gallery.' : 'Screenshot disimpan ke galeri.',
+        );
+
+      case JarvisIntentType.screenshotAll:
+        final clip = ClipDropService(connectionManager);
+        final bytes = await clip.captureScreenshot(
+          maxWidth: 3840,
+          quality: 84,
+          allScreens: true,
+          saveToClipDrop: true,
+        );
+        try {
+          await NativeMediaBridge.saveJpegToGallery(
+            bytes: bytes,
+            fileName: 'CoreDeck_AllScreens_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          );
+        } catch (_) {}
+        latestClipDropScreenshot.value = (
+          bytes: bytes,
+          title: 'Semua Layar PC',
+          seq: ++_screenshotSeq,
+        );
+        onShowScreenshotPreview?.call(bytes, 'Semua Layar PC');
+        return (
+          ok: true,
+          label: 'Screenshot Semua Layar',
+          message: isEnglish
+              ? 'All screens captured and saved to ClipDrop.'
+              : 'Screenshot semua layar disimpan ke ClipDrop.',
+        );
+
+      case JarvisIntentType.applyProfile:
+        final id = intent.target ?? 'work';
+        final profiles = await QuickProfilesStore.loadProfiles();
+        final profile = profiles.firstWhere(
+          (p) => p.id == id,
+          orElse: () => profiles.first,
+        );
+        try {
+          final audio = await deck.getAudioSnapshot();
+          final targetOut = profile.resolveAudioOutput(audio.outputDevices);
+          if (targetOut != null && !targetOut.isDefault) {
+            await deck.switchAudioOutput(targetOut.id);
+          }
+        } catch (_) {}
+        try {
+          await deck.toggleMicMute(mute: profile.muteMic, toggle: false);
+        } catch (_) {}
+        if (profile.masterVolume != null) {
+          try {
+            await deck.setMasterAudio(volumePercent: profile.masterVolume, mute: false);
+          } catch (_) {}
+        }
+        final hk = profile.parseHotkeyTokens();
+        if (hk.isNotEmpty) deck.sendKeyboardCombo(hk);
+        return (
+          ok: true,
+          label: profile.name,
+          message: '${profile.name} diaktifkan.',
+        );
+
+      case JarvisIntentType.mediaPlayPause:
+        deck.sendKeyboardCombo(const ['MEDIA_PLAY_PAUSE']);
+        return (
+          ok: true,
+          label: 'Play/Pause',
+          message: isEnglish ? 'Toggled media playback.' : 'Media diputar atau dijeda.',
+        );
+
+      case JarvisIntentType.mediaNext:
+        deck.sendKeyboardCombo(const ['MEDIA_NEXT']);
+        return (
+          ok: true,
+          label: 'Next Track',
+          message: isEnglish ? 'Next track.' : 'Lagu berikutnya.',
+        );
+
+      case JarvisIntentType.mediaPrev:
+        deck.sendKeyboardCombo(const ['MEDIA_PREV']);
+        return (
+          ok: true,
+          label: 'Previous Track',
+          message: isEnglish ? 'Previous track.' : 'Lagu sebelumnya.',
+        );
+
+      case JarvisIntentType.switchMonitor:
+        final idx = (intent.numberValue ?? 0).clamp(0, 1);
+        monitorSwitchRequest.value = idx;
+        deck.sendKeyboardCombo(['WIN', 'SHIFT', idx == 0 ? 'LEFT' : 'RIGHT']);
+        return (
+          ok: true,
+          label: 'Monitor ${idx + 1}',
+          message: isEnglish ? 'Switched to Monitor ${idx + 1}.' : 'Pindah ke Monitor ${idx + 1}.',
+        );
+
+      case JarvisIntentType.openApp:
+      case JarvisIntentType.focusApp:
+      case JarvisIntentType.closeApp:
+        final act = switch (intent.type) {
+          JarvisIntentType.closeApp => 'close',
+          JarvisIntentType.focusApp => 'focus',
+          _ => 'open',
+        };
+        final appName = intent.target ?? '';
+        final res = await deck.executeAppAction(appName, action: act);
+        final verb = switch (act) {
+          'close' => 'Tutup',
+          'focus' => 'Fokus',
+          _ => 'Buka',
+        };
+        return (
+          ok: res.ok,
+          label: '$verb ${res.displayName}',
+          message: res.message,
+        );
+
+      case JarvisIntentType.closeTab:
+        deck.sendKeyboardCombo(const ['CTRL', 'W']);
+        return (
+          ok: true,
+          label: 'Tutup Tab',
+          message: isEnglish ? 'Tab closed.' : 'Tab ditutup.',
+        );
+
+      case JarvisIntentType.webSearch:
+        final engine = intent.target ?? 'google';
+        final query = intent.secondaryTarget ?? '';
+        final res = await deck.openWebSearch(query, engine: engine);
+        final engLabel = engine.toLowerCase() == 'youtube' ? 'YouTube' : 'Google';
+        return (
+          ok: res.ok,
+          label: 'Cari $engLabel',
+          message: res.message,
+        );
+
+      case JarvisIntentType.discordSearchGuild:
+        final q = intent.target ?? '';
+        onOpenDiscordSheet?.call(q);
+        return (
+          ok: true,
+          label: 'Cari Discord',
+          message: isEnglish ? 'Searching Discord server $q.' : 'Mencari server Discord $q.',
+        );
+
+      case JarvisIntentType.discordJoinVoice:
+        final res = await deck.selectDiscordVoice(
+          guildQuery: intent.target,
+          channelQuery: intent.secondaryTarget,
+        );
+        return (
+          ok: res.ok,
+          label: 'Join Voice',
+          message: res.message,
+        );
+
+      case JarvisIntentType.discordLeaveVoice:
+        final res = await deck.selectDiscordVoice(disconnect: true);
+        return (
+          ok: res.ok,
+          label: 'Leave Voice',
+          message: res.message,
+        );
+
+      case JarvisIntentType.chat:
+        return (
+          ok: true,
+          label: '',
+          message: intent.secondaryTarget ?? intent.reply ?? (isEnglish ? 'Nara is ready.' : 'Nara siap.'),
+        );
+
+      case JarvisIntentType.unknown:
+        return (
+          ok: false,
+          label: '',
+          message: isEnglish
+              ? 'Sorry, I did not catch that command.'
+              : 'Maaf, Nara belum menangkap perintahnya.',
+        );
     }
   }
 
@@ -903,14 +1202,24 @@ class JarvisController extends ChangeNotifier {
     JarvisVisualState state,
     String message, {
     bool speak = true,
+    bool recordInHistory = true,
+    String? actionsSummary,
     required int gen,
-    int autoHideMs = 2600,
+    int autoHideMs = 2800,
   }) {
     if (gen != _sessionGen) return;
     HapticFeedback.lightImpact();
     _visualState = state;
     _responseText = message;
     _soundLevel = 0.0;
+    if (recordInHistory) {
+      _appendMessage(
+        NaraMessageRole.assistant,
+        message,
+        isError: state == JarvisVisualState.warning,
+        actionsSummary: actionsSummary,
+      );
+    }
     notifyListeners();
     if (speak) {
       _speakOnce(message, gen: gen, enterSpeakingVisual: state == JarvisVisualState.success);

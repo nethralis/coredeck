@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Win32;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -30,9 +31,14 @@ public sealed class AppLauncherService
     public static readonly IReadOnlyList<WhitelistedAppInfo> Whitelist = new[]
     {
         new WhitelistedAppInfo(
+            "helium",
+            "Helium Browser",
+            new[] { "helium", "helium browser", "imput helium" },
+            new[] { "helium", "chrome" }),
+        new WhitelistedAppInfo(
             "chrome",
             "Google Chrome",
-            new[] { "chrome", "google chrome", "browser", "krom" },
+            new[] { "chrome", "google chrome", "krom" },
             new[] { "chrome" }),
         new WhitelistedAppInfo(
             "discord",
@@ -70,6 +76,50 @@ public sealed class AppLauncherService
             new[] { "obs", "obs studio" },
             new[] { "obs64", "obs32" })
     };
+
+    /// <summary>
+    /// Distinguishes Helium Browser (whose Chromium executable is `imput\Helium\Application\chrome.exe`)
+    /// strictly from Google Chrome (`Google\Chrome\Application\chrome.exe`).
+    /// </summary>
+    public static bool IsHeliumWindow(WindowItemInfo window)
+    {
+        if (string.Equals(window.ProcessName, "helium", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(window.ExePath))
+        {
+            if (window.ExePath.Contains(@"\Helium\", StringComparison.OrdinalIgnoreCase) ||
+                window.ExePath.Contains(@"/Helium/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (window.ExePath.Contains(@"\Google\Chrome\", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return !string.IsNullOrWhiteSpace(window.Title) &&
+               (window.Title.EndsWith(" - Helium", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(window.Title, "Helium", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool MatchesWindow(WhitelistedAppInfo app, WindowItemInfo window)
+    {
+        if (string.Equals(app.Id, "helium", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsHeliumWindow(window);
+        }
+
+        if (string.Equals(app.Id, "chrome", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Equals(window.ProcessName, "chrome", StringComparison.OrdinalIgnoreCase) &&
+                   !IsHeliumWindow(window);
+        }
+
+        return app.ProcessNames.Any(p =>
+            string.Equals(window.ProcessName, p, StringComparison.OrdinalIgnoreCase));
+    }
 
     public static WhitelistedAppInfo? ResolveWhitelistedApp(string? rawName)
     {
@@ -125,8 +175,7 @@ public sealed class AppLauncherService
             }
 
             var matching = windows.ListActiveWindows()
-                .Where(w => !w.IsProtected && app.ProcessNames.Any(p =>
-                    string.Equals(w.ProcessName, p, StringComparison.OrdinalIgnoreCase)))
+                .Where(w => !w.IsProtected && MatchesWindow(app, w))
                 .ToList();
 
             if (matching.Count == 0)
@@ -158,8 +207,7 @@ public sealed class AppLauncherService
 
         // Action: focus or open (focus existing window first if already running!)
         var openWindow = windows.ListActiveWindows()
-            .FirstOrDefault(w => app.ProcessNames.Any(p =>
-                string.Equals(w.ProcessName, p, StringComparison.OrdinalIgnoreCase)));
+            .FirstOrDefault(w => MatchesWindow(app, w));
 
         if (openWindow is not null)
         {
@@ -263,6 +311,7 @@ public sealed class AppLauncherService
 
         return appId switch
         {
+            "helium" => TryLaunchHelium(localApp, roamingApp, progFiles, progFilesX86),
             "chrome" => TryStartFirstExisting(new[]
             {
                 Path.Combine(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
@@ -294,6 +343,40 @@ public sealed class AppLauncherService
             }),
             _ => false
         };
+    }
+
+    private static bool TryLaunchHelium(string localApp, string roamingApp, string progFiles, string progFilesX86)
+    {
+        var candidates = new List<string>
+        {
+            // Official imput Helium Windows install path
+            Path.Combine(localApp, "imput", "Helium", "Application", "chrome.exe"),
+            Path.Combine(localApp, "imput", "Helium", "Application", "helium.exe"),
+            Path.Combine(localApp, "Programs", "Helium", "helium.exe"),
+            Path.Combine(localApp, "Programs", "Helium", "chrome.exe"),
+            Path.Combine(progFiles, "Helium", "Application", "helium.exe"),
+            Path.Combine(progFiles, "Helium", "Application", "chrome.exe"),
+            Path.Combine(progFilesX86, "Helium", "Application", "helium.exe"),
+            Path.Combine(roamingApp, "Microsoft", "Windows", "Start Menu", "Programs", "Helium.lnk"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", "Helium.lnk")
+        };
+
+        // Check Registry App Paths if registered
+        try
+        {
+            foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
+            {
+                using var key = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\helium.exe");
+                var regPath = key?.GetValue(null) as string;
+                if (!string.IsNullOrWhiteSpace(regPath))
+                {
+                    candidates.Insert(0, regPath.Trim('"'));
+                }
+            }
+        }
+        catch { }
+
+        return TryStartFirstExisting(candidates);
     }
 
     private static bool TryLaunchDiscord(string localApp)

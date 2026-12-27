@@ -12,6 +12,7 @@ import 'screens/deck/discord_sheet.dart';
 import 'screens/guard/guard_screen.dart';
 import 'screens/image_preview_screen.dart';
 import 'screens/monitor/monitor_screen.dart';
+import 'screens/nara/nara_chat_sheet.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/coredeck_theme.dart';
@@ -32,14 +33,16 @@ class CoreDeckApp extends StatefulWidget {
 }
 
 class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
-  static const _prefThemeKey = 'coredeck_theme_mode';
+  static const _prefThemePresetKey = 'coredeck_theme_preset_v2';
+  static const _prefLegacyThemeKey = 'coredeck_theme_mode';
+
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final ConnectionManager _connectionManager = ConnectionManager();
   late final AudioRoutingController _audioRoutingController =
       AudioRoutingController(_connectionManager);
   late final JarvisController _jarvisController = JarvisController(_connectionManager);
   final QuickAccessController _quickAccessController = QuickAccessController();
-  ThemeMode _themeMode = ThemeMode.dark;
+  AppThemePreset _themePreset = AppThemePreset.dark;
 
   @override
   void initState() {
@@ -94,37 +97,36 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
 
   Future<void> _loadTheme() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_prefThemeKey) ?? 'dark';
+    final savedPreset = prefs.getString(_prefThemePresetKey);
+    AppThemePreset resolved;
+    if (savedPreset != null && savedPreset.isNotEmpty) {
+      resolved = CoreDeckTheme.parsePreset(savedPreset);
+    } else {
+      final legacy = prefs.getString(_prefLegacyThemeKey);
+      resolved = legacy == 'light' ? AppThemePreset.light : AppThemePreset.dark;
+    }
     if (!mounted) return;
-    setState(() {
-      _themeMode = switch (saved) {
-        'light' => ThemeMode.light,
-        'system' => ThemeMode.system,
-        _ => ThemeMode.dark,
-      };
-    });
+    setState(() => _themePreset = resolved);
   }
 
-  Future<void> _setThemeMode(ThemeMode mode) async {
-    setState(() => _themeMode = mode);
+  Future<void> _setThemePreset(AppThemePreset preset) async {
+    setState(() => _themePreset = preset);
     final prefs = await SharedPreferences.getInstance();
-    final value = switch (mode) {
-      ThemeMode.light => 'light',
-      ThemeMode.system => 'system',
-      ThemeMode.dark => 'dark',
-    };
-    await prefs.setString(_prefThemeKey, value);
+    await prefs.setString(_prefThemePresetKey, preset.name);
   }
 
   @override
   Widget build(BuildContext context) {
+    final activeTheme = CoreDeckTheme.buildTheme(_themePreset);
     return MaterialApp(
       navigatorKey: _navigatorKey,
       title: 'CoreDeck',
       debugShowCheckedModeBanner: false,
-      themeMode: _themeMode,
-      theme: CoreDeckTheme.buildLightTheme(),
-      darkTheme: CoreDeckTheme.buildDarkTheme(),
+      theme: activeTheme,
+      darkTheme: activeTheme,
+      themeMode: activeTheme.brightness == Brightness.dark
+          ? ThemeMode.dark
+          : ThemeMode.light,
       builder: (context, child) {
         return Stack(
           fit: StackFit.expand,
@@ -139,8 +141,8 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
         audioRoutingController: _audioRoutingController,
         quickAccessController: _quickAccessController,
         jarvisController: _jarvisController,
-        themeMode: _themeMode,
-        onThemeModeChanged: _setThemeMode,
+        themePreset: _themePreset,
+        onThemePresetChanged: _setThemePreset,
       ),
     );
   }
@@ -151,8 +153,8 @@ class CoreDeckShell extends StatefulWidget {
   final AudioRoutingController audioRoutingController;
   final QuickAccessController quickAccessController;
   final JarvisController jarvisController;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final AppThemePreset themePreset;
+  final ValueChanged<AppThemePreset> onThemePresetChanged;
 
   const CoreDeckShell({
     super.key,
@@ -160,8 +162,8 @@ class CoreDeckShell extends StatefulWidget {
     required this.audioRoutingController,
     required this.quickAccessController,
     required this.jarvisController,
-    required this.themeMode,
-    required this.onThemeModeChanged,
+    required this.themePreset,
+    required this.onThemePresetChanged,
   });
 
   @override
@@ -184,6 +186,10 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     );
   }
 
+  Future<void> _openNaraChat() async {
+    await showNaraChatSheet(context, _jarvisController);
+  }
+
   Future<void> _openSettings() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -197,8 +203,8 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
             connectionManager: _connectionManager,
             quickAccessController: _quickAccessController,
             jarvisController: _jarvisController,
-            themeMode: widget.themeMode,
-            onThemeModeChanged: widget.onThemeModeChanged,
+            themePreset: widget.themePreset,
+            onThemePresetChanged: widget.onThemePresetChanged,
             onScanQr: _openQrPairing,
           ),
         ),
@@ -243,6 +249,11 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   ],
                 ),
                 actions: [
+                  IconButton(
+                    tooltip: 'Nara Chat',
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+                    onPressed: _openNaraChat,
+                  ),
                   IconButton(
                     tooltip: 'Scan QR Pairing',
                     icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
@@ -309,6 +320,7 @@ class _FloatingPillNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.secondary;
     const items = [
       (Icons.dashboard_outlined, Icons.dashboard_rounded, 'Deck'),
       (Icons.content_paste_outlined, Icons.content_paste_rounded, 'ClipDrop'),
@@ -333,7 +345,7 @@ class _FloatingPillNavBar extends StatelessWidget {
               border: Border.all(color: theme.dividerColor, width: 1),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                  color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.08),
                   blurRadius: 16,
                   offset: const Offset(0, 6),
                 ),
@@ -352,10 +364,10 @@ class _FloatingPillNavBar extends StatelessWidget {
                         width: pillWidth,
                         height: double.infinity,
                         decoration: BoxDecoration(
-                          color: accent.withValues(alpha: isDark ? 0.18 : 0.14),
+                          color: accent.withValues(alpha: isDark ? 0.16 : 0.14),
                           borderRadius: BorderRadius.circular(25),
                           border: Border.all(
-                            color: accent.withValues(alpha: isDark ? 0.35 : 0.25),
+                            color: accent.withValues(alpha: isDark ? 0.36 : 0.28),
                             width: 1,
                           ),
                         ),
@@ -375,11 +387,7 @@ class _FloatingPillNavBar extends StatelessWidget {
                                     Icon(
                                       selectedIndex == i ? items[i].$2 : items[i].$1,
                                       size: 20,
-                                      color: selectedIndex == i
-                                          ? accent
-                                          : (isDark
-                                              ? const Color(0xFF8B92A5)
-                                              : const Color(0xFF6B7280)),
+                                      color: selectedIndex == i ? accent : muted,
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
@@ -389,11 +397,7 @@ class _FloatingPillNavBar extends StatelessWidget {
                                         fontWeight: selectedIndex == i
                                             ? FontWeight.w600
                                             : FontWeight.w500,
-                                        color: selectedIndex == i
-                                            ? accent
-                                            : (isDark
-                                                ? const Color(0xFF8B92A5)
-                                                : const Color(0xFF6B7280)),
+                                        color: selectedIndex == i ? accent : muted,
                                       ),
                                     ),
                                   ],

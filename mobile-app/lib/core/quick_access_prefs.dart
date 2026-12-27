@@ -151,6 +151,36 @@ class QuickAccessController extends ChangeNotifier {
     await prefs.setStringList(_prefActionsKey, _actions.map((e) => e.name).toList());
   }
 
+  Future<void> moveAction(QuickAccessActionId id, int delta) async {
+    final idx = _actions.indexOf(id);
+    if (idx < 0) return;
+    final target = idx + delta;
+    if (target < 0 || target >= _actions.length) return;
+    final next = List<QuickAccessActionId>.of(_actions);
+    final item = next.removeAt(idx);
+    next.insert(target, item);
+    _actions = next;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_prefActionsKey, _actions.map((e) => e.name).toList());
+  }
+
+  Future<void> reorderActions(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= _actions.length) return;
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    if (target < 0 || target >= _actions.length || target == oldIndex) return;
+    final next = List<QuickAccessActionId>.of(_actions);
+    final item = next.removeAt(oldIndex);
+    next.insert(target, item);
+    _actions = next;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_prefActionsKey, _actions.map((e) => e.name).toList());
+  }
+
   Future<void> setNormalizedPosition(double x, double y) async {
     _normX = x.clamp(0.0, 1.0);
     _normY = y.clamp(0.0, 1.0);

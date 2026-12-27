@@ -309,7 +309,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                                         height: 7,
                                         decoration: BoxDecoration(
                                           shape: BoxShape.circle,
-                                          color: online ? accent : const Color(0xFF64748B),
+                                          color: online ? accent : theme.colorScheme.secondary,
                                         ),
                                       ),
                                     ],
@@ -412,9 +412,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                         decoration: BoxDecoration(
                           color: _expanded
                               ? accent
-                              : (isDark
-                                  ? const Color(0xF5161920)
-                                  : const Color(0xFAFFFFFF)),
+                              : theme.colorScheme.surface.withValues(alpha: 0.96),
                           shape: BoxShape.circle,
                           border: Border.all(
                             color: _expanded || _isDragging
@@ -459,7 +457,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                               key: ValueKey(_expanded),
                               size: 22,
                               color: _expanded
-                                  ? Colors.white
+                                  ? theme.colorScheme.onPrimary
                                   : (online ? accent : theme.colorScheme.secondary),
                             ),
                           ),

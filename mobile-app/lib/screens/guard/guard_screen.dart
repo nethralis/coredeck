@@ -279,12 +279,12 @@ class _GuardScreenState extends State<GuardScreen> {
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          _config.enabled
-                              ? 'Event-driven aktif (Unlock, USB, Charger)'
-                              : 'Aktifkan saat meninggalkan laptop',
-                          style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
-                        ),
+                          Text(
+                            _config.enabled
+                                ? 'Aktif memantau (Unlock, USB baru, Charger dicabut)'
+                                : 'Aktifkan saat meninggalkan laptop',
+                            style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
+                          ),
                       ],
                     ),
                   ),

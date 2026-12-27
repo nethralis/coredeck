@@ -63,6 +63,47 @@ public sealed class SecurityFoundationTests : IDisposable
     }
 
     [Fact]
+    public void DpapiSecretStore_EncryptsAppSecretsOnDisk_AndMasksApiKeyHintsSafely()
+    {
+        var dpapiPath = Path.Combine(_tempDir, "clients.dpapi");
+        var geminiNewKey = "AQ.Ab8RN6SuperSecretGeminiKeyValue7x9K";
+        var geminiClassicKey = "AIzaSyD-ExampleClassicSecretKey1234";
+        var groqKey = "gsk_ExampleSuperSecretGroqToken1a2b";
+
+        var store1 = new DpapiSecretStore(dpapiPath);
+        store1.SetSecret("nara.gemini_api_key", geminiNewKey);
+        store1.SetSecret("nara.groq_api_key", groqKey);
+
+        Assert.True(File.Exists(store1.SecretsFilePath));
+        var rawCipherText = Encoding.UTF8.GetString(File.ReadAllBytes(store1.SecretsFilePath));
+        Assert.DoesNotContain(geminiNewKey, rawCipherText, StringComparison.Ordinal);
+        Assert.DoesNotContain(groqKey, rawCipherText, StringComparison.Ordinal);
+
+        // Reload in fresh instance
+        var store2 = new DpapiSecretStore(dpapiPath);
+        Assert.Equal(geminiNewKey, store2.GetSecret("nara.gemini_api_key"));
+        Assert.Equal(groqKey, store2.GetSecret("nara.groq_api_key"));
+
+        // Safe non-reversible hints never expose raw keys
+        var hintAq = DpapiSecretStore.MaskApiKeyHint(geminiNewKey);
+        var hintAiza = DpapiSecretStore.MaskApiKeyHint(geminiClassicKey);
+        var hintGroq = DpapiSecretStore.MaskApiKeyHint(groqKey);
+        Assert.Equal("AQ...7x9K", hintAq);
+        Assert.Equal("AIza...1234", hintAiza);
+        Assert.Equal("gsk...1a2b", hintGroq);
+        Assert.Equal("***", DpapiSecretStore.MaskApiKeyHint("short"));
+        Assert.Null(DpapiSecretStore.MaskApiKeyHint(null));
+        Assert.Null(DpapiSecretStore.MaskApiKeyHint("   "));
+
+        // Clearing secret persists removal
+        store2.SetSecret("nara.groq_api_key", "");
+        Assert.False(store2.HasSecret("nara.groq_api_key"));
+        var store3 = new DpapiSecretStore(dpapiPath);
+        Assert.Null(store3.GetSecret("nara.groq_api_key"));
+        Assert.Equal(geminiNewKey, store3.GetSecret("nara.gemini_api_key"));
+    }
+
+    [Fact]
     public void PairingService_SingleUseBurn_And_ExpiryEnforced()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 26, 15, 0, 0, TimeSpan.Zero));
@@ -221,6 +262,87 @@ public sealed class SecurityFoundationTests : IDisposable
 
         var afterRevokeResp = await http.SendAsync(BuildSigned(HttpMethod.Get, "/api/v1/auth/verify", Guid.NewGuid().ToString("N")));
         Assert.Equal(HttpStatusCode.Unauthorized, afterRevokeResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task LocalApiHost_NaraConfigEndpoints_EnforceHmacAndNeverExposeRawApiKeys()
+    {
+        var port = 51922;
+        var db = new CoreDeck.Agent.Core.Storage.AppDbStore(Path.Combine(_tempDir, "nara_e2e.db"));
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_e2e.dpapi"));
+        var pairing = new PairingService(store);
+        var verifier = new HmacAuthVerifier(store);
+
+        using var audioSwitcher = new CoreDeck.Agent.Modules.Deck.AudioOutputSwitcher();
+        using var audioMixer = new CoreDeck.Agent.Modules.Deck.AudioMixerService(audioSwitcher);
+        using var deckRouter = new CoreDeck.Agent.Modules.Deck.DeckModuleRouter(
+            new CoreDeck.Agent.Modules.Deck.PowerService(),
+            audioMixer,
+            new CoreDeck.Agent.Modules.Deck.InputService(),
+            new CoreDeck.Agent.Modules.Deck.WindowManagerService(),
+            db,
+            discord: null,
+            secretStore: store);
+
+        await using var host = new LocalApiHost(store, pairing, verifier, db, port, deckRouter: deckRouter);
+        await host.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+
+        // 1. Unauthenticated /api/v1/nara/config is rejected
+        var unauth = await http.GetAsync("/api/v1/nara/config");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+
+        // 2. Pair a client and send HMAC-signed POST + GET /api/v1/nara/config
+        var (clientInfo, secretB64) = store.CreateClient("NaraPhone", "android");
+        var secretBytes = Convert.FromBase64String(secretB64);
+
+        HttpRequestMessage BuildSigned(HttpMethod method, string path, string? jsonBody = null)
+        {
+            var bodyBytes = jsonBody is null ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(jsonBody);
+            var bodyHash = bodyBytes.Length == 0
+                ? HmacAuthVerifier.EmptyBodySha256Hex
+                : HmacAuthVerifier.ComputeBodySha256Hex(bodyBytes);
+            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var nonce = Guid.NewGuid().ToString("N");
+            var sig = HmacAuthVerifier.ComputeSignatureHex(secretBytes, method.Method, path, ts, nonce, bodyHash);
+            var req = new HttpRequestMessage(method, path);
+            req.Headers.Add(HmacAuthVerifier.ClientHeader, clientInfo.ClientId);
+            req.Headers.Add(HmacAuthVerifier.TimestampHeader, ts.ToString());
+            req.Headers.Add(HmacAuthVerifier.NonceHeader, nonce);
+            req.Headers.Add(HmacAuthVerifier.SignatureHeader, sig);
+            if (jsonBody is not null)
+            {
+                req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+            }
+            return req;
+        }
+
+        var rawGemini = "AQ.Ab8RN6EndToEndSecretKey7x9K";
+        var rawGroq = "gsk_EndToEndSecretGroqKey1a2b";
+        var postJson = JsonSerializer.Serialize(new { provider = "auto", geminiApiKey = rawGemini, groqApiKey = rawGroq });
+        var postResp = await http.SendAsync(BuildSigned(HttpMethod.Post, "/api/v1/nara/config", postJson));
+        Assert.Equal(HttpStatusCode.OK, postResp.StatusCode);
+        var postBody = await postResp.Content.ReadAsStringAsync();
+        Assert.Contains("\"ok\":true", postBody);
+        Assert.Contains("\"geminiKeyHint\":\"AQ...7x9K\"", postBody);
+        Assert.Contains("\"groqKeyHint\":\"gsk...1a2b\"", postBody);
+        Assert.DoesNotContain(rawGemini, postBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(rawGroq, postBody, StringComparison.Ordinal);
+
+        // 3. GET /api/v1/nara/config returns masked hints only
+        var getResp = await http.SendAsync(BuildSigned(HttpMethod.Get, "/api/v1/nara/config"));
+        Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+        var getBody = await getResp.Content.ReadAsStringAsync();
+        Assert.Contains("\"geminiConfigured\":true", getBody);
+        Assert.Contains("\"geminiKeyHint\":\"AQ...7x9K\"", getBody);
+        Assert.Contains("\"ttsVoice\":\"en-US-AvaMultilingualNeural\"", getBody);
+        Assert.DoesNotContain(rawGemini, getBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(rawGroq, getBody, StringComparison.Ordinal);
+
+        // 4. Health reports bumped version 0.11.0
+        var healthBody = await http.GetStringAsync("/api/v1/health");
+        Assert.Contains("\"version\":\"0.11.0\"", healthBody);
     }
 
     [Fact]

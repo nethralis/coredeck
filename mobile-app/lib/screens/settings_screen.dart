@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
 import '../core/quick_access_prefs.dart';
+import '../theme/coredeck_theme.dart';
+import '../widgets/nara_api_keys_card.dart';
+import 'nara/nara_chat_sheet.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final QuickAccessController quickAccessController;
   final JarvisController? jarvisController;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final AppThemePreset themePreset;
+  final ValueChanged<AppThemePreset> onThemePresetChanged;
   final VoidCallback onScanQr;
 
   const SettingsScreen({
@@ -17,10 +21,37 @@ class SettingsScreen extends StatelessWidget {
     required this.connectionManager,
     required this.quickAccessController,
     this.jarvisController,
-    required this.themeMode,
-    required this.onThemeModeChanged,
+    required this.themePreset,
+    required this.onThemePresetChanged,
     required this.onScanQr,
   });
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late AppThemePreset _selectedPreset;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedPreset = widget.themePreset;
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.themePreset != widget.themePreset) {
+      _selectedPreset = widget.themePreset;
+    }
+  }
+
+  void _selectTheme(AppThemePreset preset) {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedPreset = preset);
+    widget.onThemePresetChanged(preset);
+  }
 
   Future<void> _confirmUnpair(BuildContext context) async {
     final confirmed = await showDialog<bool>(
@@ -28,7 +59,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Lepas Perangkat?'),
         content: const Text(
-          'Token di Android Keystore akan dihapus dan device ini akan dicabut dari PC jika sedang terhubung.',
+          'Token di Android Keystore akan dihapus dan perangkat ini akan dicabut dari PC jika sedang terhubung.',
         ),
         actions: [
           TextButton(
@@ -44,15 +75,19 @@ class SettingsScreen extends StatelessWidget {
     );
 
     if (confirmed == true) {
-      await connectionManager.unpairAndRevoke();
+      await widget.connectionManager.unpairAndRevoke();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final creds = connectionManager.credentials;
-    final activeActions = quickAccessController.actions;
+    final accent = theme.colorScheme.primary;
+    final muted = theme.colorScheme.secondary;
+    final creds = widget.connectionManager.credentials;
+    final qaCtrl = widget.quickAccessController;
+    final activeActions = qaCtrl.actions;
+    final jarvis = widget.jarvisController;
 
     return Scaffold(
       appBar: AppBar(
@@ -62,33 +97,9 @@ class SettingsScreen extends StatelessWidget {
         ),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Tampilan',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 12),
-                  SegmentedButton<ThemeMode>(
-                    segments: const [
-                      ButtonSegment(value: ThemeMode.dark, label: Text('Dark')),
-                      ButtonSegment(value: ThemeMode.light, label: Text('Light')),
-                      ButtonSegment(value: ThemeMode.system, label: Text('Sistem')),
-                    ],
-                    selected: {themeMode},
-                    onSelectionChanged: (set) => onThemeModeChanged(set.first),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
+          // 1. Visual 5-Theme Preset Selector
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -97,60 +108,239 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   Row(
                     children: [
+                      Icon(Icons.palette_outlined, size: 18, color: accent),
+                      const SizedBox(width: 8),
                       const Expanded(
+                        child: Text(
+                          'Tema Tampilan',
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Text(
+                        CoreDeckTheme.metaFor(_selectedPreset).name,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Pilih nuansa warna yang paling nyaman di mata.',
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                  const SizedBox(height: 12),
+                  GridView.builder(
+                    itemCount: CoreDeckTheme.presets.length,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 1.95,
+                    ),
+                    itemBuilder: (_, idx) {
+                      final meta = CoreDeckTheme.presets[idx];
+                      final isSelected = meta.preset == _selectedPreset;
+                      return _ThemePresetTile(
+                        meta: meta,
+                        selected: isSelected,
+                        accent: accent,
+                        onTap: () => _selectTheme(meta.preset),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // 2. Redesigned Floating Quick Access Editor
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(Icons.widgets_rounded, size: 18, color: accent),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            const Text(
                               'Floating Quick Access',
                               style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                             ),
-                            SizedBox(height: 2),
+                            const SizedBox(height: 2),
                             Text(
                               'Tombol melayang yang bisa digeser untuk akses cepat di semua tab.',
-                              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                              style: TextStyle(fontSize: 12, color: muted),
                             ),
                           ],
                         ),
                       ),
                       Switch(
-                        value: quickAccessController.enabled,
-                        onChanged: (v) => quickAccessController.setEnabled(v),
+                        value: qaCtrl.enabled,
+                        onChanged: (v) => qaCtrl.setEnabled(v),
                       ),
                     ],
                   ),
-                  if (quickAccessController.enabled) ...[
+                  if (qaCtrl.enabled) ...[
+                    const SizedBox(height: 14),
+                    Divider(height: 1, color: theme.dividerColor),
                     const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Text(
+                          'URUTAN AKTIF (${activeActions.length})',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.6,
+                            color: muted,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          'Min. 1 aksi',
+                          style: TextStyle(fontSize: 11, color: muted),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: theme.scaffoldBackgroundColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: theme.dividerColor),
+                      ),
+                      child: Column(
+                        children: [
+                          for (int i = 0; i < activeActions.length; i++) ...[
+                            if (i > 0) Divider(height: 1, color: theme.dividerColor),
+                            _ActiveQuickActionRow(
+                              meta: quickAccessMetaFor(activeActions[i]),
+                              canMoveUp: i > 0,
+                              canMoveDown: i < activeActions.length - 1,
+                              canRemove: activeActions.length > 1,
+                              accent: accent,
+                              muted: muted,
+                              onMoveUp: () {
+                                HapticFeedback.selectionClick();
+                                qaCtrl.moveAction(activeActions[i], -1);
+                              },
+                              onMoveDown: () {
+                                HapticFeedback.selectionClick();
+                                qaCtrl.moveAction(activeActions[i], 1);
+                              },
+                              onRemove: () {
+                                HapticFeedback.selectionClick();
+                                qaCtrl.toggleAction(activeActions[i], false);
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
                     Text(
-                      'PILIH AKSI CEPAT (MIN. 1)',
+                      'PILIH AKSI CEPAT',
                       style: TextStyle(
                         fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                         letterSpacing: 0.6,
-                        color: theme.colorScheme.secondary,
+                        color: muted,
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final meta in allQuickAccessActions)
-                          FilterChip(
-                            avatar: Icon(meta.icon, size: 16),
-                            label: Text(meta.shortLabel, style: const TextStyle(fontSize: 12)),
-                            selected: activeActions.contains(meta.id),
-                            onSelected: (selected) =>
-                                quickAccessController.toggleAction(meta.id, selected),
+                    GridView.builder(
+                      itemCount: allQuickAccessActions.length,
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        childAspectRatio: 2.85,
+                      ),
+                      itemBuilder: (_, idx) {
+                        final meta = allQuickAccessActions[idx];
+                        final selected = activeActions.contains(meta.id);
+                        return InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            qaCtrl.toggleAction(meta.id, !selected);
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? accent.withValues(alpha: 0.14)
+                                  : theme.scaffoldBackgroundColor,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: selected ? accent : theme.dividerColor,
+                                width: selected ? 1.3 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  meta.icon,
+                                  size: 16,
+                                  color: selected ? accent : muted,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    meta.shortLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight:
+                                          selected ? FontWeight.w700 : FontWeight.w500,
+                                      color: selected ? accent : null,
+                                    ),
+                                  ),
+                                ),
+                                Icon(
+                                  selected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.add_circle_outline_rounded,
+                                  size: 16,
+                                  color: selected ? accent : muted.withValues(alpha: 0.65),
+                                ),
+                              ],
+                            ),
                           ),
-                      ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerRight,
                       child: TextButton.icon(
                         onPressed: () {
-                          quickAccessController.resetPosition();
+                          qaCtrl.resetPosition();
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text('Posisi Floating Button di-reset ke kanan bawah.'),
@@ -167,7 +357,9 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
           ),
-          if (jarvisController != null) ...[
+
+          // 3. Nara Assistant Section + Nara Chat Button + NaraApiKeysCard
+          if (jarvis != null) ...[
             const SizedBox(height: 14),
             Card(
               child: Padding(
@@ -177,37 +369,59 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Expanded(
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(Icons.auto_awesome_rounded, size: 18, color: accent),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                'Nara Voice Assistant',
+                              const Text(
+                                'Nara Assistant',
                                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                               ),
-                              SizedBox(height: 2),
+                              const SizedBox(height: 2),
                               Text(
-                                'Floating Siri-style Orb (Edge Neural TTS + Ollama qwen2.5:3b) di semua tab & 2nd Monitor.',
-                                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                                'Asisten suara & chat pintar (Gemini Flash / Groq) di semua tab & 2nd Monitor.',
+                                style: TextStyle(fontSize: 12, color: muted),
                               ),
                             ],
                           ),
                         ),
                         Switch(
-                          value: jarvisController!.enabled,
-                          onChanged: (v) => jarvisController!.setEnabled(v),
+                          value: jarvis.enabled,
+                          onChanged: (v) => jarvis.setEnabled(v),
                         ),
                       ],
                     ),
-                    if (jarvisController!.enabled) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => showNaraChatSheet(context, jarvis),
+                        icon: Icon(Icons.forum_outlined, size: 18, color: accent),
+                        label: const Text('Buka Nara Chat'),
+                      ),
+                    ),
+                    if (jarvis.enabled) ...[
                       const SizedBox(height: 12),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'id_ID', label: Text('Indonesia')),
-                          ButtonSegment(value: 'en_US', label: Text('English')),
-                        ],
-                        selected: {jarvisController!.isEnglish ? 'en_US' : 'id_ID'},
-                        onSelectionChanged: (set) => jarvisController!.setLocale(set.first),
+                      SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(value: 'id_ID', label: Text('Indonesia')),
+                            ButtonSegment(value: 'en_US', label: Text('English')),
+                          ],
+                          selected: {jarvis.isEnglish ? 'en_US' : 'id_ID'},
+                          onSelectionChanged: (set) => jarvis.setLocale(set.first),
+                        ),
                       ),
                       const SizedBox(height: 8),
                       SwitchListTile(
@@ -217,18 +431,18 @@ class SettingsScreen extends StatelessWidget {
                           'Wake Word "Nara" (Foreground)',
                           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
-                        subtitle: const Text(
+                        subtitle: Text(
                           'Hanya aktif saat app terbuka di layar, mati otomatis saat minimize.',
-                          style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+                          style: TextStyle(fontSize: 11.5, color: muted),
                         ),
-                        value: jarvisController!.wakeWordEnabled,
-                        onChanged: (v) => jarvisController!.setWakeWordEnabled(v),
+                        value: jarvis.wakeWordEnabled,
+                        onChanged: (v) => jarvis.setWakeWordEnabled(v),
                       ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
                           onPressed: () {
-                            jarvisController!.resetPosition();
+                            jarvis.resetPosition();
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
                                 content: Text('Posisi Nara Orb di-reset ke kiri bawah.'),
@@ -245,39 +459,57 @@ class SettingsScreen extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(height: 14),
+            NaraApiKeysCard(connectionManager: widget.connectionManager),
           ],
+
           const SizedBox(height: 14),
+
+          // 4. Connection & Security Info
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Koneksi & Keamanan',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  Row(
+                    children: [
+                      Icon(Icons.verified_user_outlined, size: 18, color: accent),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Koneksi & Keamanan',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
                   if (creds == null) ...[
                     Text(
                       'Belum ada PC yang dipasangkan.',
-                      style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.10.2 (build 17)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.11.0 (build 18)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
-                    _InfoRow(label: 'LAN IP', value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', ')),
+                    _InfoRow(
+                      label: 'LAN IP',
+                      value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', '),
+                    ),
                     _InfoRow(label: 'Port', value: '${creds.port}'),
-                    _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
+                    _InfoRow(
+                      label: 'Client ID',
+                      value:
+                          '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
+                    ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.10.2 (build 17)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.11.0 (build 18)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
-                      value: connectionManager.status.agentVersion != null &&
-                              connectionManager.status.agentVersion!.isNotEmpty
-                          ? 'v${connectionManager.status.agentVersion}'
-                          : (connectionManager.status.isOnline ? 'Terhubung' : 'Offline'),
+                      value: widget.connectionManager.status.agentVersion != null &&
+                              widget.connectionManager.status.agentVersion!.isNotEmpty
+                          ? 'v${widget.connectionManager.status.agentVersion}'
+                          : (widget.connectionManager.status.isOnline ? 'Terhubung' : 'Offline'),
                     ),
                   ],
                   const SizedBox(height: 14),
@@ -285,7 +517,7 @@ class SettingsScreen extends StatelessWidget {
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
-                          onPressed: onScanQr,
+                          onPressed: widget.onScanQr,
                           icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
                           label: Text(creds == null ? 'Pair QR' : 'Pair Ulang'),
                         ),
@@ -304,6 +536,210 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ThemePresetTile extends StatelessWidget {
+  final AppThemeMeta meta;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _ThemePresetTile({
+    required this.meta,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? accent : theme.dividerColor,
+            width: selected ? 1.6 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                // Mini live palette swatch preview
+                Container(
+                  width: 44,
+                  height: 22,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: meta.bg,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: meta.border, width: 1),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: meta.surface,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      Container(
+                        width: 10,
+                        decoration: BoxDecoration(
+                          color: meta.primary,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                      if (meta.tertiary != meta.primary) ...[
+                        const SizedBox(width: 2),
+                        Container(
+                          width: 6,
+                          decoration: BoxDecoration(
+                            color: meta.tertiary,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                Icon(
+                  selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                  size: 17,
+                  color: selected ? accent : theme.colorScheme.secondary.withValues(alpha: 0.5),
+                ),
+              ],
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  meta.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: selected ? accent : null,
+                  ),
+                ),
+                Text(
+                  meta.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: theme.colorScheme.secondary),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActiveQuickActionRow extends StatelessWidget {
+  final QuickAccessActionMeta meta;
+  final bool canMoveUp;
+  final bool canMoveDown;
+  final bool canRemove;
+  final Color accent;
+  final Color muted;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onRemove;
+
+  const _ActiveQuickActionRow({
+    required this.meta,
+    required this.canMoveUp,
+    required this.canMoveDown,
+    required this.canRemove,
+    required this.accent,
+    required this.muted,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(meta.icon, size: 15, color: accent),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              meta.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Naikkan urutan',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: canMoveUp ? onMoveUp : null,
+            icon: Icon(
+              Icons.keyboard_arrow_up_rounded,
+              size: 18,
+              color: canMoveUp ? muted : muted.withValues(alpha: 0.28),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Turunkan urutan',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: canMoveDown ? onMoveDown : null,
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: canMoveDown ? muted : muted.withValues(alpha: 0.28),
+            ),
+          ),
+          IconButton(
+            tooltip: canRemove ? 'Hapus dari menu' : 'Minimal 1 aksi aktif',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            onPressed: canRemove ? onRemove : null,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: canRemove
+                  ? Theme.of(context).colorScheme.error
+                  : muted.withValues(alpha: 0.28),
             ),
           ),
         ],

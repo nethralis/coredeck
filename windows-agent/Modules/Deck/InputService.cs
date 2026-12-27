@@ -156,6 +156,42 @@ public sealed class InputService
         }
     }
 
+    /// <summary>
+    /// Detects the Windows Snipping Tool hotkey (WIN+SHIFT+S).
+    /// </summary>
+    public static bool IsSnipToolCombo(IReadOnlyList<string> keys)
+    {
+        if (keys.Count != 3) return false;
+        bool hasWin = false, hasShift = false, hasS = false;
+        foreach (var raw in keys)
+        {
+            var k = (raw ?? string.Empty).Trim().ToUpperInvariant();
+            if (k is "WIN" or "LWIN") hasWin = true;
+            else if (k == "SHIFT") hasShift = true;
+            else if (k == "S") hasS = true;
+        }
+        return hasWin && hasShift && hasS;
+    }
+
+    /// <summary>
+    /// Emits a tiny +1px / -1px relative MOUSEEVENTF_MOVE pair so Windows restores the visible
+    /// hardware cursor (e.g. Snipping Tool crosshair) after touch-only input hid the pointer.
+    /// </summary>
+    public void WakeCursorPointer()
+    {
+        var inputs = new[]
+        {
+            new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dx = 1, dy = 0, dwFlags = MouseEventfMove } } },
+            new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dx = -1, dy = 0, dwFlags = MouseEventfMove } } }
+        };
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+    }
+
+    /// <summary>
+    /// Closes ONLY the active tab (Ctrl+W) — never closes the entire application window.
+    /// </summary>
+    public bool SendCloseTab() => SendKeyCombo(new[] { "CTRL", "W" });
+
     public bool SendKeyCombo(IReadOnlyList<string> keys)
     {
         if (keys.Count == 0 || keys.Count > 5) return false;
@@ -187,6 +223,22 @@ public sealed class InputService
         }
 
         SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<INPUT>());
+
+        // When triggering Snip Tool (Win+Shift+S), wake the mouse cursor ~180ms later so Windows
+        // unhides the crosshair cursor even if the last input on the PC was touch.
+        if (IsSnipToolCombo(keys))
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(180);
+                    WakeCursorPointer();
+                }
+                catch { }
+            });
+        }
+
         return true;
     }
 

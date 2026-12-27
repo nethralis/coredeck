@@ -51,7 +51,7 @@ internal static class Program
         var inputService = new InputService();
         var windowManager = new WindowManagerService();
         using var discordIpc = new DiscordIpcService();
-        using var deckRouter = new DeckModuleRouter(powerService, audioMixer, inputService, windowManager, dbStore, discordIpc);
+        using var deckRouter = new DeckModuleRouter(powerService, audioMixer, inputService, windowManager, dbStore, discordIpc, secretStore);
 
         using var clipboardService = new ClipboardSyncService();
         var screenshotService = new ScreenshotService();

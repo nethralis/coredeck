@@ -300,7 +300,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Streaming aktif ($_framesSent frame) · URL OBS siap (klik kanan Tray → Copy OBS URL)',
+                            'Streaming aktif ($_framesSent frame) · URL OBS siap (klik kanan Tray > Copy OBS URL)',
                             style: TextStyle(fontSize: 12, color: accent, fontWeight: FontWeight.w600),
                           ),
                         ),
