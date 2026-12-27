@@ -191,6 +191,8 @@ class JarvisController extends ChangeNotifier {
   bool _liveActive = false;
   bool _liveAudioPlaying = false;
   String _liveOutputBuffer = '';
+  int _liveSentPcmBytes = 0;
+  Timer? _liveZeroByteWatchdog;
 
   Timer? _autoCollapseTimer;
   Timer? _confirmTimer;
@@ -629,6 +631,13 @@ class JarvisController extends ChangeNotifier {
       socket.pingInterval = const Duration(seconds: 20);
       _liveSocket = socket;
       _liveOutputBuffer = '';
+      _liveSentPcmBytes = 0;
+      _liveZeroByteWatchdog?.cancel();
+
+      // Release Android SpeechRecognizer before opening AudioRecord to prevent any mic contention
+      try {
+        await _stt.cancel();
+      } catch (_) {}
 
       _liveWsSub = socket.listen(
         (event) async {
@@ -654,10 +663,12 @@ class JarvisController extends ChangeNotifier {
                 await NativeMediaBridge.startAudioPlayback(sampleRate: rate, channels: ch);
                 NativeMediaBridge.setMicCallbacks(
                   onPcmChunk: (pcm) {
+                    if (pcm.isEmpty) return;
                     final s = _liveSocket;
                     if (_liveActive && s != null && s.readyState == WebSocket.open) {
                       try {
                         s.add(pcm);
+                        _liveSentPcmBytes += pcm.length;
                       } catch (_) {}
                     }
                   },
@@ -692,6 +703,26 @@ class JarvisController extends ChangeNotifier {
                 _responseText = isEnglish ? 'Nara Live · Speak now' : 'Nara Live · Silakan bicara';
                 _soundLevel = 0.28;
                 notifyListeners();
+
+                // 2.2s zero-byte watchdog: detect silent mic capture failures immediately
+                _liveZeroByteWatchdog?.cancel();
+                _liveZeroByteWatchdog = Timer(const Duration(milliseconds: 2200), () async {
+                  if (gen == _sessionGen && _liveActive && _liveSentPcmBytes == 0) {
+                    await _stopLiveSession();
+                    if (gen == _sessionGen) {
+                      _showResult(
+                        JarvisVisualState.warning,
+                        isEnglish
+                            ? 'Mic sent 0 bytes. Check mic permission or other apps using mic.'
+                            : 'Mic HP mengirim 0 byte. Cek izin mic atau app lain yang memakai mic.',
+                        speak: false,
+                        recordInHistory: false,
+                        gen: gen,
+                      );
+                    }
+                  }
+                });
+
                 if (!readyCompleter.isCompleted) {
                   readyCompleter.complete((started: true, error: null, micPermissionNeeded: false));
                 }
@@ -810,10 +841,13 @@ class JarvisController extends ChangeNotifier {
   }
 
   Future<void> _stopLiveSession() async {
+    _liveZeroByteWatchdog?.cancel();
+    _liveZeroByteWatchdog = null;
     final wasActive = _liveActive || _liveSocket != null;
     _liveActive = false;
     _liveAudioPlaying = false;
     _liveOutputBuffer = '';
+    _liveSentPcmBytes = 0;
 
     if (wasActive) {
       NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
