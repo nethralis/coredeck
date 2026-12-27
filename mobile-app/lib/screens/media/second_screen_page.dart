@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/audio_routing_controller.dart';
+import '../../core/auto_hide_tab_prefs.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
@@ -417,8 +418,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   static const _prefInputModeKey = 'coredeck_2nd_screen_input_v1';
   static const _prefTouchpadSensKey = 'coredeck_touchpad_sensitivity_v1';
   static const _toolbarAutoHideDuration = Duration(milliseconds: 4200);
-  static const _collapsedToolbarStripW = 14.0;
-  static const _collapsedToolbarStripH = 44.0;
   static const _holdDuration = Duration(milliseconds: 450);
   static const _doubleTapWindow = Duration(milliseconds: 195);
   static const _doubleTapSlopPx = 34.0;
@@ -602,16 +601,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _lastSafeVideoBounds = safeVideo;
 
     // Reclamp floating toolbar strictly inside the punch-hole-safe video bounds (never in black bar)
-    const edgeInset = 6.0;
-    final maxW = _draggingToolbar ? 44.0 : (_showOverlay ? 44.0 : _collapsedToolbarStripW);
-    final minX = safeVideo.left + edgeInset;
-    final maxX = (safeVideo.right - maxW - edgeInset).clamp(minX, newSize.width);
+    final tabW = AutoHideTabController.instance.width;
+    final tabH = AutoHideTabController.instance.height;
+    final maxW = _draggingToolbar ? 44.0 : (_showOverlay ? 44.0 : tabW);
+    final minX = safeVideo.left;
+    final maxX = (safeVideo.right - maxW).clamp(minX, newSize.width);
     final minY = safeVideo.top;
-    final maxY = (safeVideo.bottom - _collapsedToolbarStripH).clamp(minY, newSize.height);
+    final maxY = (safeVideo.bottom - tabH).clamp(minY, newSize.height);
 
     if (!_toolbarPosInitialized) {
       _toolbarPosInitialized = true;
-      _toolbarPos = Offset(minX, minY);
+      _toolbarPos = Offset(safeVideo.left + 8.0, safeVideo.top + 8.0);
     } else if (!_showOverlay && oldBounds != Rect.zero) {
       final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
       _toolbarPos = Offset(wasLeft ? minX : maxX, _toolbarPos.dy.clamp(minY, maxY));
@@ -716,13 +716,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (!_showOverlay || _showKeyboard || _monitorMenuOpen || _rightUtilityOpen || _draggingToolbar) return;
     _toolbarAutoHideTimer = Timer(_toolbarAutoHideDuration, () {
       if (!mounted || !_showOverlay || _showKeyboard || _monitorMenuOpen || _rightUtilityOpen || _draggingToolbar) return;
-      // Snap flush to nearest horizontal edge of the video display area as a thin dim strip
+      // Snap flush to nearest horizontal edge of the video display area as a flat edge tab
       if (_lastSafeVideoBounds != Rect.zero) {
         final b = _lastSafeVideoBounds;
+        final tabW = AutoHideTabController.instance.width;
+        final tabH = AutoHideTabController.instance.height;
         final snapLeft = (_toolbarPos.dx - b.left) < (b.right - _toolbarPos.dx);
         _toolbarPos = Offset(
-          snapLeft ? b.left : (b.right - _collapsedToolbarStripW).clamp(b.left, b.right),
-          _toolbarPos.dy.clamp(b.top, (b.bottom - _collapsedToolbarStripH).clamp(b.top, b.bottom)),
+          snapLeft ? b.left : (b.right - tabW).clamp(b.left, b.right),
+          _toolbarPos.dy.clamp(b.top, (b.bottom - tabH).clamp(b.top, b.bottom)),
         );
       }
       setState(() => _showOverlay = false);
@@ -1782,22 +1784,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           ),
       ],
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: const Color(0xFF14161B),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0xFF23262F), width: 1),
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.monitor_rounded, size: 13, color: Color(0xFF10B981)),
-            const SizedBox(width: 5),
             Text(
               shortTag,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1820,7 +1820,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  /// Ultra-thin right edge handle content (parent `Positioned` MUST stay a direct child of `Stack`!).
+  /// Theme-matched right black-bar scroll/utility handle (parent `Positioned` MUST stay a direct child of `Stack`!).
   Widget _buildVideoRightThinHandle(Color accent) {
     return Center(
       child: Tooltip(
@@ -1840,11 +1840,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOutCubic,
-              width: _rightUtilityOpen ? 6 : 4,
-              height: _rightUtilityOpen ? 46 : 34,
+              width: _rightUtilityOpen ? 7 : 6,
+              height: _rightUtilityOpen ? 60 : 54,
               decoration: BoxDecoration(
-                color: _rightUtilityOpen ? accent : Colors.white.withValues(alpha: 0.32),
+                color: _rightUtilityOpen
+                    ? accent
+                    : accent.withValues(alpha: 0.34),
                 borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: _rightUtilityOpen
+                      ? accent
+                      : accent.withValues(alpha: 0.65),
+                  width: 1,
+                ),
               ),
             ),
           ),
@@ -2422,464 +2430,491 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             ),
 
           // Floating Controls Layer — strictly constrained INSIDE the rendered video display area
-          // (never stuck in letterbox black bars, always respecting punch-hole SafeArea!)
+          // (plus Fit 1.0x black-bar latency badge & theme-matched scroll handle, always punch-hole safe!)
           Positioned.fill(
-            child: LayoutBuilder(
-              builder: (ctx, constraints) {
-                final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
-                final pad = DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(ctx));
-                final safeVideo = _computeSafeVideoBounds(boxSize, pad);
-                if (_lastSafeVideoBounds != safeVideo ||
-                    _lastMediaPadding != pad ||
-                    _lastMediaSize != boxSize) {
-                  final oldBounds = _lastSafeVideoBounds;
-                  _lastSafeVideoBounds = safeVideo;
-                  _lastMediaPadding = pad;
-                  _lastMediaSize = boxSize;
-                  if (_toolbarPosInitialized) {
-                    const edgeW = _collapsedToolbarStripW;
-                    const edgeInset = 6.0;
-                    final bMinX = safeVideo.left + edgeInset;
-                    final bMaxX = (safeVideo.right - edgeW - edgeInset).clamp(bMinX, boxSize.width);
-                    final bMinY = safeVideo.top;
-                    final bMaxY = (safeVideo.bottom - _collapsedToolbarStripH).clamp(bMinY, boxSize.height);
-                    if (!_showOverlay && oldBounds != Rect.zero) {
-                      final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
-                      _toolbarPos = Offset(wasLeft ? bMinX : bMaxX, _toolbarPos.dy.clamp(bMinY, bMaxY));
-                    } else {
-                      _toolbarPos = Offset(
-                        _toolbarPos.dx.clamp(bMinX, bMaxX),
-                        _toolbarPos.dy.clamp(bMinY, bMaxY),
-                      );
+            child: AnimatedBuilder(
+              animation: AutoHideTabController.instance,
+              builder: (ctx, _) => LayoutBuilder(
+                builder: (ctx, constraints) {
+                  final tabPrefs = AutoHideTabController.instance;
+                  final double miniStripW = tabPrefs.width;
+                  final double miniStripH = tabPrefs.height;
+                  final double miniStripOpacity = tabPrefs.opacity;
+
+                  final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                  final pad = DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(ctx));
+                  final safeVideo = _computeSafeVideoBounds(boxSize, pad);
+                  if (_lastSafeVideoBounds != safeVideo ||
+                      _lastMediaPadding != pad ||
+                      _lastMediaSize != boxSize) {
+                    final oldBounds = _lastSafeVideoBounds;
+                    _lastSafeVideoBounds = safeVideo;
+                    _lastMediaPadding = pad;
+                    _lastMediaSize = boxSize;
+                    if (_toolbarPosInitialized) {
+                      final bMinX = safeVideo.left;
+                      final bMaxX = (safeVideo.right - miniStripW).clamp(bMinX, boxSize.width);
+                      final bMinY = safeVideo.top;
+                      final bMaxY = (safeVideo.bottom - miniStripH).clamp(bMinY, boxSize.height);
+                      if (!_showOverlay && oldBounds != Rect.zero) {
+                        final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
+                        _toolbarPos = Offset(wasLeft ? bMinX : bMaxX, _toolbarPos.dy.clamp(bMinY, bMaxY));
+                      } else {
+                        _toolbarPos = Offset(
+                          _toolbarPos.dx.clamp(bMinX, bMaxX),
+                          _toolbarPos.dy.clamp(bMinY, bMaxY),
+                        );
+                      }
                     }
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        widget.jarvisController?.activeVideoBounds.value = safeVideo;
+                      }
+                    });
                   }
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      widget.jarvisController?.activeVideoBounds.value = safeVideo;
-                    }
-                  });
-                }
 
-                const bubbleSize = 44.0;
-                const miniStripW = _collapsedToolbarStripW;
-                const videoEdgeInset = 6.0;
-                if (!_toolbarPosInitialized) {
-                  _toolbarPosInitialized = true;
-                  _toolbarPos = Offset(safeVideo.left + videoEdgeInset, safeVideo.top);
-                }
+                  const bubbleSize = 44.0;
+                  if (!_toolbarPosInitialized) {
+                    _toolbarPosInitialized = true;
+                    _toolbarPos = Offset(safeVideo.left + 8.0, safeVideo.top + 8.0);
+                  }
 
-                final minX = safeVideo.left + videoEdgeInset;
-                final maxX = (safeVideo.right - (_draggingToolbar ? bubbleSize : miniStripW) - videoEdgeInset)
-                    .clamp(minX, boxSize.width);
-                final minY = safeVideo.top;
-                final maxY = (safeVideo.bottom - (_draggingToolbar ? bubbleSize : _collapsedToolbarStripH))
-                    .clamp(minY, boxSize.height);
+                  final minX = safeVideo.left;
+                  final maxX = (safeVideo.right - (_draggingToolbar ? bubbleSize : miniStripW))
+                      .clamp(minX, boxSize.width);
+                  final minY = safeVideo.top;
+                  final maxY = (safeVideo.bottom - (_draggingToolbar ? bubbleSize : miniStripH))
+                      .clamp(minY, boxSize.height);
 
-                final clampedX = _toolbarPos.dx.clamp(minX, maxX);
-                final clampedY = _toolbarPos.dy.clamp(minY, maxY);
+                  final clampedX = _toolbarPos.dx.clamp(minX, maxX);
+                  final clampedY = _toolbarPos.dy.clamp(minY, maxY);
 
-                final bool showFullBar = _showOverlay && !_draggingToolbar;
-                final bool collapsedLeftEdge = (clampedX - minX) <= (maxX - clampedX);
-                final double barLeft = showFullBar
-                    ? safeVideo.left
-                    : (_draggingToolbar
-                        ? clampedX
-                        : (collapsedLeftEdge
-                            ? minX
-                            : (safeVideo.right - miniStripW - videoEdgeInset).clamp(minX, boxSize.width)));
-                final double barTop = showFullBar
-                    ? clampedY.clamp(minY, (safeVideo.bottom - 52).clamp(minY, boxSize.height))
-                    : clampedY;
+                  final bool showFullBar = _showOverlay && !_draggingToolbar;
+                  final bool collapsedLeftEdge = (clampedX - minX) <= (maxX - clampedX);
+                  // Expanded pill sits compactly snapped to top-left (or dragged spot) inside 16:9 video,
+                  // keeping Windows top-right minimize/maximize/close controls unobstructed!
+                  final double barLeft = showFullBar
+                      ? (safeVideo.left + 8.0)
+                      : (_draggingToolbar
+                          ? clampedX
+                          : (collapsedLeftEdge
+                              ? safeVideo.left
+                              : (safeVideo.right - miniStripW).clamp(safeVideo.left, boxSize.width)));
+                  final double barTop = showFullBar
+                      ? clampedY.clamp(safeVideo.top + 4.0, (safeVideo.bottom - 48.0).clamp(safeVideo.top + 4.0, boxSize.height))
+                      : clampedY;
 
-                // Right scroll pad / handle goes in the RIGHT BLACK BAR (outside video display),
-                // strictly clear of camera punch-hole safePadding!
-                final rawVideoRect = DisplayTouchMapper.computeRenderRect(
-                  boxSize: boxSize,
-                  sourceSize: _sourceSize,
-                  fitMode: _fitMode,
-                );
-                const handleHitW = 24.0;
-                final rightSafeEdge = boxSize.width - pad.right;
-                final rightBlackBarW = rightSafeEdge - rawVideoRect.right;
-                final double rightHandleLeft = rightBlackBarW >= handleHitW
-                    ? rawVideoRect.right + (rightBlackBarW - handleHitW) / 2.0
-                    : (rightSafeEdge - handleHitW).clamp(pad.left, rightSafeEdge);
+                  // Compute raw 16:9 video rect for left & right BLACK BAR letterbox widgets (Fit 1.0x only!)
+                  final rawVideoRect = DisplayTouchMapper.computeRenderRect(
+                    boxSize: boxSize,
+                    sourceSize: _sourceSize,
+                    fitMode: _fitMode,
+                  );
+                  const handleHitW = 26.0;
+                  final rightSafeEdge = boxSize.width - pad.right;
+                  final rightBlackBarW = rightSafeEdge - rawVideoRect.right;
+                  final double rightHandleLeft = rightBlackBarW >= handleHitW
+                      ? rawVideoRect.right + (rightBlackBarW - handleHitW) / 2.0
+                      : (rightSafeEdge - handleHitW).clamp(pad.left, rightSafeEdge);
 
-                return Stack(
-                  children: [
-                    // Right scroll/audio handle placed in the right BLACK BAR (outside video, punch-hole safe!)
-                    Positioned(
-                      left: rightHandleLeft,
-                      top: safeVideo.top,
-                      height: safeVideo.height,
-                      child: ValueListenableBuilder<({double scale, Offset pan})>(
-                        valueListenable: _viewportZoomNotifier,
-                        builder: (_, viewport, __) {
-                          final showHandle = viewport.scale <= 1.05 && !_showKeyboard && !_pausedForGame;
-                          return IgnorePointer(
-                            ignoring: !showHandle,
-                            child: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 200),
-                              opacity: showHandle ? 1.0 : 0.0,
-                              child: _buildVideoRightThinHandle(accent),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+                  final leftBlackBarW = rawVideoRect.left - pad.left;
+                  final bool hasLeftBlackBar = _fitMode == DisplayFitMode.fit && leftBlackBarW >= 42.0;
 
-                    // Dismiss scrim when unified right popover is open
-                    if (_rightUtilityOpen)
-                      Positioned.fill(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: () {
-                            setState(() {
-                              _rightUtilityOpen = false;
-                              _audioSectionExpanded = false;
-                            });
-                            _scheduleToolbarAutoHide();
-                          },
-                          child: const SizedBox.expand(),
-                        ),
-                      ),
-
-                    if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, boxSize, accent),
-
-                    if (_pausedForGame)
-                      Container(
-                        color: Colors.black87,
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.sports_esports_rounded, color: accent, size: 36),
-                              const SizedBox(height: 10),
-                              Text(
-                                _statusMessage ?? 'Auto-paused untuk gaming.',
-                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                    // Free-Drag Floating Toolbar inside video display bounds
-                    AnimatedPositioned(
-                      duration: _draggingToolbar
-                          ? Duration.zero
-                          : const Duration(milliseconds: 280),
-                      curve: Curves.easeOutCubic,
-                      left: barLeft,
-                      top: barTop,
-                      width: showFullBar ? safeVideo.width : (_draggingToolbar ? bubbleSize : miniStripW),
-                      child: GestureDetector(
-                        onPanStart: (_) {
-                          HapticFeedback.lightImpact();
-                          _toolbarAutoHideTimer?.cancel();
-                          setState(() {
-                            _draggingToolbar = true;
-                            _rightUtilityOpen = false;
-                            _audioSectionExpanded = false;
-                          });
-                        },
-                        onPanUpdate: (details) {
-                          setState(() {
-                            _toolbarPos = Offset(
-                              (_toolbarPos.dx + details.delta.dx).clamp(minX, maxX),
-                              (_toolbarPos.dy + details.delta.dy).clamp(minY, maxY),
-                            );
-                          });
-                        },
-                        onPanEnd: (_) {
-                          HapticFeedback.selectionClick();
-                          // Smoothly snap to nearest side edge when collapsed, or stay cleanly inside video bounds
-                          final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
-                          setState(() {
-                            _draggingToolbar = false;
-                            if (!_showOverlay) {
-                              _toolbarPos = Offset(snapLeft ? minX : maxX, _toolbarPos.dy.clamp(minY, maxY));
-                            }
-                          });
-                          _scheduleToolbarAutoHide();
-                        },
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          child: _draggingToolbar
-                              ? Container(
-                                  key: const ValueKey('toolbar_drag_bubble'),
-                                  width: bubbleSize,
-                                  height: bubbleSize,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xF014161B),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: accent, width: 1.5),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: accent.withValues(alpha: 0.30),
-                                        blurRadius: 14,
-                                      ),
-                                    ],
+                  return Stack(
+                    children: [
+                      // Mini dimmed latency badge (USB·Xms / LAN·Xms) in BOTTOM-LEFT BLACK BAR (Fit 1.0x only)
+                      Positioned(
+                        left: pad.left + 6.0,
+                        bottom: pad.bottom + 10.0,
+                        child: ValueListenableBuilder<({double scale, Offset pan})>(
+                          valueListenable: _viewportZoomNotifier,
+                          builder: (_, viewport, __) {
+                            final showBadge = hasLeftBlackBar &&
+                                viewport.scale <= 1.05 &&
+                                !_showKeyboard &&
+                                !_pausedForGame;
+                            return IgnorePointer(
+                              ignoring: !showBadge,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 220),
+                                opacity: showBadge ? 0.78 : 0.0,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: (leftBlackBarW - 10.0).clamp(40.0, 110.0),
                                   ),
-                                  child: Icon(Icons.open_with_rounded, size: 19, color: accent),
-                                )
-                              : (!showFullBar
-                                  ? GestureDetector(
-                                      key: const ValueKey('toolbar_mini_strip'),
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        HapticFeedback.selectionClick();
-                                        _revealToolbar();
-                                      },
-                                      child: SizedBox(
-                                        width: miniStripW,
-                                        height: _collapsedToolbarStripH,
-                                        child: Align(
-                                          alignment: collapsedLeftEdge
-                                              ? Alignment.centerLeft
-                                              : Alignment.centerRight,
-                                          child: Opacity(
-                                            opacity: 0.72,
-                                            child: Container(
-                                              width: 10,
-                                              height: _collapsedToolbarStripH,
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xE614161B),
-                                                borderRadius: BorderRadius.circular(8),
-                                                border: Border.all(
-                                                  color: accent.withValues(alpha: 0.65),
-                                                  width: 1,
-                                                ),
-                                              ),
-                                              child: Center(
-                                                child: Container(
-                                                  width: 2.5,
-                                                  height: 18,
-                                                  decoration: BoxDecoration(
-                                                    color: accent,
-                                                    borderRadius: BorderRadius.circular(999),
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    )
-                                  : Row(
-                                      key: const ValueKey('toolbar_full_bar'),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xCC14161B),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: const Color(0xFF23262F), width: 1),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Padding(
-                                          padding: const EdgeInsets.only(right: 6),
-                                          child: Material(
-                                            color: const Color(0xE814161B),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.circular(11),
-                                              side: const BorderSide(color: Color(0xFF23262F)),
-                                            ),
-                                            child: IconButton(
-                                              tooltip: 'Keluar dari Monitor',
-                                              visualDensity: VisualDensity.compact,
-                                              color: Colors.white,
-                                              icon: const Icon(Icons.arrow_back_rounded, size: 19),
-                                              onPressed: () {
-                                                HapticFeedback.selectionClick();
-                                                _confirmExitSecondScreen();
-                                              },
-                                            ),
+                                        Container(
+                                          width: 5.5,
+                                          height: 5.5,
+                                          decoration: BoxDecoration(
+                                            color: latColor,
+                                            shape: BoxShape.circle,
                                           ),
                                         ),
-                                        Expanded(
-                                          child: Align(
-                                            alignment: Alignment.centerRight,
-                                            child: SingleChildScrollView(
-                                              scrollDirection: Axis.horizontal,
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(0xEE14161B),
-                                                  borderRadius: BorderRadius.circular(12),
-                                                  border: Border.all(color: const Color(0xFF23262F)),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
-                                                    const Padding(
-                                                      padding: EdgeInsets.only(right: 4),
-                                                      child: Icon(
-                                                        Icons.drag_indicator_rounded,
-                                                        size: 16,
-                                                        color: Color(0xFF64748B),
-                                                      ),
-                                                    ),
-                                                    Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                                      decoration: BoxDecoration(
-                                                        color: latColor.withValues(alpha: 0.14),
-                                                        borderRadius: BorderRadius.circular(8),
-                                                        border: Border.all(color: latColor.withValues(alpha: 0.4)),
-                                                      ),
-                                                      child: Row(
-                                                        mainAxisSize: MainAxisSize.min,
-                                                        children: [
-                                                          Container(
-                                                            width: 6,
-                                                            height: 6,
-                                                            decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
-                                                          ),
-                                                          const SizedBox(width: 5),
-                                                          Text(
-                                                            ms != null
-                                                                ? '${connStatus.compactModeLabel} · ${ms}ms'
-                                                                : connStatus.compactModeLabel,
-                                                            style: TextStyle(
-                                                              color: latColor,
-                                                              fontSize: 10.5,
-                                                              fontWeight: FontWeight.w700,
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                    if (_displays.isNotEmpty) ...[
-                                                      const SizedBox(width: 6),
-                                                      _buildMonitorPicker(accent),
-                                                    ],
-                                                    const SizedBox(width: 6),
-                                                    Tooltip(
-                                                      message: _inputMode == DisplayInputMode.cursor
-                                                          ? 'Cursor Mode (Trackpad ala Moonlight)'
-                                                          : 'Touch Mode (Direct Tap & Scroll)',
-                                                      child: _ToolbarPill(
-                                                        label: _inputMode == DisplayInputMode.cursor ? 'Cursor' : 'Touch',
-                                                        icon: _inputMode == DisplayInputMode.cursor
-                                                            ? Icons.mouse_rounded
-                                                            : Icons.touch_app_rounded,
-                                                        accent: _inputMode == DisplayInputMode.cursor
-                                                            ? const Color(0xFF38BDF8)
-                                                            : accent,
-                                                        onTap: _toggleInputMode,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 6),
-                                                    _ToolbarPill(
-                                                      label: DisplayTouchMapper.labelForFit(_fitMode),
-                                                      icon: Icons.aspect_ratio_rounded,
-                                                      accent: accent,
-                                                      onTap: _cycleFitMode,
-                                                    ),
-                                                    const SizedBox(width: 6),
-                                                    Tooltip(
-                                                      message: _perfSummary.isNotEmpty
-                                                          ? '$_activeEngineName | $_perfSummary'
-                                                          : (_activeEngineName.isEmpty
-                                                              ? 'FPS & Codec'
-                                                              : 'Engine: $_activeEngineName'),
-                                                      child: _ToolbarPill(
-                                                        label: _activeCodecLabel.isNotEmpty
-                                                            ? '${profile.label} $_activeCodecLabel'
-                                                            : profile.label,
-                                                        icon: Icons.speed_rounded,
-                                                        accent: accent,
-                                                        onTap: _cycleFpsOverride,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 6),
-                                                    Tooltip(
-                                                      message: _gpuMode == DisplayGpuMode.eco
-                                                          ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
-                                                          : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
-                                                      child: _ToolbarPill(
-                                                        label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
-                                                        icon: _gpuMode == DisplayGpuMode.eco
-                                                            ? Icons.eco_rounded
-                                                            : Icons.bolt_rounded,
-                                                        accent: _gpuMode == DisplayGpuMode.eco
-                                                            ? const Color(0xFF10B981)
-                                                            : const Color(0xFFF59E0B),
-                                                        onTap: _toggleGpuMode,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 4),
-                                                    IconButton(
-                                                      tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                                                      visualDensity: VisualDensity.compact,
-                                                      color: _showKeyboard ? accent : Colors.white70,
-                                                      icon: Icon(
-                                                        _showKeyboard
-                                                            ? Icons.keyboard_hide_rounded
-                                                            : Icons.keyboard_rounded,
-                                                        size: 18,
-                                                      ),
-                                                      onPressed: () {
-                                                        HapticFeedback.selectionClick();
-                                                        if (_showKeyboard) {
-                                                          _closeSoftKeyboard();
-                                                          _scheduleToolbarAutoHide();
-                                                        } else {
-                                                          _toolbarAutoHideTimer?.cancel();
-                                                          _openSoftKeyboard();
-                                                        }
-                                                      },
-                                                    ),
-                                                    IconButton(
-                                                      tooltip: 'Ciutkan Toolbar ke Tepi',
-                                                      visualDensity: VisualDensity.compact,
-                                                      color: accent,
-                                                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 19),
-                                                      onPressed: () {
-                                                        HapticFeedback.selectionClick();
-                                                        _toolbarAutoHideTimer?.cancel();
-                                                        final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
-                                                        setState(() {
-                                                          _rightUtilityOpen = false;
-                                                          _audioSectionExpanded = false;
-                                                          _showOverlay = false;
-                                                          _toolbarPos = Offset(
-                                                            snapLeft ? minX : (safeVideo.right - miniStripW).clamp(minX, maxX),
-                                                            clampedY,
-                                                          );
-                                                        });
-                                                      },
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            ms != null
+                                                ? '${connStatus.compactModeLabel}·${ms}ms'
+                                                : connStatus.compactModeLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Color(0xFFCBD5E1),
+                                              fontSize: 9.5,
+                                              fontFamily: 'monospace',
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: -0.2,
                                             ),
                                           ),
                                         ),
                                       ],
-                                    )),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
                         ),
                       ),
-                    ),
 
-                    // Zoom Reset Indicator strictly inside video display bottom-right (punch-hole safe!)
-                    Positioned(
-                      right: (boxSize.width - safeVideo.right) + 4,
-                      bottom: (boxSize.height - safeVideo.bottom) + 4,
-                      child: ValueListenableBuilder<Matrix4>(
-                        valueListenable: _transformController,
-                        builder: (_, matrix, __) {
-                          final scale = matrix.getMaxScaleOnAxis();
-                          if (scale <= 1.03 || _showKeyboard) return const SizedBox.shrink();
-                          return _ToolbarPill(
-                            label: '${scale.toStringAsFixed(1)}x Reset',
-                            icon: Icons.zoom_out_map_rounded,
-                            accent: accent,
-                            onTap: () {
-                              HapticFeedback.lightImpact();
-                              _resetZoom();
-                            },
-                          );
-                        },
+                      // Right scroll/audio handle in RIGHT BLACK BAR (Fit 1.0x only, theme primary color, punch-hole safe!)
+                      Positioned(
+                        left: rightHandleLeft,
+                        top: safeVideo.top,
+                        height: safeVideo.height,
+                        child: ValueListenableBuilder<({double scale, Offset pan})>(
+                          valueListenable: _viewportZoomNotifier,
+                          builder: (_, viewport, __) {
+                            final showHandle = _fitMode == DisplayFitMode.fit &&
+                                viewport.scale <= 1.05 &&
+                                !_showKeyboard &&
+                                !_pausedForGame;
+                            return IgnorePointer(
+                              ignoring: !showHandle,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 220),
+                                opacity: showHandle ? 1.0 : 0.0,
+                                child: _buildVideoRightThinHandle(accent),
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                  ],
-                );
-              },
+
+                      // Dismiss scrim when unified right popover is open
+                      if (_rightUtilityOpen)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: () {
+                              setState(() {
+                                _rightUtilityOpen = false;
+                                _audioSectionExpanded = false;
+                              });
+                              _scheduleToolbarAutoHide();
+                            },
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+
+                      if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, boxSize, accent),
+
+                      if (_pausedForGame)
+                        Container(
+                          color: Colors.black87,
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.sports_esports_rounded, color: accent, size: 36),
+                                const SizedBox(height: 10),
+                                Text(
+                                  _statusMessage ?? 'Auto-paused untuk gaming.',
+                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
+                      // Redesigned Unified Compact Toolbar (snapped top-left inside 16:9 video; collapses to flat edge tab!)
+                      AnimatedPositioned(
+                        duration: _draggingToolbar
+                            ? Duration.zero
+                            : const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        left: barLeft,
+                        top: barTop,
+                        width: showFullBar
+                            ? (safeVideo.width - 16.0).clamp(120.0, safeVideo.width)
+                            : (_draggingToolbar ? bubbleSize : miniStripW),
+                        child: GestureDetector(
+                          onPanStart: (_) {
+                            HapticFeedback.lightImpact();
+                            _toolbarAutoHideTimer?.cancel();
+                            setState(() {
+                              _draggingToolbar = true;
+                              _rightUtilityOpen = false;
+                              _audioSectionExpanded = false;
+                            });
+                          },
+                          onPanUpdate: (details) {
+                            setState(() {
+                              _toolbarPos = Offset(
+                                (_toolbarPos.dx + details.delta.dx).clamp(minX, maxX),
+                                (_toolbarPos.dy + details.delta.dy).clamp(minY, maxY),
+                              );
+                            });
+                          },
+                          onPanEnd: (_) {
+                            HapticFeedback.selectionClick();
+                            final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
+                            setState(() {
+                              _draggingToolbar = false;
+                              if (!_showOverlay) {
+                                _toolbarPos = Offset(snapLeft ? minX : maxX, _toolbarPos.dy.clamp(minY, maxY));
+                              }
+                            });
+                            _scheduleToolbarAutoHide();
+                          },
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            child: _draggingToolbar
+                                ? Container(
+                                    key: const ValueKey('toolbar_drag_bubble'),
+                                    width: bubbleSize,
+                                    height: bubbleSize,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xF014161B),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: accent, width: 1.5),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: accent.withValues(alpha: 0.30),
+                                          blurRadius: 14,
+                                        ),
+                                      ],
+                                    ),
+                                    child: Icon(Icons.open_with_rounded, size: 19, color: accent),
+                                  )
+                                : (!showFullBar
+                                    ? GestureDetector(
+                                        key: const ValueKey('toolbar_mini_strip'),
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          _revealToolbar();
+                                        },
+                                        child: AnimatedOpacity(
+                                          duration: const Duration(milliseconds: 220),
+                                          opacity: miniStripOpacity,
+                                          child: Container(
+                                            width: miniStripW,
+                                            height: miniStripH,
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xE614161B),
+                                              borderRadius: collapsedLeftEdge
+                                                  ? BorderRadius.horizontal(right: Radius.circular(miniStripW))
+                                                  : BorderRadius.horizontal(left: Radius.circular(miniStripW)),
+                                              border: Border(
+                                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                                right: collapsedLeftEdge
+                                                    ? BorderSide(color: accent.withValues(alpha: 0.78), width: 1)
+                                                    : BorderSide.none,
+                                                left: collapsedLeftEdge
+                                                    ? BorderSide.none
+                                                    : BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Container(
+                                                width: (miniStripW * 0.24).clamp(2.2, 4.0),
+                                                height: (miniStripH * 0.44).clamp(14.0, 32.0),
+                                                decoration: BoxDecoration(
+                                                  color: accent,
+                                                  borderRadius: BorderRadius.circular(999),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : Align(
+                                        key: const ValueKey('toolbar_full_bar'),
+                                        alignment: Alignment.centerLeft,
+                                        child: SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xEB14161B),
+                                              borderRadius: BorderRadius.circular(12),
+                                              border: Border.all(color: const Color(0xFF23262F)),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black.withValues(alpha: 0.45),
+                                                  blurRadius: 16,
+                                                  offset: const Offset(0, 4),
+                                                ),
+                                              ],
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                // Unified Back button inside the single compact pill
+                                                _CompactToolbarIconBtn(
+                                                  tooltip: 'Keluar dari Monitor',
+                                                  icon: Icons.arrow_back_rounded,
+                                                  color: const Color(0xFFCBD5E1),
+                                                  onTap: () {
+                                                    HapticFeedback.selectionClick();
+                                                    _confirmExitSecondScreen();
+                                                  },
+                                                ),
+                                                Container(
+                                                  width: 1,
+                                                  height: 16,
+                                                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                                                  color: const Color(0xFF23262F),
+                                                ),
+                                                if (_displays.isNotEmpty) ...[
+                                                  _buildMonitorPicker(accent),
+                                                  const SizedBox(width: 2),
+                                                ],
+                                                Tooltip(
+                                                  message: _inputMode == DisplayInputMode.cursor
+                                                      ? 'Cursor Mode (Trackpad ala Moonlight)'
+                                                      : 'Touch Mode (Direct Tap & Scroll)',
+                                                  child: _CompactToolbarChip(
+                                                    label: _inputMode == DisplayInputMode.cursor ? 'Cursor' : 'Touch',
+                                                    highlighted: true,
+                                                    accent: _inputMode == DisplayInputMode.cursor
+                                                        ? const Color(0xFF38BDF8)
+                                                        : accent,
+                                                    onTap: _toggleInputMode,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 2),
+                                                _CompactToolbarChip(
+                                                  label: DisplayTouchMapper.labelForFit(_fitMode),
+                                                  highlighted: false,
+                                                  accent: accent,
+                                                  onTap: _cycleFitMode,
+                                                ),
+                                                const SizedBox(width: 2),
+                                                Tooltip(
+                                                  message: _gpuMode == DisplayGpuMode.eco
+                                                      ? 'Mode Eco: Intel UHD (hemat daya)'
+                                                      : 'Mode Turbo: GTX 1650 Ti 60 FPS Low-Latency',
+                                                  child: _CompactToolbarChip(
+                                                    label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
+                                                    highlighted: _gpuMode == DisplayGpuMode.turbo,
+                                                    accent: _gpuMode == DisplayGpuMode.eco
+                                                        ? accent
+                                                        : const Color(0xFFF59E0B),
+                                                    onTap: _toggleGpuMode,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 2),
+                                                Tooltip(
+                                                  message: _perfSummary.isNotEmpty
+                                                      ? '$_activeEngineName | $_perfSummary'
+                                                      : (_activeEngineName.isEmpty
+                                                          ? 'FPS & Codec'
+                                                          : 'Engine: $_activeEngineName'),
+                                                  child: _CompactToolbarChip(
+                                                    label: _activeCodecLabel.isNotEmpty
+                                                        ? '${profile.label}'
+                                                        : profile.label,
+                                                    highlighted: false,
+                                                    accent: accent,
+                                                    onTap: _cycleFpsOverride,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 2),
+                                                _CompactToolbarIconBtn(
+                                                  tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                                                  icon: _showKeyboard
+                                                      ? Icons.keyboard_hide_rounded
+                                                      : Icons.keyboard_rounded,
+                                                  color: _showKeyboard ? accent : const Color(0xFFCBD5E1),
+                                                  onTap: () {
+                                                    HapticFeedback.selectionClick();
+                                                    if (_showKeyboard) {
+                                                      _closeSoftKeyboard();
+                                                      _scheduleToolbarAutoHide();
+                                                    } else {
+                                                      _toolbarAutoHideTimer?.cancel();
+                                                      _openSoftKeyboard();
+                                                    }
+                                                  },
+                                                ),
+                                                _CompactToolbarIconBtn(
+                                                  tooltip: 'Ciutkan Toolbar ke Tepi',
+                                                  icon: Icons.keyboard_arrow_up_rounded,
+                                                  color: const Color(0xFF94A3B8),
+                                                  onTap: () {
+                                                    HapticFeedback.selectionClick();
+                                                    _toolbarAutoHideTimer?.cancel();
+                                                    final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
+                                                    setState(() {
+                                                      _rightUtilityOpen = false;
+                                                      _audioSectionExpanded = false;
+                                                      _showOverlay = false;
+                                                      _toolbarPos = Offset(
+                                                        snapLeft ? minX : (safeVideo.right - miniStripW).clamp(minX, maxX),
+                                                        clampedY,
+                                                      );
+                                                    });
+                                                  },
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      )),
+                          ),
+                        ),
+                      ),
+
+                      // Zoom Reset Indicator strictly inside video display bottom-right (punch-hole safe!)
+                      Positioned(
+                        right: (boxSize.width - safeVideo.right) + 4,
+                        bottom: (boxSize.height - safeVideo.bottom) + 4,
+                        child: ValueListenableBuilder<Matrix4>(
+                          valueListenable: _transformController,
+                          builder: (_, matrix, __) {
+                            final scale = matrix.getMaxScaleOnAxis();
+                            if (scale <= 1.03 || _showKeyboard) return const SizedBox.shrink();
+                            return _ToolbarPill(
+                              label: '${scale.toStringAsFixed(1)}x Reset',
+                              icon: Icons.zoom_out_map_rounded,
+                              accent: accent,
+                              onTap: () {
+                                HapticFeedback.lightImpact();
+                                _resetZoom();
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
 
@@ -3016,6 +3051,79 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactToolbarIconBtn extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _CompactToolbarIconBtn({
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: Center(child: Icon(icon, size: 16, color: color)),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactToolbarChip extends StatelessWidget {
+  final String label;
+  final bool highlighted;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _CompactToolbarChip({
+    required this.label,
+    required this.highlighted,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: highlighted ? accent.withValues(alpha: 0.14) : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: highlighted ? accent.withValues(alpha: 0.35) : Colors.transparent,
+            width: 1,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: highlighted ? accent : const Color(0xFFCBD5E1),
+            fontSize: 11.5,
+            fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
+          ),
         ),
       ),
     );

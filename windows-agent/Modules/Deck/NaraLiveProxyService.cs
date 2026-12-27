@@ -29,6 +29,7 @@ public sealed class NaraLiveProxyService
 
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(45);
     private static readonly object LiveLogGate = new();
+    private static volatile string? _preferredModel;
 
     private readonly DpapiSecretStore _secretStore;
     private readonly AudioMixerService _audio;
@@ -97,11 +98,15 @@ public sealed class NaraLiveProxyService
         catch { }
     }
 
-    public async Task HandleClientWebSocketAsync(WebSocket phoneWs, string? locale, CancellationToken ct)
+    public async Task HandleClientWebSocketAsync(
+        WebSocket phoneWs,
+        string? locale,
+        CancellationToken ct,
+        bool manualVad = false)
     {
         var sessionId = Guid.NewGuid().ToString("N")[..8];
         var apiKey = _secretStore.GetSecret(NaraAssistantService.GeminiSecretKey)?.Trim();
-        AppendLiveLog($"[{sessionId}] CLIENT_CONNECT locale={locale ?? "id_ID"} hasKey={!string.IsNullOrWhiteSpace(apiKey)}");
+        AppendLiveLog($"[{sessionId}] CLIENT_CONNECT locale={locale ?? "id_ID"} manualVad={manualVad} hasKey={!string.IsNullOrWhiteSpace(apiKey)}");
 
         if (string.IsNullOrWhiteSpace(apiKey))
         {
@@ -119,20 +124,34 @@ public sealed class NaraLiveProxyService
         ClientWebSocket? geminiWs = null;
         string? connectedModel = null;
         string? lastError = null;
+        bool activeManualVad = manualVad;
 
-        foreach (var model in LiveModelCandidates)
+        // Order candidates with last verified working model first for fastest handshake (~180-250ms)
+        var orderedModels = new List<string>(LiveModelCandidates.Length);
+        var pref = _preferredModel;
+        if (!string.IsNullOrWhiteSpace(pref) && LiveModelCandidates.Contains(pref))
+        {
+            orderedModels.Add(pref);
+        }
+        foreach (var m in LiveModelCandidates)
+        {
+            if (!orderedModels.Contains(m)) orderedModels.Add(m);
+        }
+
+        foreach (var model in orderedModels)
         {
             var candidate = new ClientWebSocket();
+            candidate.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
             try
             {
                 var sw = Stopwatch.StartNew();
-                AppendLiveLog($"[{sessionId}] UPSTREAM_CONNECT model={model}");
+                AppendLiveLog($"[{sessionId}] UPSTREAM_CONNECT model={model} manualVad={manualVad}");
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(8));
+                connectCts.CancelAfter(TimeSpan.FromSeconds(6));
                 var uri = new Uri($"{GeminiLiveWsBase}?key={Uri.EscapeDataString(apiKey)}");
                 await candidate.ConnectAsync(uri, connectCts.Token);
 
-                var setupJson = BuildSetupPayload(model, isEn);
+                var setupJson = BuildSetupPayload(model, isEn, manualVad);
                 await candidate.SendAsync(Encoding.UTF8.GetBytes(setupJson), WebSocketMessageType.Text, true, connectCts.Token);
 
                 var firstMsg = await ReceiveFullMessageAsync(candidate, connectCts.Token);
@@ -141,6 +160,33 @@ public sealed class NaraLiveProxyService
                     lastError = $"WS closed ({firstMsg.CloseStatus}): {firstMsg.CloseDescription}";
                     AppendLiveLog($"[{sessionId}] SETUP_CLOSED model={model} {lastError}");
                     candidate.Dispose();
+                    // If manualVad realtimeInputConfig caused rejection, retry same model cleanly without manualVad
+                    if (manualVad && firstMsg.CloseStatus == WebSocketCloseStatus.InvalidPayloadData)
+                    {
+                        var fallbackCandidate = new ClientWebSocket();
+                        fallbackCandidate.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                        try
+                        {
+                            using var fbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            fbCts.CancelAfter(TimeSpan.FromSeconds(6));
+                            await fallbackCandidate.ConnectAsync(uri, fbCts.Token);
+                            var fbSetup = BuildSetupPayload(model, isEn, manualVad: false);
+                            await fallbackCandidate.SendAsync(Encoding.UTF8.GetBytes(fbSetup), WebSocketMessageType.Text, true, fbCts.Token);
+                            var fbMsg = await ReceiveFullMessageAsync(fallbackCandidate, fbCts.Token);
+                            if (!fbMsg.Closed && !string.IsNullOrWhiteSpace(fbMsg.Text) &&
+                                fbMsg.Text.Contains("setupComplete", StringComparison.OrdinalIgnoreCase))
+                            {
+                                geminiWs = fallbackCandidate;
+                                connectedModel = model;
+                                activeManualVad = false;
+                                _preferredModel = model;
+                                AppendLiveLog($"[{sessionId}] SETUP_COMPLETE_FALLBACK_AUTO_VAD model={model} ms={sw.ElapsedMilliseconds}");
+                                break;
+                            }
+                        }
+                        catch { }
+                        fallbackCandidate.Dispose();
+                    }
                     continue;
                 }
 
@@ -149,7 +195,9 @@ public sealed class NaraLiveProxyService
                 {
                     geminiWs = candidate;
                     connectedModel = model;
-                    AppendLiveLog($"[{sessionId}] SETUP_COMPLETE model={model} ms={sw.ElapsedMilliseconds}");
+                    activeManualVad = manualVad;
+                    _preferredModel = model;
+                    AppendLiveLog($"[{sessionId}] SETUP_COMPLETE model={model} manualVad={activeManualVad} ms={sw.ElapsedMilliseconds}");
                     break;
                 }
 
@@ -198,7 +246,8 @@ public sealed class NaraLiveProxyService
             type = "live_ready",
             sampleRate = 24000,
             channels = 1,
-            model = connectedModel
+            model = connectedModel,
+            manualVad = activeManualVad
         }, sessionCts.Token);
 
         // Idle watchdog: automatically closes Gemini Live session on inactivity to save free-tier quota
@@ -289,6 +338,32 @@ public sealed class NaraLiveProxyService
                         {
                             AppendLiveLog($"[{sessionId}] PHONE_REQUEST_CLOSE");
                             return;
+                        }
+                        if (string.Equals(msgType, "activity_start", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (activeManualVad)
+                            {
+                                AppendLiveLog($"[{sessionId}] ACTIVITY_START");
+                                var startJson = JsonSerializer.Serialize(new
+                                {
+                                    realtimeInput = new { activityStart = new { } }
+                                });
+                                await SendGeminiTextLockedAsync(upstream, geminiSendLock, startJson, sessionCts.Token);
+                            }
+                        }
+                        if (string.Equals(msgType, "activity_end", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AppendLiveLog($"[{sessionId}] ACTIVITY_END manualVad={activeManualVad}");
+                            var endJson = activeManualVad
+                                ? JsonSerializer.Serialize(new
+                                {
+                                    realtimeInput = new { activityEnd = new { } }
+                                })
+                                : JsonSerializer.Serialize(new
+                                {
+                                    realtimeInput = new { audioStreamEnd = true }
+                                });
+                            await SendGeminiTextLockedAsync(upstream, geminiSendLock, endJson, sessionCts.Token);
                         }
                         if (string.Equals(msgType, "audio_stream_end", StringComparison.OrdinalIgnoreCase))
                         {
@@ -674,11 +749,28 @@ public sealed class NaraLiveProxyService
         }
     }
 
-    public static string BuildSetupPayload(string model, bool isEn)
+    public static string BuildSetupPayload(string model, bool isEn, bool manualVad = false)
     {
         var sysText = isEn
-            ? "You are Nara, CoreDeck's calm, concise Windows PC assistant. Speak naturally in 1-2 short sentences matching the user's language (Indonesian or English). Always use the provided tools for PC actions. Distinguish close_tab (Ctrl+W, active tab only) from open_app(action='close') (Alt+F4, entire window). Prefer Helium browser for web URLs unless user specifies Chrome."
-            : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. Jawab 1-2 kalimat singkat mengikuti bahasa user (Indonesia atau Inggris). Selalu pakai tool yang tersedia untuk aksi PC. Bedakan close_tab (Ctrl+W, tutup tab saja) vs open_app(action='close') (Alt+F4, tutup seluruh app). Prioritaskan browser Helium kecuali user menyebut Chrome.";
+            ? "You are Nara, CoreDeck's calm, concise Windows PC assistant. Speak naturally in 1-2 short sentences matching the user's language (Indonesian, English, or mixed). Wait for the user's complete thought and reply once concisely. Always use the provided tools for PC actions. Distinguish close_tab (Ctrl+W, active tab only) from open_app(action='close') (Alt+F4, entire window). Prefer Helium browser for web URLs unless user specifies Chrome."
+            : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. Jawab 1-2 kalimat singkat satu kali saja mengikuti bahasa user (Indonesia, Inggris, atau campuran). Selalu pakai tool yang tersedia untuk aksi PC. Bedakan close_tab (Ctrl+W, tutup tab saja) vs open_app(action='close') (Alt+F4, tutup seluruh app). Prioritaskan browser Helium kecuali user menyebut Chrome.";
+
+        object realtimeInputConfig = manualVad
+            ? new
+            {
+                automaticActivityDetection = new
+                {
+                    disabled = true
+                }
+            }
+            : new
+            {
+                automaticActivityDetection = new
+                {
+                    disabled = false,
+                    silenceDurationMs = 1300
+                }
+            };
 
         var payload = new
         {
@@ -696,6 +788,7 @@ public sealed class NaraLiveProxyService
                         }
                     }
                 },
+                realtimeInputConfig,
                 inputAudioTranscription = new { },
                 outputAudioTranscription = new { },
                 systemInstruction = new

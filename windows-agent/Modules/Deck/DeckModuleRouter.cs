@@ -659,8 +659,11 @@ public sealed class DeckModuleRouter : IDisposable
                 return;
             }
             var locale = ctx.Request.Query["locale"].FirstOrDefault();
+            var manualVadRaw = ctx.Request.Query["manualVad"].FirstOrDefault();
+            var manualVad = string.Equals(manualVadRaw, "true", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(manualVadRaw, "1", StringComparison.OrdinalIgnoreCase);
             using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
-            await _naraLive.HandleClientWebSocketAsync(socket, locale, ctx.RequestAborted);
+            await _naraLive.HandleClientWebSocketAsync(socket, locale, ctx.RequestAborted, manualVad);
         });
     }
 
