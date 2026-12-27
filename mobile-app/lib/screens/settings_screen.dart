@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/auto_hide_tab_prefs.dart';
 import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
 import '../core/quick_access_prefs.dart';
@@ -413,6 +414,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     if (jarvis.enabled) ...[
                       const SizedBox(height: 12),
+                      Text(
+                        'MODE INPUT SUARA',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                          color: muted,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      AnimatedBuilder(
+                        animation: jarvis,
+                        builder: (_, __) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: double.infinity,
+                              child: SegmentedButton<NaraInputMode>(
+                                segments: const [
+                                  ButtonSegment(
+                                    value: NaraInputMode.holdToTalk,
+                                    icon: Icon(Icons.touch_app_rounded, size: 16),
+                                    label: Text('Hold-to-Talk'),
+                                  ),
+                                  ButtonSegment(
+                                    value: NaraInputMode.tapToToggle,
+                                    icon: Icon(Icons.mic_rounded, size: 16),
+                                    label: Text('Tap-to-Toggle'),
+                                  ),
+                                ],
+                                selected: {jarvis.inputMode},
+                                onSelectionChanged: (set) {
+                                  HapticFeedback.selectionClick();
+                                  jarvis.setInputMode(set.first);
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              jarvis.isHoldToTalk
+                                  ? 'Tahan orb seperti voice note, bebas jeda & campur ID/EN, lepas untuk kirim 1 kalimat utuh.'
+                                  : 'Tap orb sekali untuk mulai bicara, tap lagi untuk selesai.',
+                              style: TextStyle(fontSize: 11.5, color: muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
                         child: SegmentedButton<String>(
@@ -429,11 +478,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: const Text(
-                          'Wake Word "Nara" (Foreground)',
+                          'Wake Word "Nara" (Opsional)',
                           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
                         subtitle: Text(
-                          'Hanya aktif saat app terbuka di layar, mati otomatis saat minimize.',
+                          'Default mati. Hanya aktif saat app terbuka dengan filter ketat & cooldown anti false-trigger.',
                           style: TextStyle(fontSize: 11.5, color: muted),
                         ),
                         value: jarvis.wakeWordEnabled,
@@ -460,6 +509,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 14),
+            _AutoHideTabSettingsCard(accent: accent, muted: muted),
             const SizedBox(height: 14),
             NaraApiKeysCard(connectionManager: widget.connectionManager),
           ],
@@ -493,7 +544,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.15.2 (build 27)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.15.3 (build 28)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(
@@ -507,7 +558,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
                     ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.15.2 (build 27)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.15.3 (build 28)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: widget.connectionManager.status.agentVersion != null &&
@@ -748,6 +799,281 @@ class _ActiveQuickActionRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AutoHideTabSettingsCard extends StatelessWidget {
+  final Color accent;
+  final Color muted;
+
+  const _AutoHideTabSettingsCard({
+    required this.accent,
+    required this.muted,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tabPrefs = AutoHideTabController.instance;
+
+    return AnimatedBuilder(
+      animation: tabPrefs,
+      builder: (context, _) {
+        final h = tabPrefs.height;
+        final w = tabPrefs.width;
+        final op = tabPrefs.opacity;
+
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(Icons.tune_rounded, size: 18, color: accent),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Ukuran Tab Auto-Hide',
+                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Atur ukuran & transparansi tab tepi Toolbar Monitor dan Nara Orb saat idle.',
+                            style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                // Live Mini Preview right above sliders
+                Container(
+                  height: 92,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A0B0E),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.dividerColor),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    children: [
+                      Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Live Preview',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.72),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${w.round()}×${h.round()} px · ${(op * 100).round()}%',
+                              style: const TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 10.5,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Left edge preview tab (Toolbar Monitor)
+                      Positioned(
+                        left: 0,
+                        top: (92 - h) / 2,
+                        child: Opacity(
+                          opacity: op,
+                          child: Container(
+                            width: w,
+                            height: h,
+                            decoration: BoxDecoration(
+                              color: const Color(0xE614161B),
+                              borderRadius: BorderRadius.horizontal(right: Radius.circular(w)),
+                              border: Border(
+                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                right: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                              ),
+                            ),
+                            child: Center(
+                              child: Container(
+                                width: (w * 0.24).clamp(2.2, 4.0),
+                                height: (h * 0.44).clamp(14.0, 32.0),
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Right edge preview tab (Nara Orb)
+                      Positioned(
+                        right: 0,
+                        top: (92 - h) / 2,
+                        child: Opacity(
+                          opacity: op,
+                          child: Container(
+                            width: w,
+                            height: h,
+                            decoration: BoxDecoration(
+                              color: const Color(0xE614161B),
+                              borderRadius: BorderRadius.horizontal(left: Radius.circular(w)),
+                              border: Border(
+                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                left: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                              ),
+                            ),
+                            child: Center(
+                              child: Container(
+                                width: (w * 0.24).clamp(2.2, 4.0),
+                                height: (h * 0.44).clamp(14.0, 32.0),
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+                _TabSliderRow(
+                  label: 'Tinggi Tab',
+                  valueLabel: '${h.round()} px',
+                  value: h,
+                  min: AutoHideTabController.minHeight,
+                  max: AutoHideTabController.maxHeight,
+                  divisions: 36,
+                  accent: accent,
+                  muted: muted,
+                  onChanged: (v) => tabPrefs.setHeight(v),
+                ),
+                _TabSliderRow(
+                  label: 'Lebar Tab',
+                  valueLabel: '${w.round()} px',
+                  value: w,
+                  min: AutoHideTabController.minWidth,
+                  max: AutoHideTabController.maxWidth,
+                  divisions: 8,
+                  accent: accent,
+                  muted: muted,
+                  onChanged: (v) => tabPrefs.setWidth(v),
+                ),
+                _TabSliderRow(
+                  label: 'Transparansi',
+                  valueLabel: '${(op * 100).round()}%',
+                  value: op,
+                  min: AutoHideTabController.minOpacity,
+                  max: AutoHideTabController.maxOpacity,
+                  divisions: 15,
+                  accent: accent,
+                  muted: muted,
+                  onChanged: (v) => tabPrefs.setOpacity(v),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      tabPrefs.resetDefaults();
+                    },
+                    icon: const Icon(Icons.restore_rounded, size: 16),
+                    label: const Text('Reset Default'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TabSliderRow extends StatelessWidget {
+  final String label;
+  final String valueLabel;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final Color accent;
+  final Color muted;
+  final ValueChanged<double> onChanged;
+
+  const _TabSliderRow({
+    required this.label,
+    required this.valueLabel,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.accent,
+    required this.muted,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+            Text(
+              valueLabel,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: accent),
+            ),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 4,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            activeTrackColor: accent,
+            thumbColor: accent,
+            inactiveTrackColor: muted.withValues(alpha: 0.25),
+          ),
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
     );
   }
 }

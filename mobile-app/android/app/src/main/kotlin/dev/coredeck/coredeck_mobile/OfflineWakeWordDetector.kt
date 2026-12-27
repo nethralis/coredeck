@@ -122,9 +122,9 @@ class OfflineWakeWordDetector(
                 continue
             }
 
-            val speechThreshold = maxOf(680.0, noiseFloor * 2.55)
-            val dipThreshold = maxOf(420.0, noiseFloor * 1.65)
-            val isVoicedSpeech = rms > speechThreshold && zcr in 0.015..0.26
+            val speechThreshold = maxOf(960.0, noiseFloor * 3.25)
+            val dipThreshold = maxOf(520.0, noiseFloor * 1.85)
+            val isVoicedSpeech = rms > speechThreshold && zcr in 0.02..0.22
 
             if (state == 0 && rms < speechThreshold) {
                 noiseFloor = (noiseFloor * 0.985 + rms * 0.015).coerceIn(180.0, 2200.0)
@@ -179,10 +179,10 @@ class OfflineWakeWordDetector(
                         }
                     } else {
                         quietFramesAfter++
-                        if (syl2Frames in 3..18 && quietFramesAfter >= 2) {
+                        if (syl2Frames in 4..16 && quietFramesAfter >= 3) {
                             val now = System.currentTimeMillis()
-                            val balancedPeaks = abs(syl1Peak - syl2Peak) < maxOf(syl1Peak, syl2Peak) * 0.72
-                            if (balancedPeaks && now - lastTriggerMs > 2200L) {
+                            val balancedPeaks = abs(syl1Peak - syl2Peak) < maxOf(syl1Peak, syl2Peak) * 0.58
+                            if (balancedPeaks && now - lastTriggerMs > 5000L) {
                                 lastTriggerMs = now
                                 // Immediately release AudioRecord BEFORE triggering STT so zero mic conflict!
                                 stopInternalFromLoop()
@@ -190,7 +190,7 @@ class OfflineWakeWordDetector(
                                 return
                             }
                             state = 0
-                        } else if (quietFramesAfter > 4) {
+                        } else if (quietFramesAfter > 5) {
                             state = 0
                         }
                     }

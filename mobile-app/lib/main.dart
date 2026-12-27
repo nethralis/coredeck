@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/audio_routing_controller.dart';
+import 'core/auto_hide_tab_prefs.dart';
 import 'core/connection_manager.dart';
 import 'core/deck_service.dart';
 import 'core/jarvis_controller.dart';
@@ -64,6 +65,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _connectionManager.initialize();
     _quickAccessController.load();
     _jarvisController.load();
+    AutoHideTabController.instance.load();
     _setupShareIntentAndAutomations();
     _jarvisController.onOpenDiscordSheet = (guildQuery) {
       final ctx = _navigatorKey.currentContext;

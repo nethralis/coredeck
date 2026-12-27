@@ -72,13 +72,23 @@ if (-not (Test-Path $exe)) {
     throw "CoreDeck.Agent.exe tidak ditemukan di $dstFull"
 }
 
-Write-Host "Menjalankan ulang CoreDeck.Agent.exe di System Tray..."
-Start-Process -FilePath $exe -WorkingDirectory $dstFull
-Start-Sleep -Milliseconds 1200
+Write-Host "Menjalankan ulang CoreDeck.Agent.exe di System Tray (detached via explorer.exe)..."
+Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
 
-try {
-    $health = Invoke-RestMethod -Uri "http://127.0.0.1:51820/api/v1/health" -TimeoutSec 3
-    Write-Host "DEPLOY_OK version=$($health.version) host=$($health.host)"
-} catch {
-    Write-Host "DEPLOY_STARTED (health endpoint belum merespons dalam 3 detik)"
+$health = $null
+for ($i = 0; $i -lt 8; $i++) {
+    Start-Sleep -Milliseconds 1000
+    try {
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:51820/api/v1/health" -TimeoutSec 2
+        if ($health -and $health.ok) { break }
+    } catch {}
+}
+
+if ($health -and $health.ok) {
+    $proc = Get-Process -Name "CoreDeck.Agent" -ErrorAction SilentlyContinue | Select-Object -First 1
+    Write-Host "DEPLOY_OK version=$($health.version) host=$($health.host) pid=$($proc.Id)"
+    exit 0
+} else {
+    Write-Host "DEPLOY_STARTED (health endpoint belum merespons dalam 8 detik)"
+    exit 1
 }

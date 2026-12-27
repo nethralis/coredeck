@@ -111,11 +111,15 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
         final state = ctrl.visualState;
         final isListening = state == JarvisVisualState.listening;
         final isThinking = state == JarvisVisualState.thinking;
+        final isSpeaking = state == JarvisVisualState.speaking;
         final isConfirming = state == JarvisVisualState.confirming;
+        final hasLiveActivity = isListening || isThinking || isSpeaking || isConfirming;
         final messages = ctrl.messages;
 
         final statusLabel = switch (state) {
-          JarvisVisualState.listening => ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...',
+          JarvisVisualState.listening => ctrl.isHoldRecording
+              ? (ctrl.isEnglish ? 'Recording · release to send' : 'Merekam · lepas untuk kirim')
+              : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...'),
           JarvisVisualState.thinking => ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
           JarvisVisualState.speaking => ctrl.isEnglish ? 'Speaking...' : 'Berbicara...',
           JarvisVisualState.confirming => ctrl.isEnglish ? 'Needs confirmation' : 'Perlu konfirmasi',
@@ -276,13 +280,12 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
 
                       // Message list or empty state
                       Expanded(
-                        child: messages.isEmpty && !isListening && !isThinking && !isConfirming
+                        child: messages.isEmpty && !hasLiveActivity
                             ? _buildEmptyState(context, ctrl)
                             : ListView.builder(
                                 controller: _scrollCtrl,
                                 padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-                                itemCount: messages.length +
-                                    ((isListening || isThinking || isConfirming) ? 1 : 0),
+                                itemCount: messages.length + (hasLiveActivity ? 1 : 0),
                                 itemBuilder: (context, index) {
                                   if (index < messages.length) {
                                     return _buildMessageBubble(context, messages[index]);
@@ -301,35 +304,59 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
                         ),
                         child: Row(
                           children: [
-                            // Live Mic toggle button
-                            InkWell(
-                              borderRadius: BorderRadius.circular(22),
-                              onTap: () {
-                                if (isListening) {
-                                  ctrl.stopListeningNow();
-                                } else {
-                                  ctrl.startListening();
-                                }
-                              },
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: isListening
-                                      ? const Color(0xFFEF4444)
-                                      : cs.primary.withValues(alpha: 0.14),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: isListening
-                                        ? const Color(0xFFEF4444)
-                                        : cs.primary.withValues(alpha: 0.4),
+                            // Voice button: Hold-to-Talk (press & hold) OR Tap-to-Toggle matching user setting
+                            Tooltip(
+                              message: ctrl.isHoldToTalk
+                                  ? (ctrl.isEnglish ? 'Hold to speak' : 'Tahan untuk bicara')
+                                  : (ctrl.isEnglish ? 'Tap to speak' : 'Tap untuk bicara'),
+                              child: Listener(
+                                behavior: HitTestBehavior.opaque,
+                                onPointerDown: ctrl.isHoldToTalk
+                                    ? (_) => ctrl.startHoldToTalk()
+                                    : null,
+                                onPointerUp: ctrl.isHoldToTalk
+                                    ? (_) => ctrl.finishHoldToTalk()
+                                    : null,
+                                onPointerCancel: ctrl.isHoldToTalk
+                                    ? (_) => ctrl.finishHoldToTalk()
+                                    : null,
+                                child: GestureDetector(
+                                  onTap: ctrl.isHoldToTalk
+                                      ? null
+                                      : () {
+                                          if (isListening) {
+                                            if (ctrl.isLiveActive) {
+                                              ctrl.nudgeLiveTurnEnd();
+                                            } else {
+                                              ctrl.stopListeningNow();
+                                            }
+                                          } else {
+                                            ctrl.startListening();
+                                          }
+                                        },
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: isListening
+                                          ? const Color(0xFFEF4444)
+                                          : cs.primary.withValues(alpha: 0.14),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: isListening
+                                            ? const Color(0xFFEF4444)
+                                            : cs.primary.withValues(alpha: 0.4),
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      isListening
+                                          ? (ctrl.isHoldToTalk ? Icons.graphic_eq_rounded : Icons.stop_rounded)
+                                          : Icons.mic_rounded,
+                                      size: 20,
+                                      color: isListening ? Colors.white : cs.primary,
+                                    ),
                                   ),
-                                ),
-                                child: Icon(
-                                  isListening ? Icons.stop_rounded : Icons.mic_rounded,
-                                  size: 20,
-                                  color: isListening ? Colors.white : cs.primary,
                                 ),
                               ),
                             ),
@@ -619,13 +646,29 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
     }
 
     final isListening = state == JarvisVisualState.listening;
+    final isSpeaking = state == JarvisVisualState.speaking;
+    final liveText = isSpeaking
+        ? (ctrl.responseText.isEmpty
+            ? (ctrl.isEnglish ? 'Nara is speaking...' : 'Nara menjawab...')
+            : ctrl.responseText)
+        : (isListening
+            ? (ctrl.liveTranscript.isEmpty
+                ? (ctrl.isHoldRecording
+                    ? (ctrl.isEnglish ? 'Hold & speak...' : 'Tahan & bicara...')
+                    : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...'))
+                : ctrl.liveTranscript)
+            : (ctrl.liveTranscript.isNotEmpty
+                ? ctrl.liveTranscript
+                : (ctrl.isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...')));
+
     return Align(
-      alignment: Alignment.centerLeft,
+      alignment: isListening ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
+        constraints: const BoxConstraints(maxWidth: 320),
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
         decoration: BoxDecoration(
-          color: cs.surface,
+          color: isListening ? cs.primary.withValues(alpha: 0.14) : cs.surface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: cs.primary.withValues(alpha: 0.45)),
         ),
@@ -634,6 +677,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
           children: [
             if (isListening)
               Icon(Icons.graphic_eq_rounded, size: 16, color: cs.primary)
+            else if (isSpeaking)
+              Icon(Icons.volume_up_rounded, size: 16, color: cs.primary)
             else
               SizedBox(
                 width: 14,
@@ -643,11 +688,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> {
             const SizedBox(width: 8),
             Flexible(
               child: Text(
-                isListening
-                    ? (ctrl.liveTranscript.isEmpty
-                        ? (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...')
-                        : ctrl.liveTranscript)
-                    : (ctrl.isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...'),
+                liveText,
                 style: TextStyle(fontSize: 13, color: cs.onSurface),
               ),
             ),
