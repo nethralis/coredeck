@@ -188,6 +188,25 @@ public sealed class InputService
         return true;
     }
 
+    public bool SendKeyState(string keyName, bool keyDown)
+    {
+        if (!TryResolveVirtualKey(keyName, out var vk)) return false;
+        var input = new INPUT
+        {
+            type = InputKeyboard,
+            u = new InputUnion
+            {
+                ki = new KEYBDINPUT
+                {
+                    wVk = vk,
+                    dwFlags = keyDown ? 0u : KeyEventfKeyUp
+                }
+            }
+        };
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+        return true;
+    }
+
     public void TypeText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;

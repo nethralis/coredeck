@@ -23,6 +23,9 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly InputService _input;
     private readonly WindowManagerService _windows;
     private readonly AppDbStore _dbStore;
+    private readonly object _heldKeysGate = new();
+    private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
+    private System.Threading.Timer? _heldKeyWatchdog;
 
     public DeckModuleRouter(
         PowerService power,
@@ -191,10 +194,16 @@ public sealed class DeckModuleRouter : IDisposable
             return Results.Ok(res);
         });
 
-        // --- Gaming Mode: Sunshine Game Stream Launcher ---
+        // --- Gaming Mode: Sunshine Game Stream Launcher & Stop ---
         app.MapPost("/api/v1/deck/gaming/sunshine", async (CancellationToken ct) =>
         {
             var res = await SunshineService.EnsureRunningAsync(ct);
+            return Results.Ok(res);
+        });
+
+        app.MapPost("/api/v1/deck/gaming/sunshine/stop", async (CancellationToken ct) =>
+        {
+            var res = await SunshineService.StopAsync(ct);
             return Results.Ok(res);
         });
     }
@@ -253,6 +262,59 @@ public sealed class DeckModuleRouter : IDisposable
                     _input.SendKeyCombo(keys);
                 }
                 break;
+
+            case "keyboard_state":
+                if (root.TryGetProperty("key", out var keyEl))
+                {
+                    var key = (keyEl.GetString() ?? string.Empty).Trim().ToUpperInvariant();
+                    var down = root.TryGetProperty("down", out var downEl) && downEl.GetBoolean();
+                    if (!string.IsNullOrEmpty(key) && _input.SendKeyState(key, down))
+                    {
+                        TrackHeldModifier(key, down);
+                    }
+                }
+                break;
+        }
+    }
+
+    private void TrackHeldModifier(string key, bool down)
+    {
+        lock (_heldKeysGate)
+        {
+            if (down)
+            {
+                _heldModifiers.Add(key);
+                _heldKeyWatchdog?.Dispose();
+                // Safety net: never allow a held modifier (e.g. ALT) to get stuck if the phone drops mid-gesture
+                _heldKeyWatchdog = new System.Threading.Timer(_ => ReleaseAllHeldModifiers(), null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+            }
+            else
+            {
+                _heldModifiers.Remove(key);
+                if (_heldModifiers.Count == 0)
+                {
+                    _heldKeyWatchdog?.Dispose();
+                    _heldKeyWatchdog = null;
+                }
+            }
+        }
+    }
+
+    public void ReleaseAllHeldModifiers()
+    {
+        List<string> toRelease;
+        lock (_heldKeysGate)
+        {
+            if (_heldModifiers.Count == 0) return;
+            toRelease = _heldModifiers.ToList();
+            _heldModifiers.Clear();
+            _heldKeyWatchdog?.Dispose();
+            _heldKeyWatchdog = null;
+        }
+
+        foreach (var key in toRelease)
+        {
+            _input.SendKeyState(key, keyDown: false);
         }
     }
 
@@ -285,6 +347,7 @@ public sealed class DeckModuleRouter : IDisposable
 
     public void Dispose()
     {
+        ReleaseAllHeldModifiers();
         _audio.Dispose();
     }
 }

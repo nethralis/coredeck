@@ -12,6 +12,11 @@ public sealed record OverheatConfigRequest(bool Enabled, int ThresholdC = 90);
 
 public sealed class MonitorModuleRouter : IDisposable
 {
+    private static readonly JsonSerializerOptions CamelJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
     private readonly MonitorEngine _engine;
     private readonly HardwareTelemetryService _telemetry;
     private LocalApiHost? _apiHost;
@@ -93,7 +98,7 @@ public sealed class MonitorModuleRouter : IDisposable
         {
             type = "monitor_snapshot",
             data = snap
-        });
+        }, CamelJson);
         _apiHost?.BroadcastState(json);
     }
 
@@ -105,7 +110,7 @@ public sealed class MonitorModuleRouter : IDisposable
             processName,
             autoSleepTriggered,
             timestampUtc = DateTimeOffset.UtcNow
-        });
+        }, CamelJson);
         _apiHost?.BroadcastState(json);
     }
 
@@ -117,7 +122,7 @@ public sealed class MonitorModuleRouter : IDisposable
             cpuTempC,
             thresholdC,
             timestampUtc = DateTimeOffset.UtcNow
-        });
+        }, CamelJson);
         _apiHost?.BroadcastState(json);
     }
 

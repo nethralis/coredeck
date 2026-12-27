@@ -42,23 +42,23 @@ class TelemetrySnapshot {
   }
 
   factory TelemetrySnapshot.fromJson(Map<String, dynamic> json) {
+    dynamic pick(String camel, String pascal) => json.containsKey(camel) ? json[camel] : json[pascal];
+    final battRaw = pick('batteryPercent', 'BatteryPercent');
     return TelemetrySnapshot(
-      cpuLoadPercent: _toDouble(json['cpuLoadPercent']) ?? 0,
-      cpuTempC: _toDouble(json['cpuTempC']),
-      gpuPolled: json['gpuPolled'] == true,
-      gpuName: json['gpuName']?.toString(),
-      gpuLoadPercent: _toDouble(json['gpuLoadPercent']),
-      gpuTempC: _toDouble(json['gpuTempC']),
-      vramUsedMb: _toDouble(json['vramUsedMb']),
-      vramTotalMb: _toDouble(json['vramTotalMb']),
-      ramUsedGb: _toDouble(json['ramUsedGb']) ?? 0,
-      ramTotalGb: _toDouble(json['ramTotalGb']) ?? 0,
-      ramUsedPercent: _toDouble(json['ramUsedPercent']) ?? 0,
-      batteryPercent: (json['batteryPercent'] is int)
-          ? json['batteryPercent'] as int
-          : int.tryParse('${json['batteryPercent']}') ?? 0,
-      isAcPlugged: json['isAcPlugged'] == true,
-      isCharging: json['isCharging'] == true,
+      cpuLoadPercent: _toDouble(pick('cpuLoadPercent', 'CpuLoadPercent')) ?? 0,
+      cpuTempC: _toDouble(pick('cpuTempC', 'CpuTempC')),
+      gpuPolled: pick('gpuPolled', 'GpuPolled') == true,
+      gpuName: pick('gpuName', 'GpuName')?.toString(),
+      gpuLoadPercent: _toDouble(pick('gpuLoadPercent', 'GpuLoadPercent')),
+      gpuTempC: _toDouble(pick('gpuTempC', 'GpuTempC')),
+      vramUsedMb: _toDouble(pick('vramUsedMb', 'VramUsedMb')),
+      vramTotalMb: _toDouble(pick('vramTotalMb', 'VramTotalMb')),
+      ramUsedGb: _toDouble(pick('ramUsedGb', 'RamUsedGb')) ?? 0,
+      ramTotalGb: _toDouble(pick('ramTotalGb', 'RamTotalGb')) ?? 0,
+      ramUsedPercent: _toDouble(pick('ramUsedPercent', 'RamUsedPercent')) ?? 0,
+      batteryPercent: (battRaw is int) ? battRaw : int.tryParse('$battRaw') ?? 0,
+      isAcPlugged: pick('isAcPlugged', 'IsAcPlugged') == true,
+      isCharging: pick('isCharging', 'IsCharging') == true,
     );
   }
 }
@@ -170,6 +170,16 @@ class MonitorService {
       creds: creds,
     );
     return MonitorRuntimeStatus.fromJson(json);
+  }
+
+  Future<TelemetrySnapshot> getSnapshot({bool includeGpu = false}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/monitor/snapshot?includeGpu=$includeGpu',
+      creds: creds,
+    );
+    return TelemetrySnapshot.fromJson(json);
   }
 
   Future<List<WatchableProcess>> listProcesses() async {
