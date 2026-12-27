@@ -139,9 +139,11 @@ public sealed class MediaModulesTests
             Assert.Contains("extra_hw_frames=8", args);
             Assert.Contains("color_range pc", args);
             Assert.Contains("colorspace bt709", args);
+            Assert.Contains("-f flv pipe:1", args);
         }
 
         // Native 1:1 skips redundant luma scaling; downscale specifies explicit target dimensions and q=20 for <=10Mbps
+        Assert.Contains("-thread_queue_size 2", gdiNative);
         Assert.Contains("scale=out_color_matrix=bt709:out_range=full,format=nv12", gdiNative);
         Assert.Contains("scale=1280:720:out_color_matrix=bt709:out_range=full,format=nv12", gdiScaled);
         Assert.Contains("-global_quality 20", gdiScaled);
@@ -226,6 +228,79 @@ public sealed class MediaModulesTests
         {
             try { if (File.Exists(tempLog)) File.Delete(tempLog); } catch { }
         }
+    }
+
+    [Fact]
+    public async Task FlvAvcAccessUnitReader_EmitsKeyframeWithSpsPpsAndPFrameImmediatelyWithZeroHold()
+    {
+        using var ms = new MemoryStream();
+
+        // FLV header (9 bytes) + PreviousTagSize0 (4 bytes)
+        ms.Write(new byte[] { (byte)'F', (byte)'L', (byte)'V', 1, 1, 0, 0, 0, 9, 0, 0, 0, 0 });
+
+        static void WriteFlvVideoTag(MemoryStream dst, byte[] payload)
+        {
+            int len = payload.Length;
+            dst.WriteByte(9); // Video tag
+            dst.WriteByte((byte)((len >> 16) & 0xFF));
+            dst.WriteByte((byte)((len >> 8) & 0xFF));
+            dst.WriteByte((byte)(len & 0xFF));
+            dst.Write(new byte[7]); // timestamp(4) + streamId(3)
+            dst.Write(payload);
+            int prev = len + 11;
+            dst.WriteByte((byte)((prev >> 24) & 0xFF));
+            dst.WriteByte((byte)((prev >> 16) & 0xFF));
+            dst.WriteByte((byte)((prev >> 8) & 0xFF));
+            dst.WriteByte((byte)(prev & 0xFF));
+        }
+
+        // Tag 1: AVC Sequence Header (SPS = 67 64 00 2A, PPS = 68 EE 3C 80)
+        var sps = new byte[] { 0x67, 0x64, 0x00, 0x2A };
+        var pps = new byte[] { 0x68, 0xEE, 0x3C, 0x80 };
+        var seqCfg = new byte[]
+        {
+            0x17, 0x00, 0x00, 0x00, 0x00, // keyframe + AVC + seq header + cts=0
+            0x01, 0x64, 0x00, 0x2A, 0xFF, // version, profile, compat, level, lengthSizeMinusOne=3 (4 bytes)
+            0xE1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x2A, // 1 SPS
+            0x01, 0x00, 0x04, 0x68, 0xEE, 0x3C, 0x80  // 1 PPS
+        };
+        WriteFlvVideoTag(ms, seqCfg);
+
+        // Tag 2: Keyframe IDR (AVCC 4-byte length = 3, payload = 65 88 84)
+        var idrTag = new byte[]
+        {
+            0x17, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x03, 0x65, 0x88, 0x84
+        };
+        WriteFlvVideoTag(ms, idrTag);
+
+        // Tag 3: Inter P-frame (AVCC 4-byte length = 2, payload = 41 9A)
+        var pTag = new byte[]
+        {
+            0x27, 0x01, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x02, 0x41, 0x9A
+        };
+        WriteFlvVideoTag(ms, pTag);
+
+        ms.Position = 0;
+        var reader = new IntelQsvStreamRunner.FlvAvcAccessUnitReader(ms);
+        Assert.True(await reader.ReadHeaderAsync(CancellationToken.None));
+
+        var frame1 = await reader.ReadNextAccessUnitAsync(CancellationToken.None);
+        Assert.NotNull(frame1);
+        Assert.True(frame1!.Value.IsKeyFrame);
+        // Expected: [00 00 00 01 SPS] [00 00 00 01 PPS] [00 00 00 01 IDR]
+        var expectedKey = new byte[] { 0, 0, 0, 1 }.Concat(sps)
+            .Concat(new byte[] { 0, 0, 0, 1 }).Concat(pps)
+            .Concat(new byte[] { 0, 0, 0, 1, 0x65, 0x88, 0x84 }).ToArray();
+        Assert.Equal(expectedKey, frame1.Value.AnnexB);
+
+        var frame2 = await reader.ReadNextAccessUnitAsync(CancellationToken.None);
+        Assert.NotNull(frame2);
+        Assert.False(frame2!.Value.IsKeyFrame);
+        Assert.Equal(new byte[] { 0, 0, 0, 1, 0x41, 0x9A }, frame2.Value.AnnexB);
+
+        Assert.Null(await reader.ReadNextAccessUnitAsync(CancellationToken.None));
     }
 
     [Fact]

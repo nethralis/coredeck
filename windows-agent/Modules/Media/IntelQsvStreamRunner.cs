@@ -283,7 +283,7 @@ public static class IntelQsvStreamRunner
             $"-async_depth 1 -look_ahead 0 -mbbrc 1 -rdo 1 " +
             $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
             $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
-            $"-flush_packets 1 -f h264 pipe:1";
+            $"-flush_packets 1 -f flv pipe:1";
     }
 
     public static string BuildH264GdiArgs(
@@ -327,7 +327,7 @@ public static class IntelQsvStreamRunner
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 " +
             $"-init_hw_device d3d11va=enc:{intelAdapterIndex} -init_hw_device qsv=qs@enc -filter_hw_device qs " +
-            $"-thread_queue_size 8 -f gdigrab -framerate {fps} -draw_mouse 1 " +
+            $"-thread_queue_size 2 -f gdigrab -framerate {fps} -draw_mouse 1 " +
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
             $"-fps_mode passthrough " +
@@ -336,7 +336,7 @@ public static class IntelQsvStreamRunner
             $"-async_depth 1 -look_ahead 0 -mbbrc 1 -rdo 1 " +
             $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
             $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
-            $"-flush_packets 1 -f h264 pipe:1";
+            $"-flush_packets 1 -f flv pipe:1";
     }
 
     private static async Task<bool> RunFfmpegH264PipeAsync(
@@ -407,30 +407,31 @@ public static class IntelQsvStreamRunner
         });
 
         bool producedAny = false;
-        var splitter = new AnnexBAccessUnitSplitter();
-        var readBuf = new byte[64 * 1024];
         long lastFrameTicks = Stopwatch.GetTimestamp();
 
         try
         {
             var stream = proc.StandardOutput.BaseStream;
+            var flvReader = new FlvAvcAccessUnitReader(stream);
+            if (!await flvReader.ReadHeaderAsync(ct))
+            {
+                return false;
+            }
+
             while (!ct.IsCancellationRequested)
             {
-                var n = await stream.ReadAsync(readBuf, ct);
-                if (n == 0) break;
+                var frame = await flvReader.ReadNextAccessUnitAsync(ct);
+                if (!frame.HasValue) break;
 
+                producedAny = true;
                 var nowTicks = Stopwatch.GetTimestamp();
-                foreach (var au in splitter.Feed(readBuf.AsSpan(0, n)))
-                {
-                    producedAny = true;
-                    var frameIntervalMs = Stopwatch.GetElapsedTime(lastFrameTicks, nowTicks).TotalMilliseconds;
-                    lastFrameTicks = nowTicks;
-                    var isKey = AnnexBAccessUnitSplitter.ContainsSpsOrIdr(au);
+                var frameIntervalMs = Stopwatch.GetElapsedTime(lastFrameTicks, nowTicks).TotalMilliseconds;
+                lastFrameTicks = nowTicks;
 
-                    // NEVER block stdout draining! Non-blocking GOP-aware enqueue prevents FFmpeg/OS pipe backup.
-                    var dropped = frameQueue.Enqueue(au, isKey, nowTicks);
-                    perfTracker?.RecordProduced(frameIntervalMs, au.Length, dropped);
-                }
+                // Zero-hold emit: FLV tag carries exact frame length, so Frame N is sent immediately
+                // without waiting +25-30ms for Frame N+1's AUD!
+                var dropped = frameQueue.Enqueue(frame.Value.AnnexB, frame.Value.IsKeyFrame, nowTicks);
+                perfTracker?.RecordProduced(frameIntervalMs, frame.Value.AnnexB.Length, dropped);
             }
         }
         catch
@@ -716,6 +717,195 @@ public static class IntelQsvStreamRunner
                 i++;
             }
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Zero-hold FLV AVC (H.264) reader that consumes length-framed FLV video tags from FFmpeg stdout
+    /// and converts each AVCC Access Unit to Annex-B immediately (0 ms inter-frame hold, saving ~25-30 ms
+    /// compared to raw Annex-B AUD splitting which must wait for the next frame's AUD).
+    /// </summary>
+    public sealed class FlvAvcAccessUnitReader
+    {
+        private static readonly byte[] AnnexBStartCode = { 0x00, 0x00, 0x00, 0x01 };
+        private readonly Stream _stream;
+        private readonly byte[] _tagHeader = new byte[11];
+        private readonly byte[] _prevTagSize = new byte[4];
+        private byte[] _payloadBuf = new byte[128 * 1024];
+        private byte[]? _cachedSpsPpsAnnexB;
+        private int _nalLengthSize = 4;
+
+        public FlvAvcAccessUnitReader(Stream stream)
+        {
+            _stream = stream;
+        }
+
+        public async Task<bool> ReadHeaderAsync(CancellationToken ct)
+        {
+            var header = new byte[9];
+            if (!await ReadExactAsync(_stream, header, 9, ct)) return false;
+            if (header[0] != (byte)'F' || header[1] != (byte)'L' || header[2] != (byte)'V') return false;
+
+            int dataOffset = (header[5] << 24) | (header[6] << 16) | (header[7] << 8) | header[8];
+            if (dataOffset > 9)
+            {
+                var skip = new byte[dataOffset - 9];
+                if (!await ReadExactAsync(_stream, skip, skip.Length, ct)) return false;
+            }
+
+            return await ReadExactAsync(_stream, _prevTagSize, 4, ct);
+        }
+
+        public async Task<(byte[] AnnexB, bool IsKeyFrame)?> ReadNextAccessUnitAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (!await ReadExactAsync(_stream, _tagHeader, 11, ct)) return null;
+
+                int tagType = _tagHeader[0] & 0x1F;
+                int dataSize = (_tagHeader[1] << 16) | (_tagHeader[2] << 8) | _tagHeader[3];
+                if (dataSize < 0 || dataSize > 16 * 1024 * 1024) return null;
+
+                if (_payloadBuf.Length < dataSize)
+                {
+                    _payloadBuf = new byte[Math.Max(dataSize, _payloadBuf.Length * 2)];
+                }
+
+                if (dataSize > 0 && !await ReadExactAsync(_stream, _payloadBuf, dataSize, ct))
+                {
+                    return null;
+                }
+
+                if (!await ReadExactAsync(_stream, _prevTagSize, 4, ct)) return null;
+
+                if (tagType != 9 || dataSize < 5) continue;
+                int frameType = (_payloadBuf[0] >> 4) & 0x0F;
+                int codecId = _payloadBuf[0] & 0x0F;
+                if (codecId != 7) continue;
+
+                int avcPacketType = _payloadBuf[1];
+                if (avcPacketType == 0)
+                {
+                    ParseAvcDecoderConfig(_payloadBuf.AsSpan(5, dataSize - 5));
+                    continue;
+                }
+
+                if (avcPacketType != 1) continue;
+
+                bool isKeyFrame = frameType == 1;
+                var annexB = ConvertAvccNalusToAnnexB(_payloadBuf.AsSpan(5, dataSize - 5), isKeyFrame);
+                if (annexB.Length > 0)
+                {
+                    return (annexB, isKeyFrame);
+                }
+            }
+
+            return null;
+        }
+
+        private void ParseAvcDecoderConfig(ReadOnlySpan<byte> cfg)
+        {
+            if (cfg.Length < 7) return;
+            _nalLengthSize = (cfg[4] & 0x03) + 1;
+            int pos = 5;
+
+            using var ms = new MemoryStream(128);
+            int numSps = cfg[pos++] & 0x1F;
+            for (int i = 0; i < numSps && pos + 2 <= cfg.Length; i++)
+            {
+                int spsLen = (cfg[pos] << 8) | cfg[pos + 1];
+                pos += 2;
+                if (spsLen <= 0 || pos + spsLen > cfg.Length) break;
+                ms.Write(AnnexBStartCode);
+                ms.Write(cfg.Slice(pos, spsLen));
+                pos += spsLen;
+            }
+
+            if (pos < cfg.Length)
+            {
+                int numPps = cfg[pos++];
+                for (int i = 0; i < numPps && pos + 2 <= cfg.Length; i++)
+                {
+                    int ppsLen = (cfg[pos] << 8) | cfg[pos + 1];
+                    pos += 2;
+                    if (ppsLen <= 0 || pos + ppsLen > cfg.Length) break;
+                    ms.Write(AnnexBStartCode);
+                    ms.Write(cfg.Slice(pos, ppsLen));
+                    pos += ppsLen;
+                }
+            }
+
+            if (ms.Length > 0)
+            {
+                _cachedSpsPpsAnnexB = ms.ToArray();
+            }
+        }
+
+        private byte[] ConvertAvccNalusToAnnexB(ReadOnlySpan<byte> avcc, bool isKeyFrame)
+        {
+            int lenSize = _nalLengthSize;
+            if (lenSize is < 1 or > 4) lenSize = 4;
+
+            bool hasInlineSps = false;
+            if (isKeyFrame)
+            {
+                int scan = 0;
+                while (scan + lenSize <= avcc.Length)
+                {
+                    int nLen = ReadBigEndianInt(avcc, scan, lenSize);
+                    scan += lenSize;
+                    if (nLen <= 0 || scan + nLen > avcc.Length) break;
+                    if ((avcc[scan] & 0x1F) == 7)
+                    {
+                        hasInlineSps = true;
+                        break;
+                    }
+                    scan += nLen;
+                }
+            }
+
+            int estimatedCapacity = avcc.Length + (isKeyFrame && !hasInlineSps && _cachedSpsPpsAnnexB is not null ? _cachedSpsPpsAnnexB.Length : 0) + 32;
+            using var ms = new MemoryStream(estimatedCapacity);
+
+            if (isKeyFrame && !hasInlineSps && _cachedSpsPpsAnnexB is not null)
+            {
+                ms.Write(_cachedSpsPpsAnnexB);
+            }
+
+            int pos = 0;
+            while (pos + lenSize <= avcc.Length)
+            {
+                int nalLen = ReadBigEndianInt(avcc, pos, lenSize);
+                pos += lenSize;
+                if (nalLen <= 0 || pos + nalLen > avcc.Length) break;
+                ms.Write(AnnexBStartCode);
+                ms.Write(avcc.Slice(pos, nalLen));
+                pos += nalLen;
+            }
+
+            return ms.ToArray();
+        }
+
+        private static int ReadBigEndianInt(ReadOnlySpan<byte> buf, int offset, int size)
+        {
+            int val = 0;
+            for (int i = 0; i < size; i++)
+            {
+                val = (val << 8) | buf[offset + i];
+            }
+            return val;
+        }
+
+        private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                var n = await stream.ReadAsync(buffer.AsMemory(offset, count - offset), ct);
+                if (n == 0) return false;
+                offset += n;
+            }
+            return true;
         }
     }
 
