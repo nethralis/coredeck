@@ -9,6 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../core/audio_routing_controller.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/jarvis_controller.dart';
 import '../../core/media_service.dart';
 import '../../core/native_media_bridge.dart';
 import '../../models/deck_models.dart';
@@ -341,11 +342,13 @@ enum _SingleGestureState {
 class SecondScreenPage extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController? audioRoutingController;
+  final JarvisController? jarvisController;
 
   const SecondScreenPage({
     super.key,
     required this.connectionManager,
     this.audioRoutingController,
+    this.jarvisController,
   });
 
   @override
@@ -471,6 +474,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
 
     WidgetsBinding.instance.addObserver(this);
+    widget.jarvisController?.monitorSwitchRequest.addListener(_onJarvisMonitorSwitch);
     _enforceSensorLandscape();
     _scheduleToolbarAutoHide();
     _initPrefsAndConnect();
@@ -494,6 +498,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   @override
   void dispose() {
+    widget.jarvisController?.monitorSwitchRequest.removeListener(_onJarvisMonitorSwitch);
     WidgetsBinding.instance.removeObserver(this);
     _holdTimer?.cancel();
     _singleTapTimer?.cancel();
@@ -963,6 +968,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       await _ws?.sink.close();
     } catch (_) {}
     _ws = null;
+  }
+
+  void _onJarvisMonitorSwitch() {
+    final idx = widget.jarvisController?.monitorSwitchRequest.value;
+    if (idx != null && mounted && _displays.isNotEmpty) {
+      _switchDisplay(idx.clamp(0, _displays.length - 1));
+    }
   }
 
   void _switchDisplay(int index) {

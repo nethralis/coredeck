@@ -3,15 +3,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/audio_routing_controller.dart';
 import 'core/connection_manager.dart';
+import 'core/deck_service.dart';
+import 'core/jarvis_controller.dart';
 import 'core/quick_access_prefs.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
+import 'screens/deck/discord_sheet.dart';
 import 'screens/guard/guard_screen.dart';
 import 'screens/monitor/monitor_screen.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/coredeck_theme.dart';
 import 'widgets/floating_quick_access.dart';
+import 'widgets/jarvis_overlay.dart';
 import 'widgets/status_badge.dart';
 
 void main() {
@@ -26,14 +30,49 @@ class CoreDeckApp extends StatefulWidget {
   State<CoreDeckApp> createState() => _CoreDeckAppState();
 }
 
-class _CoreDeckAppState extends State<CoreDeckApp> {
+class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   static const _prefThemeKey = 'coredeck_theme_mode';
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final ConnectionManager _connectionManager = ConnectionManager();
+  late final AudioRoutingController _audioRoutingController =
+      AudioRoutingController(_connectionManager);
+  late final JarvisController _jarvisController = JarvisController(_connectionManager);
+  final QuickAccessController _quickAccessController = QuickAccessController();
   ThemeMode _themeMode = ThemeMode.dark;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadTheme();
+    _connectionManager.initialize();
+    _quickAccessController.load();
+    _jarvisController.load();
+    _jarvisController.onOpenDiscordSheet = (guildQuery) {
+      final ctx = _navigatorKey.currentContext;
+      if (ctx != null && _connectionManager.status.isOnline) {
+        showDiscordControlSheet(
+          ctx,
+          DeckService(_connectionManager),
+          initialGuildQuery: guildQuery,
+        );
+      }
+    };
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _connectionManager.setAppForeground(state == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _jarvisController.dispose();
+    _audioRoutingController.dispose();
+    _connectionManager.dispose();
+    _quickAccessController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadTheme() async {
@@ -63,12 +102,26 @@ class _CoreDeckAppState extends State<CoreDeckApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'CoreDeck',
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
       theme: CoreDeckTheme.buildLightTheme(),
       darkTheme: CoreDeckTheme.buildDarkTheme(),
+      builder: (context, child) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (child != null) child,
+            JarvisOverlay(controller: _jarvisController),
+          ],
+        );
+      },
       home: CoreDeckShell(
+        connectionManager: _connectionManager,
+        audioRoutingController: _audioRoutingController,
+        quickAccessController: _quickAccessController,
+        jarvisController: _jarvisController,
         themeMode: _themeMode,
         onThemeModeChanged: _setThemeMode,
       ),
@@ -77,11 +130,19 @@ class _CoreDeckAppState extends State<CoreDeckApp> {
 }
 
 class CoreDeckShell extends StatefulWidget {
+  final ConnectionManager connectionManager;
+  final AudioRoutingController audioRoutingController;
+  final QuickAccessController quickAccessController;
+  final JarvisController jarvisController;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
   const CoreDeckShell({
     super.key,
+    required this.connectionManager,
+    required this.audioRoutingController,
+    required this.quickAccessController,
+    required this.jarvisController,
     required this.themeMode,
     required this.onThemeModeChanged,
   });
@@ -90,34 +151,13 @@ class CoreDeckShell extends StatefulWidget {
   State<CoreDeckShell> createState() => _CoreDeckShellState();
 }
 
-class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserver {
-  final ConnectionManager _connectionManager = ConnectionManager();
-  late final AudioRoutingController _audioRoutingController =
-      AudioRoutingController(_connectionManager);
-  final QuickAccessController _quickAccessController = QuickAccessController();
+class _CoreDeckShellState extends State<CoreDeckShell> {
   int _tabIndex = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _connectionManager.initialize();
-    _quickAccessController.load();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _connectionManager.setAppForeground(state == AppLifecycleState.resumed);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _audioRoutingController.dispose();
-    _connectionManager.dispose();
-    _quickAccessController.dispose();
-    super.dispose();
-  }
+  ConnectionManager get _connectionManager => widget.connectionManager;
+  AudioRoutingController get _audioRoutingController => widget.audioRoutingController;
+  QuickAccessController get _quickAccessController => widget.quickAccessController;
+  JarvisController get _jarvisController => widget.jarvisController;
 
   Future<void> _openQrPairing() async {
     await Navigator.of(context).push<bool>(
@@ -131,10 +171,15 @@ class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserv
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => AnimatedBuilder(
-          animation: Listenable.merge([_connectionManager, _quickAccessController]),
+          animation: Listenable.merge([
+            _connectionManager,
+            _quickAccessController,
+            _jarvisController,
+          ]),
           builder: (ctx, _) => SettingsScreen(
             connectionManager: _connectionManager,
             quickAccessController: _quickAccessController,
+            jarvisController: _jarvisController,
             themeMode: widget.themeMode,
             onThemeModeChanged: widget.onThemeModeChanged,
             onScanQr: _openQrPairing,
@@ -199,6 +244,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserv
                   DeckScreen(
                     connectionManager: _connectionManager,
                     audioRoutingController: _audioRoutingController,
+                    jarvisController: _jarvisController,
                     onScanQr: _openQrPairing,
                   ),
                   ClipDropScreen(

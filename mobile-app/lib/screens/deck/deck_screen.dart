@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import '../../core/audio_routing_controller.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
 import '../../core/quick_profiles.dart';
 import '../../models/deck_feature_models.dart';
 import 'audio_mixer_sheet.dart';
+import 'discord_sheet.dart';
 import '../media/phone_webcam_screen.dart';
 import '../media/second_screen_page.dart';
 import 'touchpad_screen.dart';
@@ -16,12 +18,14 @@ import 'window_manager_sheet.dart';
 class DeckScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController? audioRoutingController;
+  final JarvisController? jarvisController;
   final VoidCallback onScanQr;
 
   const DeckScreen({
     super.key,
     required this.connectionManager,
     this.audioRoutingController,
+    this.jarvisController,
     required this.onScanQr,
   });
 
@@ -1225,11 +1229,73 @@ class _DeckScreenState extends State<DeckScreen> {
                     builder: (_) => SecondScreenPage(
                       connectionManager: widget.connectionManager,
                       audioRoutingController: widget.audioRoutingController,
+                      jarvisController: widget.jarvisController,
                     ),
                   ),
                 ),
               ),
             ],
+          ),
+
+          const SizedBox(height: 16),
+          Text(
+            'APPS',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.7,
+              color: theme.colorScheme.secondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: online ? () => showDiscordControlSheet(context, _deckService) : null,
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF5865F2).withValues(alpha: online ? 0.16 : 0.06),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.headset_mic_rounded,
+                        size: 19,
+                        color: online ? const Color(0xFF818CF8) : theme.colorScheme.secondary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Discord',
+                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            'Cari server & join/leave voice channel (Local IPC)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 19,
+                      color: theme.colorScheme.secondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
 
           const SizedBox(height: 16),

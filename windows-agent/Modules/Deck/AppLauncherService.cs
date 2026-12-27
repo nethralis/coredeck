@@ -1,0 +1,369 @@
+using System.Diagnostics;
+
+namespace CoreDeck.Agent.Modules.Deck;
+
+public sealed record WhitelistedAppInfo(
+    string Id,
+    string DisplayName,
+    string[] Aliases,
+    string[] ProcessNames);
+
+public sealed record AppActionResult(
+    bool Ok,
+    string Action,
+    string AppId,
+    string DisplayName,
+    string Message);
+
+public sealed record WebSearchResult(
+    bool Ok,
+    string Engine,
+    string? Url,
+    string Message);
+
+/// <summary>
+/// Strictly whitelisted Windows application launcher & safe HTTPS web search helper.
+/// Zero arbitrary command execution and zero shell interpolation.
+/// </summary>
+public sealed class AppLauncherService
+{
+    public static readonly IReadOnlyList<WhitelistedAppInfo> Whitelist = new[]
+    {
+        new WhitelistedAppInfo(
+            "chrome",
+            "Google Chrome",
+            new[] { "chrome", "google chrome", "browser", "krom" },
+            new[] { "chrome" }),
+        new WhitelistedAppInfo(
+            "discord",
+            "Discord",
+            new[] { "discord", "dc", "diskord" },
+            new[] { "discord", "discordptb", "discordcanary" }),
+        new WhitelistedAppInfo(
+            "spotify",
+            "Spotify",
+            new[] { "spotify", "musik", "music" },
+            new[] { "spotify" }),
+        new WhitelistedAppInfo(
+            "vscode",
+            "VS Code",
+            new[] { "vscode", "vs code", "visual studio code", "code" },
+            new[] { "code" }),
+        new WhitelistedAppInfo(
+            "antigravity",
+            "Antigravity",
+            new[] { "antigravity", "anti gravity", "agy" },
+            new[] { "antigravity" }),
+        new WhitelistedAppInfo(
+            "explorer",
+            "File Explorer",
+            new[] { "explorer", "file explorer", "files", "folder" },
+            new[] { "explorer" }),
+        new WhitelistedAppInfo(
+            "settings",
+            "Windows Settings",
+            new[] { "settings", "setting", "pengaturan", "windows settings" },
+            new[] { "systemsettings" }),
+        new WhitelistedAppInfo(
+            "obs",
+            "OBS Studio",
+            new[] { "obs", "obs studio" },
+            new[] { "obs64", "obs32" })
+    };
+
+    public static WhitelistedAppInfo? ResolveWhitelistedApp(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return null;
+        var clean = rawName.Trim().ToLowerInvariant();
+        foreach (var app in Whitelist)
+        {
+            if (string.Equals(app.Id, clean, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(app.DisplayName, clean, StringComparison.OrdinalIgnoreCase) ||
+                app.Aliases.Any(a => string.Equals(a, clean, StringComparison.OrdinalIgnoreCase)))
+            {
+                return app;
+            }
+        }
+        // Soft contains match only against known aliases
+        foreach (var app in Whitelist)
+        {
+            if (app.Aliases.Any(a => clean.Contains(a, StringComparison.OrdinalIgnoreCase)))
+            {
+                return app;
+            }
+        }
+        return null;
+    }
+
+    public static AppActionResult ExecuteAppAction(
+        string? rawApp,
+        string? rawAction,
+        WindowManagerService windows)
+    {
+        var app = ResolveWhitelistedApp(rawApp);
+        if (app is null)
+        {
+            return new AppActionResult(
+                Ok: false,
+                Action: rawAction ?? "open",
+                AppId: string.Empty,
+                DisplayName: rawApp ?? string.Empty,
+                Message: $"Aplikasi '{rawApp}' tidak ada dalam whitelist aman CoreDeck.");
+        }
+
+        var action = (rawAction ?? "open").Trim().ToLowerInvariant();
+        if (action == "close")
+        {
+            if (app.Id == "explorer")
+            {
+                return new AppActionResult(
+                    Ok: false,
+                    Action: "close",
+                    AppId: app.Id,
+                    DisplayName: app.DisplayName,
+                    Message: "File Explorer dilindungi whitelist agar desktop Windows tetap stabil.");
+            }
+
+            var matching = windows.ListActiveWindows()
+                .Where(w => !w.IsProtected && app.ProcessNames.Any(p =>
+                    string.Equals(w.ProcessName, p, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            if (matching.Count == 0)
+            {
+                return new AppActionResult(
+                    Ok: false,
+                    Action: "close",
+                    AppId: app.Id,
+                    DisplayName: app.DisplayName,
+                    Message: $"{app.DisplayName} sedang tidak terbuka.");
+            }
+
+            int closed = 0;
+            foreach (var w in matching)
+            {
+                var (ok, _) = windows.CloseWindowPolitely(w.Hwnd);
+                if (ok) closed++;
+            }
+
+            return new AppActionResult(
+                Ok: closed > 0,
+                Action: "close",
+                AppId: app.Id,
+                DisplayName: app.DisplayName,
+                Message: closed > 0
+                    ? $"{app.DisplayName} ditutup dengan sopan."
+                    : $"Gagal menutup {app.DisplayName}.");
+        }
+
+        // Action: focus or open (focus existing window first if already running!)
+        var openWindow = windows.ListActiveWindows()
+            .FirstOrDefault(w => app.ProcessNames.Any(p =>
+                string.Equals(w.ProcessName, p, StringComparison.OrdinalIgnoreCase)));
+
+        if (openWindow is not null)
+        {
+            windows.FocusWindow(openWindow.Hwnd);
+            return new AppActionResult(
+                Ok: true,
+                Action: "focus",
+                AppId: app.Id,
+                DisplayName: app.DisplayName,
+                Message: $"{app.DisplayName} difokuskan ke depan.");
+        }
+
+        if (action == "focus")
+        {
+            return new AppActionResult(
+                Ok: false,
+                Action: "focus",
+                AppId: app.Id,
+                DisplayName: app.DisplayName,
+                Message: $"{app.DisplayName} belum terbuka di PC.");
+        }
+
+        var launched = TryLaunchWhitelistedApp(app.Id);
+        return new AppActionResult(
+            Ok: launched,
+            Action: "open",
+            AppId: app.Id,
+            DisplayName: app.DisplayName,
+            Message: launched
+                ? $"{app.DisplayName} berhasil dibuka."
+                : $"{app.DisplayName} tidak ditemukan di PC ini.");
+    }
+
+    public static bool TryBuildSafeSearchUrl(string? rawEngine, string? rawQuery, out Uri? safeUri, out string normalizedEngine)
+    {
+        safeUri = null;
+        normalizedEngine = (rawEngine ?? "google").Trim().ToLowerInvariant() switch
+        {
+            "youtube" or "yt" => "youtube",
+            _ => "google"
+        };
+
+        var query = (rawQuery ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(query) || query.Length > 256)
+        {
+            return false;
+        }
+
+        var encoded = Uri.EscapeDataString(query);
+        var urlString = normalizedEngine == "youtube"
+            ? $"https://www.youtube.com/results?search_query={encoded}"
+            : $"https://www.google.com/search?q={encoded}";
+
+        if (!Uri.TryCreate(urlString, UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(uri.Host, "www.google.com", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Host, "www.youtube.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        safeUri = uri;
+        return true;
+    }
+
+    public static WebSearchResult OpenSearchUrl(string? engine, string? query)
+    {
+        if (!TryBuildSafeSearchUrl(engine, query, out var uri, out var normalizedEngine) || uri is null)
+        {
+            return new WebSearchResult(false, normalizedEngine, null, "Kata kunci pencarian tidak valid.");
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri.AbsoluteUri,
+                UseShellExecute = true
+            });
+            return new WebSearchResult(
+                Ok: true,
+                Engine: normalizedEngine,
+                Url: uri.AbsoluteUri,
+                Message: normalizedEngine == "youtube"
+                    ? $"Membuka pencarian YouTube untuk '{query!.Trim()}'."
+                    : $"Membuka pencarian Google untuk '{query!.Trim()}'.");
+        }
+        catch (Exception ex)
+        {
+            return new WebSearchResult(false, normalizedEngine, uri.AbsoluteUri, $"Gagal membuka browser: {ex.Message}");
+        }
+    }
+
+    private static bool TryLaunchWhitelistedApp(string appId)
+    {
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var roamingApp = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+        return appId switch
+        {
+            "chrome" => TryStartFirstExisting(new[]
+            {
+                Path.Combine(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
+                Path.Combine(progFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+                Path.Combine(localApp, "Google", "Chrome", "Application", "chrome.exe")
+            }),
+            "discord" => TryLaunchDiscord(localApp),
+            "spotify" => TryStartFirstExisting(new[]
+            {
+                Path.Combine(roamingApp, "Spotify", "Spotify.exe"),
+                Path.Combine(localApp, "Microsoft", "WindowsApps", "Spotify.exe")
+            }) || TryStartSafeUri("spotify:"),
+            "vscode" => TryStartFirstExisting(new[]
+            {
+                Path.Combine(localApp, "Programs", "Microsoft VS Code", "Code.exe"),
+                Path.Combine(progFiles, "Microsoft VS Code", "Code.exe")
+            }),
+            "antigravity" => TryStartFirstExisting(new[]
+            {
+                Path.Combine(localApp, "Programs", "Antigravity", "Antigravity.exe"),
+                Path.Combine(progFiles, "Antigravity", "Antigravity.exe")
+            }),
+            "explorer" => TryStartFirstExisting(new[] { Path.Combine(winDir, "explorer.exe") }),
+            "settings" => TryStartSafeUri("ms-settings:"),
+            "obs" => TryStartFirstExisting(new[]
+            {
+                Path.Combine(progFiles, "obs-studio", "bin", "64bit", "obs64.exe"),
+                Path.Combine(progFilesX86, "obs-studio", "bin", "64bit", "obs64.exe")
+            }),
+            _ => false
+        };
+    }
+
+    private static bool TryLaunchDiscord(string localApp)
+    {
+        var updateExe = Path.Combine(localApp, "Discord", "Update.exe");
+        if (File.Exists(updateExe))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = updateExe,
+                    Arguments = "--processStart Discord.exe",
+                    WorkingDirectory = Path.GetDirectoryName(updateExe) ?? string.Empty,
+                    UseShellExecute = false
+                });
+                return true;
+            }
+            catch { }
+        }
+
+        // Fallback: latest app-* folder
+        var discordDir = Path.Combine(localApp, "Discord");
+        if (Directory.Exists(discordDir))
+        {
+            var exe = Directory.EnumerateDirectories(discordDir, "app-*")
+                .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase)
+                .Select(d => Path.Combine(d, "Discord.exe"))
+                .FirstOrDefault(File.Exists);
+            if (exe is not null) return TryStartFirstExisting(new[] { exe });
+        }
+
+        return false;
+    }
+
+    private static bool TryStartFirstExisting(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = path,
+                    WorkingDirectory = Path.GetDirectoryName(path) ?? string.Empty,
+                    UseShellExecute = true
+                });
+                return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    private static bool TryStartSafeUri(string uri)
+    {
+        if (uri is not ("ms-settings:" or "spotify:")) return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

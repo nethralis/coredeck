@@ -89,4 +89,88 @@ public sealed class DeckModulesTests : IDisposable
         var fromJson = DeckModuleRouter.ParseHotkeyPayload("[\"WIN\",\"D\"]");
         Assert.Equal(new[] { "WIN", "D" }, fromJson);
     }
+
+    [Fact]
+    public void AppLauncherService_EnforcesStrictWhitelistAndSafeHttpsSearchUrls()
+    {
+        // Whitelisted aliases resolve cleanly
+        Assert.Equal("chrome", AppLauncherService.ResolveWhitelistedApp("Google Chrome")?.Id);
+        Assert.Equal("vscode", AppLauncherService.ResolveWhitelistedApp("vs code")?.Id);
+        Assert.Equal("antigravity", AppLauncherService.ResolveWhitelistedApp("Antigravity")?.Id);
+        Assert.Equal("discord", AppLauncherService.ResolveWhitelistedApp("Discord")?.Id);
+
+        // Arbitrary shell commands are strictly rejected
+        Assert.Null(AppLauncherService.ResolveWhitelistedApp("cmd.exe /c calc"));
+        Assert.Null(AppLauncherService.ResolveWhitelistedApp("powershell -enc AAA"));
+
+        // Safe URL-encoded Google & YouTube search URLs
+        Assert.True(AppLauncherService.TryBuildSafeSearchUrl("google", "flutter & dotnet; calc", out var gUri, out var gEng));
+        Assert.Equal("google", gEng);
+        Assert.Equal("https", gUri!.Scheme);
+        Assert.Equal("www.google.com", gUri.Host);
+        Assert.Contains("flutter%20%26%20dotnet%3B%20calc", gUri.AbsoluteUri);
+
+        Assert.True(AppLauncherService.TryBuildSafeSearchUrl("youtube", "lofi hip hop", out var yUri, out var yEng));
+        Assert.Equal("youtube", yEng);
+        Assert.Equal("www.youtube.com", yUri!.Host);
+        Assert.Contains("search_query=lofi%20hip%20hop", yUri.AbsoluteUri);
+
+        // Empty query rejected
+        Assert.False(AppLauncherService.TryBuildSafeSearchUrl("google", "   ", out _, out _));
+    }
+
+    [Fact]
+    public void DiscordIpcService_EncodesBinaryFrames_RanksFuzzyGuilds_AndEncryptsConfigWithDpapi()
+    {
+        // 1. Official 8-byte little-endian binary IPC framing
+        var frame = DiscordIpcService.EncodeIpcFrame(1, "{\"cmd\":\"GET_GUILDS\"}");
+        Assert.Equal(1, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(0, 4)));
+        Assert.Equal(20, System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(4, 4)));
+        Assert.Equal(28, frame.Length);
+
+        // 2. Fuzzy guild ranking
+        var guilds = new[]
+        {
+            new DiscordGuildInfo("1", "Mabar Squad Gaming", null),
+            new DiscordGuildInfo("2", "CoreDeck Dev Team", null),
+            new DiscordGuildInfo("3", "Music Lounge", null),
+        };
+        var ranked = DiscordIpcService.FilterAndRankGuilds(guilds, "mabar");
+        Assert.Single(ranked);
+        Assert.Equal("1", ranked[0].Id);
+
+        var subseq = DiscordIpcService.FilterAndRankGuilds(guilds, "msg");
+        Assert.NotEmpty(subseq);
+        Assert.Equal("1", subseq[0].Id);
+
+        // 3. DPAPI encrypted storage persists & masks clientId without ever exposing secrets
+        var tmpFile = Path.Combine(Path.GetTempPath(), $"coredeck_discord_test_{Guid.NewGuid():N}.dpapi");
+        try
+        {
+            using (var svc = new DiscordIpcService(tmpFile))
+            {
+                var st = svc.SaveConfig("123456789012345678", "super_secret_value", "secret_access_token");
+                Assert.True(st.Configured);
+                Assert.True(st.HasAccessToken);
+                Assert.Equal("1234...5678", st.ClientIdMasked);
+            }
+
+            // Raw file on disk must be DPAPI ciphertext (no plaintext secret!)
+            var rawOnDisk = File.ReadAllText(tmpFile);
+            Assert.DoesNotContain("super_secret_value", rawOnDisk);
+            Assert.DoesNotContain("secret_access_token", rawOnDisk);
+
+            using (var reloaded = new DiscordIpcService(tmpFile))
+            {
+                var st = reloaded.GetStatus();
+                Assert.True(st.Configured);
+                Assert.True(st.HasAccessToken);
+                Assert.Equal("1234...5678", st.ClientIdMasked);
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+        }
+    }
 }
