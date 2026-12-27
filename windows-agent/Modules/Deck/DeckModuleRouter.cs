@@ -20,6 +20,21 @@ public sealed record WindowActionRequest(long Hwnd, string? Action);
 public sealed record CloseBatchRequest(List<long>? Hwnds);
 public sealed record AppActionRequest(string? App, string? Action);
 public sealed record WebSearchRequest(string? Engine, string? Query, string? Browser = null);
+public sealed record OpenUrlRequest(string? Url, string? Browser = null);
+public sealed record AutomationsConfigRequest(
+    bool? AutoDucking = null,
+    bool? HandoffEnabled = null,
+    bool? AutoKillHang = null,
+    bool? AutoCloseDuplicateTabs = null,
+    bool? AutoFocusMonitor2 = null,
+    bool? SmartReadLater = null,
+    bool? CloseAllUndo = null,
+    bool? AutoSortFiles = null,
+    bool? AutoCleanTemp = null,
+    bool? AutoClipScreenshots = null,
+    bool? ContextMenuSendTo = null);
+public sealed record KillHungRequest(int Pid);
+public sealed record ReadLaterAddRequest(string? Url, string? Title = null);
 public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
@@ -46,6 +61,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly NaraAssistantService _nara;
     private readonly ScreenshotService _screenshot;
     private readonly TouchInputService _touch;
+    private readonly AutomationsService _automations;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -60,7 +76,8 @@ public sealed class DeckModuleRouter : IDisposable
         DpapiSecretStore? secretStore = null,
         NaraAssistantService? nara = null,
         ScreenshotService? screenshot = null,
-        TouchInputService? touch = null)
+        TouchInputService? touch = null,
+        AutomationsService? automations = null)
     {
         _power = power;
         _audio = audio;
@@ -71,6 +88,14 @@ public sealed class DeckModuleRouter : IDisposable
         _nara = nara ?? new NaraAssistantService(secretStore);
         _screenshot = screenshot ?? new ScreenshotService();
         _touch = touch ?? new TouchInputService();
+        _automations = automations ?? new AutomationsService(dbStore, audio, windows, input, new FileTransferService());
+    }
+
+    public AutomationsService Automations => _automations;
+
+    public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
+    {
+        _automations.AttachApiHost(apiHost);
     }
 
     public void MapEndpoints(WebApplication app)
@@ -282,8 +307,32 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/deck/windows/close-batch", (CloseBatchRequest req) =>
         {
             var hwnds = req.Hwnds ?? new List<long>();
+            var before = _windows.ListActiveWindows()
+                .Where(w => hwnds.Contains(w.Hwnd) && !w.IsProtected)
+                .ToList();
             var res = _windows.CloseBatchPolitely(hwnds);
-            return Results.Ok(res);
+            if (res.ClosedCount > 0)
+            {
+                _automations.RecordClosedBatch(before);
+            }
+            return Results.Ok(new
+            {
+                closedCount = res.ClosedCount,
+                skippedProtectedCount = res.SkippedProtectedCount,
+                canRestore = _automations.GetLastClosedBatch().Count > 0
+            });
+        });
+
+        app.MapGet("/api/v1/deck/windows/last-closed", () =>
+        {
+            var batch = _automations.GetLastClosedBatch();
+            return Results.Ok(new { count = batch.Count, items = batch });
+        });
+
+        app.MapPost("/api/v1/deck/windows/restore-last", () =>
+        {
+            var (restored, msg) = _automations.RestoreLastClosedBatch();
+            return Results.Ok(new { ok = restored > 0, restoredCount = restored, message = msg });
         });
 
         // --- Gaming Mode: Sunshine Game Stream Launcher & Stop ---
@@ -339,6 +388,61 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var res = AppLauncherService.OpenSearchUrl(req.Engine, req.Query, req.Browser);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/v1/deck/open-url", (OpenUrlRequest req) =>
+        {
+            var res = AppLauncherService.OpenUrl(req.Url, req.Browser);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        // --- Automations Settings & Actions ---
+        app.MapGet("/api/v1/automations/config", () => Results.Ok(_automations.GetConfig()));
+
+        app.MapPost("/api/v1/automations/config", (AutomationsConfigRequest req) =>
+        {
+            var updated = _automations.UpdateConfig(
+                autoDucking: req.AutoDucking,
+                handoffEnabled: req.HandoffEnabled,
+                autoKillHang: req.AutoKillHang,
+                autoCloseDuplicateTabs: req.AutoCloseDuplicateTabs,
+                autoFocusMonitor2: req.AutoFocusMonitor2,
+                smartReadLater: req.SmartReadLater,
+                closeAllUndo: req.CloseAllUndo,
+                autoSortFiles: req.AutoSortFiles,
+                autoCleanTemp: req.AutoCleanTemp,
+                autoClipScreenshots: req.AutoClipScreenshots,
+                contextMenuSendTo: req.ContextMenuSendTo);
+            return Results.Ok(updated);
+        });
+
+        app.MapPost("/api/v1/automations/kill-hung", (KillHungRequest req) =>
+        {
+            var (ok, msg) = _automations.KillHungProcessConfirmed(req.Pid);
+            return Results.Ok(new { ok, message = msg });
+        });
+
+        app.MapPost("/api/v1/automations/close-duplicate-tabs", () =>
+        {
+            var (closed, msg) = _automations.CloseDuplicateBrowserWindows();
+            return Results.Ok(new { ok = true, closedCount = closed, message = msg });
+        });
+
+        app.MapGet("/api/v1/automations/read-later", () => Results.Ok(new
+        {
+            items = _automations.ListReadLater()
+        }));
+
+        app.MapPost("/api/v1/automations/read-later", (ReadLaterAddRequest req) =>
+        {
+            var (ok, item, msg) = _automations.AddReadLater(req.Url, req.Title);
+            return ok ? Results.Ok(new { ok = true, item, message = msg }) : Results.BadRequest(new { ok = false, message = msg });
+        });
+
+        app.MapDelete("/api/v1/automations/read-later", (string? id) =>
+        {
+            var removed = _automations.RemoveReadLater(id);
+            return Results.Ok(new { ok = removed });
         });
 
         app.MapPost("/api/v1/nara/scan-screen", async (NaraScanScreenRequest? req, CancellationToken ct) =>
@@ -665,6 +769,7 @@ public sealed class DeckModuleRouter : IDisposable
     public void Dispose()
     {
         ReleaseAllHeldModifiers();
+        _automations.Dispose();
         _discord.Dispose();
         _audio.Dispose();
     }

@@ -1197,8 +1197,8 @@ class JarvisController extends ChangeNotifier {
           ok: true,
           label: 'Screenshot Semua Layar',
           message: isEnglish
-              ? 'All screens captured and saved to ClipDrop.'
-              : 'Screenshot semua layar disimpan ke ClipDrop.',
+              ? 'All screens captured and saved to Files.'
+              : 'Screenshot semua layar disimpan ke Files.',
         );
 
       case JarvisIntentType.applyProfile:
@@ -1379,6 +1379,16 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: res.ok,
           label: query.isEmpty ? 'Buka $engLabel' : 'Cari $engLabel',
+          message: res.message,
+        );
+
+      case JarvisIntentType.openUrl:
+        final url = (intent.target ?? '').trim();
+        final browser = intent.secondaryTarget?.trim();
+        final res = await deck.openUrlOnPc(url, browser: browser);
+        return (
+          ok: res.ok,
+          label: 'Buka Link',
           message: res.message,
         );
 

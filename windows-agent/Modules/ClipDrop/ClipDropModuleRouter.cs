@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CoreDeck.Agent.Core.Network;
+using CoreDeck.Agent.Modules.Deck;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -7,23 +8,31 @@ namespace CoreDeck.Agent.Modules.ClipDrop;
 
 public sealed record PushClipboardRequest(string? Text);
 public sealed record DeleteFilesBatchRequest(List<string>? Names);
+public sealed record StreamTokenRequest(string? Root, string? Path);
 
 public sealed class ClipDropModuleRouter : IDisposable
 {
     private readonly ClipboardSyncService _clipboard;
     private readonly ScreenshotService _screenshot;
     private readonly FileTransferService _files;
+    private readonly FileBrowserService _browser;
+    private readonly AutomationsService? _automations;
     private LocalApiHost? _apiHost;
 
     public ClipDropModuleRouter(
         ClipboardSyncService clipboard,
         ScreenshotService screenshot,
-        FileTransferService files)
+        FileTransferService files,
+        FileBrowserService? browser = null,
+        AutomationsService? automations = null)
     {
         _clipboard = clipboard;
         _screenshot = screenshot;
         _files = files;
+        _browser = browser ?? new FileBrowserService();
+        _automations = automations;
         _clipboard.PcClipboardChanged += OnPcClipboardChanged;
+        _clipboard.PcClipboardImageCaptured += OnPcClipboardImageCaptured;
     }
 
     public void AttachApiHost(LocalApiHost apiHost)
@@ -47,6 +56,33 @@ public sealed class ClipDropModuleRouter : IDisposable
             updatedAtUtc = entry.UpdatedAtUtc
         });
         _apiHost?.BroadcastState(payload);
+    }
+
+    private void OnPcClipboardImageCaptured(byte[] jpegBytes)
+    {
+        if (_automations is not null && !_automations.GetConfig().AutoClipScreenshots)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var autoSort = _automations?.GetConfig().AutoSortFiles ?? true;
+                var fileName = $"AutoClip_{DateTimeOffset.Now:yyyyMMdd_HHmmss}.jpg";
+                using var ms = new MemoryStream(jpegBytes, writable: false);
+                var saved = await _files.SaveIncomingFileAsync(fileName, ms, CancellationToken.None, autoSort: autoSort);
+                var payload = JsonSerializer.Serialize(new
+                {
+                    type = "auto_clip_screenshot",
+                    fileName = saved.Name,
+                    sizeBytes = saved.SizeBytes
+                });
+                _apiHost?.BroadcastState(payload);
+            }
+            catch { }
+        });
     }
 
     public void MapEndpoints(WebApplication app)
@@ -91,12 +127,13 @@ public sealed class ClipDropModuleRouter : IDisposable
             {
                 try
                 {
+                    var autoSort = _automations?.GetConfig().AutoSortFiles ?? true;
                     using var ms = new MemoryStream(capture.JpegBytes, writable: false);
-                    await _files.SaveIncomingFileAsync(fileName, ms, ct);
+                    await _files.SaveIncomingFileAsync(fileName, ms, ct, autoSort: autoSort);
                 }
                 catch
                 {
-                    // Best-effort ClipDrop folder save; still return image bytes to phone
+                    // Best-effort Files folder save; still return image bytes to phone
                 }
             }
 
@@ -124,7 +161,8 @@ public sealed class ClipDropModuleRouter : IDisposable
                 return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             }
 
-            var saved = await _files.SaveIncomingFileAsync(fileName, ctx.Request.Body, ctx.RequestAborted);
+            var autoSort = _automations?.GetConfig().AutoSortFiles ?? true;
+            var saved = await _files.SaveIncomingFileAsync(fileName, ctx.Request.Body, ctx.RequestAborted, autoSort: autoSort);
             return Results.Ok(new
             {
                 ok = true,
@@ -141,7 +179,7 @@ public sealed class ClipDropModuleRouter : IDisposable
                 return Results.NotFound(new { error = "file_not_found" });
             }
 
-            return Results.File(path, "application/octet-stream", Path.GetFileName(path));
+            return Results.File(path, FileBrowserService.GetMimeType(path), Path.GetFileName(path), enableRangeProcessing: true);
         });
 
         app.MapDelete("/api/v1/clipdrop/files", (string? name) =>
@@ -158,11 +196,69 @@ public sealed class ClipDropModuleRouter : IDisposable
             var count = _files.DeleteFiles(names);
             return Results.Ok(new { ok = true, deletedCount = count });
         });
+
+        // --- Browse PC (Whitelisted Roots + Search + HTTP Range Streaming) ---
+        app.MapGet("/api/v1/files/browse/roots", () => Results.Ok(new
+        {
+            roots = _browser.ListRoots()
+        }));
+
+        app.MapGet("/api/v1/files/browse", (string? root, string? path, string? q) =>
+        {
+            var (ok, currentPath, entries, err) = _browser.Browse(root ?? "downloads", path, q);
+            return ok
+                ? Results.Ok(new { ok = true, root = root ?? "downloads", currentPath, entries })
+                : Results.BadRequest(new { ok = false, error = err ?? "browse_failed" });
+        });
+
+        app.MapGet("/api/v1/files/browse/content", (string? root, string? path) =>
+        {
+            var fullPath = _browser.ResolveSafePath(root, path, out _);
+            if (fullPath is null || !File.Exists(fullPath))
+            {
+                return Results.NotFound(new { error = "file_not_found" });
+            }
+
+            var mime = FileBrowserService.GetMimeType(fullPath);
+            return Results.File(fullPath, contentType: mime, fileDownloadName: Path.GetFileName(fullPath), enableRangeProcessing: true);
+        });
+
+        app.MapPost("/api/v1/files/browse/stream-token", (StreamTokenRequest req) =>
+        {
+            var created = _browser.CreateStreamToken(req.Root, req.Path);
+            if (created is null)
+            {
+                return Results.NotFound(new { ok = false, error = "file_not_found" });
+            }
+
+            var (token, entry) = created.Value;
+            return Results.Ok(new
+            {
+                ok = true,
+                token,
+                streamUrlPath = $"/api/v1/files/stream/{token}",
+                contentType = entry.ContentType,
+                fileName = entry.FileName,
+                sizeBytes = entry.SizeBytes
+            });
+        });
+
+        app.MapMethods("/api/v1/files/stream/{token}", new[] { "GET", "HEAD" }, (string token) =>
+        {
+            var entry = _browser.ValidateStreamToken(token);
+            if (entry is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            return Results.File(entry.FullPath, contentType: entry.ContentType, enableRangeProcessing: true);
+        });
     }
 
     public void Dispose()
     {
         _clipboard.PcClipboardChanged -= OnPcClipboardChanged;
+        _clipboard.PcClipboardImageCaptured -= OnPcClipboardImageCaptured;
         _clipboard.Dispose();
     }
 }

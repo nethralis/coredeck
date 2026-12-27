@@ -5,6 +5,7 @@ import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
 import '../core/quick_access_prefs.dart';
 import '../theme/coredeck_theme.dart';
+import '../widgets/automations_settings_card.dart';
 import '../widgets/nara_api_keys_card.dart';
 import 'nara/nara_chat_sheet.dart';
 
@@ -389,7 +390,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Asisten suara & chat pintar (Gemini Flash / Groq) di semua tab & 2nd Monitor.',
+                                'Asisten suara & chat pintar (Gemini Flash / Groq) di semua tab & Monitor.',
                                 style: TextStyle(fontSize: 12, color: muted),
                               ),
                             ],
@@ -464,6 +465,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
 
           const SizedBox(height: 14),
+          AutomationsSettingsCard(connectionManager: widget.connectionManager),
+
+          const SizedBox(height: 14),
 
           // 4. Connection & Security Info
           Card(
@@ -489,7 +493,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.12.0 (build 21)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.13.0 (build 22)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(
@@ -503,7 +507,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
                     ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.12.0 (build 21)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.13.0 (build 22)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: widget.connectionManager.status.agentVersion != null &&

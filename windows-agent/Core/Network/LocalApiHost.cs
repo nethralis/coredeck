@@ -22,7 +22,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.12.0";
+    public const string AgentVersion = "0.13.0";
 
     private readonly DpapiSecretStore _secretStore;
     private readonly PairingService _pairingService;
@@ -69,6 +69,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         if (_deckRouter is not null)
         {
             ControlMessageReceived += _deckRouter.HandleWebSocketMessage;
+            _deckRouter.AttachApiHost(this);
         }
         _clipDropRouter?.AttachApiHost(this);
         _monitorRouter?.AttachApiHost(this);

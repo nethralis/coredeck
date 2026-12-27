@@ -1,3 +1,5 @@
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,20 +15,23 @@ public sealed record ClipboardEntry(
 
 /// <summary>
 /// Event-driven 2-way Windows Clipboard sync using AddClipboardFormatListener (WM_CLIPBOARDUPDATE).
+/// Supports 15-item text history AND event-driven Auto-Clip for Win+Shift+S clipboard images!
 /// Zero polling timers — idle CPU stays at 0%.
 /// </summary>
 public sealed class ClipboardSyncService : IDisposable
 {
     public const int MaxClipboardTextLength = 256 * 1024; // 256 KB text cap
-    private const int MaxHistoryItems = 10;
+    private const int MaxHistoryItems = 15;
 
     private readonly object _gate = new();
     private readonly LinkedList<ClipboardEntry> _history = new();
     private string _lastKnownHash = string.Empty;
+    private string _lastKnownImageHash = string.Empty;
     private ClipboardListenerWindow? _listenerWindow;
     private bool _disposed;
 
     public event Action<ClipboardEntry>? PcClipboardChanged;
+    public event Action<byte[]>? PcClipboardImageCaptured;
 
     public void StartListening()
     {
@@ -138,7 +143,55 @@ public sealed class ClipboardSyncService : IDisposable
     private void OnOsClipboardUpdated()
     {
         var text = TryGetWindowsClipboardText();
-        ProcessOsClipboardText(text);
+        if (!string.IsNullOrEmpty(text))
+        {
+            ProcessOsClipboardText(text);
+            return;
+        }
+
+        if (PcClipboardImageCaptured is not null)
+        {
+            var imgBytes = TryGetWindowsClipboardImageJpeg();
+            if (imgBytes is not null && imgBytes.Length > 256)
+            {
+                var imgHash = Convert.ToHexString(SHA256.HashData(imgBytes)).ToLowerInvariant();
+                lock (_gate)
+                {
+                    if (string.Equals(_lastKnownImageHash, imgHash, StringComparison.Ordinal)) return;
+                    _lastKnownImageHash = imgHash;
+                }
+                PcClipboardImageCaptured?.Invoke(imgBytes);
+            }
+        }
+    }
+
+    private static byte[]? TryGetWindowsClipboardImageJpeg()
+    {
+        byte[]? result = null;
+        RunOnSta(() =>
+        {
+            try
+            {
+                if (!Clipboard.ContainsImage()) return;
+                using var img = Clipboard.GetImage();
+                if (img is null) return;
+                using var ms = new MemoryStream();
+                var jpeg = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+                if (jpeg is not null)
+                {
+                    using var ep = new EncoderParameters(1);
+                    ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
+                    img.Save(ms, jpeg, ep);
+                }
+                else
+                {
+                    img.Save(ms, ImageFormat.Jpeg);
+                }
+                result = ms.ToArray();
+            }
+            catch { }
+        });
+        return result;
     }
 
     private ClipboardEntry RecordEntry(string text, string hash, string source)

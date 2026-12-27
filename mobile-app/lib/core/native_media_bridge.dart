@@ -14,6 +14,7 @@ class NativeMediaBridge {
   static VoidCallback? _onDecodeError;
   static void Function(Map<String, dynamic> stats)? _onDecodeStats;
   static VoidCallback? _onNaraTtsDone;
+  static void Function(String sharedText)? _onSharedTextReceived;
   static bool _handlerRegistered = false;
 
   static void _ensureHandler() {
@@ -27,8 +28,40 @@ class NativeMediaBridge {
         _onDecodeStats?.call(map);
       } else if (call.method == 'naraTtsDone') {
         _onNaraTtsDone?.call();
+      } else if (call.method == 'sharedTextReceived' && call.arguments is String) {
+        _onSharedTextReceived?.call(call.arguments as String);
       }
     });
+  }
+
+  static void setSharedTextCallback(void Function(String sharedText)? callback) {
+    _ensureHandler();
+    _onSharedTextReceived = callback;
+  }
+
+  static Future<String?> getPendingSharedText() async {
+    try {
+      final res = await _channel.invokeMethod<String>('getPendingSharedText');
+      if (res != null && res.trim().isNotEmpty) return res.trim();
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> openVideoStream({
+    required String url,
+    required String title,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openVideoStream', {
+        'url': url,
+        'title': title,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static void setCallbacks({

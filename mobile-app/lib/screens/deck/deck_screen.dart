@@ -1732,7 +1732,7 @@ class _DeckScreenState extends State<DeckScreen> {
               ),
               _ToolCard(
                 icon: Icons.cast_connected_rounded,
-                title: '2nd Monitor',
+                title: 'Monitor',
                 subtitle: 'Display + Touch',
                 accent: accent,
                 enabled: online,

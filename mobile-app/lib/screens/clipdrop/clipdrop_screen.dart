@@ -10,18 +10,22 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/clipboard_smart_parser.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
+import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
 import '../image_preview_screen.dart';
+import 'browse_pc_tab.dart';
 
 class ClipDropScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final JarvisController? jarvisController;
+  final ValueNotifier<String?>? sharedTextNotifier;
 
   const ClipDropScreen({
     super.key,
     required this.connectionManager,
     this.jarvisController,
+    this.sharedTextNotifier,
   });
 
   @override
@@ -30,10 +34,14 @@ class ClipDropScreen extends StatefulWidget {
 
 class _ClipDropScreenState extends State<ClipDropScreen> {
   late final ClipDropService _service;
+  late final DeckService _deckService;
   final TextEditingController _clipInputCtrl = TextEditingController();
   StreamSubscription<Map<String, dynamic>>? _wsSub;
 
+  int _subTabIndex = 0; // 0 = Drop, 1 = Browse PC
   String? _pcClipboardText;
+  List<ClipboardHistoryItem> _clipboardHistory = const [];
+  bool _historyExpanded = false;
   bool _autoCopyFromPc = true;
   Uint8List? _screenshotBytes;
   bool _capturingScreenshot = false;
@@ -47,14 +55,20 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   bool _multiSelectFiles = false;
   bool _folderExpanded = true;
   bool _loadedForOnline = false;
+  String? _incomingHandoffText;
 
   @override
   void initState() {
     super.initState();
     _service = ClipDropService(widget.connectionManager);
+    _deckService = DeckService(widget.connectionManager);
     widget.connectionManager.addListener(_onConnectionChanged);
     widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
+    widget.sharedTextNotifier?.addListener(_onSharedHandoffUpdated);
     _wsSub = widget.connectionManager.wsEvents.listen(_onWsEvent);
+    if (widget.sharedTextNotifier?.value != null) {
+      _incomingHandoffText = widget.sharedTextNotifier!.value;
+    }
     if (widget.connectionManager.status.isOnline) {
       _refreshAll();
     }
@@ -64,9 +78,20 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   void dispose() {
     _wsSub?.cancel();
     widget.jarvisController?.latestClipDropScreenshot.removeListener(_onNaraScreenshot);
+    widget.sharedTextNotifier?.removeListener(_onSharedHandoffUpdated);
     widget.connectionManager.removeListener(_onConnectionChanged);
     _clipInputCtrl.dispose();
     super.dispose();
+  }
+
+  void _onSharedHandoffUpdated() {
+    final shared = widget.sharedTextNotifier?.value;
+    if (shared != null && shared.trim().isNotEmpty && mounted) {
+      setState(() {
+        _subTabIndex = 0;
+        _incomingHandoffText = shared.trim();
+      });
+    }
   }
 
   void _onNaraScreenshot() {
@@ -88,12 +113,32 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   }
 
   void _onWsEvent(Map<String, dynamic> event) {
-    if (event['type'] != 'clipboard_update') return;
+    final type = event['type']?.toString();
+    if (type == 'auto_clip_screenshot') {
+      final fname = event['fileName']?.toString() ?? 'Screenshot';
+      _snack('Auto-Clip tersimpan di Drop: $fname');
+      if (widget.connectionManager.status.isOnline) {
+        _refreshAll();
+      }
+      return;
+    }
+
+    if (type != 'clipboard_update') return;
     final text = event['text']?.toString();
     if (text == null || text.isEmpty) return;
 
     if (mounted) {
-      setState(() => _pcClipboardText = text);
+      setState(() {
+        _pcClipboardText = text;
+        _clipboardHistory = [
+          ClipboardHistoryItem(
+            text: text,
+            source: (event['source'] ?? 'pc').toString(),
+            updatedAtUtc: (event['updatedAtUtc'] ?? '').toString(),
+          ),
+          ..._clipboardHistory.where((e) => e.text != text),
+        ].take(15).toList();
+      });
     }
     if (_autoCopyFromPc) {
       Clipboard.setData(ClipboardData(text: text));
@@ -103,11 +148,12 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   Future<void> _refreshAll({bool clearHidden = false}) async {
     _loadedForOnline = true;
     try {
-      final clip = await _service.pullClipboard();
+      final clipRes = await _service.pullClipboardWithHistory();
       final (folder, files) = await _service.listPcFiles();
       if (!mounted) return;
       setState(() {
-        _pcClipboardText = clip;
+        _pcClipboardText = clipRes.latest;
+        _clipboardHistory = clipRes.history.take(15).toList();
         _pcFolder = folder;
         if (clearHidden) _hiddenLocalNames.clear();
         _pcFiles = files;
@@ -116,6 +162,52 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         if (_selectedFileNames.isEmpty) _multiSelectFiles = false;
       });
     } catch (_) {}
+  }
+
+  Future<void> _handoffPasteLinkToPc({String? overrideText, bool saveReadLater = false}) async {
+    try {
+      String? raw = overrideText;
+      if (raw == null || raw.trim().isEmpty) {
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        raw = data?.text?.trim();
+      }
+      if (raw == null || raw.isEmpty) {
+        _snack('Clipboard HP kosong — copy link dulu ya.');
+        return;
+      }
+
+      final match = RegExp(r'https://[^\s<>"()]+', caseSensitive: false).firstMatch(raw);
+      final url = match?.group(0);
+
+      if (saveReadLater) {
+        if (url == null) {
+          _snack('Tidak ditemukan link https:// untuk disimpan ke Read Later.');
+          return;
+        }
+        final res = await _deckService.addReadLater(url);
+        _snack(res.message);
+        if (overrideText != null) {
+          widget.sharedTextNotifier?.value = null;
+          if (mounted) setState(() => _incomingHandoffText = null);
+        }
+        return;
+      }
+
+      if (url != null) {
+        final res = await _deckService.openUrlOnPc(url);
+        _snack(res.ok ? 'Handoff: link dibuka di Helium PC.' : res.message);
+      } else {
+        await _service.pushClipboard(raw);
+        _snack('Handoff: teks dikirim ke clipboard PC.');
+      }
+
+      if (overrideText != null) {
+        widget.sharedTextNotifier?.value = null;
+        if (mounted) setState(() => _incomingHandoffText = null);
+      }
+    } catch (e) {
+      _snack('Gagal Handoff ke PC: $e');
+    }
   }
 
   List<SharedFileItem> get _visibleFiles =>
@@ -396,8 +488,8 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             children: [
               Text(
                 targetNames.length == 1
-                    ? 'Hapus "${targetNames.first}" dari daftar ClipDrop?'
-                    : 'Hapus ${targetNames.length} file dari daftar ClipDrop?',
+                    ? 'Hapus "${targetNames.first}" dari daftar Drop?'
+                    : 'Hapus ${targetNames.length} file dari daftar Drop?',
                 style: const TextStyle(fontSize: 13.5),
               ),
               const SizedBox(height: 12),
@@ -492,150 +584,359 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         visibleFiles.isNotEmpty && _selectedFileNames.length == visibleFiles.length;
     final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
 
-    return RefreshIndicator(
-      onRefresh: () => _refreshAll(clearHidden: true),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-        children: [
-          // 1. Clipboard Sync Card
-          Text(
-            'CLIPBOARD SYNC (2 ARAH)',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
-              color: muted,
+    return Column(
+      children: [
+        // Sub-tab Segmented Switcher: Drop | Browse PC
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.bolt_rounded, size: 16),
+                  label: Text('Drop'),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.folder_open_rounded, size: 16),
+                  label: Text('Browse PC'),
+                ),
+              ],
+              selected: {_subTabIndex},
+              onSelectionChanged: (sel) {
+                HapticFeedback.selectionClick();
+                setState(() => _subTabIndex = sel.first);
+              },
             ),
           ),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        ),
+        Expanded(
+          child: _subTabIndex == 1
+              ? BrowsePcTab(
+                  connectionManager: widget.connectionManager,
+                  service: _service,
+                )
+              : RefreshIndicator(
+                  onRefresh: () => _refreshAll(clearHidden: true),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
                     children: [
-                      const Expanded(
-                        child: Text(
-                          'Auto Copy dari PC ke HP',
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      // Incoming Android Share Intent Handoff Banner
+                      if (_incomingHandoffText != null && _incomingHandoffText!.isNotEmpty) ...[
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.send_to_mobile_rounded, size: 17, color: accent),
+                                    const SizedBox(width: 8),
+                                    const Expanded(
+                                      child: Text(
+                                        'Handoff dari Share HP',
+                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(Icons.close_rounded, size: 17),
+                                      onPressed: () {
+                                        widget.sharedTextNotifier?.value = null;
+                                        setState(() => _incomingHandoffText = null);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  _incomingHandoffText!,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: muted),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed: online
+                                            ? () => _handoffPasteLinkToPc(overrideText: _incomingHandoffText)
+                                            : null,
+                                        icon: const Icon(Icons.laptop_windows_rounded, size: 16),
+                                        label: const Text('Buka di Helium PC'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      onPressed: online
+                                          ? () => _handoffPasteLinkToPc(
+                                                overrideText: _incomingHandoffText,
+                                                saveReadLater: true,
+                                              )
+                                          : null,
+                                      icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                                      label: const Text('Read Later'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Cara kerja Auto Copy',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _showAutoCopyHelpDialog,
-                        icon: Icon(Icons.help_outline_rounded, size: 19, color: muted),
-                      ),
-                      Switch(
-                        value: _autoCopyFromPc,
-                        onChanged: (v) => setState(() => _autoCopyFromPc = v),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: theme.scaffoldBackgroundColor,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: Text(
-                      (_pcClipboardText == null || _pcClipboardText!.isEmpty)
-                          ? 'Belum ada teks di clipboard PC.'
-                          : _pcClipboardText!,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: (_pcClipboardText == null || _pcClipboardText!.isEmpty)
-                            ? muted
-                            : null,
-                      ),
-                    ),
-                  ),
-                  if (smartMatches.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        for (final code in smartMatches.otpCodes)
-                          ActionChip(
-                            avatar: Icon(Icons.password_rounded, size: 16, color: accent),
-                            label: Text(
-                              'Copy Kode · $code',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                            backgroundColor: accent.withValues(alpha: 0.12),
-                            side: BorderSide(color: accent.withValues(alpha: 0.45)),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            onPressed: () => _copySmartOtp(code),
-                          ),
-                        for (final url in smartMatches.urls)
-                          ActionChip(
-                            avatar: Icon(Icons.open_in_new_rounded, size: 16, color: accent),
-                            label: Text(
-                              'Buka Link · ${ClipboardSmartParser.shortDisplayHost(url)}',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                            ),
-                            backgroundColor: theme.scaffoldBackgroundColor,
-                            side: BorderSide(color: accent.withValues(alpha: 0.45)),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            onPressed: () => _openSmartUrl(url),
-                          ),
+                        const SizedBox(height: 12),
                       ],
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: online ? _pushPhoneClipboardToPc : null,
-                          icon: const Icon(Icons.upload_rounded, size: 17),
-                          label: const Text('HP ke PC'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: online ? _copyPcClipboardToPhone : null,
-                          icon: const Icon(Icons.download_rounded, size: 17),
-                          label: const Text('PC ke HP'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _clipInputCtrl,
-                          enabled: online,
-                          decoration: const InputDecoration(
-                            hintText: 'Kirim teks/link langsung ke PC...',
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+
+                      // Handoff HP -> PC Quick Bar
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'HANDOFF HP KE PC',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.7,
+                                color: muted,
+                              ),
+                            ),
                           ),
-                          onSubmitted: (_) => _pushTypedTextToPc(),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            ),
+                            onPressed: online ? () => _handoffPasteLinkToPc() : null,
+                            icon: Icon(Icons.link_rounded, size: 16, color: online ? accent : muted),
+                            label: const Text('Paste Link', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          ),
+                          const SizedBox(width: 6),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            ),
+                            onPressed: online ? () => _handoffPasteLinkToPc(saveReadLater: true) : null,
+                            icon: const Icon(Icons.bookmark_add_outlined, size: 15),
+                            label: const Text('Read Later', style: TextStyle(fontSize: 11.5)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 1. Clipboard Sync Card + Clipboard History (10-15 items)
+                      Text(
+                        'CLIPBOARD SYNC (2 ARAH)',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.7,
+                          color: muted,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        onPressed: online ? _pushTypedTextToPc : null,
-                        icon: const Icon(Icons.send_rounded, size: 18),
+                      const SizedBox(height: 8),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Auto Copy dari PC ke HP',
+                                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Cara kerja Auto Copy',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: _showAutoCopyHelpDialog,
+                                    icon: Icon(Icons.help_outline_rounded, size: 19, color: muted),
+                                  ),
+                                  Switch(
+                                    value: _autoCopyFromPc,
+                                    onChanged: (v) => setState(() => _autoCopyFromPc = v),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: theme.scaffoldBackgroundColor,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: theme.dividerColor),
+                                ),
+                                child: Text(
+                                  (_pcClipboardText == null || _pcClipboardText!.isEmpty)
+                                      ? 'Belum ada teks di clipboard PC.'
+                                      : _pcClipboardText!,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: (_pcClipboardText == null || _pcClipboardText!.isEmpty)
+                                        ? muted
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                              if (smartMatches.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final code in smartMatches.otpCodes)
+                                      ActionChip(
+                                        avatar: Icon(Icons.password_rounded, size: 16, color: accent),
+                                        label: Text(
+                                          'Copy Kode · $code',
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                        backgroundColor: accent.withValues(alpha: 0.12),
+                                        side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        onPressed: () => _copySmartOtp(code),
+                                      ),
+                                    for (final url in smartMatches.urls)
+                                      ActionChip(
+                                        avatar: Icon(Icons.open_in_new_rounded, size: 16, color: accent),
+                                        label: Text(
+                                          'Buka Link · ${ClipboardSmartParser.shortDisplayHost(url)}',
+                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        ),
+                                        backgroundColor: theme.scaffoldBackgroundColor,
+                                        side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                        onPressed: () => _openSmartUrl(url),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: FilledButton.tonalIcon(
+                                      onPressed: online ? _pushPhoneClipboardToPc : null,
+                                      icon: const Icon(Icons.upload_rounded, size: 17),
+                                      label: const Text('HP ke PC'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: online ? _copyPcClipboardToPhone : null,
+                                      icon: const Icon(Icons.download_rounded, size: 17),
+                                      label: const Text('PC ke HP'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _clipInputCtrl,
+                                      enabled: online,
+                                      decoration: const InputDecoration(
+                                        hintText: 'Kirim teks/link langsung ke PC...',
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                      ),
+                                      onSubmitted: (_) => _pushTypedTextToPc(),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  IconButton.filled(
+                                    onPressed: online ? _pushTypedTextToPc : null,
+                                    icon: const Icon(Icons.send_rounded, size: 18),
+                                  ),
+                                ],
+                              ),
+                              if (_clipboardHistory.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _historyExpanded = !_historyExpanded);
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 4),
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.history_rounded, size: 16, color: accent),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            'Riwayat Clipboard (${_clipboardHistory.length})',
+                                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                        Icon(
+                                          _historyExpanded
+                                              ? Icons.keyboard_arrow_up_rounded
+                                              : Icons.keyboard_arrow_down_rounded,
+                                          size: 18,
+                                          color: muted,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (_historyExpanded) ...[
+                                  const SizedBox(height: 6),
+                                  for (final h in _clipboardHistory)
+                                    Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                      decoration: BoxDecoration(
+                                        color: theme.scaffoldBackgroundColor,
+                                        borderRadius: BorderRadius.circular(9),
+                                        border: Border.all(color: theme.dividerColor),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              h.text,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(fontSize: 12),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              minimumSize: Size.zero,
+                                            ),
+                                            onPressed: () {
+                                              HapticFeedback.lightImpact();
+                                              Clipboard.setData(ClipboardData(text: h.text));
+                                              _snack('Disalin ke clipboard HP.');
+                                            },
+                                            icon: const Icon(Icons.copy_rounded, size: 13),
+                                            label: const Text('Copy', style: TextStyle(fontSize: 11)),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
 
           const SizedBox(height: 18),
           // 2. 1-Tap Screenshot Card
@@ -893,7 +1194,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                       padding: const EdgeInsets.all(16),
                       child: Text(
                         online
-                            ? 'Belum ada file di daftar ClipDrop. Tarik ke bawah untuk refresh atau kirim file dari HP.'
+                            ? 'Belum ada file di daftar Drop. Tarik ke bawah untuk refresh atau kirim file dari HP.'
                             : 'Hubungkan ke PC untuk transfer file.',
                         style: TextStyle(fontSize: 12.5, color: muted),
                       ),
@@ -1064,6 +1365,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           ),
         ],
       ),
+                ),
+        ),
+      ],
     );
   }
 }

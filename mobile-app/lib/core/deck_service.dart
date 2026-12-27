@@ -5,6 +5,73 @@ import '../models/deck_models.dart';
 import 'api_client.dart';
 import 'connection_manager.dart';
 
+class AutomationsConfigModel {
+  final bool autoDucking;
+  final bool handoffEnabled;
+  final bool autoKillHang;
+  final bool autoCloseDuplicateTabs;
+  final bool autoFocusMonitor2;
+  final bool smartReadLater;
+  final bool closeAllUndo;
+  final bool autoSortFiles;
+  final bool autoCleanTemp;
+  final bool autoClipScreenshots;
+  final bool contextMenuSendTo;
+
+  const AutomationsConfigModel({
+    required this.autoDucking,
+    required this.handoffEnabled,
+    required this.autoKillHang,
+    required this.autoCloseDuplicateTabs,
+    required this.autoFocusMonitor2,
+    required this.smartReadLater,
+    required this.closeAllUndo,
+    required this.autoSortFiles,
+    required this.autoCleanTemp,
+    required this.autoClipScreenshots,
+    required this.contextMenuSendTo,
+  });
+
+  factory AutomationsConfigModel.fromJson(Map<String, dynamic> json) {
+    return AutomationsConfigModel(
+      autoDucking: json['autoDucking'] == true,
+      handoffEnabled: json['handoffEnabled'] != false,
+      autoKillHang: json['autoKillHang'] == true,
+      autoCloseDuplicateTabs: json['autoCloseDuplicateTabs'] == true,
+      autoFocusMonitor2: json['autoFocusMonitor2'] == true,
+      smartReadLater: json['smartReadLater'] != false,
+      closeAllUndo: json['closeAllUndo'] != false,
+      autoSortFiles: json['autoSortFiles'] != false,
+      autoCleanTemp: json['autoCleanTemp'] != false,
+      autoClipScreenshots: json['autoClipScreenshots'] != false,
+      contextMenuSendTo: json['contextMenuSendTo'] == true,
+    );
+  }
+}
+
+class ReadLaterEntry {
+  final String id;
+  final String url;
+  final String title;
+  final String savedAtUtc;
+
+  const ReadLaterEntry({
+    required this.id,
+    required this.url,
+    required this.title,
+    required this.savedAtUtc,
+  });
+
+  factory ReadLaterEntry.fromJson(Map<String, dynamic> json) {
+    return ReadLaterEntry(
+      id: (json['id'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      savedAtUtc: (json['savedAtUtc'] ?? '').toString(),
+    );
+  }
+}
+
 class DeckService {
   final ConnectionManager connectionManager;
 
@@ -286,6 +353,140 @@ class DeckService {
       action: (json['action'] ?? action).toString(),
       displayName: (json['displayName'] ?? app).toString(),
       message: (json['message'] ?? 'Perintah aplikasi dikirim.').toString(),
+    );
+  }
+
+  Future<({bool ok, String message})> openUrlOnPc(
+    String url, {
+    String? browser,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/open-url',
+      creds: creds,
+      payload: {
+        'url': url,
+        if (browser != null && browser.isNotEmpty) 'browser': browser,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Link dibuka di PC.').toString(),
+    );
+  }
+
+  Future<({bool ok, int restoredCount, String message})> restoreLastClosedWindows() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/windows/restore-last',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      restoredCount: (json['restoredCount'] is int) ? json['restoredCount'] as int : 0,
+      message: (json['message'] ?? 'Mengembalikan aplikasi...').toString(),
+    );
+  }
+
+  Future<int> getLastClosedWindowsCount() async {
+    try {
+      final (baseUrl, creds) = _requireOnline();
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/deck/windows/last-closed',
+        creds: creds,
+      );
+      return (json['count'] is int) ? json['count'] as int : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // --- Automations Settings & Actions ---
+  Future<AutomationsConfigModel> getAutomationsConfig() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/config',
+      creds: creds,
+    );
+    return AutomationsConfigModel.fromJson(json);
+  }
+
+  Future<AutomationsConfigModel> updateAutomationsConfig(Map<String, dynamic> patch) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/config',
+      creds: creds,
+      payload: patch,
+    );
+    return AutomationsConfigModel.fromJson(json);
+  }
+
+  Future<({bool ok, String message})> killHungAppConfirmed(int pid) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/kill-hung',
+      creds: creds,
+      payload: {'pid': pid},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Memproses...').toString(),
+    );
+  }
+
+  Future<({bool ok, int closedCount, String message})> closeDuplicateTabs() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/close-duplicate-tabs',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      closedCount: (json['closedCount'] is int) ? json['closedCount'] as int : 0,
+      message: (json['message'] ?? 'Selesai memeriksa tab duplikat.').toString(),
+    );
+  }
+
+  Future<List<ReadLaterEntry>> listReadLater() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/read-later',
+      creds: creds,
+    );
+    final raw = json['items'] is List ? json['items'] as List : const [];
+    return raw.whereType<Map<String, dynamic>>().map(ReadLaterEntry.fromJson).toList();
+  }
+
+  Future<({bool ok, String message})> addReadLater(String url, {String? title}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/read-later',
+      creds: creds,
+      payload: {'url': url, if (title != null && title.isNotEmpty) 'title': title},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Tersimpan ke Read Later.').toString(),
+    );
+  }
+
+  Future<void> removeReadLater(String id) async {
+    final (baseUrl, creds) = _requireOnline();
+    await connectionManager.apiClient.signedDelete(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/automations/read-later?id=${Uri.encodeQueryComponent(id)}',
+      creds: creds,
     );
   }
 
