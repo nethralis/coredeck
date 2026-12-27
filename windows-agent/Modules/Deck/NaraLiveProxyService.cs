@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 
@@ -41,6 +42,7 @@ public sealed class NaraLiveProxyService
     private readonly BrowserBridgeService? _browser;
     private readonly RefrytService? _refryt;
     private readonly Func<int> _getScrollStep;
+    private readonly AppDbStore? _dbStore;
 
     public NaraLiveProxyService(
         DpapiSecretStore secretStore,
@@ -52,7 +54,8 @@ public sealed class NaraLiveProxyService
         FileTransferService files,
         BrowserBridgeService? browser = null,
         RefrytService? refryt = null,
-        Func<int>? getScrollStep = null)
+        Func<int>? getScrollStep = null,
+        AppDbStore? dbStore = null)
     {
         _secretStore = secretStore;
         _audio = audio;
@@ -64,6 +67,7 @@ public sealed class NaraLiveProxyService
         _browser = browser;
         _refryt = refryt;
         _getScrollStep = getScrollStep ?? (() => DeckModuleRouter.DefaultScrollStep);
+        _dbStore = dbStore;
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_secretStore.GetSecret(NaraAssistantService.GeminiSecretKey));
@@ -151,7 +155,8 @@ public sealed class NaraLiveProxyService
                 var uri = new Uri($"{GeminiLiveWsBase}?key={Uri.EscapeDataString(apiKey)}");
                 await candidate.ConnectAsync(uri, connectCts.Token);
 
-                var setupJson = BuildSetupPayload(model, isEn, manualVad);
+                var memories = _dbStore?.ListNaraMemories() ?? Array.Empty<NaraMemoryRecord>();
+                var setupJson = BuildSetupPayload(model, isEn, manualVad, includeThinkingBudgetZero: true, memories: memories);
                 await candidate.SendAsync(Encoding.UTF8.GetBytes(setupJson), WebSocketMessageType.Text, true, connectCts.Token);
 
                 var firstMsg = await ReceiveFullMessageAsync(candidate, connectCts.Token);
@@ -160,32 +165,37 @@ public sealed class NaraLiveProxyService
                     lastError = $"WS closed ({firstMsg.CloseStatus}): {firstMsg.CloseDescription}";
                     AppendLiveLog($"[{sessionId}] SETUP_CLOSED model={model} {lastError}");
                     candidate.Dispose();
-                    // If manualVad realtimeInputConfig caused rejection, retry same model cleanly without manualVad
-                    if (manualVad && firstMsg.CloseStatus == WebSocketCloseStatus.InvalidPayloadData)
+                    // If thinkingConfig or manualVad caused InvalidPayloadData on a specific model, retry cleanly
+                    if (firstMsg.CloseStatus == WebSocketCloseStatus.InvalidPayloadData)
                     {
-                        var fallbackCandidate = new ClientWebSocket();
-                        fallbackCandidate.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-                        try
+                        var retryModes = new[] { (manualVad, false), (false, false) };
+                        foreach (var (rVad, rThink) in retryModes)
                         {
-                            using var fbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            fbCts.CancelAfter(TimeSpan.FromSeconds(6));
-                            await fallbackCandidate.ConnectAsync(uri, fbCts.Token);
-                            var fbSetup = BuildSetupPayload(model, isEn, manualVad: false);
-                            await fallbackCandidate.SendAsync(Encoding.UTF8.GetBytes(fbSetup), WebSocketMessageType.Text, true, fbCts.Token);
-                            var fbMsg = await ReceiveFullMessageAsync(fallbackCandidate, fbCts.Token);
-                            if (!fbMsg.Closed && !string.IsNullOrWhiteSpace(fbMsg.Text) &&
-                                fbMsg.Text.Contains("setupComplete", StringComparison.OrdinalIgnoreCase))
+                            var fallbackCandidate = new ClientWebSocket();
+                            fallbackCandidate.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                            try
                             {
-                                geminiWs = fallbackCandidate;
-                                connectedModel = model;
-                                activeManualVad = false;
-                                _preferredModel = model;
-                                AppendLiveLog($"[{sessionId}] SETUP_COMPLETE_FALLBACK_AUTO_VAD model={model} ms={sw.ElapsedMilliseconds}");
-                                break;
+                                using var fbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                fbCts.CancelAfter(TimeSpan.FromSeconds(6));
+                                await fallbackCandidate.ConnectAsync(uri, fbCts.Token);
+                                var fbSetup = BuildSetupPayload(model, isEn, manualVad: rVad, includeThinkingBudgetZero: rThink, memories: memories);
+                                await fallbackCandidate.SendAsync(Encoding.UTF8.GetBytes(fbSetup), WebSocketMessageType.Text, true, fbCts.Token);
+                                var fbMsg = await ReceiveFullMessageAsync(fallbackCandidate, fbCts.Token);
+                                if (!fbMsg.Closed && !string.IsNullOrWhiteSpace(fbMsg.Text) &&
+                                    fbMsg.Text.Contains("setupComplete", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    geminiWs = fallbackCandidate;
+                                    connectedModel = model;
+                                    activeManualVad = rVad;
+                                    _preferredModel = model;
+                                    AppendLiveLog($"[{sessionId}] SETUP_COMPLETE_FALLBACK model={model} manualVad={rVad} thinkZero={rThink} ms={sw.ElapsedMilliseconds}");
+                                    break;
+                                }
                             }
+                            catch { }
+                            fallbackCandidate.Dispose();
                         }
-                        catch { }
-                        fallbackCandidate.Dispose();
+                        if (geminiWs is not null) break;
                     }
                     continue;
                 }
@@ -480,6 +490,13 @@ public sealed class NaraLiveProxyService
                         {
                             foreach (var part in parts.EnumerateArray())
                             {
+                                // Strictly filter out internal Gemini thinking/reasoning parts so zero thought leaks into chat!
+                                if (part.TryGetProperty("thought", out var thoughtEl) &&
+                                    thoughtEl.ValueKind == JsonValueKind.True)
+                                {
+                                    continue;
+                                }
+
                                 if (part.TryGetProperty("inlineData", out var inlineData) &&
                                     inlineData.TryGetProperty("data", out var dataEl) &&
                                     dataEl.ValueKind == JsonValueKind.String)
@@ -501,10 +518,17 @@ public sealed class NaraLiveProxyService
                                 else if (part.TryGetProperty("text", out var textPart) &&
                                          !string.IsNullOrWhiteSpace(textPart.GetString()))
                                 {
+                                    var rawText = textPart.GetString()!;
+                                    // Extra guard: never forward markdown-bold internal reasoning headers like "**Confirming ...**"
+                                    if (rawText.TrimStart().StartsWith("**", StringComparison.Ordinal) &&
+                                        rawText.Contains("\n\n", StringComparison.Ordinal))
+                                    {
+                                        continue;
+                                    }
                                     await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                                     {
                                         type = "output_transcript",
-                                        text = textPart.GetString()
+                                        text = rawText
                                     }, sessionCts.Token);
                                 }
                             }
@@ -715,6 +739,62 @@ public sealed class NaraLiveProxyService
                     return (ok, np is not null ? $"Kontrol Refryt ({act}) dikirim. Sekarang: {np}." : $"Kontrol media ({act}) dikirim.");
                 }
 
+                case "press_key":
+                {
+                    var keyList = ParseKeyTokens(args);
+                    if (keyList.Count == 0) return (false, "Tombol keyboard tidak valid.");
+                    var ok = _input.SendKeyCombo(keyList);
+                    var combo = string.Join("+", keyList);
+                    if (ok) _dbStore?.RecordNaraCommandPattern($"hotkey:{combo}", $"Tekan {combo}", "hotkey", combo);
+                    return (ok, ok ? $"Tombol {combo} ditekan." : $"Gagal menekan tombol {combo}.");
+                }
+
+                case "window_action":
+                {
+                    var act = GetStr(args, "action") ?? "minimize";
+                    var app = GetStr(args, "app");
+                    var res = _windows.ExecuteWindowAction(act, app);
+                    if (res.Ok)
+                    {
+                        var payload = string.IsNullOrWhiteSpace(app) ? act : $"{act}:{app}";
+                        _dbStore?.RecordNaraCommandPattern($"window:{payload}", $"{act} {app}".Trim(), "window_action", payload);
+                    }
+                    return res;
+                }
+
+                case "save_memory":
+                {
+                    if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
+                    var trigger = GetStr(args, "trigger") ?? "";
+                    var actionType = GetStr(args, "actionType") ?? "instruction";
+                    var actionPayload = GetStr(args, "actionPayload") ?? "";
+                    var desc = GetStr(args, "description") ?? "";
+                    if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(actionPayload))
+                    {
+                        return (false, "Sebutkan nama trigger dan aksinya untuk disimpan ke memory.");
+                    }
+                    var saved = _dbStore.UpsertNaraMemory(null, trigger, actionType, actionPayload, desc);
+                    return (true, $"Memory tersimpan: \"{saved.TriggerPhrase}\" -> {saved.ActionPayload}.");
+                }
+
+                case "run_memory":
+                {
+                    if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
+                    var id = GetStr(args, "id");
+                    var trigger = GetStr(args, "trigger");
+                    NaraMemoryRecord? mem = null;
+                    if (!string.IsNullOrWhiteSpace(id)) mem = _dbStore.GetNaraMemory(id);
+                    if (mem is null && !string.IsNullOrWhiteSpace(trigger))
+                    {
+                        var all = _dbStore.ListNaraMemories();
+                        mem = all.FirstOrDefault(m =>
+                            m.TriggerPhrase.Equals(trigger, StringComparison.OrdinalIgnoreCase) ||
+                            m.TriggerPhrase.Contains(trigger, StringComparison.OrdinalIgnoreCase));
+                    }
+                    if (mem is null) return (false, "Memory yang dimaksud belum tersimpan.");
+                    return await ExecuteMemoryAsync(mem, ct);
+                }
+
                 case "discord_voice":
                 {
                     var act = (GetStr(args, "action") ?? "").ToLowerInvariant();
@@ -749,11 +829,156 @@ public sealed class NaraLiveProxyService
         }
     }
 
-    public static string BuildSetupPayload(string model, bool isEn, bool manualVad = false)
+    public async Task<(bool Ok, string Summary)> ExecuteMemoryAsync(NaraMemoryRecord mem, CancellationToken ct)
+    {
+        try
+        {
+            _dbStore?.IncrementNaraMemoryUse(mem.Id);
+            var type = (mem.ActionType ?? "instruction").Trim().ToLowerInvariant();
+            var payload = (mem.ActionPayload ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(payload))
+            {
+                return (false, "Payload memory kosong.");
+            }
+
+            switch (type)
+            {
+                case "hotkey":
+                case "press_key":
+                {
+                    var tokens = payload
+                        .Split(new[] { '+', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(t => t.Trim().ToUpperInvariant())
+                        .ToList();
+                    var ok = _input.SendKeyCombo(tokens);
+                    return (ok, ok ? $"Menjalankan {mem.TriggerPhrase} ({string.Join("+", tokens)})." : "Hotkey gagal dijalankan.");
+                }
+                case "open_app":
+                {
+                    var res = AppLauncherService.ExecuteAppAction(payload, "open", _windows);
+                    return (res.Ok, res.Message);
+                }
+                case "open_url":
+                {
+                    var res = AppLauncherService.OpenUrl(payload, null);
+                    return (res.Ok, res.Message);
+                }
+                case "window_action":
+                {
+                    var parts = payload.Split(':', 2);
+                    var act = parts[0].Trim();
+                    var app = parts.Length > 1 ? parts[1].Trim() : null;
+                    return _windows.ExecuteWindowAction(act, app);
+                }
+                case "close_tab":
+                {
+                    var ok = _input.SendCloseTab();
+                    return (ok, ok ? "Tab aktif ditutup." : "Gagal menutup tab.");
+                }
+                case "macro":
+                {
+                    // Multi-step semicolon-separated macro: e.g. "open_app:helium; open_url:https://youtube.com; hotkey:F11"
+                    var steps = payload.Split(';', StringSplitOptions.RemoveEmptyEntries);
+                    var msgs = new List<string>();
+                    foreach (var rawStep in steps)
+                    {
+                        var kv = rawStep.Trim().Split(':', 2);
+                        if (kv.Length == 2)
+                        {
+                            var stepMem = mem with { ActionType = kv[0].Trim(), ActionPayload = kv[1].Trim() };
+                            var (_, sMsg) = await ExecuteMemoryAsync(stepMem, ct);
+                            msgs.Add(sMsg);
+                            await Task.Delay(260, ct);
+                        }
+                    }
+                    return (true, msgs.Count > 0 ? string.Join(" · ", msgs) : $"Macro {mem.TriggerPhrase} dijalankan.");
+                }
+                default:
+                    // Plain instruction/URL/hotkey smart inference
+                    if (payload.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                        payload.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var res = AppLauncherService.OpenUrl(payload, null);
+                        return (res.Ok, res.Message);
+                    }
+                    var guessedTokens = payload
+                        .Split(new[] { '+', ',' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(t => t.Trim().ToUpperInvariant())
+                        .ToList();
+                    if (guessedTokens.Count > 0 && guessedTokens.All(t => InputService.TryResolveVirtualKey(t, out _)))
+                    {
+                        var ok = _input.SendKeyCombo(guessedTokens);
+                        return (ok, ok ? $"Tombol {string.Join("+", guessedTokens)} ditekan." : "Gagal menekan tombol.");
+                    }
+                    return (true, $"Memory \"{mem.TriggerPhrase}\" aktif: {payload}");
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Gagal menjalankan memory: {ex.Message}");
+        }
+    }
+
+    private static List<string> ParseKeyTokens(JsonElement? args)
+    {
+        var list = new List<string>();
+        if (!args.HasValue || args.Value.ValueKind != JsonValueKind.Object) return list;
+
+        if (args.Value.TryGetProperty("keys", out var keysEl))
+        {
+            if (keysEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var k in keysEl.EnumerateArray())
+                {
+                    var s = k.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(s)) list.Add(s.ToUpperInvariant());
+                }
+            }
+            else if (keysEl.ValueKind == JsonValueKind.String)
+            {
+                var raw = keysEl.GetString() ?? "";
+                foreach (var part in raw.Split(new[] { '+', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    list.Add(part.Trim().ToUpperInvariant());
+                }
+            }
+        }
+        else if (args.Value.TryGetProperty("key", out var singleEl) && singleEl.ValueKind == JsonValueKind.String)
+        {
+            var raw = singleEl.GetString() ?? "";
+            foreach (var part in raw.Split(new[] { '+', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                list.Add(part.Trim().ToUpperInvariant());
+            }
+        }
+        return list;
+    }
+
+    public static string BuildSetupPayload(
+        string model,
+        bool isEn,
+        bool manualVad = false,
+        bool includeThinkingBudgetZero = true,
+        IReadOnlyList<NaraMemoryRecord>? memories = null)
     {
         var sysText = isEn
-            ? "You are Nara, CoreDeck's calm, concise Windows PC assistant. Speak naturally in 1-2 short sentences matching the user's language (Indonesian, English, or mixed). Wait for the user's complete thought and reply once concisely. Always use the provided tools for PC actions. Distinguish close_tab (Ctrl+W, active tab only) from open_app(action='close') (Alt+F4, entire window). Prefer Helium browser for web URLs unless user specifies Chrome."
-            : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. Jawab 1-2 kalimat singkat satu kali saja mengikuti bahasa user (Indonesia, Inggris, atau campuran). Selalu pakai tool yang tersedia untuk aksi PC. Bedakan close_tab (Ctrl+W, tutup tab saja) vs open_app(action='close') (Alt+F4, tutup seluruh app). Prioritaskan browser Helium kecuali user menyebut Chrome.";
+            ? "You are Nara, CoreDeck's calm, concise Windows PC assistant. Speak naturally in 1-2 short sentences matching the user's language (Indonesian, English, or mixed). Reply ONCE concisely with zero internal thinking narration. Always use the provided tools for PC actions: press_key for any shortcut/key (e.g. F11, WIN+DOWN, CTRL+SHIFT+T), window_action for minimize/maximize/restore/focus/close, close_tab (Ctrl+W) vs open_app(action='close') (Alt+F4), and save_memory / run_memory for user skills. Prefer Helium browser unless user says Chrome."
+            : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. Jawab 1-2 kalimat singkat satu kali saja mengikuti bahasa user (Indonesia, Inggris, atau campuran) tanpa narasi berpikir internal. Selalu pakai tool: press_key untuk tombol Windows apa saja (F11, WIN+DOWN, CTRL+SHIFT+T), window_action untuk minimize/maximize/restore/focus/close, close_tab (Ctrl+W) vs open_app(action='close') (Alt+F4), serta save_memory / run_memory untuk skill user. Prioritaskan Helium kecuali user menyebut Chrome.";
+
+        if (memories is { Count: > 0 })
+        {
+            var sb = new StringBuilder(sysText);
+            sb.Append("\n\nUser saved memories/skills (use run_memory or perform directly when triggered):");
+            foreach (var m in memories.Take(25))
+            {
+                sb.Append($"\n- Trigger \"{m.TriggerPhrase}\" => [{m.ActionType}] {m.ActionPayload}");
+                if (!string.IsNullOrWhiteSpace(m.Description))
+                {
+                    sb.Append($" ({m.Description})");
+                }
+            }
+            sysText = sb.ToString();
+        }
 
         object realtimeInputConfig = manualVad
             ? new
@@ -772,22 +997,37 @@ public sealed class NaraLiveProxyService
                 }
             };
 
+        object generationConfig = includeThinkingBudgetZero
+            ? new
+            {
+                responseModalities = new[] { "AUDIO" },
+                thinkingConfig = new { thinkingBudget = 0 },
+                speechConfig = new
+                {
+                    voiceConfig = new
+                    {
+                        prebuiltVoiceConfig = new { voiceName = "Aoede" }
+                    }
+                }
+            }
+            : new
+            {
+                responseModalities = new[] { "AUDIO" },
+                speechConfig = new
+                {
+                    voiceConfig = new
+                    {
+                        prebuiltVoiceConfig = new { voiceName = "Aoede" }
+                    }
+                }
+            };
+
         var payload = new
         {
             setup = new
             {
                 model,
-                generationConfig = new
-                {
-                    responseModalities = new[] { "AUDIO" },
-                    speechConfig = new
-                    {
-                        voiceConfig = new
-                        {
-                            prebuiltVoiceConfig = new { voiceName = "Aoede" }
-                        }
-                    }
-                },
+                generationConfig,
                 realtimeInputConfig,
                 inputAudioTranscription = new { },
                 outputAudioTranscription = new { },
@@ -923,6 +1163,66 @@ public sealed class NaraLiveProxyService
                                         action = new { type = "STRING" }
                                     },
                                     required = new[] { "action" }
+                                }
+                            },
+                            new
+                            {
+                                name = "press_key",
+                                description = "Press any Windows keyboard key or shortcut combo (e.g. 'F11', 'WIN+DOWN', 'CTRL+SHIFT+T', 'ALT+TAB', 'ESC').",
+                                parameters = new
+                                {
+                                    type = "OBJECT",
+                                    properties = new
+                                    {
+                                        keys = new { type = "STRING", description = "Key or combo separated by '+', e.g. 'F11' or 'CTRL+SHIFT+T'." }
+                                    },
+                                    required = new[] { "keys" }
+                                }
+                            },
+                            new
+                            {
+                                name = "window_action",
+                                description = "Minimize, maximize, restore, focus, or close the active window or a specific app window.",
+                                parameters = new
+                                {
+                                    type = "OBJECT",
+                                    properties = new
+                                    {
+                                        action = new { type = "STRING", description = "minimize, maximize, restore, focus, or close" },
+                                        app = new { type = "STRING", description = "Optional app or window name; omit for current active window." }
+                                    },
+                                    required = new[] { "action" }
+                                }
+                            },
+                            new
+                            {
+                                name = "save_memory",
+                                description = "Save a permanent custom skill/trigger into Nara Memory SQLite DB when user says 'save memory' or 'ingat ini'.",
+                                parameters = new
+                                {
+                                    type = "OBJECT",
+                                    properties = new
+                                    {
+                                        trigger = new { type = "STRING", description = "Trigger phrase user will say, e.g. 'mode fokus'." },
+                                        actionType = new { type = "STRING", description = "hotkey, open_app, open_url, window_action, macro, or instruction" },
+                                        actionPayload = new { type = "STRING", description = "Payload such as 'F11', 'helium', 'https://...', or 'open_app:helium; hotkey:F11'" },
+                                        description = new { type = "STRING", description = "Short human-readable description" }
+                                    },
+                                    required = new[] { "trigger", "actionType", "actionPayload" }
+                                }
+                            },
+                            new
+                            {
+                                name = "run_memory",
+                                description = "Execute a saved user memory/skill by trigger phrase or id.",
+                                parameters = new
+                                {
+                                    type = "OBJECT",
+                                    properties = new
+                                    {
+                                        id = new { type = "STRING" },
+                                        trigger = new { type = "STRING" }
+                                    }
                                 }
                             },
                             new

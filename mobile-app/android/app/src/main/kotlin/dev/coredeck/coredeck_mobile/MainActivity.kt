@@ -243,7 +243,8 @@ class MainActivity : FlutterActivity() {
                 "audioStart" -> {
                     val sampleRate = call.argument<Int>("sampleRate") ?: 48000
                     val channels = call.argument<Int>("channels") ?: 2
-                    val ok = pcmAudioPlayer.start(sampleRate, channels)
+                    val speechMode = call.argument<Boolean>("speechMode") ?: false
+                    val ok = pcmAudioPlayer.start(sampleRate, channels, speechMode)
                     result.success(ok)
                 }
 

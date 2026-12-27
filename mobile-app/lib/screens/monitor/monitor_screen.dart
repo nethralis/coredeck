@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../core/ui_style_prefs.dart';
 import '../../widgets/tactile_press.dart';
 
 class MonitorScreen extends StatefulWidget {
@@ -372,7 +374,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
         ),
         const SizedBox(height: 14),
 
-        // Telemetry 2x2 Grid
+        // Telemetry 2x2 Grid (with Liquid Animated Gauges for CPU Temp & Battery %, 0% CPU when tab inactive!)
         GridView.count(
           crossAxisCount: 2,
           shrinkWrap: true,
@@ -381,14 +383,21 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           crossAxisSpacing: 10,
           childAspectRatio: 1.42,
           children: [
-            _MetricCard(
+            _LiquidMetricCard(
               label: 'Prosesor (CPU)',
               primaryValue: snap != null ? '${snap.cpuLoadPercent.toStringAsFixed(0)}%' : '--',
               secondaryValue: snap?.cpuTempC != null
                   ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
                   : 'Suhu tidak terbaca',
+              fillFraction: snap?.cpuTempC != null
+                  ? ((snap!.cpuTempC! - 25.0) / 70.0).clamp(0.12, 0.96)
+                  : (snap != null ? (snap.cpuLoadPercent / 100.0).clamp(0.10, 0.95) : 0.0),
+              liquidColor: (snap?.cpuTempC ?? 0) >= 85
+                  ? const Color(0xFFEF4444)
+                  : ((snap?.cpuTempC ?? 0) >= 72 ? const Color(0xFFF59E0B) : accent),
               accent: accent,
               icon: Icons.memory_rounded,
+              animate: widget.isVisible && online && UiStyleController.instance.isGlass,
             ),
             _MetricCard(
               label: 'Kartu Grafis',
@@ -410,7 +419,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               accent: accent,
               icon: Icons.storage_rounded,
             ),
-            _MetricCard(
+            _LiquidMetricCard(
               label: 'Baterai',
               primaryValue: snap != null ? '${snap.batteryPercent}%' : '--',
               secondaryValue: snap == null
@@ -418,10 +427,15 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   : (snap.isCharging
                       ? 'Sedang dicas'
                       : (snap.isAcPlugged ? 'Tercolok charger' : 'Pakai baterai')),
+              fillFraction: snap != null ? (snap.batteryPercent / 100.0).clamp(0.06, 1.0) : 0.0,
+              liquidColor: (snap?.batteryPercent ?? 100) <= 20
+                  ? const Color(0xFFEF4444)
+                  : ((snap?.batteryPercent ?? 100) <= 40 ? const Color(0xFFF59E0B) : accent),
               accent: accent,
               icon: snap?.isAcPlugged == true
                   ? Icons.battery_charging_full_rounded
                   : Icons.battery_std_rounded,
+              animate: widget.isVisible && online && UiStyleController.instance.isGlass,
             ),
           ],
         ),
@@ -767,5 +781,219 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Liquid Animated Gauge Card for CPU Temp and Battery %.
+/// Strictly stops its [AnimationController] whenever [animate] is false (inactive tab / offline / Classic mode)
+/// so idle CPU/GPU overhead is strictly 0%.
+class _LiquidMetricCard extends StatefulWidget {
+  final String label;
+  final String primaryValue;
+  final String secondaryValue;
+  final double fillFraction;
+  final Color liquidColor;
+  final Color accent;
+  final IconData icon;
+  final bool animate;
+
+  const _LiquidMetricCard({
+    required this.label,
+    required this.primaryValue,
+    required this.secondaryValue,
+    required this.fillFraction,
+    required this.liquidColor,
+    required this.accent,
+    required this.icon,
+    required this.animate,
+  });
+
+  @override
+  State<_LiquidMetricCard> createState() => _LiquidMetricCardState();
+}
+
+class _LiquidMetricCardState extends State<_LiquidMetricCard> with SingleTickerProviderStateMixin {
+  late final AnimationController _waveCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _waveCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2800),
+    );
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiquidMetricCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _syncAnimation();
+    }
+  }
+
+  void _syncAnimation() {
+    if (widget.animate) {
+      if (!_waveCtrl.isAnimating) {
+        _waveCtrl.repeat();
+      }
+    } else {
+      if (_waveCtrl.isAnimating) {
+        _waveCtrl.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _waveCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.secondary;
+    final fill = widget.fillFraction.clamp(0.0, 1.0);
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (fill > 0.01)
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: widget.animate
+                    ? AnimatedBuilder(
+                        animation: _waveCtrl,
+                        builder: (_, __) => CustomPaint(
+                          painter: _LiquidWavePainter(
+                            phase: _waveCtrl.value * math.pi * 2.0,
+                            fillFraction: fill,
+                            color: widget.liquidColor,
+                          ),
+                        ),
+                      )
+                    : CustomPaint(
+                        painter: _LiquidWavePainter(
+                          phase: 0.6,
+                          fillFraction: fill,
+                          color: widget.liquidColor,
+                        ),
+                      ),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Icon(widget.icon, size: 15, color: widget.liquidColor),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  widget.primaryValue,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.6,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                Text(
+                  widget.secondaryValue,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiquidWavePainter extends CustomPainter {
+  final double phase;
+  final double fillFraction;
+  final Color color;
+
+  const _LiquidWavePainter({
+    required this.phase,
+    required this.fillFraction,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final baseY = size.height * (1.0 - (fillFraction * 0.78));
+    final amp1 = 4.2;
+    final amp2 = 2.8;
+
+    // Back gentle wave
+    final backPath = Path()..moveTo(0, size.height);
+    for (double x = 0; x <= size.width; x += 6) {
+      final y = baseY - 2.0 + math.sin((x / size.width) * math.pi * 2.0 - phase + 1.2) * amp2;
+      backPath.lineTo(x, y);
+    }
+    backPath
+      ..lineTo(size.width, size.height)
+      ..close();
+
+    canvas.drawPath(
+      backPath,
+      Paint()..color = color.withValues(alpha: 0.10),
+    );
+
+    // Front liquid wave with soft vertical gradient
+    final frontPath = Path()..moveTo(0, size.height);
+    for (double x = 0; x <= size.width; x += 6) {
+      final y = baseY + math.sin((x / size.width) * math.pi * 2.0 + phase) * amp1;
+      frontPath.lineTo(x, y);
+    }
+    frontPath
+      ..lineTo(size.width, size.height)
+      ..close();
+
+    final rect = Rect.fromLTWH(0, baseY - amp1, size.width, size.height - baseY + amp1);
+    final paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          color.withValues(alpha: 0.22),
+          color.withValues(alpha: 0.08),
+        ],
+      ).createShader(rect);
+    canvas.drawPath(frontPath, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidWavePainter oldDelegate) {
+    return oldDelegate.phase != phase ||
+        oldDelegate.fillFraction != fillFraction ||
+        oldDelegate.color != color;
   }
 }

@@ -168,11 +168,16 @@ class NativeMediaBridge {
     } catch (_) {}
   }
 
-  static Future<bool> startAudioPlayback({int sampleRate = 48000, int channels = 2}) async {
+  static Future<bool> startAudioPlayback({
+    int sampleRate = 48000,
+    int channels = 2,
+    bool speechMode = false,
+  }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('audioStart', {
         'sampleRate': sampleRate,
         'channels': channels,
+        'speechMode': speechMode,
       });
       return ok == true;
     } catch (_) {

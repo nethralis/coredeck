@@ -46,7 +46,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      if (_windows.isEmpty) _loading = true;
       _error = null;
     });
     try {

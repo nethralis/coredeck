@@ -287,25 +287,37 @@ public sealed class TrayAppContext : ApplicationContext
 
     private static Icon CreateCoreDeckIcon()
     {
+        try
+        {
+            using var stream = typeof(TrayAppContext).Assembly
+                .GetManifestResourceStream("CoreDeck.Agent.Assets.coredeck.ico");
+            if (stream is not null)
+            {
+                return new Icon(stream, new Size(32, 32));
+            }
+        }
+        catch { }
+
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                var assoc = Icon.ExtractAssociatedIcon(exePath);
+                if (assoc is not null) return assoc;
+            }
+        }
+        catch { }
+
         using var bmp = new Bitmap(32, 32);
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Transparent);
-
         using var bgBrush = new SolidBrush(Color.FromArgb(20, 22, 27));
         using var borderPen = new Pen(Color.FromArgb(16, 185, 129), 2.5f);
         g.FillEllipse(bgBrush, 2, 2, 28, 28);
         g.DrawEllipse(borderPen, 2, 2, 28, 28);
-
-        using var accentBrush = new SolidBrush(Color.FromArgb(16, 185, 129));
-        g.FillRectangle(accentBrush, 9, 9, 6, 6);
-        g.FillRectangle(accentBrush, 17, 9, 6, 6);
-        g.FillRectangle(accentBrush, 9, 17, 6, 6);
-        using var mutedBrush = new SolidBrush(Color.FromArgb(148, 163, 184));
-        g.FillRectangle(mutedBrush, 17, 17, 6, 6);
-
-        var hIcon = bmp.GetHicon();
-        return Icon.FromHandle(hIcon);
+        return Icon.FromHandle(bmp.GetHicon());
     }
 
     protected override void ExitThreadCore()

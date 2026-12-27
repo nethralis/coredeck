@@ -43,6 +43,14 @@ public sealed record NaraResolveRequest(string? Transcript, string? Locale, List
 public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
 public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
 public sealed record NaraScanScreenRequest(int DisplayIndex = 0);
+public sealed record QuickWindowActionRequest(string? Action, string? App = null);
+public sealed record NaraMemoryUpsertRequest(
+    string? Id,
+    string? TriggerPhrase,
+    string? ActionType,
+    string? ActionPayload,
+    string? Description = null);
+public sealed record NaraMemoryImportRequest(List<NaraMemoryUpsertRequest>? Items);
 public sealed record ScrollInputRequest(string? Direction, int? Multiplier = null, int? Delta = null);
 public sealed record ScrollSensitivityRequest(string? Action, int? Value = null);
 
@@ -635,6 +643,75 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var res = await _nara.ResolveIntentAsync(req.Transcript, req.Locale, req.History, ct);
             return Results.Ok(res);
+        });
+
+        // --- Fast Local Window Action (minimize / maximize / restore / focus / close) ---
+        app.MapPost("/api/v1/deck/window-action", (QuickWindowActionRequest req) =>
+        {
+            var (ok, message) = _windows.ExecuteWindowAction(req.Action ?? "", req.App);
+            return Results.Ok(new { ok, message });
+        });
+
+        // --- Nara Permanent Memory (Skills / Triggers) ---
+        app.MapGet("/api/v1/nara/memories", () =>
+        {
+            var items = _dbStore.ListNaraMemories();
+            var suggestions = _dbStore.ListNaraSuggestions(minCount: 3, limit: 5);
+            return Results.Ok(new { ok = true, items, suggestions });
+        });
+
+        app.MapPost("/api/v1/nara/memories", (NaraMemoryUpsertRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.TriggerPhrase) || string.IsNullOrWhiteSpace(req.ActionPayload))
+            {
+                return Results.BadRequest(new { ok = false, error = "Trigger dan aksi wajib diisi." });
+            }
+            var saved = _dbStore.UpsertNaraMemory(
+                req.Id,
+                req.TriggerPhrase,
+                req.ActionType ?? "instruction",
+                req.ActionPayload,
+                req.Description);
+            return Results.Ok(new { ok = true, item = saved });
+        });
+
+        app.MapDelete("/api/v1/nara/memories/{id}", (string id) =>
+        {
+            var deleted = _dbStore.DeleteNaraMemory(id);
+            return Results.Ok(new { ok = deleted });
+        });
+
+        app.MapPost("/api/v1/nara/memories/{id}/run", async (string id, CancellationToken ct) =>
+        {
+            var mem = _dbStore.GetNaraMemory(id);
+            if (mem is null)
+            {
+                return Results.NotFound(new { ok = false, message = "Memory tidak ditemukan." });
+            }
+            if (_naraLive is null)
+            {
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+            }
+            var (ok, summary) = await _naraLive.ExecuteMemoryAsync(mem, ct);
+            return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapPost("/api/v1/nara/memories/import", (NaraMemoryImportRequest req) =>
+        {
+            var list = req.Items ?? new List<NaraMemoryUpsertRequest>();
+            var records = list
+                .Where(x => !string.IsNullOrWhiteSpace(x.TriggerPhrase) && !string.IsNullOrWhiteSpace(x.ActionPayload))
+                .Select(x => new NaraMemoryRecord(
+                    string.IsNullOrWhiteSpace(x.Id) ? $"mem_{Guid.NewGuid():N}"[..16] : x.Id!.Trim(),
+                    x.TriggerPhrase!.Trim(),
+                    string.IsNullOrWhiteSpace(x.ActionType) ? "instruction" : x.ActionType!.Trim(),
+                    x.ActionPayload!.Trim(),
+                    (x.Description ?? string.Empty).Trim(),
+                    0,
+                    DateTimeOffset.UtcNow.ToString("O"),
+                    DateTimeOffset.UtcNow.ToString("O")));
+            var imported = _dbStore.ImportNaraMemories(records);
+            return Results.Ok(new { ok = true, imported, items = _dbStore.ListNaraMemories() });
         });
 
         // --- Nara Gemini Live API WebSocket Proxy (DPAPI key stays strictly on PC) ---

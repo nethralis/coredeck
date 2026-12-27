@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/ui_style_prefs.dart';
+
 enum AppThemePreset {
   dark,
   light,
@@ -177,10 +179,21 @@ class CoreDeckTheme {
     return AppThemePreset.dark;
   }
 
-  static ThemeData buildTheme(AppThemePreset preset) {
+  static ThemeData buildTheme(
+    AppThemePreset preset, {
+    AppUiStyle uiStyle = AppUiStyle.glass,
+  }) {
     final m = metaFor(preset);
     final isDark = m.isDark;
+    final isGlass = uiStyle == AppUiStyle.glass;
     final errorColor = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final cardSurface = isGlass
+        ? (isDark ? m.surface.withValues(alpha: 0.84) : m.surface.withValues(alpha: 0.94))
+        : m.surface;
+    final cardBorder = isGlass
+        ? (isDark ? Colors.white.withValues(alpha: 0.10) : m.border.withValues(alpha: 0.9))
+        : m.border.withValues(alpha: isDark ? 0.72 : 0.85);
+    final cardRadius = isGlass ? 16.0 : 14.0;
 
     final colorScheme = ColorScheme(
       brightness: m.brightness,
@@ -234,27 +247,27 @@ class CoreDeckTheme {
         scrolledUnderElevation: 0,
       ),
       cardTheme: CardThemeData(
-        color: m.surface,
+        color: cardSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(cardRadius),
           side: BorderSide(
-            color: m.border.withValues(alpha: isDark ? 0.72 : 0.85),
-            width: 0.9,
+            color: cardBorder,
+            width: isGlass ? 0.95 : 0.9,
           ),
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: m.surface,
+        backgroundColor: cardSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(isGlass ? 20 : 18),
           side: BorderSide(
-            color: m.border.withValues(alpha: isDark ? 0.8 : 0.9),
-            width: 0.9,
+            color: cardBorder,
+            width: 0.95,
           ),
         ),
       ),

@@ -156,6 +156,9 @@ class JarvisController extends ChangeNotifier {
   /// Optional callback wired from MaterialApp to open fullscreen screenshot preview immediately.
   void Function(Uint8List bytes, String title)? onShowScreenshotPreview;
 
+  /// Optional callback wired from MaterialApp / NaraChatSheet when user says "save memory" / "ingat ini".
+  void Function(String? initialTrigger)? onOpenSaveMemoryPrompt;
+
   bool _enabled = true;
   bool _wakeWordEnabled = false; // Default OFF (opt-in, foreground-only with strict cooldown)
   NaraInputMode _inputMode = NaraInputMode.holdToTalk;
@@ -204,6 +207,7 @@ class JarvisController extends ChangeNotifier {
   bool _liveManualVad = true;
   bool _liveAudioPlaying = false;
   bool _isHoldRecording = false;
+  bool _isHoldLocked = false;
   bool _holdEndPending = false;
   bool _liveInputCommitted = false;
   String _liveInputBuffer = '';
@@ -212,6 +216,10 @@ class JarvisController extends ChangeNotifier {
   int _livePreConnectBufferedBytes = 0;
   final List<Uint8List> _livePreConnectPcmQueue = [];
   Timer? _liveZeroByteWatchdog;
+  Timer? _holdReleaseTailTimer;
+  Timer? _recordingTicker;
+  int _recordingSeconds = 0;
+  final List<double> _waveformBars = List<double>.filled(18, 0.14, growable: true);
 
   Timer? _autoCollapseTimer;
   Timer? _confirmTimer;
@@ -287,6 +295,15 @@ class JarvisController extends ChangeNotifier {
   NaraInputMode get inputMode => _inputMode;
   bool get isHoldToTalk => _inputMode == NaraInputMode.holdToTalk;
   bool get isHoldRecording => _isHoldRecording;
+  bool get isHoldLocked => _isHoldLocked;
+  int get recordingSeconds => _recordingSeconds;
+  bool get isRecordingNearLimit => _recordingSeconds >= 25;
+  String get formattedRecordingTime {
+    final m = _recordingSeconds ~/ 60;
+    final s = (_recordingSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+  List<double> get waveformBars => List.unmodifiable(_waveformBars);
   double get normX => _normX;
   double get normY => _normY;
   String get localeId => _localeId;
@@ -667,17 +684,83 @@ class JarvisController extends ChangeNotifier {
     });
   }
 
-  /// Appends incremental live transcript chunks without losing spaces or duplicating overlap.
-  static String _mergeTranscriptChunk(String existing, String chunk) {
+  /// Appends incremental Gemini Live transcription chunks cleanly WITHOUT inserting fake spaces
+  /// inside sub-word tokens (fixes "Clic k mini mize" -> "Click minimize").
+  static String mergeTranscriptChunk(String existing, String chunk) {
     if (chunk.isEmpty) return existing;
     if (existing.isEmpty) return chunk.trimLeft();
-    if (chunk.startsWith(' ') || existing.endsWith(' ')) {
-      return existing + chunk;
+    final combined = existing + chunk;
+    return combined.replaceAll(RegExp(r' {2,}'), ' ');
+  }
+
+  void _startRecordingTelemetry() {
+    _recordingTicker?.cancel();
+    _recordingSeconds = 0;
+    _waveformBars
+      ..clear()
+      ..addAll(List<double>.filled(18, 0.16));
+    _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!_isHoldRecording && _visualState != JarvisVisualState.listening) {
+        _recordingTicker?.cancel();
+        return;
+      }
+      _recordingSeconds++;
+      if (_recordingSeconds == 25) {
+        HapticFeedback.lightImpact();
+      }
+      if (_recordingSeconds >= 30 && _isHoldRecording) {
+        // Gentle auto-finish at 30s safety cap
+        finishHoldToTalk(forceImmediate: true);
+        return;
+      }
+      notifyListeners();
+    });
+  }
+
+  void _stopRecordingTelemetry() {
+    _recordingTicker?.cancel();
+    _recordingTicker = null;
+    _recordingSeconds = 0;
+  }
+
+  void _pushWaveformSample(double level) {
+    if (_waveformBars.length >= 18) {
+      _waveformBars.removeAt(0);
     }
-    // Punctuation attaches directly; alphanumeric tokens get a clean space if needed
-    final first = chunk.codeUnitAt(0);
-    final isPunct = first == 46 || first == 44 || first == 63 || first == 33 || first == 58 || first == 59;
-    return isPunct ? (existing + chunk) : '$existing $chunk';
+    _waveformBars.add(level.clamp(0.12, 1.0));
+  }
+
+  /// Slide-up gesture: locks Hold-to-Talk recording hands-free until user taps Send or Cancel.
+  void lockHoldToTalk() {
+    if (!_isHoldRecording || _isHoldLocked) return;
+    _isHoldLocked = true;
+    HapticFeedback.heavyImpact();
+    _responseText = isEnglish
+        ? 'Locked · tap send when done'
+        : 'Terkunci · tap kirim jika selesai';
+    notifyListeners();
+  }
+
+  /// Slide-left gesture (Trash Bin): cleanly discards recording without sending any turn!
+  Future<void> cancelHoldToTalk() async {
+    _holdReleaseTailTimer?.cancel();
+    _holdReleaseTailTimer = null;
+    _stopRecordingTelemetry();
+    _isHoldRecording = false;
+    _isHoldLocked = false;
+    _holdEndPending = false;
+    _liveInputBuffer = '';
+    _liveTranscript = '';
+    _livePreConnectPcmQueue.clear();
+    _livePreConnectBufferedBytes = 0;
+    HapticFeedback.mediumImpact();
+    await NativeMediaBridge.stopPhoneMicCapture();
+    // Close active live session cleanly so zero partial audio leaks as a turn
+    await _stopLiveSession();
+    try {
+      await _stt.cancel();
+    } catch (_) {}
+    _collapseToIdle();
   }
 
   void _commitLiveInputIfNeeded() {
@@ -761,7 +844,10 @@ class JarvisController extends ChangeNotifier {
       _livePreConnectPcmQueue.clear();
       _livePreConnectBufferedBytes = 0;
       _isHoldRecording = true;
+      _isHoldLocked = false;
       _holdEndPending = false;
+      _holdReleaseTailTimer?.cancel();
+      _startRecordingTelemetry();
       _visualState = JarvisVisualState.listening;
       _liveTranscript = '';
       _responseText = isEnglish ? 'Hold & speak...' : 'Tahan & bicara...';
@@ -792,7 +878,10 @@ class JarvisController extends ChangeNotifier {
     await _stopLiveSession();
     final gen = ++_sessionGen;
     _isHoldRecording = true;
+    _isHoldLocked = false;
     _holdEndPending = false;
+    _holdReleaseTailTimer?.cancel();
+    _startRecordingTelemetry();
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
     _liveInputCommitted = false;
@@ -815,7 +904,7 @@ class JarvisController extends ChangeNotifier {
       // Wire mic callbacks and begin AudioRecord BEFORE/DURING WS handshake so zero first words are lost!
       NativeMediaBridge.setMicCallbacks(
         onPcmChunk: (pcm) {
-          if (pcm.isEmpty || gen != _sessionGen || !_isHoldRecording) return;
+          if (pcm.isEmpty || gen != _sessionGen || (!_isHoldRecording && _holdReleaseTailTimer == null)) return;
           final s = _liveSocket;
           if (_liveActive && s != null && s.readyState == WebSocket.open) {
             try {
@@ -829,7 +918,8 @@ class JarvisController extends ChangeNotifier {
         onLevel: (lvl) {
           if (gen == _sessionGen && _isHoldRecording) {
             final mapped = (0.14 + lvl * 0.86).clamp(0.12, 1.0);
-            if ((mapped - _soundLevel).abs() > 0.02) {
+            _pushWaveformSample(mapped);
+            if ((mapped - _soundLevel).abs() > 0.015) {
               _soundLevel = mapped;
               notifyListeners();
             }
@@ -890,51 +980,71 @@ class JarvisController extends ChangeNotifier {
     await _startAndroidSttListening(gen, isFollowUp: false);
   }
 
-  /// Releases Hold-to-Talk and sends 1 complete turn to Nara (strictly 1 reply, zero spam).
-  Future<void> finishHoldToTalk() async {
+  /// Releases Hold-to-Talk with a ~300ms acoustic tail so final letters/syllables are never clipped,
+  /// then sends 1 complete turn to Nara (strictly 1 reply, zero spam).
+  Future<void> finishHoldToTalk({bool forceImmediate = false}) async {
     if (!_isHoldRecording) return;
+    final gen = _sessionGen;
     _isHoldRecording = false;
+    _isHoldLocked = false;
+    _stopRecordingTelemetry();
     HapticFeedback.selectionClick();
-    await NativeMediaBridge.stopPhoneMicCapture();
 
-    final s = _liveSocket;
-    if (_liveActive && s != null && s.readyState == WebSocket.open) {
-      _flushPreConnectPcm(s);
-      if (_liveSentPcmBytes < 3200) {
-        // Released almost immediately (<100ms audio) -> stay ready, no empty turn spam
-        _visualState = JarvisVisualState.ready;
-        _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+    _visualState = JarvisVisualState.thinking;
+    _responseText = isEnglish ? 'Sending...' : 'Mengirim...';
+    _soundLevel = 0.0;
+    notifyListeners();
+
+    Future<void> finalizeSend() async {
+      _holdReleaseTailTimer = null;
+      if (gen != _sessionGen) return;
+      await NativeMediaBridge.stopPhoneMicCapture();
+      if (gen != _sessionGen) return;
+
+      final s = _liveSocket;
+      if (_liveActive && s != null && s.readyState == WebSocket.open) {
+        _flushPreConnectPcm(s);
+        if (_liveSentPcmBytes < 3200) {
+          _visualState = JarvisVisualState.ready;
+          _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+          _soundLevel = 0.0;
+          notifyListeners();
+          _autoCollapseTimer?.cancel();
+          _autoCollapseTimer = Timer(const Duration(seconds: 4), () {
+            if (_visualState == JarvisVisualState.ready && !_isHoldRecording) {
+              cancel();
+            }
+          });
+          return;
+        }
+        try {
+          s.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
+        } catch (_) {}
+        _visualState = JarvisVisualState.thinking;
+        _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
         _soundLevel = 0.0;
         notifyListeners();
-        _autoCollapseTimer?.cancel();
-        _autoCollapseTimer = Timer(const Duration(seconds: 4), () {
-          if (_visualState == JarvisVisualState.ready && !_isHoldRecording) {
-            cancel();
-          }
-        });
         return;
       }
-      try {
-        s.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
-      } catch (_) {}
-      _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
-      _soundLevel = 0.0;
-      notifyListeners();
-      return;
+
+      if (_liveConnecting) {
+        _holdEndPending = true;
+        return;
+      }
+
+      // Android STT fallback path
+      await stopListeningNow();
     }
 
-    if (_liveConnecting) {
-      _holdEndPending = true;
-      _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Sending...' : 'Mengirim...';
-      _soundLevel = 0.0;
-      notifyListeners();
-      return;
+    _holdReleaseTailTimer?.cancel();
+    if (forceImmediate) {
+      await finalizeSend();
+    } else {
+      // Keep mic recording ~300ms tail after release so final words never clip!
+      _holdReleaseTailTimer = Timer(const Duration(milliseconds: 300), () {
+        unawaited(finalizeSend());
+      });
     }
-
-    // Android STT fallback path
-    await stopListeningNow();
   }
 
   Future<({bool started, String? error, bool micPermissionNeeded})> _tryStartGeminiLiveSession(
@@ -1019,7 +1129,12 @@ class JarvisController extends ChangeNotifier {
                 final rate = map['sampleRate'] is int ? map['sampleRate'] as int : 24000;
                 final ch = map['channels'] is int ? map['channels'] as int : 1;
                 _liveManualVad = map['manualVad'] == true;
-                await NativeMediaBridge.startAudioPlayback(sampleRate: rate, channels: ch);
+                // speechMode: true -> LinkedBlockingQueue (allowDrop=false) + ~120ms AudioTrack buffer = 0 skipped words!
+                await NativeMediaBridge.startAudioPlayback(
+                  sampleRate: rate,
+                  channels: ch,
+                  speechMode: true,
+                );
 
                 if (!micAlreadyStarted) {
                   NativeMediaBridge.setMicCallbacks(
@@ -1142,8 +1257,8 @@ class JarvisController extends ChangeNotifier {
                 notifyListeners();
               } else if (type == 'input_transcript') {
                 final txt = (map['text'] ?? '').toString();
-                if (txt.trim().isNotEmpty) {
-                  _liveInputBuffer = _mergeTranscriptChunk(_liveInputBuffer, txt);
+                if (txt.isNotEmpty) {
+                  _liveInputBuffer = mergeTranscriptChunk(_liveInputBuffer, txt);
                   _liveTranscript = _liveInputBuffer;
                   notifyListeners();
                 }
@@ -1151,7 +1266,7 @@ class JarvisController extends ChangeNotifier {
                 final txt = (map['text'] ?? '').toString();
                 if (txt.isNotEmpty) {
                   _commitLiveInputIfNeeded();
-                  _liveOutputBuffer = _mergeTranscriptChunk(_liveOutputBuffer, txt);
+                  _liveOutputBuffer = mergeTranscriptChunk(_liveOutputBuffer, txt);
                   _responseText = _liveOutputBuffer;
                   notifyListeners();
                 }
@@ -1281,11 +1396,15 @@ class JarvisController extends ChangeNotifier {
   Future<void> _stopLiveSession() async {
     _liveZeroByteWatchdog?.cancel();
     _liveZeroByteWatchdog = null;
+    _holdReleaseTailTimer?.cancel();
+    _holdReleaseTailTimer = null;
+    _stopRecordingTelemetry();
     final wasActive = _liveActive || _liveConnecting || _liveSocket != null || _isHoldRecording;
     _liveActive = false;
     _liveConnecting = false;
     _liveAudioPlaying = false;
     _isHoldRecording = false;
+    _isHoldLocked = false;
     _holdEndPending = false;
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
@@ -2064,6 +2183,42 @@ class JarvisController extends ChangeNotifier {
           ok: true,
           label: 'Tutup Tab',
           message: isEnglish ? 'Tab closed.' : 'Tab ditutup.',
+        );
+
+      case JarvisIntentType.pressKey:
+        final rawKey = (intent.target ?? '').trim().toUpperCase();
+        final tokens = rawKey
+            .split(RegExp(r'[+,\s]+'))
+            .where((t) => t.isNotEmpty)
+            .toList();
+        if (tokens.isEmpty) {
+          return (ok: false, label: '', message: 'Tombol tidak dikenali.');
+        }
+        deck.sendKeyboardCombo(tokens);
+        final combo = tokens.join('+');
+        return (
+          ok: true,
+          label: combo,
+          message: isEnglish ? 'Pressed $combo.' : 'Tombol $combo ditekan.',
+        );
+
+      case JarvisIntentType.windowAction:
+        final act = (intent.target ?? 'minimize').trim().toLowerCase();
+        final res = await deck.quickWindowAction(act, app: intent.secondaryTarget);
+        return (
+          ok: res.ok,
+          label: act[0].toUpperCase() + act.substring(1),
+          message: res.message,
+        );
+
+      case JarvisIntentType.saveMemory:
+        onOpenSaveMemoryPrompt?.call(intent.target);
+        return (
+          ok: true,
+          label: 'Save Memory',
+          message: isEnglish
+              ? 'Opening Nara Memory form — name your trigger or hold mic.'
+              : 'Membuka form Nara Memory — beri nama trigger atau tahan mic.',
         );
 
       case JarvisIntentType.scanScreen:

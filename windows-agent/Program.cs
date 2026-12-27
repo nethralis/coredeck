@@ -98,7 +98,8 @@ internal static class Program
         var naraLiveProxy = new NaraLiveProxyService(
             secretStore, audioMixer, inputService, windowManager, discordIpc,
             screenshotService, fileTransferService, browserBridgeService, refrytService,
-            () => deckRouter.GetPersistedScrollStep());
+            () => deckRouter.GetPersistedScrollStep(),
+            dbStore);
         deckRouter.AttachNaraLiveProxy(naraLiveProxy);
 
         var apiHost = new LocalApiHost(

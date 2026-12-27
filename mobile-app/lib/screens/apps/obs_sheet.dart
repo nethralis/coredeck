@@ -44,7 +44,7 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      if (_status == null) _loading = true;
       _error = null;
     });
     try {

@@ -161,6 +161,74 @@ public sealed class WindowManagerService
         return ShowWindow(hWnd, IsZoomed(hWnd) ? SwRestore : SwMaximize);
     }
 
+    public bool MaximizeWindow(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        return IsWindow(hWnd) && ShowWindow(hWnd, SwMaximize);
+    }
+
+    public bool RestoreWindow(long hwndValue)
+    {
+        var hWnd = new IntPtr(hwndValue);
+        return IsWindow(hWnd) && ShowWindow(hWnd, SwRestore);
+    }
+
+    /// <summary>
+    /// Executes minimize / maximize / restore / focus / close on either the active foreground window
+    /// or the first active window matching [appQuery] (by process name or title).
+    /// </summary>
+    public (bool Ok, string Message) ExecuteWindowAction(string action, string? appQuery = null)
+    {
+        var act = (action ?? string.Empty).Trim().ToLowerInvariant();
+        long targetHwnd = 0;
+        string targetLabel = "window aktif";
+
+        if (!string.IsNullOrWhiteSpace(appQuery))
+        {
+            var q = appQuery.Trim();
+            var match = ListActiveWindows().FirstOrDefault(w =>
+                w.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                w.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+            {
+                return (false, $"Window '{q}' tidak ditemukan.");
+            }
+            targetHwnd = match.Hwnd;
+            targetLabel = string.IsNullOrWhiteSpace(match.Title) ? match.ProcessName : match.ProcessName;
+        }
+        else
+        {
+            var fg = GetForegroundWindowMeta();
+            if (fg.Hwnd == 0) return (false, "Tidak ada window aktif.");
+            targetHwnd = fg.Hwnd;
+            targetLabel = fg.AppName;
+        }
+
+        switch (act)
+        {
+            case "minimize":
+            case "min":
+                return (MinimizeWindow(targetHwnd), $"{targetLabel} diminimize.");
+            case "maximize":
+            case "max":
+                return (MaximizeWindow(targetHwnd), $"{targetLabel} dimaximize.");
+            case "restore":
+            case "unmaximize":
+                return (RestoreWindow(targetHwnd), $"{targetLabel} dikembalikan ukurannya.");
+            case "focus":
+            case "show":
+                return (FocusWindow(targetHwnd), $"{targetLabel} difokuskan.");
+            case "close":
+            {
+                var (closed, wasProtected) = CloseWindowPolitely(targetHwnd);
+                if (wasProtected) return (false, $"{targetLabel} dilindungi sistem.");
+                return (closed, closed ? $"{targetLabel} ditutup." : $"Gagal menutup {targetLabel}.");
+            }
+            default:
+                return (false, $"Aksi window '{action}' tidak dikenal.");
+        }
+    }
+
     public (bool Closed, bool WasProtected) CloseWindowPolitely(long hwndValue)
     {
         var hWnd = new IntPtr(hwndValue);

@@ -2354,9 +2354,26 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
-          _confirmExitSecondScreen();
+        if (didPop) return;
+        // Global Back closes open popovers/keyboard first before prompting to exit Monitor!
+        if (_showKeyboard) {
+          _closeSoftKeyboard();
+          _scheduleToolbarAutoHide();
+          return;
         }
+        if (_rightUtilityOpen) {
+          setState(() {
+            _rightUtilityOpen = false;
+            _audioSectionExpanded = false;
+          });
+          _scheduleToolbarAutoHide();
+          return;
+        }
+        if (widget.jarvisController?.isActive == true) {
+          widget.jarvisController?.cancel();
+          return;
+        }
+        _confirmExitSecondScreen();
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -2522,6 +2539,61 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                   return Stack(
                     children: [
+                      // Static Exit 'x' button separated OUT of toolbar into TOP-LEFT BLACK BAR (punch-hole safe!)
+                      Positioned(
+                        left: pad.left + 8.0,
+                        top: pad.top + 10.0,
+                        child: ValueListenableBuilder<({double scale, Offset pan})>(
+                          valueListenable: _viewportZoomNotifier,
+                          builder: (_, viewport, __) {
+                            final showExit = !_showKeyboard && !_pausedForGame;
+                            return IgnorePointer(
+                              ignoring: !showExit,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 200),
+                                opacity: showExit ? 0.86 : 0.0,
+                                child: Tooltip(
+                                  message: 'Keluar ke Deck',
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(11),
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _confirmExitSecondScreen();
+                                      },
+                                      child: Container(
+                                        width: 34,
+                                        height: 34,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xCC14161B),
+                                          borderRadius: BorderRadius.circular(11),
+                                          border: Border.all(
+                                            color: Colors.white.withValues(alpha: 0.14),
+                                            width: 1,
+                                          ),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Colors.black.withValues(alpha: 0.45),
+                                              blurRadius: 10,
+                                            ),
+                                          ],
+                                        ),
+                                        child: const Icon(
+                                          Icons.close_rounded,
+                                          size: 17,
+                                          color: Color(0xFFCBD5E1),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+
                       // Mini dimmed latency badge (USB·Xms / LAN·Xms) in BOTTOM-LEFT BLACK BAR (Fit 1.0x only)
                       Positioned(
                         left: pad.left + 6.0,
@@ -2724,27 +2796,47 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             width: miniStripW,
                                             height: miniStripH,
                                             decoration: BoxDecoration(
-                                              color: const Color(0xE614161B),
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  const Color(0xF01C222D),
+                                                  const Color(0xF00C0F14),
+                                                ],
+                                              ),
                                               borderRadius: collapsedLeftEdge
                                                   ? BorderRadius.horizontal(right: Radius.circular(miniStripW))
                                                   : BorderRadius.horizontal(left: Radius.circular(miniStripW)),
                                               border: Border(
-                                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                                top: BorderSide(color: accent.withValues(alpha: 0.85), width: 1.1),
+                                                bottom: BorderSide(color: accent.withValues(alpha: 0.85), width: 1.1),
                                                 right: collapsedLeftEdge
-                                                    ? BorderSide(color: accent.withValues(alpha: 0.78), width: 1)
+                                                    ? BorderSide(color: accent.withValues(alpha: 0.85), width: 1.1)
                                                     : BorderSide.none,
                                                 left: collapsedLeftEdge
                                                     ? BorderSide.none
-                                                    : BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
+                                                    : BorderSide(color: accent.withValues(alpha: 0.85), width: 1.1),
                                               ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: accent.withValues(alpha: 0.32),
+                                                  blurRadius: 10,
+                                                ),
+                                              ],
                                             ),
                                             child: Center(
                                               child: Container(
-                                                width: (miniStripW * 0.24).clamp(2.2, 4.0),
-                                                height: (miniStripH * 0.44).clamp(14.0, 32.0),
+                                                width: (miniStripW * 0.26).clamp(2.4, 4.2),
+                                                height: (miniStripH * 0.46).clamp(16.0, 34.0),
                                                 decoration: BoxDecoration(
-                                                  color: accent,
+                                                  gradient: LinearGradient(
+                                                    begin: Alignment.topCenter,
+                                                    end: Alignment.bottomCenter,
+                                                    colors: [
+                                                      Colors.white.withValues(alpha: 0.9),
+                                                      accent,
+                                                    ],
+                                                  ),
                                                   borderRadius: BorderRadius.circular(999),
                                                 ),
                                               ),
@@ -2758,37 +2850,82 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         child: SingleChildScrollView(
                                           scrollDirection: Axis.horizontal,
                                           child: Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xEB14161B),
-                                              borderRadius: BorderRadius.circular(12),
-                                              border: Border.all(color: const Color(0xFF23262F)),
+                                              gradient: const LinearGradient(
+                                                begin: Alignment.topLeft,
+                                                end: Alignment.bottomRight,
+                                                colors: [Color(0xF0181D27), Color(0xF00E1117)],
+                                              ),
+                                              borderRadius: BorderRadius.circular(14),
+                                              border: Border.all(
+                                                color: Colors.white.withValues(alpha: 0.13),
+                                                width: 1,
+                                              ),
                                               boxShadow: [
                                                 BoxShadow(
-                                                  color: Colors.black.withValues(alpha: 0.45),
-                                                  blurRadius: 16,
-                                                  offset: const Offset(0, 4),
+                                                  color: Colors.black.withValues(alpha: 0.52),
+                                                  blurRadius: 18,
+                                                  offset: const Offset(0, 5),
+                                                ),
+                                                BoxShadow(
+                                                  color: accent.withValues(alpha: 0.12),
+                                                  blurRadius: 12,
                                                 ),
                                               ],
                                             ),
                                             child: Row(
                                               mainAxisSize: MainAxisSize.min,
                                               children: [
-                                                // Unified Back button inside the single compact pill
-                                                _CompactToolbarIconBtn(
-                                                  tooltip: 'Keluar dari Monitor',
-                                                  icon: Icons.arrow_back_rounded,
-                                                  color: const Color(0xFFCBD5E1),
-                                                  onTap: () {
-                                                    HapticFeedback.selectionClick();
-                                                    _confirmExitSecondScreen();
-                                                  },
+                                                // Sleek custom left-side control button collapses toolbar to edge tab
+                                                Tooltip(
+                                                  message: 'Ciutkan Toolbar ke Tepi',
+                                                  child: InkWell(
+                                                    borderRadius: BorderRadius.circular(9),
+                                                    onTap: () {
+                                                      HapticFeedback.selectionClick();
+                                                      _toolbarAutoHideTimer?.cancel();
+                                                      final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
+                                                      setState(() {
+                                                        _rightUtilityOpen = false;
+                                                        _audioSectionExpanded = false;
+                                                        _showOverlay = false;
+                                                        _toolbarPos = Offset(
+                                                          snapLeft ? minX : (safeVideo.right - miniStripW).clamp(minX, maxX),
+                                                          clampedY,
+                                                        );
+                                                      });
+                                                    },
+                                                    child: Container(
+                                                      width: 28,
+                                                      height: 28,
+                                                      decoration: BoxDecoration(
+                                                        color: accent.withValues(alpha: 0.14),
+                                                        borderRadius: BorderRadius.circular(9),
+                                                        border: Border.all(
+                                                          color: accent.withValues(alpha: 0.45),
+                                                          width: 1,
+                                                        ),
+                                                      ),
+                                                      child: Center(
+                                                        child: Container(
+                                                          width: 10,
+                                                          height: 10,
+                                                          decoration: BoxDecoration(
+                                                            shape: BoxShape.circle,
+                                                            border: Border.all(color: accent, width: 1.8),
+                                                            color: accent.withValues(alpha: 0.25),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
                                                 Container(
                                                   width: 1,
                                                   height: 16,
-                                                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                                                  color: const Color(0xFF23262F),
+                                                  margin: const EdgeInsets.symmetric(horizontal: 5),
+                                                  color: Colors.white.withValues(alpha: 0.10),
                                                 ),
                                                 if (_displays.isNotEmpty) ...[
                                                   _buildMonitorPicker(accent),
@@ -2831,14 +2968,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 const SizedBox(width: 2),
                                                 Tooltip(
                                                   message: _perfSummary.isNotEmpty
-                                                      ? '$_activeEngineName | $_perfSummary'
+                                                      ? '$_activeEngineName ($_activeCodecLabel) | $_perfSummary'
                                                       : (_activeEngineName.isEmpty
-                                                          ? 'FPS & Codec'
-                                                          : 'Engine: $_activeEngineName'),
+                                                          ? 'FPS & Codec ($_activeCodecLabel)'
+                                                          : 'Engine: $_activeEngineName ($_activeCodecLabel)'),
                                                   child: _CompactToolbarChip(
-                                                    label: _activeCodecLabel.isNotEmpty
-                                                        ? '${profile.label}'
-                                                        : profile.label,
+                                                    label: profile.label,
                                                     highlighted: false,
                                                     accent: accent,
                                                     onTap: _cycleFpsOverride,
@@ -2860,25 +2995,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       _toolbarAutoHideTimer?.cancel();
                                                       _openSoftKeyboard();
                                                     }
-                                                  },
-                                                ),
-                                                _CompactToolbarIconBtn(
-                                                  tooltip: 'Ciutkan Toolbar ke Tepi',
-                                                  icon: Icons.keyboard_arrow_up_rounded,
-                                                  color: const Color(0xFF94A3B8),
-                                                  onTap: () {
-                                                    HapticFeedback.selectionClick();
-                                                    _toolbarAutoHideTimer?.cancel();
-                                                    final snapLeft = (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
-                                                    setState(() {
-                                                      _rightUtilityOpen = false;
-                                                      _audioSectionExpanded = false;
-                                                      _showOverlay = false;
-                                                      _toolbarPos = Offset(
-                                                        snapLeft ? minX : (safeVideo.right - miniStripW).clamp(minX, maxX),
-                                                        clampedY,
-                                                      );
-                                                    });
                                                   },
                                                 ),
                                               ],

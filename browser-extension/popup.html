@@ -4,103 +4,297 @@
   <meta charset="utf-8" />
   <title>CoreDeck Browser Bridge</title>
   <style>
+    :root {
+      --bg: #07080b;
+      --glass: rgba(20, 22, 29, 0.78);
+      --glass-strong: rgba(28, 31, 41, 0.88);
+      --border: rgba(203, 213, 225, 0.12);
+      --border-strong: rgba(16, 185, 129, 0.42);
+      --silver: #cbd5e1;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #10b981;
+      --danger: #f87171;
+    }
+
+    * { box-sizing: border-box; }
+
     body {
       margin: 0;
+      width: 326px;
       padding: 14px;
-      width: 300px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0A0B0E;
-      color: #F1F5F9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background:
+        radial-gradient(120% 80% at 0% 0%, rgba(16, 185, 129, 0.12), transparent 55%),
+        radial-gradient(100% 70% at 100% 100%, rgba(148, 163, 184, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
     }
+
+    .card {
+      background: var(--glass);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+
     .header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 12px;
+      gap: 10px;
+      margin-bottom: 14px;
     }
-    .title {
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid rgba(203, 213, 225, 0.18);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
       font-size: 14px;
-      font-weight: 700;
-      letter-spacing: 0.2px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      line-height: 1.2;
     }
-    .badge {
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
-      padding: 3px 8px;
+      border: 1px solid var(--border);
+      background: rgba(10, 11, 15, 0.72);
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: border-color 180ms ease-out, color 180ms ease-out, background 180ms ease-out;
+    }
+
+    .pill .dot {
+      width: 6px;
+      height: 6px;
       border-radius: 999px;
-      border: 1px solid #23262F;
-      background: #14161B;
-      color: #94A3B8;
+      background: var(--muted);
+      transition: background 180ms ease-out, box-shadow 180ms ease-out;
     }
-    .badge.online {
-      border-color: rgba(16, 185, 129, 0.5);
+
+    .pill.online {
+      border-color: var(--border-strong);
       background: rgba(16, 185, 129, 0.14);
-      color: #10B981;
+      color: var(--accent);
     }
+
+    .pill.online .dot {
+      background: var(--accent);
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+    }
+
+    .field {
+      margin-bottom: 10px;
+    }
+
     label {
       display: block;
       font-size: 11px;
-      color: #94A3B8;
-      margin: 8px 0 4px;
+      font-weight: 500;
+      color: var(--silver);
+      margin-bottom: 5px;
     }
+
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
     input {
       width: 100%;
-      box-sizing: border-box;
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid #23262F;
-      background: #14161B;
-      color: #F1F5F9;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(8, 10, 14, 0.78);
+      color: var(--text);
       font-size: 12px;
       outline: none;
+      transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
     }
+
+    input.has-toggle {
+      padding-right: 48px;
+    }
+
+    input::placeholder {
+      color: #64748b;
+    }
+
     input:focus {
-      border-color: #10B981;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
     }
-    button {
+
+    .toggle-btn {
+      position: absolute;
+      right: 6px;
+      padding: 4px 7px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--glass-strong);
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 140ms ease-out, border-color 140ms ease-out;
+    }
+
+    .toggle-btn:hover {
+      color: var(--text);
+      border-color: rgba(203, 213, 225, 0.25);
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
       margin-top: 12px;
-      width: 100%;
-      padding: 9px 12px;
+    }
+
+    .btn-primary {
+      flex: 1;
+      height: 36px;
       border: none;
-      border-radius: 8px;
-      background: #10B981;
-      color: #06281E;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #031a12;
       font-weight: 700;
       font-size: 12.5px;
       cursor: pointer;
+      box-shadow: 0 6px 18px rgba(16, 185, 129, 0.22);
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 140ms ease-out;
     }
-    button:hover { opacity: 0.92; }
-    .hint {
+
+    .btn-primary:hover { opacity: 0.94; }
+    .btn-primary:active { transform: scale(0.97); }
+
+    .btn-ghost {
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(15, 18, 25, 0.72);
+      color: var(--silver);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), border-color 140ms ease-out;
+    }
+
+    .btn-ghost:hover { border-color: rgba(203, 213, 225, 0.28); }
+    .btn-ghost:active { transform: scale(0.97); }
+
+    .status-bar {
       margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(8, 10, 14, 0.65);
       font-size: 11px;
-      line-height: 1.45;
-      color: #94A3B8;
+      line-height: 1.4;
+      color: var(--muted);
+      min-height: 32px;
+      display: flex;
+      align-items: center;
     }
-    .status {
-      margin-top: 8px;
-      font-size: 11px;
-      color: #10B981;
-      min-height: 16px;
+
+    .status-bar.ok {
+      border-color: rgba(16, 185, 129, 0.35);
+      color: var(--accent);
+    }
+
+    .status-bar.err {
+      border-color: rgba(248, 113, 113, 0.35);
+      color: var(--danger);
+    }
+
+    .footer {
+      margin-top: 10px;
+      font-size: 10.5px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+
+    .footer code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      color: var(--silver);
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 5px;
+      border-radius: 5px;
     }
   </style>
 </head>
 <body>
-  <div class="header">
-    <div class="title">CoreDeck Bridge</div>
-    <span id="badge" class="badge">Offline</span>
-  </div>
+  <div class="card">
+    <div class="header">
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon48.png" alt="CoreDeck" />
+        <div>
+          <div class="brand-title">CoreDeck Bridge</div>
+          <div class="brand-sub">127.0.0.1:51820 · v0.16.0</div>
+        </div>
+      </div>
+      <span id="badge" class="pill">
+        <span class="dot"></span>
+        <span id="badgeText">Offline</span>
+      </span>
+    </div>
 
-  <label for="token">Auth Token (dari System Tray PC / HP)</label>
-  <input id="token" type="password" placeholder="Paste token 48 karakter..." autocomplete="off" />
+    <div class="field">
+      <label for="token">Auth Token</label>
+      <div class="input-wrap">
+        <input id="token" class="has-toggle" type="password" placeholder="Paste token dari System Tray PC" autocomplete="off" />
+        <button id="toggleTokenBtn" type="button" class="toggle-btn">Show</button>
+      </div>
+    </div>
 
-  <label for="browserName">Nama Browser</label>
-  <input id="browserName" type="text" placeholder="Helium" />
+    <div class="field">
+      <label for="browserName">Nama Browser</label>
+      <input id="browserName" type="text" placeholder="Helium" />
+    </div>
 
-  <button id="saveBtn">Simpan &amp; Hubungkan</button>
-  <div id="status" class="status"></div>
+    <div class="actions">
+      <button id="saveBtn" type="button" class="btn-primary">Simpan &amp; Hubungkan</button>
+      <button id="reconnectBtn" type="button" class="btn-ghost" title="Hubungkan ulang">Sync</button>
+    </div>
 
-  <div class="hint">
-    Koneksi khusus lokal <code>127.0.0.1:51820</code>. Ambil token lewat klik kanan icon CoreDeck di System Tray PC &rarr; <b>Copy Browser Extension Token</b>.
+    <div id="status" class="status-bar">Memeriksa status koneksi...</div>
+
+    <div class="footer">
+      Klik kanan ikon CoreDeck di System Tray PC &rarr; <code>Copy Browser Extension Token</code>.
+    </div>
   </div>
 
   <script src="popup.js"></script>

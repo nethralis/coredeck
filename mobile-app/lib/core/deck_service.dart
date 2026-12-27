@@ -290,6 +290,114 @@ class DeckService {
     );
   }
 
+  Future<({bool ok, String message})> quickWindowAction(String action, {String? app}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/window-action',
+      creds: creds,
+      payload: {
+        'action': action,
+        if (app != null && app.isNotEmpty) 'app': app,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Aksi window selesai.').toString(),
+    );
+  }
+
+  // --- Nara Permanent Memory (SQLite Skills / Triggers) ---
+  Future<({List<NaraMemoryItem> items, List<NaraMemorySuggestion> suggestions})> listNaraMemories() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/memories',
+      creds: creds,
+    );
+    final rawItems = json['items'] is List ? json['items'] as List : const [];
+    final rawSug = json['suggestions'] is List ? json['suggestions'] as List : const [];
+    return (
+      items: rawItems.whereType<Map<String, dynamic>>().map(NaraMemoryItem.fromJson).toList(),
+      suggestions: rawSug.whereType<Map<String, dynamic>>().map(NaraMemorySuggestion.fromJson).toList(),
+    );
+  }
+
+  Future<NaraMemoryItem> saveNaraMemory({
+    String? id,
+    required String triggerPhrase,
+    required String actionType,
+    required String actionPayload,
+    String description = '',
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/memories',
+      creds: creds,
+      payload: {
+        if (id != null && id.isNotEmpty) 'id': id,
+        'triggerPhrase': triggerPhrase,
+        'actionType': actionType,
+        'actionPayload': actionPayload,
+        'description': description,
+      },
+    );
+    final item = json['item'];
+    if (item is Map<String, dynamic>) {
+      return NaraMemoryItem.fromJson(item);
+    }
+    return NaraMemoryItem(
+      id: id ?? '',
+      triggerPhrase: triggerPhrase,
+      actionType: actionType,
+      actionPayload: actionPayload,
+      description: description,
+      useCount: 0,
+    );
+  }
+
+  Future<bool> deleteNaraMemory(String id) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedDelete(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/memories/${Uri.encodeComponent(id)}',
+      creds: creds,
+    );
+    return json['ok'] == true;
+  }
+
+  Future<({bool ok, String message})> runNaraMemory(String id) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/memories/${Uri.encodeComponent(id)}/run',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Memory dijalankan.').toString(),
+    );
+  }
+
+  Future<({int imported, List<NaraMemoryItem> items})> importNaraMemories(
+    List<Map<String, dynamic>> items,
+  ) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/memories/import',
+      creds: creds,
+      payload: {'items': items},
+    );
+    final rawItems = json['items'] is List ? json['items'] as List : const [];
+    return (
+      imported: json['imported'] is int ? json['imported'] as int : 0,
+      items: rawItems.whereType<Map<String, dynamic>>().map(NaraMemoryItem.fromJson).toList(),
+    );
+  }
+
   Future<(int closedCount, int skippedProtectedCount)> closeWindowsBatch(List<int> hwnds) async {
     final (baseUrl, creds) = _requireOnline();
     final json = await connectionManager.apiClient.signedPost(
@@ -949,6 +1057,69 @@ class DiscordChannelModel {
       name: (json['name'] ?? '').toString(),
       type: (json['type'] is int) ? json['type'] as int : 0,
       isVoice: json['isVoice'] == true,
+    );
+  }
+}
+
+class NaraMemoryItem {
+  final String id;
+  final String triggerPhrase;
+  final String actionType;
+  final String actionPayload;
+  final String description;
+  final int useCount;
+
+  const NaraMemoryItem({
+    required this.id,
+    required this.triggerPhrase,
+    required this.actionType,
+    required this.actionPayload,
+    this.description = '',
+    this.useCount = 0,
+  });
+
+  factory NaraMemoryItem.fromJson(Map<String, dynamic> json) {
+    return NaraMemoryItem(
+      id: (json['id'] ?? '').toString(),
+      triggerPhrase: (json['triggerPhrase'] ?? '').toString(),
+      actionType: (json['actionType'] ?? 'instruction').toString(),
+      actionPayload: (json['actionPayload'] ?? '').toString(),
+      description: (json['description'] ?? '').toString(),
+      useCount: json['useCount'] is int ? json['useCount'] as int : 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'triggerPhrase': triggerPhrase,
+        'actionType': actionType,
+        'actionPayload': actionPayload,
+        'description': description,
+      };
+}
+
+class NaraMemorySuggestion {
+  final String signature;
+  final String sampleText;
+  final String actionType;
+  final String actionPayload;
+  final int count;
+
+  const NaraMemorySuggestion({
+    required this.signature,
+    required this.sampleText,
+    required this.actionType,
+    required this.actionPayload,
+    required this.count,
+  });
+
+  factory NaraMemorySuggestion.fromJson(Map<String, dynamic> json) {
+    return NaraMemorySuggestion(
+      signature: (json['signature'] ?? '').toString(),
+      sampleText: (json['sampleText'] ?? '').toString(),
+      actionType: (json['actionType'] ?? 'hotkey').toString(),
+      actionPayload: (json['actionPayload'] ?? '').toString(),
+      count: json['count'] is int ? json['count'] as int : 0,
     );
   }
 }
