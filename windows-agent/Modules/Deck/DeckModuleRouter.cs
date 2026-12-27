@@ -26,9 +26,17 @@ public sealed record NaraTtsRequest(string? Text, string? Locale);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
 public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
 public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
+public sealed record NaraScanScreenRequest(int DisplayIndex = 0);
+public sealed record ScrollInputRequest(string? Direction, int? Multiplier = null, int? Delta = null);
+public sealed record ScrollSensitivityRequest(string? Action, int? Value = null);
 
 public sealed class DeckModuleRouter : IDisposable
 {
+    public const string ScrollStepPrefKey = "nara_scroll_step";
+    public const int DefaultScrollStep = 360;
+    public const int MinScrollStep = 120;
+    public const int MaxScrollStep = 1440;
+    public const int ScrollStepIncrement = 120;
     private readonly PowerService _power;
     private readonly AudioMixerService _audio;
     private readonly InputService _input;
@@ -194,6 +202,60 @@ public sealed class DeckModuleRouter : IDisposable
             return ok ? Results.Ok(new { ok = true, keys = new[] { "CTRL", "W" } }) : Results.BadRequest(new { ok = false });
         });
 
+        // --- Instant SendInput Scroll & Persistent SQLite Scroll Sensitivity (0ms, zero AI quota) ---
+        app.MapPost("/api/v1/deck/input/scroll", (ScrollInputRequest req) =>
+        {
+            var dir = (req.Direction ?? "down").Trim().ToLowerInvariant();
+            var baseStep = GetPersistedScrollStep();
+            var mult = Math.Clamp(req.Multiplier ?? 1, 1, 5);
+            var mag = Math.Clamp(req.Delta ?? (baseStep * mult), 60, 2400);
+
+            int dy = 0, dx = 0;
+            switch (dir)
+            {
+                case "up": dy = mag; break;
+                case "down": dy = -mag; break;
+                case "left": dx = -mag; break;
+                case "right": dx = mag; break;
+                default: return Results.BadRequest(new { ok = false, error = "invalid_direction" });
+            }
+
+            _input.MouseScroll(dy, dx);
+            _nara.NotifyScrollActivity(Math.Abs(dy) + Math.Abs(dx));
+            return Results.Ok(new { ok = true, direction = dir, scrollStep = baseStep, delta = mag });
+        });
+
+        app.MapGet("/api/v1/deck/input/scroll-sensitivity", () =>
+        {
+            var step = GetPersistedScrollStep();
+            return Results.Ok(new { ok = true, scrollStep = step });
+        });
+
+        app.MapPost("/api/v1/deck/input/scroll-sensitivity", (ScrollSensitivityRequest req) =>
+        {
+            var cur = GetPersistedScrollStep();
+            var act = (req.Action ?? "get").Trim().ToLowerInvariant();
+            int next = act switch
+            {
+                "increase" or "up" or "more" => Math.Clamp(cur + ScrollStepIncrement, MinScrollStep, MaxScrollStep),
+                "decrease" or "down" or "less" => Math.Clamp(cur - ScrollStepIncrement, MinScrollStep, MaxScrollStep),
+                "set" when req.Value.HasValue => Math.Clamp(req.Value.Value, MinScrollStep, MaxScrollStep),
+                _ => cur
+            };
+
+            if (act is "increase" or "up" or "more" or "decrease" or "down" or "less" or "set")
+            {
+                _dbStore.SetPref(ScrollStepPrefKey, next.ToString());
+            }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                scrollStep = next,
+                message = $"Tersimpan: scroll {next}"
+            });
+        });
+
         app.MapPost("/api/v1/deck/input/text", (TypeTextRequest req) =>
         {
             if (string.IsNullOrEmpty(req.Text)) return Results.BadRequest(new { error = "empty_text" });
@@ -279,16 +341,50 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
+        app.MapPost("/api/v1/nara/scan-screen", async (NaraScanScreenRequest? req, CancellationToken ct) =>
+        {
+            var dispIdx = Math.Clamp(req?.DisplayIndex ?? 0, 0, 3);
+            var fg = _windows.GetForegroundWindowMeta();
+            var scan = await _nara.ScanScreenAsync(dispIdx, _screenshot, fg, ct);
+            return Results.Ok(new
+            {
+                ok = scan.Ok,
+                appName = scan.AppName,
+                windowTitle = scan.WindowTitle,
+                elementCount = scan.ElementCount,
+                elements = scan.Elements,
+                provider = scan.Provider,
+                message = scan.Message
+            });
+        });
+
+        app.MapGet("/api/v1/nara/active-app", () =>
+        {
+            var fg = _windows.GetForegroundWindowMeta();
+            return Results.Ok(new { ok = true, appName = fg.AppName, windowTitle = fg.Title });
+        });
+
         app.MapPost("/api/v1/nara/click-on-screen", async (NaraClickOnScreenRequest req, CancellationToken ct) =>
         {
             var dispIdx = Math.Clamp(req.DisplayIndex, 0, 3);
-            var vision = await _nara.FindElementOnScreenAsync(req.Target, dispIdx, _screenshot, ct);
+            var fg = _windows.GetForegroundWindowMeta();
+
+            // 1. Check universal in-memory scan cache FIRST (0 Gemini quota!)
+            var vision = _nara.TryMatchCachedScanElement(req.Target, dispIdx, fg);
+
+            // 2. Fallback to live RAM Vision ONLY if cache missed / window changed / scrolled far
+            if (vision is null)
+            {
+                vision = await _nara.FindElementOnScreenAsync(req.Target, dispIdx, _screenshot, ct);
+            }
+
             if (!vision.Ok || !vision.Found)
             {
                 return Results.Ok(new
                 {
                     ok = false,
                     found = false,
+                    fromCache = vision.FromCache,
                     label = vision.Label,
                     provider = vision.Provider,
                     message = vision.Reason ?? "Elemen tidak ditemukan di layar."
@@ -301,6 +397,7 @@ public sealed class DeckModuleRouter : IDisposable
             {
                 ok = true,
                 found = true,
+                fromCache = vision.FromCache,
                 x = vision.X,
                 y = vision.Y,
                 label = targetLabel,
@@ -452,6 +549,7 @@ public sealed class DeckModuleRouter : IDisposable
                 var sdy = root.TryGetProperty("dy", out var sdyEl) ? sdyEl.GetInt32() : 0;
                 var sdx = root.TryGetProperty("dx", out var sdxEl) ? sdxEl.GetInt32() : 0;
                 _input.MouseScroll(sdy, sdx);
+                _nara.NotifyScrollActivity(Math.Abs(sdy) + Math.Abs(sdx));
                 break;
 
             case "keyboard_text":
@@ -525,6 +623,16 @@ public sealed class DeckModuleRouter : IDisposable
         {
             _input.SendKeyState(key, keyDown: false);
         }
+    }
+
+    public int GetPersistedScrollStep()
+    {
+        var raw = _dbStore.GetPref(ScrollStepPrefKey);
+        if (int.TryParse(raw, out var parsed))
+        {
+            return Math.Clamp(parsed, MinScrollStep, MaxScrollStep);
+        }
+        return DefaultScrollStep;
     }
 
     public static IReadOnlyList<string> ParseHotkeyPayload(string payload)

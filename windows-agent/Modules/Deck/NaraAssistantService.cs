@@ -20,7 +20,32 @@ public sealed record NaraVisionClickResult(
     double Y,
     string? Label,
     string? Reason,
-    string? Provider);
+    string? Provider,
+    bool FromCache = false);
+
+public sealed record NaraScannedElement(
+    string Name,
+    string[] Aliases,
+    double X,
+    double Y);
+
+public sealed record NaraScreenScanCache(
+    long Hwnd,
+    string ProcessName,
+    string AppName,
+    string WindowTitle,
+    int DisplayIndex,
+    DateTimeOffset ScannedAtUtc,
+    IReadOnlyList<NaraScannedElement> Elements);
+
+public sealed record NaraScanScreenResult(
+    bool Ok,
+    string AppName,
+    string WindowTitle,
+    int ElementCount,
+    IReadOnlyList<NaraScannedElement> Elements,
+    string? Provider,
+    string Message);
 
 public sealed record NaraHistoryTurn(
     string? Role,
@@ -81,7 +106,7 @@ public sealed class NaraAssistantService
 
     private static readonly HttpClient SharedAiHttp = new()
     {
-        Timeout = TimeSpan.FromSeconds(18)
+        Timeout = TimeSpan.FromSeconds(30)
     };
 
     private static readonly Regex SecretRedactionRegex = new(
@@ -105,16 +130,27 @@ public sealed class NaraAssistantService
         "mediaPlayPause", "mediaNext", "mediaPrev",
         "switchMonitor",
         "openApp", "focusApp", "closeApp", "closeTab",
-        "clickOnScreen",
+        "clickOnScreen", "scanScreen",
+        "scrollUp", "scrollDown", "scrollLeft", "scrollRight",
+        "scrollSensitivityUp", "scrollSensitivityDown",
         "webSearch",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
     };
 
+    private const int VisionMaxWidth = 1920;
+    private const long VisionJpegQuality = 88;
+    private const int ScrollInvalidateThreshold = 480;
+    private static readonly TimeSpan ScanCacheTtl = TimeSpan.FromMinutes(5);
+
     private readonly DpapiSecretStore _secretStore;
     private readonly HttpClient _http;
     private readonly ConcurrentDictionary<string, byte[]> _ttsCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _modelCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _visionCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _scanCacheGate = new();
+    private NaraScreenScanCache? _scanCache;
+    private int _accumulatedScrollSinceScan;
 
     public NaraAssistantService(DpapiSecretStore? secretStore = null, HttpClient? httpClient = null)
     {
@@ -832,14 +868,15 @@ public sealed class NaraAssistantService
     {
         if (history is null || history.Count == 0) return Array.Empty<NaraHistoryTurn>();
 
-        var result = new List<NaraHistoryTurn>(Math.Min(history.Count, 10));
-        var start = Math.Max(0, history.Count - 10);
+        const int maxTurns = 16;
+        var result = new List<NaraHistoryTurn>(Math.Min(history.Count, maxTurns));
+        var start = Math.Max(0, history.Count - maxTurns);
         for (int i = start; i < history.Count; i++)
         {
             var h = history[i];
             var text = (h.Text ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(text)) continue;
-            if (text.Length > 400) text = text[..400];
+            if (text.Length > 500) text = text[..500];
             var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
                 ? "assistant"
@@ -1028,6 +1065,24 @@ public sealed class NaraAssistantService
             secondary = null;
             num = Math.Clamp(num ?? 0, 0, 3);
         }
+        else if (matchedIntent == "scanScreen")
+        {
+            target = null;
+            secondary = null;
+            num = Math.Clamp(num ?? 0, 0, 3);
+        }
+        else if (matchedIntent is "scrollUp" or "scrollDown" or "scrollLeft" or "scrollRight")
+        {
+            target = null;
+            secondary = null;
+            if (num.HasValue) num = Math.Clamp(num.Value, 1, 10);
+        }
+        else if (matchedIntent is "scrollSensitivityUp" or "scrollSensitivityDown")
+        {
+            target = null;
+            secondary = null;
+            num = null;
+        }
         else if (matchedIntent == "webSearch")
         {
             target = (target ?? "google").ToLowerInvariant() is "youtube" or "yt" ? "youtube" : "google";
@@ -1078,7 +1133,11 @@ public sealed class NaraAssistantService
             - openApp, focusApp, closeApp (target ONLY: "helium"|"chrome"|"discord"|"spotify"|"vscode"|"antigravity"|"explorer"|"settings"|"obs")
               CRITICAL: "helium" (Helium Browser) and "chrome" (Google Chrome) are STRICTLY DIFFERENT apps. Never substitute "chrome" when user says "helium"!
             - closeTab (closes ONLY the active browser/editor tab via Ctrl+W, e.g. "tutup tab", "close tab", "tutup tab ini" — NEVER use closeApp for closing a tab!)
-            - clickOnScreen (target: clear visual description of the element/button/video thumbnail on the PC screen to locate via Vision and click, e.g. "the second video", "first video thumbnail", "Subscribe button", "Skip Ads button", "Search bar"; numberValue: optional monitor index 0 for Monitor 1, 1 for Monitor 2, default 0. ALWAYS use clickOnScreen — NEVER mediaPlayPause — when user asks to click/play a specific video, thumbnail, button, or link on screen!)
+            - scanScreen (universal screen scan to map and cache clickable UI elements on the current app window, e.g. "scan", "scan layar", "pindai layar"; numberValue: optional monitor index 0..3, default 0)
+            - clickOnScreen (target: clear visual description of the element/button/icon/video thumbnail on the PC screen to locate and click, e.g. "the second video", "like button", "heart icon", "comment button", "down arrow", "Subscribe button", "Skip Ads button", "Search bar"; numberValue: optional monitor index 0 for Monitor 1, 1 for Monitor 2, default 0. ALWAYS use clickOnScreen — NEVER mediaPlayPause — when user asks to click/play a specific video, thumbnail, icon, button, or link on screen!)
+            - scrollUp, scrollDown, scrollLeft, scrollRight (instant mouse wheel scroll on PC; optional numberValue: multiplier 1..5, default 1)
+            - scrollSensitivityUp ("kurang jauh", "naikin sensitivitas scroll", "scroll lebih jauh")
+            - scrollSensitivityDown ("kecepetan", "kejauhan", "turunin sensitivitas scroll", "scroll kurang pelan")
             - webSearch (target: "google"|"youtube", secondaryTarget: search query, or "" to open YouTube/Google homepage directly)
             - discordSearchGuild (target: server name)
             - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
@@ -1086,7 +1145,8 @@ public sealed class NaraAssistantService
             - reply (for general questions, greetings, chat, explanations, or capability questions. Put a natural 1-2 sentence answer in "reply" matching the user's language, defaulting to {{defaultLang}}. Set "actions": [].)
             - unknown (ONLY if transcript is pure gibberish)
 
-            Multi-step tool calling rules:
+            Context memory & multi-step rules:
+            - ALWAYS use the full conversation history (including recent "[Aksi: ...]" entries showing what app or page was just opened/scanned) to understand follow-up requests like "tutup itu", "video kedua", "klik like", "scroll lagi", or "cari yang lain".
             - When the user asks for multiple actions in one sentence (e.g. "buka Helium terus cari lofi di YouTube terus tutup tab"), put EVERY step in order inside "actions", set top-level "intent"/"target"/"secondaryTarget"/"numberValue" to the first step, and write a brief natural 1-sentence confirmation in "reply".
             - Never include emojis or markdown asterisks/bullets in "reply" so voice TTS reads smoothly.
             - Never invent shell commands, file paths, or non-whitelisted apps.
@@ -1094,9 +1154,421 @@ public sealed class NaraAssistantService
             """;
     }
 
+    public NaraScreenScanCache? GetScanCacheSnapshot()
+    {
+        lock (_scanCacheGate) return _scanCache;
+    }
+
+    public void ClearScanCache(string reason = "manual")
+    {
+        lock (_scanCacheGate)
+        {
+            if (_scanCache is not null)
+            {
+                AppendAiLog($"SCAN_CACHE cleared reason={reason} app={_scanCache.AppName}");
+                _scanCache = null;
+                _accumulatedScrollSinceScan = 0;
+            }
+        }
+    }
+
     /// <summary>
-    /// Captures the target monitor strictly in RAM (zero disk writes, GDI D3cold-safe) and asks
-    /// Gemini Vision to locate the normalized center (x, y in [0..1]) of the requested UI element.
+    /// Tracks user/Nara scroll deltas and automatically invalidates cached screen coordinates
+    /// once scrolled far enough that on-screen element positions have shifted.
+    /// </summary>
+    public void NotifyScrollActivity(int absDelta)
+    {
+        if (absDelta <= 0) return;
+        lock (_scanCacheGate)
+        {
+            if (_scanCache is null) return;
+            _accumulatedScrollSinceScan += absDelta;
+            if (_accumulatedScrollSinceScan >= ScrollInvalidateThreshold)
+            {
+                AppendAiLog($"SCAN_CACHE invalidated_by_scroll accum={_accumulatedScrollSinceScan} app={_scanCache.AppName}");
+                _scanCache = null;
+                _accumulatedScrollSinceScan = 0;
+            }
+        }
+    }
+
+    public void SetScanCacheForTest(NaraScreenScanCache cache)
+    {
+        lock (_scanCacheGate)
+        {
+            _scanCache = cache;
+            _accumulatedScrollSinceScan = 0;
+        }
+    }
+
+    /// <summary>
+    /// Attempts to satisfy a click request from the in-memory universal scan cache (0 Gemini calls).
+    /// Automatically invalidates the cache if the active foreground window changed or TTL expired.
+    /// </summary>
+    public NaraVisionClickResult? TryMatchCachedScanElement(
+        string? rawTarget,
+        int displayIndex,
+        ForegroundWindowMeta currentWindow)
+    {
+        var query = (rawTarget ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(query)) return null;
+
+        NaraScreenScanCache? cache;
+        lock (_scanCacheGate)
+        {
+            cache = _scanCache;
+            if (cache is null) return null;
+
+            bool expired = DateTimeOffset.UtcNow - cache.ScannedAtUtc > ScanCacheTtl;
+            bool windowChanged =
+                (cache.Hwnd != 0 && currentWindow.Hwnd != 0 && cache.Hwnd != currentWindow.Hwnd) ||
+                !string.Equals(cache.ProcessName, currentWindow.ProcessName, StringComparison.OrdinalIgnoreCase);
+
+            if (expired || windowChanged || cache.DisplayIndex != displayIndex)
+            {
+                AppendAiLog($"SCAN_CACHE invalidated expired={expired} winChanged={windowChanged} cachedApp={cache.AppName} curApp={currentWindow.AppName}");
+                _scanCache = null;
+                _accumulatedScrollSinceScan = 0;
+                return null;
+            }
+        }
+
+        var matched = FindBestMatchingCachedElement(query, cache.Elements);
+        if (matched is null) return null;
+
+        AppendAiLog($"SCAN_CACHE hit query=\"{query}\" -> label=\"{matched.Name}\" x={matched.X:F3} y={matched.Y:F3} app={cache.AppName}");
+        return new NaraVisionClickResult(
+            Ok: true,
+            Found: true,
+            X: matched.X,
+            Y: matched.Y,
+            Label: matched.Name,
+            Reason: null,
+            Provider: "scan_cache",
+            FromCache: true);
+    }
+
+    public static NaraScannedElement? FindBestMatchingCachedElement(
+        string rawQuery,
+        IReadOnlyList<NaraScannedElement> elements)
+    {
+        if (string.IsNullOrWhiteSpace(rawQuery) || elements.Count == 0) return null;
+
+        var cleanQuery = NormalizeMatchText(rawQuery);
+        if (string.IsNullOrWhiteSpace(cleanQuery)) return null;
+
+        var queryTokens = cleanQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 2 && t is not ("tombol" or "button" or "icon" or "ikon" or "klik" or "click" or "pencet" or "tekan" or "tap" or "the" or "di" or "yang"))
+            .ToArray();
+        if (queryTokens.Length == 0)
+        {
+            queryTokens = cleanQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        NaraScannedElement? best = null;
+        double bestScore = 0;
+
+        foreach (var el in elements)
+        {
+            var candidates = new List<string>(1 + el.Aliases.Length) { el.Name };
+            candidates.AddRange(el.Aliases);
+
+            double elScore = 0;
+            foreach (var candRaw in candidates)
+            {
+                var cand = NormalizeMatchText(candRaw);
+                if (string.IsNullOrWhiteSpace(cand)) continue;
+
+                if (cand == cleanQuery)
+                {
+                    elScore = Math.Max(elScore, 100.0);
+                    continue;
+                }
+
+                if (cand.Contains(cleanQuery, StringComparison.Ordinal) ||
+                    cleanQuery.Contains(cand, StringComparison.Ordinal))
+                {
+                    elScore = Math.Max(elScore, 78.0);
+                }
+
+                var candTokens = cand.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (queryTokens.Length > 0 && candTokens.Length > 0)
+                {
+                    int overlap = 0;
+                    foreach (var qt in queryTokens)
+                    {
+                        if (candTokens.Any(ct => ct == qt || ct.Contains(qt, StringComparison.Ordinal) || qt.Contains(ct, StringComparison.Ordinal)))
+                        {
+                            overlap++;
+                        }
+                    }
+                    if (overlap > 0)
+                    {
+                        double ratio = (double)overlap / Math.Max(queryTokens.Length, candTokens.Length);
+                        double tokenScore = 45.0 + ratio * 45.0;
+                        if (overlap == queryTokens.Length) tokenScore += 12.0;
+                        elScore = Math.Max(elScore, tokenScore);
+                    }
+                }
+            }
+
+            if (elScore > bestScore)
+            {
+                bestScore = elScore;
+                best = el;
+            }
+        }
+
+        return bestScore >= 60.0 ? best : null;
+    }
+
+    private static string NormalizeMatchText(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+        var sb = new StringBuilder(s.Length);
+        foreach (var ch in s.ToLowerInvariant())
+        {
+            sb.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
+        }
+        return WhitespaceCollapseRegex.Replace(sb.ToString(), " ").Trim();
+    }
+
+    private List<(string Model, int TimeoutSec)> BuildVisionModelOrder()
+    {
+        // Prioritize gemini-3.8-flash for ALL Vision requests (generous timeout so it stays accurate
+        // and only falls back to gemini-3.5-flash-lite / gemini-flash-latest on HTTP error, 429, or timeout).
+        var chain = new (string Model, int TimeoutSec)[]
+        {
+            (GeminiPrimaryModel, 18),
+            (GeminiFallbackModel, 18),
+            (GeminiLatestFallbackModel, 16),
+        };
+
+        var now = DateTimeOffset.UtcNow;
+        var ordered = chain
+            .Where(m => !_visionCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
+            .ToList();
+        if (ordered.Count == 0) ordered.AddRange(chain);
+        return ordered;
+    }
+
+    /// <summary>
+    /// Universal screen scanner for ANY application: captures active monitor strictly in RAM (1920px, Q88),
+    /// asks Gemini Vision (gemini-3.8-flash primary) to map key clickable elements & normalized (0..1) centers,
+    /// and stores the map in memory bound to the active foreground window.
+    /// </summary>
+    public async Task<NaraScanScreenResult> ScanScreenAsync(
+        int displayIndex,
+        ScreenshotService screenshotService,
+        ForegroundWindowMeta activeWindow,
+        CancellationToken ct = default)
+    {
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        if (string.IsNullOrWhiteSpace(geminiKey))
+        {
+            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:unconfigured", "Gemini API key belum diatur di Settings.");
+        }
+
+        ScreenshotCaptureResult capture;
+        try
+        {
+            capture = screenshotService.CaptureDisplayJpeg(displayIndex, maxWidth: VisionMaxWidth, quality: VisionJpegQuality);
+        }
+        catch (Exception ex)
+        {
+            AppendAiLog($"SCAN capture_error msg={ex.Message}");
+            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:capture_error", "Gagal membaca layar PC.");
+        }
+
+        var base64Jpeg = Convert.ToBase64String(capture.JpegBytes);
+        var scanPrompt =
+            $"Analyze this full Windows screen screenshot ({capture.Width}x{capture.Height}) showing app \"{activeWindow.AppName}\" (window: \"{activeWindow.Title}\").\n" +
+            "Detect up to 28 important clickable UI elements visible on screen (icons, buttons, search bar, tabs, video thumbnails, like/heart, comment, share, bookmark, next/down arrow, up arrow, play/pause, subscribe, follow, close, navigation links, sidebar items, etc.).\n" +
+            "Return STRICTLY ONE valid JSON object:\n" +
+            "{\"elements\":[{\"name\":string,\"aliases\":[string],\"x\":number,\"y\":number}]}\n" +
+            "Coordinate Rules (CRITICAL):\n" +
+            "- x and y MUST be normalized floats in [0.0, 1.0] relative to the ENTIRE screenshot width and height.\n" +
+            "- (0.0, 0.0) is top-left corner, (0.5, 0.5) is exact screen center, (1.0, 1.0) is bottom-right corner.\n" +
+            "- x = element_center_pixel_x / image_width, y = element_center_pixel_y / image_height.\n" +
+            "- Target the exact visual center of each icon/button/thumbnail (including small icons like Heart/Like, Comment, Share, Down Arrow).\n" +
+            "- Put useful short English & Indonesian aliases in \"aliases\" (e.g. name \"Like\", aliases [\"heart\", \"love\", \"suka\", \"hati\"]).\n" +
+            "- Output ONLY raw JSON.";
+
+        var ordered = BuildVisionModelOrder();
+        AppendAiLog($"SCAN start app=\"{activeWindow.AppName}\" disp={displayIndex} res={capture.Width}x{capture.Height} bytes={capture.JpegBytes.Length}");
+
+        string lastReason = "Gagal memindai layar.";
+        string lastProvider = "vision:error";
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var (model, timeoutSec) = ordered[i];
+            var providerTag = $"gemini-vision:{model}";
+            lastProvider = providerTag;
+            try
+            {
+                var payload = new
+                {
+                    contents = new object[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            parts = new object[]
+                            {
+                                new { text = scanPrompt },
+                                new
+                                {
+                                    inlineData = new
+                                    {
+                                        mimeType = "image/jpeg",
+                                        data = base64Jpeg
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    generationConfig = new
+                    {
+                        temperature = 0.1,
+                        maxOutputTokens = 2048,
+                        responseMimeType = "application/json"
+                    }
+                };
+
+                var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("x-goog-api-key", geminiKey);
+
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+                using var resp = await _http.SendAsync(req, attemptCts.Token);
+                var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
+                var status = (int)resp.StatusCode;
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
+                    AppendAiLog($"SCAN http_error model={model} status={status} body={snippet}");
+                    lastReason = $"Gemini Vision HTTP {status}";
+                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError)
+                    {
+                        _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
+                        continue;
+                    }
+                    break;
+                }
+
+                var modelText = ExtractGeminiText(rawJson);
+                var elements = ParseScanElementsJson(modelText);
+                if (elements.Count == 0)
+                {
+                    var rawSnippet = (modelText ?? rawJson);
+                    if (rawSnippet.Length > 360) rawSnippet = rawSnippet[..360];
+                    AppendAiLog($"SCAN empty_result model={model} raw={rawSnippet}");
+                }
+
+                var cache = new NaraScreenScanCache(
+                    Hwnd: activeWindow.Hwnd,
+                    ProcessName: activeWindow.ProcessName,
+                    AppName: activeWindow.AppName,
+                    WindowTitle: activeWindow.Title,
+                    DisplayIndex: displayIndex,
+                    ScannedAtUtc: DateTimeOffset.UtcNow,
+                    Elements: elements);
+
+                lock (_scanCacheGate)
+                {
+                    _scanCache = cache;
+                    _accumulatedScrollSinceScan = 0;
+                }
+                _visionCooldownUntil.TryRemove(model, out _);
+
+                AppendAiLog($"SCAN ok model={model} app=\"{activeWindow.AppName}\" count={elements.Count}");
+                return new NaraScanScreenResult(
+                    Ok: true,
+                    AppName: activeWindow.AppName,
+                    WindowTitle: activeWindow.Title,
+                    ElementCount: elements.Count,
+                    Elements: elements,
+                    Provider: providerTag,
+                    Message: $"Scan selesai ({elements.Count} elemen)");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                AppendAiLog($"SCAN timeout model={model} after={timeoutSec}s");
+                _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
+                lastReason = "Timeout menghubungi Gemini Vision.";
+            }
+            catch (Exception ex)
+            {
+                AppendAiLog($"SCAN exception model={model} msg={ex.Message}");
+                lastReason = ex.Message;
+                break;
+            }
+        }
+
+        return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), lastProvider, lastReason);
+    }
+
+    public static IReadOnlyList<NaraScannedElement> ParseScanElementsJson(string? modelJson)
+    {
+        if (string.IsNullOrWhiteSpace(modelJson)) return Array.Empty<NaraScannedElement>();
+
+        try
+        {
+            var trimmed = StripCodeFences(modelJson);
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("elements", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<NaraScannedElement>();
+            }
+
+            var list = new List<NaraScannedElement>();
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (list.Count >= 32) break;
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var name = item.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String
+                    ? nEl.GetString()?.Trim()
+                    : null;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+
+                if (!TryReadNormalizedCoord(item, out var x, out var y)) continue;
+
+                var aliases = new List<string>();
+                if (item.TryGetProperty("aliases", out var aEl) && aEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var a in aEl.EnumerateArray())
+                    {
+                        if (a.ValueKind == JsonValueKind.String)
+                        {
+                            var val = a.GetString()?.Trim();
+                            if (!string.IsNullOrWhiteSpace(val)) aliases.Add(val);
+                        }
+                    }
+                }
+
+                list.Add(new NaraScannedElement(name, aliases.ToArray(), x, y));
+            }
+            return list;
+        }
+        catch
+        {
+            return Array.Empty<NaraScannedElement>();
+        }
+    }
+
+    /// <summary>
+    /// Captures the target monitor strictly in RAM (1920px, Q88, zero disk writes, GDI D3cold-safe)
+    /// and asks Gemini Vision (gemini-3.8-flash primary) to locate the normalized center (x, y in [0..1])
+    /// of the requested UI element.
     /// </summary>
     public async Task<NaraVisionClickResult> FindElementOnScreenAsync(
         string? rawElementDescription,
@@ -1116,11 +1588,11 @@ public sealed class NaraAssistantService
             return new NaraVisionClickResult(false, false, 0, 0, null, "Gemini API key belum diatur di Settings.", "vision:unconfigured");
         }
 
-        // 1. Capture active monitor strictly in RAM (never saved to disk!)
+        // 1. Capture active monitor strictly in RAM at sharp full-HD quality so small icons are crisp!
         ScreenshotCaptureResult capture;
         try
         {
-            capture = screenshotService.CaptureDisplayJpeg(displayIndex, maxWidth: 1280, quality: 75);
+            capture = screenshotService.CaptureDisplayJpeg(displayIndex, maxWidth: VisionMaxWidth, quality: VisionJpegQuality);
         }
         catch (Exception ex)
         {
@@ -1130,30 +1602,21 @@ public sealed class NaraAssistantService
 
         var base64Jpeg = Convert.ToBase64String(capture.JpegBytes);
         var visionPrompt =
-            $"Look at this Windows desktop screenshot ({capture.Width}x{capture.Height}). " +
-            $"Find the exact clickable center of the UI element requested by the user: \"{desc}\".\n" +
+            $"Look carefully at this full Windows desktop screenshot ({capture.Width}x{capture.Height}). " +
+            $"Find the exact clickable visual center of the UI element requested by the user: \"{desc}\".\n" +
             "Return STRICTLY ONE valid JSON object:\n" +
             "{\"found\": true|false, \"x\": number, \"y\": number, \"label\": string|null, \"reason\": string|null}\n" +
-            "Rules:\n" +
-            "- x and y MUST be normalized floats in [0.0, 1.0] where (0.0, 0.0) is top-left and (1.0, 1.0) is bottom-right.\n" +
-            "- For videos/thumbnails (e.g. 'first video', 'second video'), count left-to-right then top-to-bottom in the main content grid and target the center of that thumbnail.\n" +
-            "- If the requested element is clearly not visible on screen, return {\"found\": false, \"x\": 0, \"y\": 0, \"label\": null, \"reason\": \"short explanation\"}.\n" +
+            "Coordinate Rules (CRITICAL):\n" +
+            "- x and y MUST be normalized floating-point numbers strictly between 0.0 and 1.0 relative to the FULL screenshot size.\n" +
+            "- (0.0, 0.0) is top-left corner of the screenshot, (0.5, 0.5) is exact center, (1.0, 1.0) is bottom-right corner.\n" +
+            "- Compute x = center_pixel_x / " + capture.Width + " and y = center_pixel_y / " + capture.Height + ".\n" +
+            "- Inspect small icons carefully (Heart/Like, Comment bubble, Share arrow, Bookmark, Up/Down scroll arrows, Play/Pause, Subscribe, Close, Menu).\n" +
+            "- For videos/thumbnails (e.g. 'first video', 'second video'), count left-to-right then top-to-bottom in the main content area and return the center of that thumbnail.\n" +
+            "- Only return found=false if the requested element is genuinely absent from the screen, with a short explanation in \"reason\".\n" +
             "- Output ONLY raw JSON.";
 
-        var modelChain = new (string Model, int TimeoutSec)[]
-        {
-            (GeminiPrimaryModel, 8),
-            (GeminiFallbackModel, 16),
-            (GeminiLatestFallbackModel, 14),
-        };
-
-        var now = DateTimeOffset.UtcNow;
-        var ordered = modelChain
-            .Where(m => !_modelCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
-            .ToList();
-        if (ordered.Count == 0) ordered.AddRange(modelChain);
-
-        AppendAiLog($"VISION start target=\"{desc}\" disp={displayIndex} bytes={capture.JpegBytes.Length}");
+        var ordered = BuildVisionModelOrder();
+        AppendAiLog($"VISION start target=\"{desc}\" disp={displayIndex} res={capture.Width}x{capture.Height} bytes={capture.JpegBytes.Length}");
 
         NaraVisionClickResult? lastFailure = null;
         for (int i = 0; i < ordered.Count; i++)
@@ -1206,12 +1669,12 @@ public sealed class NaraAssistantService
 
                 if (!resp.IsSuccessStatusCode)
                 {
-                    var snippet = rawJson.Length > 200 ? rawJson[..200] : rawJson;
+                    var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
                     AppendAiLog($"VISION http_error model={model} status={status} body={snippet}");
                     lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, $"Gemini Vision HTTP {status}", $"{providerTag}:http_{status}");
                     if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError)
                     {
-                        _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+                        _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                         continue;
                     }
                     break;
@@ -1219,13 +1682,23 @@ public sealed class NaraAssistantService
 
                 var modelText = ExtractGeminiText(rawJson);
                 var parsed = ParseVisionClickJson(modelText, providerTag);
-                AppendAiLog($"VISION done model={model} ok={parsed.Ok} found={parsed.Found} x={parsed.X:F3} y={parsed.Y:F3} label={parsed.Label}");
+                if (!parsed.Found)
+                {
+                    var rawLog = modelText ?? rawJson;
+                    if (rawLog.Length > 400) rawLog = rawLog[..400];
+                    AppendAiLog($"VISION not_found model={model} target=\"{desc}\" raw={rawLog}");
+                }
+                else
+                {
+                    _visionCooldownUntil.TryRemove(model, out _);
+                    AppendAiLog($"VISION done model={model} ok={parsed.Ok} found={parsed.Found} x={parsed.X:F3} y={parsed.Y:F3} label={parsed.Label}");
+                }
                 return parsed;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 AppendAiLog($"VISION timeout model={model} after={timeoutSec}s");
-                _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+                _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                 lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, "Timeout menghubungi Gemini Vision.", $"{providerTag}:timeout");
             }
             catch (Exception ex)
@@ -1248,17 +1721,7 @@ public sealed class NaraAssistantService
 
         try
         {
-            var trimmed = modelJson.Trim();
-            if (trimmed.StartsWith("```", StringComparison.Ordinal))
-            {
-                var firstNewline = trimmed.IndexOf('\n');
-                var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
-                if (firstNewline > 0 && lastFence > firstNewline)
-                {
-                    trimmed = trimmed[(firstNewline + 1)..lastFence].Trim();
-                }
-            }
-
+            var trimmed = StripCodeFences(modelJson);
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
@@ -1274,30 +1737,60 @@ public sealed class NaraAssistantService
                 ? rEl.GetString()?.Trim()
                 : null;
 
-            double x = 0, y = 0;
-            bool hasX = root.TryGetProperty("x", out var xEl) && xEl.ValueKind == JsonValueKind.Number && xEl.TryGetDouble(out x);
-            bool hasY = root.TryGetProperty("y", out var yEl) && yEl.ValueKind == JsonValueKind.Number && yEl.TryGetDouble(out y);
-
-            if (!found || !hasX || !hasY || double.IsNaN(x) || double.IsNaN(y))
+            if (!found || !TryReadNormalizedCoord(root, out var clampedX, out var clampedY))
             {
                 return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Elemen tidak terlihat di layar.", provider);
             }
 
-            // Tolerate accidental 0..1000 normalized coordinates (Gemini box_2d scale) just in case
-            if (x > 1.0 && x <= 1000.0 && y > 1.0 && y <= 1000.0)
-            {
-                x /= 1000.0;
-                y /= 1000.0;
-            }
-
-            var clampedX = Math.Clamp(x, 0.0, 1.0);
-            var clampedY = Math.Clamp(y, 0.0, 1.0);
             return new NaraVisionClickResult(true, true, clampedX, clampedY, label, null, provider);
         }
         catch
         {
             return new NaraVisionClickResult(false, false, 0, 0, null, "Gagal membaca koordinat Vision.", provider);
         }
+    }
+
+    private static string StripCodeFences(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("```", StringComparison.Ordinal))
+        {
+            var firstNewline = trimmed.IndexOf('\n');
+            var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
+            if (firstNewline > 0 && lastFence > firstNewline)
+            {
+                trimmed = trimmed[(firstNewline + 1)..lastFence].Trim();
+            }
+        }
+        return trimmed;
+    }
+
+    private static bool TryReadNormalizedCoord(JsonElement obj, out double normX, out double normY)
+    {
+        normX = 0;
+        normY = 0;
+        if (!obj.TryGetProperty("x", out var xEl) || xEl.ValueKind != JsonValueKind.Number || !xEl.TryGetDouble(out var x))
+            return false;
+        if (!obj.TryGetProperty("y", out var yEl) || yEl.ValueKind != JsonValueKind.Number || !yEl.TryGetDouble(out var y))
+            return false;
+        if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y))
+            return false;
+
+        // Tolerate accidental 0..1000 Gemini box_2d normalized scale
+        if (x > 1.0 && x <= 1000.0 && y > 1.0 && y <= 1000.0)
+        {
+            x /= 1000.0;
+            y /= 1000.0;
+        }
+        else if (x > 1.0 || y > 1.0 || x < 0.0 || y < 0.0)
+        {
+            // Reject wildly out-of-range pixel values unless within [0..1]
+            if (x > 1.05 || y > 1.05 || x < -0.05 || y < -0.05) return false;
+        }
+
+        normX = Math.Clamp(x, 0.0, 1.0);
+        normY = Math.Clamp(y, 0.0, 1.0);
+        return true;
     }
 
     private static async Task<bool> RunEdgeTtsProcessAsync(string voice, string text, string outputMp3, CancellationToken ct)

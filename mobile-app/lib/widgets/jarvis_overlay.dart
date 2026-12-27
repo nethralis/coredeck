@@ -25,7 +25,9 @@ class JarvisOverlay extends StatefulWidget {
 class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateMixin {
   static const double _orbCanvasSize = 104.0; // Base canvas size (scales 0.56 idle -> 1.0 listening -> 0.92 speaking)
   static const double _idleVisualSize = 54.0;
-  static const double _edgeMargin = 12.0;
+  static const double _hiddenStripWidth = 12.0;
+  static const double _hiddenStripHeight = 46.0;
+  static const double _edgeMargin = 0.0;
   static const double _navClearance = 82.0;
 
   late final AnimationController _snapCtrl;
@@ -98,7 +100,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     if (_idleDimmed && mounted) {
       setState(() => _idleDimmed = false);
     }
-    _idleDimTimer = Timer(const Duration(seconds: 5), () {
+    _idleDimTimer = Timer(const Duration(milliseconds: 4500), () {
       if (mounted && !widget.controller.isActive && !_isDragging) {
         setState(() => _idleDimmed = true);
       }
@@ -152,22 +154,23 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
   Rect _dragBounds(Size viewport, EdgeInsets safePadding) {
     final isLandscape = viewport.width > viewport.height;
-    final bottomClear = isLandscape ? 14.0 : _navClearance;
+    final bottomClear = isLandscape ? 6.0 : _navClearance;
 
     double minX = safePadding.left + _edgeMargin;
     double maxX = (viewport.width - safePadding.right - _idleVisualSize - _edgeMargin)
         .clamp(minX, viewport.width);
-    double minY = safePadding.top + 14.0;
+    double minY = safePadding.top + 8.0;
     double maxY = (viewport.height - safePadding.bottom - bottomClear - _idleVisualSize)
         .clamp(minY, viewport.height);
 
-    // Stay strictly inside the active 2nd Monitor video display area (never in letterbox black bars!)
+    // Stay strictly inside the active 2nd Monitor video display area (never in black bars),
+    // docked FLUSH right against the video edges (respecting punch-hole safePadding).
     final videoRect = widget.controller.activeVideoBounds.value;
-    if (videoRect != null && videoRect.width > _idleVisualSize + 24 && videoRect.height > _idleVisualSize + 24) {
-      minX = math.max(minX, videoRect.left + 8.0);
-      maxX = math.min(maxX, videoRect.right - _idleVisualSize - 8.0).clamp(minX, viewport.width);
-      minY = math.max(minY, videoRect.top + 8.0);
-      maxY = math.min(maxY, videoRect.bottom - _idleVisualSize - 8.0).clamp(minY, viewport.height);
+    if (videoRect != null && videoRect.width > _idleVisualSize + 12 && videoRect.height > _idleVisualSize + 12) {
+      minX = math.max(minX, videoRect.left);
+      maxX = math.min(maxX, videoRect.right - _idleVisualSize).clamp(minX, viewport.width);
+      minY = math.max(minY, videoRect.top);
+      maxY = math.min(maxY, videoRect.bottom - _idleVisualSize).clamp(minY, viewport.height);
     }
 
     return Rect.fromLTRB(minX, minY, maxX, maxY);
@@ -279,9 +282,26 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   idlePos.dy.clamp(bounds.top, bounds.bottom),
                 );
 
-                final double targetLeft = isActive ? activeLeft : clampedIdle.dx;
-                final double targetTop = isActive ? activeTop : clampedIdle.dy;
-                final double targetSize = isActive ? activeSize : _idleVisualSize;
+                final bool hiddenToEdgeStrip = !isActive && _idleDimmed && !_isDragging;
+                final bool snappedLeft = ctrl.normX < 0.5;
+                final double hiddenStripLeft = snappedLeft
+                    ? bounds.left
+                    : (bounds.right + _idleVisualSize - _hiddenStripWidth);
+                final double hiddenStripTop = (clampedIdle.dy + (_idleVisualSize - _hiddenStripHeight) / 2.0)
+                    .clamp(bounds.top, (bounds.bottom + _idleVisualSize - _hiddenStripHeight).clamp(bounds.top, viewport.height));
+
+                final double targetLeft = isActive
+                    ? activeLeft
+                    : (hiddenToEdgeStrip ? hiddenStripLeft : clampedIdle.dx);
+                final double targetTop = isActive
+                    ? activeTop
+                    : (hiddenToEdgeStrip ? hiddenStripTop : clampedIdle.dy);
+                final double targetWidth = isActive
+                    ? activeSize
+                    : (hiddenToEdgeStrip ? _hiddenStripWidth : _idleVisualSize);
+                final double targetHeight = isActive
+                    ? activeSize
+                    : (hiddenToEdgeStrip ? _hiddenStripHeight : _idleVisualSize);
 
                 return Stack(
                   fit: StackFit.expand,
@@ -334,21 +354,32 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                       Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Icon(
-                                            switch (state) {
-                                              JarvisVisualState.listening => Icons.graphic_eq_rounded,
-                                              JarvisVisualState.thinking => Icons.auto_awesome_rounded,
-                                              JarvisVisualState.confirming ||
-                                              JarvisVisualState.warning =>
-                                                Icons.warning_amber_rounded,
-                                              JarvisVisualState.speaking ||
-                                              JarvisVisualState.success =>
-                                                Icons.check_circle_rounded,
-                                              JarvisVisualState.idle => Icons.auto_awesome_rounded,
-                                            },
-                                            size: 16,
-                                            color: accent,
-                                          ),
+                                          if (state == JarvisVisualState.scanning)
+                                            SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                valueColor: AlwaysStoppedAnimation<Color>(accent),
+                                              ),
+                                            )
+                                          else
+                                            Icon(
+                                              switch (state) {
+                                                JarvisVisualState.listening => Icons.graphic_eq_rounded,
+                                                JarvisVisualState.thinking => Icons.auto_awesome_rounded,
+                                                JarvisVisualState.scanning => Icons.document_scanner_rounded,
+                                                JarvisVisualState.confirming ||
+                                                JarvisVisualState.warning =>
+                                                  Icons.warning_amber_rounded,
+                                                JarvisVisualState.speaking ||
+                                                JarvisVisualState.success =>
+                                                  Icons.check_circle_rounded,
+                                                JarvisVisualState.idle => Icons.auto_awesome_rounded,
+                                              },
+                                              size: 16,
+                                              color: accent,
+                                            ),
                                           const SizedBox(width: 8),
                                           Expanded(
                                             child: Text(
@@ -361,6 +392,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                       : ctrl.liveTranscript,
                                                 JarvisVisualState.thinking =>
                                                   ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
+                                                JarvisVisualState.scanning =>
+                                                  ctrl.scanningAppName.isNotEmpty
+                                                      ? 'Scan · ${ctrl.scanningAppName}...'
+                                                      : (ctrl.responseText.isNotEmpty
+                                                          ? ctrl.responseText
+                                                          : 'Scan layar...'),
                                                 JarvisVisualState.confirming => ctrl.responseText,
                                                 JarvisVisualState.speaking ||
                                                 JarvisVisualState.success =>
@@ -458,27 +495,33 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         ),
                       ),
 
-                    // Exact Preview-Matched Nara Floating Orb (Static 0% CPU Idle <-> Live Edge-Wave Active)
+                    // Exact Preview-Matched Nara Floating Orb (Auto-Hides to Dim Edge Strip when Idle!)
                     AnimatedPositioned(
                       duration: _isDragging
                           ? Duration.zero
-                          : const Duration(milliseconds: 300),
+                          : const Duration(milliseconds: 280),
                       curve: Curves.easeOutCubic,
                       left: targetLeft,
                       top: targetTop,
-                      width: targetSize,
-                      height: targetSize,
+                      width: targetWidth,
+                      height: targetHeight,
                       child: Material(
                         color: Colors.transparent,
                         child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
                           onTap: () {
                             _armIdleDimTimer();
                             if (state == JarvisVisualState.idle) {
                               ctrl.startListening();
                             } else if (state == JarvisVisualState.listening) {
-                              ctrl.stopListeningNow();
+                              // Only finalize if user already spoke; otherwise keep listening!
+                              if (ctrl.liveTranscript.trim().isNotEmpty) {
+                                ctrl.stopListeningNow();
+                              }
                             } else if (state != JarvisVisualState.confirming) {
-                              ctrl.cancel();
+                              // Tapping the open bottom-center orb ALWAYS starts/continues listening
+                              // (never closes! Close only via 'x', saying "udah/cukup", or timeout).
+                              ctrl.startListening();
                             }
                           },
                           onLongPress: state == JarvisVisualState.idle
@@ -513,33 +556,75 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   _snapToEdge(cur, bounds);
                                 }
                               : null,
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 350),
-                            opacity: (!isActive && _idleDimmed && !_isDragging) ? 0.58 : 1.0,
-                            child: AnimatedScale(
-                              scale: _isDragging
-                                  ? 1.12
-                                  : (!isActive && _idleDimmed ? 0.88 : 1.0),
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              child: isActive
-                                  ? AnimatedBuilder(
-                                      animation: _auraCtrl,
-                                      builder: (_, __) => _buildOrbCanvas(
-                                        t: _phaseT,
-                                        state: state,
-                                        soundLevel: ctrl.soundLevel,
-                                        isAmber: isAmber,
+                          child: hiddenToEdgeStrip
+                              ? AnimatedOpacity(
+                                  duration: const Duration(milliseconds: 300),
+                                  opacity: 0.32,
+                                  child: Align(
+                                    alignment: snappedLeft ? Alignment.centerLeft : Alignment.centerRight,
+                                    child: Container(
+                                      width: 8,
+                                      height: _hiddenStripHeight,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF14161B),
+                                        borderRadius: snappedLeft
+                                            ? const BorderRadius.horizontal(right: Radius.circular(8))
+                                            : const BorderRadius.horizontal(left: Radius.circular(8)),
+                                        border: Border.all(
+                                          color: const Color(0xFF10B981).withValues(alpha: 0.55),
+                                          width: 1,
+                                        ),
                                       ),
-                                    )
-                                  : _buildOrbCanvas(
-                                      t: 0.4,
-                                      state: JarvisVisualState.idle,
-                                      soundLevel: 0.0,
-                                      isAmber: false,
+                                      child: Center(
+                                        child: Container(
+                                          width: 2.5,
+                                          height: 20,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF10B981),
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                            ),
-                          ),
+                                  ),
+                                )
+                              : AnimatedScale(
+                                  scale: _isDragging ? 1.12 : 1.0,
+                                  duration: const Duration(milliseconds: 220),
+                                  curve: Curves.easeOutCubic,
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Positioned.fill(
+                                        child: isActive
+                                            ? AnimatedBuilder(
+                                                animation: _auraCtrl,
+                                                builder: (_, __) => _buildOrbCanvas(
+                                                  t: _phaseT,
+                                                  state: state,
+                                                  soundLevel: ctrl.soundLevel,
+                                                  isAmber: isAmber,
+                                                ),
+                                              )
+                                            : _buildOrbCanvas(
+                                                t: 0.4,
+                                                state: JarvisVisualState.idle,
+                                                soundLevel: 0.0,
+                                                isAmber: false,
+                                              ),
+                                      ),
+                                      if (state == JarvisVisualState.scanning)
+                                        SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            valueColor: AlwaysStoppedAnimation<Color>(accent),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
                         ),
                       ),
                     ),

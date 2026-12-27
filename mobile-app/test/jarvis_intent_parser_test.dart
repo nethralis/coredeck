@@ -253,4 +253,17 @@ void main() {
     expect(vision.target, 'the second video thumbnail');
     expect(vision.numberValue, 0);
   });
+
+  test('JarvisIntentParser parses universal scan, instant SendInput scroll, and adaptive scroll sensitivity', () {
+    expect(JarvisIntentParser.parseLocal('scan').type, JarvisIntentType.scanScreen);
+    expect(JarvisIntentParser.parseLocal('scan layar').type, JarvisIntentType.scanScreen);
+    expect(JarvisIntentParser.parseLocal('scroll bawah').type, JarvisIntentType.scrollDown);
+    expect(JarvisIntentParser.parseLocal('scroll up').type, JarvisIntentType.scrollUp);
+    expect(JarvisIntentParser.parseLocal('scroll kiri').type, JarvisIntentType.scrollLeft);
+    expect(JarvisIntentParser.parseLocal('scroll kanan').type, JarvisIntentType.scrollRight);
+    expect(JarvisIntentParser.parseLocal('kurang jauh').type, JarvisIntentType.scrollSensitivityUp);
+    expect(JarvisIntentParser.parseLocal('naikin sensitivitas scroll').type, JarvisIntentType.scrollSensitivityUp);
+    expect(JarvisIntentParser.parseLocal('kecepetan').type, JarvisIntentType.scrollSensitivityDown);
+    expect(JarvisIntentParser.parseLocal('turunin sensitivitas scroll').type, JarvisIntentType.scrollSensitivityDown);
+  });
 }

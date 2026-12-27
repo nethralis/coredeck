@@ -24,7 +24,14 @@ enum JarvisIntentType {
   focusApp,
   closeApp,
   closeTab,
+  scanScreen,
   clickOnScreen,
+  scrollUp,
+  scrollDown,
+  scrollLeft,
+  scrollRight,
+  scrollSensitivityUp,
+  scrollSensitivityDown,
   webSearch,
   discordSearchGuild,
   discordJoinVoice,
@@ -166,6 +173,35 @@ class JarvisIntentParser {
         requiresConfirmation: true,
         confirmationPrompt: 'Yakin ingin menidurkan laptop ke mode Sleep?',
       );
+    }
+
+    // 2. Universal Screen Scan ("scan", "scan layar", "pindai layar", "scan screen")
+    if (RegExp(r'^(?:scan|pindai)(?:\s+(?:layar|screen|halaman|page|ini|sekarang))?$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scanScreen, rawTranscript: original, numberValue: 0);
+    }
+
+    // 2b. Instant 0ms SendInput Scroll & Adaptive Scroll Sensitivity (zero AI quota!)
+    if (RegExp(
+      r'^(?:kurang jauh|scroll kurang jauh|lebih jauh|scroll lebih jauh|naikin sensitivitas scroll|naikkan sensitivitas scroll|tambah sensitivitas scroll|more scroll|increase scroll(?: sensitivity)?)$',
+    ).hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollSensitivityUp, rawTranscript: original);
+    }
+    if (RegExp(
+      r'^(?:kecepetan|kebanyakan|kejauhan|scroll kecepetan|scroll kejauhan|turunin sensitivitas scroll|turunkan sensitivitas scroll|kurangi sensitivitas scroll|less scroll|decrease scroll(?: sensitivity)?)$',
+    ).hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollSensitivityDown, rawTranscript: original);
+    }
+    if (RegExp(r'^(?:scroll|gulir|geser)\s+(?:ke\s+)?(?:bawah|down)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollDown, rawTranscript: original);
+    }
+    if (RegExp(r'^(?:scroll|gulir|geser)\s+(?:ke\s+)?(?:atas|up)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollUp, rawTranscript: original);
+    }
+    if (RegExp(r'^(?:scroll|gulir|geser)\s+(?:ke\s+)?(?:kiri|left)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollLeft, rawTranscript: original);
+    }
+    if (RegExp(r'^(?:scroll|gulir|geser)\s+(?:ke\s+)?(?:kanan|right)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.scrollRight, rawTranscript: original);
     }
 
     // Defer explicit multi-step chains ("buka helium lalu cari ...", "open helium and then close tab")
@@ -568,7 +604,14 @@ class JarvisIntentParser {
       'focusApp' => JarvisIntentType.focusApp,
       'closeApp' => JarvisIntentType.closeApp,
       'closeTab' || 'close_tab' => JarvisIntentType.closeTab,
+      'scanScreen' || 'scan_screen' => JarvisIntentType.scanScreen,
       'clickOnScreen' || 'click_on_screen' => JarvisIntentType.clickOnScreen,
+      'scrollUp' || 'scroll_up' => JarvisIntentType.scrollUp,
+      'scrollDown' || 'scroll_down' => JarvisIntentType.scrollDown,
+      'scrollLeft' || 'scroll_left' => JarvisIntentType.scrollLeft,
+      'scrollRight' || 'scroll_right' => JarvisIntentType.scrollRight,
+      'scrollSensitivityUp' || 'scroll_sensitivity_up' => JarvisIntentType.scrollSensitivityUp,
+      'scrollSensitivityDown' || 'scroll_sensitivity_down' => JarvisIntentType.scrollSensitivityDown,
       'webSearch' => JarvisIntentType.webSearch,
       'discordSearchGuild' => JarvisIntentType.discordSearchGuild,
       'discordJoinVoice' => JarvisIntentType.discordJoinVoice,

@@ -443,6 +443,59 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal("https://www.youtube.com/", ytHome!.AbsoluteUri);
     }
 
+    [Fact]
+    public void NaraAssistantService_UniversalScanCache_MatchesAliasesAndInvalidatesOnWindowOrScroll()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_scan_cache.dpapi"));
+        var svc = new NaraAssistantService(store);
+
+        var parsedEls = NaraAssistantService.ParseScanElementsJson(
+            """
+            {
+              "elements": [
+                {"name": "Like", "aliases": ["heart", "love", "suka"], "x": 0.92, "y": 0.54},
+                {"name": "Comment", "aliases": ["komentar", "balas"], "x": 0.92, "y": 0.64},
+                {"name": "Next Video Arrow", "aliases": ["down arrow", "panah bawah"], "x": 0.95, "y": 0.78}
+              ]
+            }
+            """);
+        Assert.Equal(3, parsedEls.Count);
+
+        var winA = new ForegroundWindowMeta(1001, "chrome", "Helium", "Video Feed - Helium");
+        var winB = new ForegroundWindowMeta(2002, "code", "VS Code", "Program.cs - VS Code");
+
+        svc.SetScanCacheForTest(new NaraScreenScanCache(
+            winA.Hwnd, winA.ProcessName, winA.AppName, winA.Title, 0, DateTimeOffset.UtcNow, parsedEls));
+
+        // Cache hit via Indonesian alias -> 0 Gemini calls!
+        var hit = svc.TryMatchCachedScanElement("klik tombol suka", 0, winA);
+        Assert.NotNull(hit);
+        Assert.True(hit!.Ok && hit.Found && hit.FromCache);
+        Assert.Equal("Like", hit.Label);
+        Assert.InRange(hit.X, 0.919, 0.921);
+
+        // Small scroll does NOT clear cache yet
+        svc.NotifyScrollActivity(120);
+        Assert.NotNull(svc.GetScanCacheSnapshot());
+
+        // Large scroll invalidates cache automatically
+        svc.NotifyScrollActivity(400);
+        Assert.Null(svc.GetScanCacheSnapshot());
+
+        // Re-populate cache, then switch foreground window -> invalidates automatically
+        svc.SetScanCacheForTest(new NaraScreenScanCache(
+            winA.Hwnd, winA.ProcessName, winA.AppName, winA.Title, 0, DateTimeOffset.UtcNow, parsedEls));
+        var afterSwitch = svc.TryMatchCachedScanElement("like", 0, winB);
+        Assert.Null(afterSwitch);
+        Assert.Null(svc.GetScanCacheSnapshot());
+
+        // Persistent scroll sensitivity in SQLite app_prefs
+        var db = new AppDbStore(Path.Combine(_tempDir, "scroll_prefs.db"));
+        Assert.Null(db.GetPref(DeckModuleRouter.ScrollStepPrefKey));
+        db.SetPref(DeckModuleRouter.ScrollStepPrefKey, "600");
+        Assert.Equal("600", db.GetPref(DeckModuleRouter.ScrollStepPrefKey));
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;

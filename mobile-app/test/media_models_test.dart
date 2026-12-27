@@ -392,7 +392,7 @@ void main() {
     const box = Size(915, 412);
     const src = Size(1920, 1080);
 
-    // landscapeLeft: punch-hole cutout on left (42dp) in Fill mode
+    // landscapeLeft: punch-hole cutout on left (42dp) in Fill mode — flush against safe edge
     const padLeft = EdgeInsets.only(left: 42);
     final boundsLeft = DisplayTouchMapper.computeSafeVideoBounds(
       boxSize: box,
@@ -400,8 +400,8 @@ void main() {
       fitMode: DisplayFitMode.fill,
       safePadding: padLeft,
     );
-    expect(boundsLeft.left, greaterThanOrEqualTo(42.0 + 8.0));
-    expect(boundsLeft.right, lessThanOrEqualTo(box.width - 8.0));
+    expect(boundsLeft.left, greaterThanOrEqualTo(42.0));
+    expect(boundsLeft.right, lessThanOrEqualTo(box.width));
 
     // landscapeRight (180° flip): punch-hole cutout flips to right (42dp)
     const padRight = EdgeInsets.only(right: 42);
@@ -411,8 +411,8 @@ void main() {
       fitMode: DisplayFitMode.fill,
       safePadding: padRight,
     );
-    expect(boundsRight.left, greaterThanOrEqualTo(8.0));
-    expect(boundsRight.right, lessThanOrEqualTo(box.width - 42.0 - 8.0));
+    expect(boundsRight.left, greaterThanOrEqualTo(0.0));
+    expect(boundsRight.right, lessThanOrEqualTo(box.width - 42.0));
 
     // effectiveSafePadding preserves viewPadding cutout even when immersiveSticky zeroes padding
     const mq = MediaQueryData(
