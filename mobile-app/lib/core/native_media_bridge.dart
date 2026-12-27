@@ -8,6 +8,8 @@ class NativeMediaBridge {
   static const MethodChannel _channel = MethodChannel('dev.coredeck/native_media');
   static const BasicMessageChannel<ByteData?> _h264FrameChannel =
       BasicMessageChannel<ByteData?>('dev.coredeck/h264_frame', BinaryCodec());
+  static const BasicMessageChannel<ByteData?> _audioPcmChannel =
+      BasicMessageChannel<ByteData?>('dev.coredeck/audio_pcm', BinaryCodec());
 
   static void setCallbacks({
     VoidCallback? onDecodeError,
@@ -92,6 +94,30 @@ class NativeMediaBridge {
   static Future<void> setScreenOrientation(String mode) async {
     try {
       await _channel.invokeMethod<bool>('setScreenOrientation', {'mode': mode});
+    } catch (_) {}
+  }
+
+  static Future<bool> startAudioPlayback({int sampleRate = 48000, int channels = 2}) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('audioStart', {
+        'sampleRate': sampleRate,
+        'channels': channels,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> enqueueAudioPcm(Uint8List pcmBytes) async {
+    try {
+      await _audioPcmChannel.send(ByteData.sublistView(pcmBytes));
+    } catch (_) {}
+  }
+
+  static Future<void> stopAudioPlayback() async {
+    try {
+      await _channel.invokeMethod<bool>('audioStop');
     } catch (_) {}
   }
 }

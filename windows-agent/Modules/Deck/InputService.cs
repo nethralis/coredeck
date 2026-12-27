@@ -40,6 +40,8 @@ public sealed class InputService
         ["HOME"] = 0x24, ["END"] = 0x23,
         ["PGUP"] = 0x21, ["PGDN"] = 0x22,
         ["UP"] = 0x26, ["DOWN"] = 0x28, ["LEFT"] = 0x25, ["RIGHT"] = 0x27,
+        ["PLUS"] = 0xBB, ["+"] = 0xBB, ["OEM_PLUS"] = 0xBB, ["EQUAL"] = 0xBB, ["="] = 0xBB,
+        ["MINUS"] = 0xBD, ["-"] = 0xBD, ["OEM_MINUS"] = 0xBD,
         ["PRINTSCREEN"] = 0x2C,
         ["VOLUME_MUTE"] = 0xAD,
         ["VOLUME_DOWN"] = 0xAE,

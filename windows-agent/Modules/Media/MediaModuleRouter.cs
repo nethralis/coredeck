@@ -9,15 +9,22 @@ using Microsoft.AspNetCore.Http;
 
 namespace CoreDeck.Agent.Modules.Media;
 
+public sealed record AudioRoutingRequest(string? Mode);
+
 public sealed class MediaModuleRouter
 {
     private readonly PhoneWebcamService _webcam;
     private readonly TouchInputService _touch;
+    private readonly AudioStreamService _audioStream;
 
-    public MediaModuleRouter(PhoneWebcamService webcam, TouchInputService touch)
+    public MediaModuleRouter(
+        PhoneWebcamService webcam,
+        TouchInputService touch,
+        AudioStreamService? audioStream = null)
     {
         _webcam = webcam;
         _touch = touch;
+        _audioStream = audioStream ?? new AudioStreamService();
     }
 
     public void MapEndpoints(WebApplication app)
@@ -68,6 +75,117 @@ public sealed class MediaModuleRouter
         });
 
         app.Map("/ws/display/stream", HandleDisplayStreamWsAsync);
+
+        // --- 3-Mode Audio Routing (PC Only / HP Only / PC + HP) ---
+        app.MapGet("/api/v1/media/audio-routing", () => Results.Ok(_audioStream.GetStatus()));
+
+        app.MapPost("/api/v1/media/audio-routing", (AudioRoutingRequest req) =>
+        {
+            var mode = AudioStreamService.ParseMode(req.Mode);
+            var status = _audioStream.SetMode(mode);
+            return Results.Ok(status);
+        });
+
+        app.Map("/ws/audio", HandleAudioStreamWsAsync);
+    }
+
+    private async Task HandleAudioStreamWsAsync(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var modeParam = ctx.Request.Query["mode"].FirstOrDefault();
+        var requestedMode = AudioStreamService.ParseMode(string.IsNullOrWhiteSpace(modeParam) ? "phone" : modeParam);
+
+        using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        var wsSendLock = new SemaphoreSlim(1, 1);
+
+        var (subId, reader, status) = _audioStream.Subscribe(requestedMode);
+
+        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+        {
+            type = "audio_config",
+            mode = status.Mode,
+            sampleRate = status.SampleRate,
+            channels = status.Channels,
+            encoding = "pcm16",
+            streaming = status.Streaming
+        }), linkedCts.Token);
+
+        var sendTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var pcmChunk in reader.ReadAllAsync(linkedCts.Token))
+                {
+                    if (socket.State != WebSocketState.Open) break;
+                    await wsSendLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (socket.State != WebSocketState.Open) break;
+                        await socket.SendAsync(pcmChunk, WebSocketMessageType.Binary, true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsSendLock.Release();
+                    }
+                }
+            }
+            catch
+            {
+                // Expected on mode switch to PC Only or disconnect.
+            }
+        }, linkedCts.Token);
+
+        var recvTask = Task.Run(async () =>
+        {
+            var buf = new byte[2048];
+            try
+            {
+                while (socket.State == WebSocketState.Open && !linkedCts.Token.IsCancellationRequested)
+                {
+                    var res = await socket.ReceiveAsync(buf, linkedCts.Token);
+                    if (res.MessageType == WebSocketMessageType.Close) break;
+                    if (res.MessageType != WebSocketMessageType.Text || res.Count <= 0) continue;
+
+                    using var doc = JsonDocument.Parse(buf.AsMemory(0, res.Count));
+                    if (!doc.RootElement.TryGetProperty("type", out var typeEl)) continue;
+                    if (string.Equals(typeEl.GetString(), "set_mode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var nextModeStr = doc.RootElement.TryGetProperty("mode", out var mEl) ? mEl.GetString() : "pc";
+                        var nextMode = AudioStreamService.ParseMode(nextModeStr);
+                        var updated = _audioStream.SetMode(nextMode);
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "audio_mode",
+                            mode = updated.Mode,
+                            streaming = updated.Streaming
+                        }), linkedCts.Token);
+                        if (nextMode == AudioRoutingMode.PcOnly) break;
+                    }
+                }
+            }
+            catch
+            {
+                // Expected on disconnect.
+            }
+        }, linkedCts.Token);
+
+        await Task.WhenAny(sendTask, recvTask);
+        linkedCts.Cancel();
+        _audioStream.Unsubscribe(subId);
+        try { await Task.WhenAll(sendTask, recvTask); } catch { }
+        wsSendLock.Dispose();
+
+        if (socket.State == WebSocketState.Open)
+        {
+            try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Audio stopped", CancellationToken.None); }
+            catch { }
+        }
     }
 
     private async Task HandleWebcamIngestWsAsync(HttpContext ctx)
@@ -580,6 +698,39 @@ public sealed class MediaModuleRouter
                                 {
                                     // Expected on rapid follow-up taps or disconnect.
                                 }
+                            }, checkToken);
+                        }
+                    }
+                    else if (type == "cursor")
+                    {
+                        var action = root.TryGetProperty("action", out var actEl) ? actEl.GetString() ?? "move" : "move";
+                        var dx = root.TryGetProperty("dx", out var dxEl) ? dxEl.GetInt32() : 0;
+                        var dy = root.TryGetProperty("dy", out var dyEl) ? dyEl.GetInt32() : 0;
+                        _touch.InjectRelativeCursor(action, dx, dy);
+
+                        if (TextInputDetector.ShouldCheckAfterTouchAction(action))
+                        {
+                            try { tapCursorCheckCts?.Cancel(); tapCursorCheckCts?.Dispose(); } catch { }
+                            tapCursorCheckCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCts.Token);
+                            var checkToken = tapCursorCheckCts.Token;
+
+                            _ = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    var detection = await TextInputDetector.DetectTextInputAsync(checkToken);
+                                    if (detection.IsTextInput && !checkToken.IsCancellationRequested)
+                                    {
+                                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                                        {
+                                            type = "cursor_input",
+                                            cursor = detection.Source == "ibeam" ? "ibeam" : "text_input",
+                                            source = detection.Source,
+                                            showKeyboard = true
+                                        }), checkToken);
+                                    }
+                                }
+                                catch { }
                             }, checkToken);
                         }
                     }

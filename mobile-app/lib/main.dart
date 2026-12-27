@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/audio_routing_controller.dart';
 import 'core/connection_manager.dart';
 import 'core/quick_access_prefs.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
@@ -91,6 +92,8 @@ class CoreDeckShell extends StatefulWidget {
 
 class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserver {
   final ConnectionManager _connectionManager = ConnectionManager();
+  late final AudioRoutingController _audioRoutingController =
+      AudioRoutingController(_connectionManager);
   final QuickAccessController _quickAccessController = QuickAccessController();
   int _tabIndex = 0;
 
@@ -110,6 +113,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _audioRoutingController.dispose();
     _connectionManager.dispose();
     _quickAccessController.dispose();
     super.dispose();
@@ -194,6 +198,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> with WidgetsBindingObserv
                 children: [
                   DeckScreen(
                     connectionManager: _connectionManager,
+                    audioRoutingController: _audioRoutingController,
                     onScanQr: _openQrPairing,
                   ),
                   ClipDropScreen(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/audio_routing_controller.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/native_media_bridge.dart';
@@ -14,11 +15,13 @@ import 'window_manager_sheet.dart';
 
 class DeckScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
+  final AudioRoutingController? audioRoutingController;
   final VoidCallback onScanQr;
 
   const DeckScreen({
     super.key,
     required this.connectionManager,
+    this.audioRoutingController,
     required this.onScanQr,
   });
 
@@ -1161,10 +1164,17 @@ class _DeckScreenState extends State<DeckScreen> {
               _ToolCard(
                 icon: Icons.graphic_eq_rounded,
                 title: 'Audio Mixer',
-                subtitle: 'Per-app & Output',
+                subtitle: widget.audioRoutingController != null &&
+                        widget.audioRoutingController!.mode != AudioRoutingMode.pc
+                    ? 'Route: ${widget.audioRoutingController!.mode.shortLabel}'
+                    : 'Per-app & Output',
                 accent: accent,
                 enabled: online,
-                onTap: () => showAudioMixerSheet(context, _deckService),
+                onTap: () => showAudioMixerSheet(
+                  context,
+                  _deckService,
+                  audioRoutingController: widget.audioRoutingController,
+                ),
               ),
               _ToolCard(
                 icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
@@ -1212,7 +1222,10 @@ class _DeckScreenState extends State<DeckScreen> {
                 enabled: online,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => SecondScreenPage(connectionManager: widget.connectionManager),
+                    builder: (_) => SecondScreenPage(
+                      connectionManager: widget.connectionManager,
+                      audioRoutingController: widget.audioRoutingController,
+                    ),
                   ),
                 ),
               ),
