@@ -56,6 +56,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
   bool _loadingChannels = false;
   bool _busyAction = false;
   bool _showSetup = false;
+  bool _showGuide = false;
   String? _error;
   Timer? _searchDebounce;
 
@@ -239,10 +240,105 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
     }
   }
 
+  Widget _buildGuideCard(ThemeData theme, Color accent) {
+    final muted = theme.colorScheme.secondary;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: Card(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: _showGuide ? accent.withValues(alpha: 0.45) : theme.dividerColor,
+          ),
+        ),
+        child: Column(
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => setState(() => _showGuide = !_showGuide),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                child: Row(
+                  children: [
+                    Icon(Icons.menu_book_rounded, size: 18, color: accent),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Panduan Setup Discord IPC',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    AnimatedRotation(
+                      turns: _showGuide ? 0.5 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      child: Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_showGuide) ...[
+              Divider(height: 1, color: theme.dividerColor),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Apa itu Discord IPC?',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Discord IPC adalah koneksi lokal langsung ke aplikasi Discord desktop di PC kamu. Kamu tidak perlu login ulang akun Discord di CoreDeck — semua perintah berjalan lokal dan aman di PC sendiri.',
+                      style: TextStyle(fontSize: 12, color: muted, height: 1.4),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Langkah Setup:',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    const _GuideStepRow(
+                      step: '1',
+                      text:
+                          'Buka Discord Developer Portal (discord.com/developers/applications) di browser PC, lalu klik New Application dan beri nama (misalnya CoreDeck).',
+                    ),
+                    const _GuideStepRow(
+                      step: '2',
+                      text:
+                          'Masuk ke menu OAuth2 di sisi kiri, lalu salin Client ID dan Client Secret (klik Reset Secret jika secret belum tampil).',
+                    ),
+                    const _GuideStepRow(
+                      step: '3',
+                      text:
+                          'Pada bagian Redirects, tambahkan URL http://127.0.0.1 lalu klik Save Changes.',
+                    ),
+                    const _GuideStepRow(
+                      step: '4',
+                      text:
+                          'Masukkan Client ID & Client Secret di form Setup CoreDeck ini, lalu tap Simpan & Authorize.',
+                    ),
+                    const _GuideStepRow(
+                      step: '5',
+                      text:
+                          'Pastikan aplikasi Discord Desktop sudah terbuka di PC, lalu klik Authorize pada pop-up izin yang muncul di Discord.',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
+    final errorColor = theme.colorScheme.error;
     final st = _status;
     final voiceChannels = _channels.where((c) => c.isVoice).toList();
     final textChannels = _channels.where((c) => !c.isVoice).toList();
@@ -273,15 +369,26 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     ),
                     Text(
                       st == null
-                          ? 'Memeriksa pipe discord-ipc-0...'
+                          ? 'Memeriksa koneksi Discord di PC...'
                           : (st.authenticated
-                              ? 'Terhubung via IPC · DPAPI OAuth2'
+                              ? 'Terhubung lokal ke Discord PC'
                               : (st.pipeAvailable
-                                  ? (st.configured ? 'Perlu Authorize di Discord PC' : 'Setup OAuth2 dibutuhkan')
-                                  : 'Discord Desktop belum aktif di PC')),
+                                  ? (st.configured
+                                      ? 'Perlu konfirmasi izin di Discord PC'
+                                      : 'Setup OAuth2 dibutuhkan')
+                                  : 'Discord Desktop belum terbuka di PC')),
                       style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
                     ),
                   ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Panduan Setup',
+                onPressed: () => setState(() => _showGuide = !_showGuide),
+                icon: Icon(
+                  Icons.help_outline_rounded,
+                  size: 20,
+                  color: _showGuide ? accent : null,
                 ),
               ),
               IconButton(
@@ -332,7 +439,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                 ),
                 TextButton.icon(
                   style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFFF87171),
+                    foregroundColor: errorColor,
                     visualDensity: VisualDensity.compact,
                   ),
                   onPressed: _busyAction ? null : _leaveVoice,
@@ -342,6 +449,9 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
               ],
             ),
           ),
+
+        // Collapsible Step-by-Step Guide Card
+        _buildGuideCard(theme, accent),
 
         // Collapsible OAuth2 Setup Card (DPAPI encrypted on PC)
         if (_showSetup)
@@ -357,7 +467,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Setup Discord OAuth2 (DPAPI PC)',
+                            'Setup Discord OAuth2 (Aman di PC)',
                             style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                           ),
                         ),
@@ -370,7 +480,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Buat app gratis di Discord Developer Portal, tambah Redirect URI http://127.0.0.1, lalu masukkan Client ID & Secret (disimpan terenkripsi Windows DPAPI).',
+                      'Salin Client ID & Client Secret dari Discord Developer Portal dengan Redirect URI http://127.0.0.1. Kredensial disimpan terenkripsi di PC kamu.',
                       style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary, height: 1.35),
                     ),
                     const SizedBox(height: 10),
@@ -405,10 +515,13 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                           child: FilledButton.icon(
                             onPressed: _busyAction ? null : _saveAndAuthorize,
                             icon: _busyAction
-                                ? const SizedBox(
+                                ? SizedBox(
                                     width: 14,
                                     height: 14,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: theme.colorScheme.onPrimary,
+                                    ),
                                   )
                                 : const Icon(Icons.verified_user_outlined, size: 17),
                             label: const Text('Simpan & Authorize'),
@@ -467,8 +580,8 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
               const SizedBox(width: 8),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFFF87171),
-                  side: BorderSide(color: const Color(0xFFF87171).withValues(alpha: 0.45)),
+                  foregroundColor: errorColor,
+                  side: BorderSide(color: errorColor.withValues(alpha: 0.45)),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
@@ -656,7 +769,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
                                   st?.configured == true
-                                      ? 'Tidak ada server yang cocok. Pastikan Discord Desktop aktif & sudah di-Authorize.'
+                                      ? 'Tidak ada server yang cocok. Pastikan Discord Desktop terbuka & sudah di-Authorize.'
                                       : 'Masukkan Discord Client ID & Secret di atas lalu tap Simpan & Authorize.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
@@ -702,6 +815,56 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                             ),
         ),
       ],
+    );
+  }
+}
+
+class _GuideStepRow extends StatelessWidget {
+  final String step;
+  final String text;
+
+  const _GuideStepRow({required this.step, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 20,
+            height: 20,
+            margin: const EdgeInsets.only(top: 1),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              step,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12,
+                color: theme.colorScheme.secondary,
+                height: 1.38,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

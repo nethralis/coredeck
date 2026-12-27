@@ -38,11 +38,14 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   Uint8List? _screenshotBytes;
   bool _capturingScreenshot = false;
   bool _uploadingFile = false;
+  int _uploadCurrentIndex = 0;
+  int _uploadTotalCount = 0;
   String? _pcFolder;
   List<SharedFileItem> _pcFiles = const [];
   final Set<String> _hiddenLocalNames = {};
   final Set<String> _selectedFileNames = {};
   bool _multiSelectFiles = false;
+  bool _folderExpanded = true;
   bool _loadedForOnline = false;
 
   @override
@@ -110,6 +113,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         _pcFiles = files;
         final existing = files.map((f) => f.name).toSet();
         _selectedFileNames.removeWhere((n) => !existing.contains(n));
+        if (_selectedFileNames.isEmpty) _multiSelectFiles = false;
       });
     } catch (_) {}
   }
@@ -117,10 +121,47 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   List<SharedFileItem> get _visibleFiles =>
       _pcFiles.where((f) => !_hiddenLocalNames.contains(f.name)).toList();
 
+  String get _folderDisplayName {
+    final raw = _pcFolder?.trim();
+    if (raw == null || raw.isEmpty) return 'Downloads\\CoreDeck';
+    final parts = raw.split(RegExp(r'[\\/]+')).where((p) => p.isNotEmpty).toList();
+    return parts.isEmpty ? raw : parts.last;
+  }
+
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), duration: const Duration(milliseconds: 1700)),
+      SnackBar(content: Text(msg), duration: const Duration(milliseconds: 1800)),
+    );
+  }
+
+  void _showAutoCopyHelpDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.content_copy_rounded, size: 20),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Cara Kerja Auto Copy',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Saat fitur ini aktif, setiap teks atau tautan yang kamu salin (Ctrl+C) di laptop akan otomatis langsung tersalin ke clipboard HP ini selama terhubung ke CoreDeck.',
+          style: TextStyle(fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Mengerti'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -229,38 +270,84 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     }
   }
 
-  Future<void> _pickAndUploadFile() async {
+  Future<void> _pickAndUploadFiles() async {
     try {
-      final result = await FilePicker.platform.pickFiles(withData: true);
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        withData: true,
+      );
       if (result == null || result.files.isEmpty) return;
 
-      final picked = result.files.first;
-      Uint8List? bytes = picked.bytes;
-      if (bytes == null && picked.path != null) {
-        bytes = await File(picked.path!).readAsBytes();
-      }
-      if (bytes == null) {
-        _snack('Gagal membaca file.');
-        return;
+      final pickedFiles = result.files;
+      int uploadedCount = 0;
+      int skippedOversize = 0;
+      int failedCount = 0;
+      String? lastUploadedName;
+
+      setState(() {
+        _uploadingFile = true;
+        _uploadTotalCount = pickedFiles.length;
+        _uploadCurrentIndex = 0;
+      });
+
+      for (int i = 0; i < pickedFiles.length; i++) {
+        if (!mounted) return;
+        setState(() => _uploadCurrentIndex = i + 1);
+
+        final picked = pickedFiles[i];
+        try {
+          Uint8List? bytes = picked.bytes;
+          if (bytes == null && picked.path != null) {
+            bytes = await File(picked.path!).readAsBytes();
+          }
+          if (bytes == null) {
+            failedCount++;
+            continue;
+          }
+          if (bytes.length > 50 * 1024 * 1024) {
+            skippedOversize++;
+            continue;
+          }
+
+          final saved = await _service.uploadFile(fileName: picked.name, bytes: bytes);
+          _hiddenLocalNames.remove(saved.name);
+          uploadedCount++;
+          lastUploadedName = '${saved.name} (${saved.formattedSize})';
+        } catch (_) {
+          failedCount++;
+        }
       }
 
-      if (bytes.length > 50 * 1024 * 1024) {
-        _snack('Ukuran file maksimal 50 MB.');
-        return;
-      }
-
-      setState(() => _uploadingFile = true);
-      final saved = await _service.uploadFile(fileName: picked.name, bytes: bytes);
       if (!mounted) return;
       setState(() {
         _uploadingFile = false;
-        _hiddenLocalNames.remove(saved.name);
+        _uploadCurrentIndex = 0;
+        _uploadTotalCount = 0;
+        _folderExpanded = true;
       });
-      _snack('Terkirim ke PC: ${saved.name} (${saved.formattedSize})');
+
+      if (uploadedCount == 1 && pickedFiles.length == 1 && lastUploadedName != null) {
+        _snack('Terkirim ke PC: $lastUploadedName');
+      } else if (uploadedCount > 0) {
+        final extras = <String>[];
+        if (skippedOversize > 0) extras.add('$skippedOversize melebihi 50 MB');
+        if (failedCount > 0) extras.add('$failedCount gagal');
+        final suffix = extras.isEmpty ? '' : ' (${extras.join(', ')})';
+        _snack('$uploadedCount/${pickedFiles.length} file terkirim ke PC$suffix.');
+      } else if (skippedOversize > 0) {
+        _snack('Ukuran file maksimal 50 MB.');
+      } else {
+        _snack('Gagal mengirim file ke PC.');
+      }
+
       await _refreshAll();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _uploadingFile = false);
+      setState(() {
+        _uploadingFile = false;
+        _uploadCurrentIndex = 0;
+        _uploadTotalCount = 0;
+      });
       _snack('Gagal upload file: $e');
     }
   }
@@ -276,6 +363,22 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     } catch (e) {
       _snack('Gagal unduh file: $e');
     }
+  }
+
+  void _toggleSelectAllFiles(List<SharedFileItem> visibleFiles) {
+    final allSelected =
+        visibleFiles.isNotEmpty && _selectedFileNames.length == visibleFiles.length;
+    setState(() {
+      if (allSelected) {
+        _selectedFileNames.clear();
+        _multiSelectFiles = false;
+      } else {
+        _multiSelectFiles = true;
+        _selectedFileNames
+          ..clear()
+          ..addAll(visibleFiles.map((f) => f.name));
+      }
+    });
   }
 
   Future<void> _confirmDeleteFiles(List<String> targetNames, {required String title}) async {
@@ -381,8 +484,12 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
+    final muted = theme.colorScheme.secondary;
+    final errorColor = theme.colorScheme.error;
     final online = widget.connectionManager.status.isOnline;
     final visibleFiles = _visibleFiles;
+    final allSelected =
+        visibleFiles.isNotEmpty && _selectedFileNames.length == visibleFiles.length;
     final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
 
     return RefreshIndicator(
@@ -397,7 +504,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               fontSize: 11,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.7,
-              color: theme.colorScheme.secondary,
+              color: muted,
             ),
           ),
           const SizedBox(height: 8),
@@ -411,9 +518,15 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                     children: [
                       const Expanded(
                         child: Text(
-                          'Auto-copy dari PC ke HP',
+                          'Auto Copy dari PC ke HP',
                           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
+                      ),
+                      IconButton(
+                        tooltip: 'Cara kerja Auto Copy',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _showAutoCopyHelpDialog,
+                        icon: Icon(Icons.help_outline_rounded, size: 19, color: muted),
                       ),
                       Switch(
                         value: _autoCopyFromPc,
@@ -421,6 +534,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 4),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
@@ -438,7 +552,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                       style: TextStyle(
                         fontSize: 12.5,
                         color: (_pcClipboardText == null || _pcClipboardText!.isEmpty)
-                            ? theme.colorScheme.secondary
+                            ? muted
                             : null,
                       ),
                     ),
@@ -483,7 +597,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         child: FilledButton.tonalIcon(
                           onPressed: online ? _pushPhoneClipboardToPc : null,
                           icon: const Icon(Icons.upload_rounded, size: 17),
-                          label: const Text('HP → PC'),
+                          label: const Text('HP ke PC'),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -491,7 +605,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         child: OutlinedButton.icon(
                           onPressed: online ? _copyPcClipboardToPhone : null,
                           icon: const Icon(Icons.download_rounded, size: 17),
-                          label: const Text('PC → HP'),
+                          label: const Text('PC ke HP'),
                         ),
                       ),
                     ],
@@ -524,14 +638,14 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           ),
 
           const SizedBox(height: 18),
-          // 2. 1-Tap Screenshot Card (Tap to fullscreen pinch-zoom + Save to Gallery + Share)
+          // 2. 1-Tap Screenshot Card
           Text(
-            '1-TAP SCREENSHOT PC → HP',
+            '1-TAP SCREENSHOT PC KE HP',
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.7,
-              color: theme.colorScheme.secondary,
+              color: muted,
             ),
           ),
           const SizedBox(height: 8),
@@ -547,25 +661,30 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         child: FilledButton.icon(
                           onPressed: (online && !_capturingScreenshot) ? _takeScreenshot : null,
                           icon: _capturingScreenshot
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 16,
                                   height: 16,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: theme.colorScheme.onPrimary,
+                                  ),
                                 )
                               : const Icon(Icons.screenshot_monitor_rounded, size: 18),
-                          label: Text(_capturingScreenshot ? 'Mengambil...' : 'Ambil Screenshot Layar PC'),
+                          label: Text(
+                            _capturingScreenshot ? 'Mengambil...' : 'Ambil Screenshot Layar PC',
+                          ),
                         ),
                       ),
                       if (_screenshotBytes != null) ...[
                         const SizedBox(width: 6),
                         IconButton.outlined(
-                          tooltip: 'Save to Gallery',
+                          tooltip: 'Simpan ke Galeri',
                           onPressed: _saveScreenshotToGallery,
                           icon: const Icon(Icons.save_alt_rounded, size: 19),
                         ),
                         const SizedBox(width: 6),
                         IconButton.outlined(
-                          tooltip: 'Share',
+                          tooltip: 'Bagikan',
                           onPressed: _shareScreenshot,
                           icon: const Icon(Icons.share_rounded, size: 19),
                         ),
@@ -616,7 +735,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           ),
 
           const SizedBox(height: 18),
-          // 3. Fast File Transfer Card with Single + Multi-Select + Clear Delete
+          // 3. Fast File Transfer Section with Multi-File Upload & Collapsible Folder Dropdown
           Row(
             children: [
               Expanded(
@@ -626,158 +745,323 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.7,
-                    color: theme.colorScheme.secondary,
+                    color: muted,
                   ),
                 ),
               ),
-              if (visibleFiles.isNotEmpty) ...[
-                IconButton(
-                  tooltip: _multiSelectFiles ? 'Batal Pilih' : 'Multi-Select',
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    _multiSelectFiles ? Icons.checklist_rounded : Icons.check_box_outline_blank_rounded,
-                    size: 19,
-                    color: _multiSelectFiles ? accent : null,
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _multiSelectFiles = !_multiSelectFiles;
-                      if (!_multiSelectFiles) _selectedFileNames.clear();
-                    });
-                  },
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 ),
-                TextButton(
-                  onPressed: () => _confirmDeleteFiles(
-                    visibleFiles.map((f) => f.name).toList(),
-                    title: 'Clear Semua File?',
-                  ),
-                  child: const Text('Clear', style: TextStyle(fontSize: 12)),
-                ),
-              ],
-              TextButton.icon(
-                onPressed: (online && !_uploadingFile) ? _pickAndUploadFile : null,
+                onPressed: (online && !_uploadingFile) ? _pickAndUploadFiles : null,
                 icon: _uploadingFile
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 14,
                         height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
                       )
-                    : const Icon(Icons.upload_file_rounded, size: 18),
-                label: Text(_uploadingFile ? 'Mengirim...' : 'Kirim'),
+                    : Icon(Icons.upload_file_rounded, size: 17, color: online ? accent : muted),
+                label: Text(
+                  _uploadingFile
+                      ? 'Mengirim $_uploadCurrentIndex/$_uploadTotalCount...'
+                      : 'Kirim File',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
               ),
             ],
           ),
-          if (_selectedFileNames.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  foregroundColor: const Color(0xFFF87171),
+          if (_uploadingFile) ...[
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.cloud_upload_outlined, size: 17, color: accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Mengirim $_uploadCurrentIndex/$_uploadTotalCount file...',
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: _uploadTotalCount > 0
+                            ? (_uploadCurrentIndex / _uploadTotalCount).clamp(0.0, 1.0)
+                            : null,
+                        minHeight: 5,
+                      ),
+                    ),
+                  ],
                 ),
-                onPressed: () => _confirmDeleteFiles(
-                  _selectedFileNames.toList(),
-                  title: 'Hapus ${_selectedFileNames.length} File Dipilih?',
-                ),
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                label: Text('Hapus Terpilih (${_selectedFileNames.length})'),
               ),
             ),
           ],
-          if (_pcFolder != null && _pcFolder!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                'Folder PC: $_pcFolder',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
-              ),
-            ),
-          if (visibleFiles.isEmpty)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  online
-                      ? 'Belum ada file di daftar ClipDrop. Tarik ke bawah untuk refresh atau kirim file dari HP.'
-                      : 'Hubungkan ke PC untuk transfer file.',
-                  style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
-                ),
-              ),
-            )
-          else
-            for (final f in visibleFiles) ...[
-              Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: _selectedFileNames.contains(f.name) ? accent : theme.dividerColor,
-                    width: _selectedFileNames.contains(f.name) ? 1.4 : 1,
+          const SizedBox(height: 8),
+
+          // Collapsible Folder Dropdown Card
+          Card(
+            child: Column(
+              children: [
+                InkWell(
+                  borderRadius: BorderRadius.vertical(
+                    top: const Radius.circular(12),
+                    bottom: Radius.circular(_folderExpanded ? 0 : 12),
                   ),
-                ),
-                child: ListTile(
-                  dense: true,
-                  leading: _multiSelectFiles
-                      ? Checkbox(
-                          value: _selectedFileNames.contains(f.name),
-                          onChanged: (checked) {
-                            setState(() {
-                              if (checked == true) {
-                                _selectedFileNames.add(f.name);
-                              } else {
-                                _selectedFileNames.remove(f.name);
-                              }
-                            });
-                          },
-                        )
-                      : Icon(Icons.insert_drive_file_outlined, color: accent, size: 22),
-                  title: Text(
-                    f.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                  ),
-                  subtitle: Text(
-                    f.formattedSize,
-                    style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
-                  ),
-                  onTap: _multiSelectFiles
-                      ? () {
-                          setState(() {
-                            if (_selectedFileNames.contains(f.name)) {
-                              _selectedFileNames.remove(f.name);
-                            } else {
-                              _selectedFileNames.add(f.name);
-                            }
-                          });
-                        }
-                      : null,
-                  trailing: _multiSelectFiles
-                      ? null
-                      : Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              tooltip: 'Unduh & Share ke HP',
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.download_rounded, size: 20),
-                              onPressed: online ? () => _downloadAndShareFile(f) : null,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _folderExpanded = !_folderExpanded);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            _folderExpanded ? Icons.folder_open_rounded : Icons.folder_rounded,
+                            size: 18,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _folderDisplayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              if (_pcFolder != null && _pcFolder!.isNotEmpty)
+                                Text(
+                                  _pcFolder!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: muted),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: theme.scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: theme.dividerColor),
+                          ),
+                          child: Text(
+                            '${visibleFiles.length} file',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: muted,
                             ),
-                            IconButton(
-                              tooltip: 'Hapus',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        AnimatedRotation(
+                          turns: _folderExpanded ? 0.5 : 0.0,
+                          duration: const Duration(milliseconds: 180),
+                          child: Icon(Icons.keyboard_arrow_down_rounded, size: 22, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                if (_folderExpanded) ...[
+                  Divider(height: 1, color: theme.dividerColor),
+                  if (visibleFiles.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        online
+                            ? 'Belum ada file di daftar ClipDrop. Tarik ke bawah untuk refresh atau kirim file dari HP.'
+                            : 'Hubungkan ke PC untuk transfer file.',
+                        style: TextStyle(fontSize: 12.5, color: muted),
+                      ),
+                    )
+                  else ...[
+                    // Expanded Folder Toolbar: Select All / Batal Semua + Clear
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+                      child: Row(
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.delete_outline_rounded, size: 19, color: Color(0xFFF87171)),
-                              onPressed: () => _confirmDeleteFiles(
-                                [f.name],
-                                title: 'Hapus File?',
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              foregroundColor: allSelected ? accent : null,
+                              side: BorderSide(
+                                color: allSelected ? accent : theme.dividerColor,
                               ),
                             ),
-                          ],
+                            onPressed: () => _toggleSelectAllFiles(visibleFiles),
+                            icon: Icon(
+                              allSelected
+                                  ? Icons.deselect_rounded
+                                  : Icons.select_all_rounded,
+                              size: 16,
+                            ),
+                            label: Text(
+                              allSelected ? 'Batal Semua' : 'Select All',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: _multiSelectFiles ? 'Keluar Mode Pilih' : 'Pilih Beberapa',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              _multiSelectFiles
+                                  ? Icons.checklist_rounded
+                                  : Icons.check_box_outline_blank_rounded,
+                              size: 19,
+                              color: _multiSelectFiles ? accent : muted,
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _multiSelectFiles = !_multiSelectFiles;
+                                if (!_multiSelectFiles) _selectedFileNames.clear();
+                              });
+                            },
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => _confirmDeleteFiles(
+                              visibleFiles.map((f) => f.name).toList(),
+                              title: 'Bersihkan Semua File?',
+                            ),
+                            child: const Text('Clear', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_selectedFileNames.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              foregroundColor: errorColor,
+                            ),
+                            onPressed: () => _confirmDeleteFiles(
+                              _selectedFileNames.toList(),
+                              title: 'Hapus ${_selectedFileNames.length} File Dipilih?',
+                            ),
+                            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                            label: Text('Hapus Terpilih (${_selectedFileNames.length})'),
+                          ),
                         ),
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
+                      ),
+                    ListView.separated(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+                      itemCount: visibleFiles.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (_, idx) {
+                        final f = visibleFiles[idx];
+                        final selected = _selectedFileNames.contains(f.name);
+                        return Container(
+                          decoration: BoxDecoration(
+                            color: theme.scaffoldBackgroundColor,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: selected ? accent : theme.dividerColor,
+                              width: selected ? 1.3 : 1,
+                            ),
+                          ),
+                          child: ListTile(
+                            dense: true,
+                            leading: _multiSelectFiles
+                                ? Checkbox(
+                                    value: selected,
+                                    onChanged: (checked) {
+                                      setState(() {
+                                        if (checked == true) {
+                                          _selectedFileNames.add(f.name);
+                                        } else {
+                                          _selectedFileNames.remove(f.name);
+                                        }
+                                      });
+                                    },
+                                  )
+                                : Icon(Icons.insert_drive_file_outlined, color: accent, size: 20),
+                            title: Text(
+                              f.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              f.formattedSize,
+                              style: TextStyle(fontSize: 11.5, color: muted),
+                            ),
+                            onTap: _multiSelectFiles
+                                ? () {
+                                    setState(() {
+                                      if (selected) {
+                                        _selectedFileNames.remove(f.name);
+                                      } else {
+                                        _selectedFileNames.add(f.name);
+                                      }
+                                    });
+                                  }
+                                : null,
+                            trailing: _multiSelectFiles
+                                ? null
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: 'Unduh & Bagikan ke HP',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.download_rounded, size: 20),
+                                        onPressed: online ? () => _downloadAndShareFile(f) : null,
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Hapus',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 19,
+                                          color: errorColor,
+                                        ),
+                                        onPressed: () => _confirmDeleteFiles(
+                                          [f.name],
+                                          title: 'Hapus File?',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     );

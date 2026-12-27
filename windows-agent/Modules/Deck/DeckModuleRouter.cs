@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -20,7 +21,8 @@ public sealed record WebSearchRequest(string? Engine, string? Query);
 public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
-public sealed record NaraResolveRequest(string? Transcript, string? Locale);
+public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
+public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
 
 public sealed class DeckModuleRouter : IDisposable
 {
@@ -30,7 +32,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly WindowManagerService _windows;
     private readonly AppDbStore _dbStore;
     private readonly DiscordIpcService _discord;
-    private readonly NaraAssistantService _nara = new();
+    private readonly NaraAssistantService _nara;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -41,7 +43,9 @@ public sealed class DeckModuleRouter : IDisposable
         InputService input,
         WindowManagerService windows,
         AppDbStore dbStore,
-        DiscordIpcService? discord = null)
+        DiscordIpcService? discord = null,
+        DpapiSecretStore? secretStore = null,
+        NaraAssistantService? nara = null)
     {
         _power = power;
         _audio = audio;
@@ -49,6 +53,7 @@ public sealed class DeckModuleRouter : IDisposable
         _windows = windows;
         _dbStore = dbStore;
         _discord = discord ?? new DiscordIpcService();
+        _nara = nara ?? new NaraAssistantService(secretStore);
     }
 
     public void MapEndpoints(WebApplication app)
@@ -174,6 +179,12 @@ public sealed class DeckModuleRouter : IDisposable
             return ok ? Results.Ok(new { ok = true }) : Results.BadRequest(new { error = "invalid_keys" });
         });
 
+        app.MapPost("/api/v1/deck/input/close-tab", () =>
+        {
+            var ok = _input.SendCloseTab();
+            return ok ? Results.Ok(new { ok = true, keys = new[] { "CTRL", "W" } }) : Results.BadRequest(new { ok = false });
+        });
+
         app.MapPost("/api/v1/deck/input/text", (TypeTextRequest req) =>
         {
             if (string.IsNullOrEmpty(req.Text)) return Results.BadRequest(new { error = "empty_text" });
@@ -230,6 +241,25 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/deck/apps/action", (AppActionRequest req) =>
         {
+            var act = (req.Action ?? "open").Trim().ToLowerInvariant();
+            if (act is "close_tab" or "closetab")
+            {
+                // Strictly closes ONLY the active tab (Ctrl+W), NEVER the whole browser window!
+                if (!string.IsNullOrWhiteSpace(req.App))
+                {
+                    var app = AppLauncherService.ResolveWhitelistedApp(req.App);
+                    if (app is not null)
+                    {
+                        var openWin = _windows.ListActiveWindows().FirstOrDefault(w => AppLauncherService.MatchesWindow(app, w));
+                        if (openWin is not null) _windows.FocusWindow(openWin.Hwnd);
+                    }
+                }
+                var sent = _input.SendCloseTab();
+                return sent
+                    ? Results.Ok(new AppActionResult(true, "close_tab", req.App ?? string.Empty, "Tab Aktif", "Tab aktif ditutup (Ctrl+W)."))
+                    : Results.BadRequest(new AppActionResult(false, "close_tab", req.App ?? string.Empty, "Tab Aktif", "Gagal menutup tab."));
+            }
+
             var res = AppLauncherService.ExecuteAppAction(req.App, req.Action, _windows);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
@@ -284,7 +314,51 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
-        // --- Nara Voice Assistant: Edge Neural TTS + On-Demand Silent Ollama Fallback ---
+        // --- Nara Voice & Chat Assistant: Edge Neural TTS + Gemini Flash / Groq (DPAPI Encrypted) ---
+        app.MapGet("/api/v1/nara/config", () =>
+        {
+            var cfg = _nara.GetPublicConfig();
+            return Results.Ok(new
+            {
+                provider = cfg.Provider,
+                geminiConfigured = cfg.GeminiConfigured,
+                geminiKeyHint = cfg.GeminiKeyHint,
+                groqConfigured = cfg.GroqConfigured,
+                groqKeyHint = cfg.GroqKeyHint,
+                ttsVoice = cfg.TtsVoice
+            });
+        });
+
+        app.MapPost("/api/v1/nara/config", (NaraConfigRequest req) =>
+        {
+            var (ok, cfg, err) = _nara.UpdateConfig(req.Provider, req.GeminiApiKey, req.GroqApiKey);
+            if (!ok)
+            {
+                return Results.BadRequest(new
+                {
+                    ok = false,
+                    error = err ?? "invalid_nara_config",
+                    provider = cfg.Provider,
+                    geminiConfigured = cfg.GeminiConfigured,
+                    geminiKeyHint = cfg.GeminiKeyHint,
+                    groqConfigured = cfg.GroqConfigured,
+                    groqKeyHint = cfg.GroqKeyHint,
+                    ttsVoice = cfg.TtsVoice
+                });
+            }
+
+            return Results.Ok(new
+            {
+                ok = true,
+                provider = cfg.Provider,
+                geminiConfigured = cfg.GeminiConfigured,
+                geminiKeyHint = cfg.GeminiKeyHint,
+                groqConfigured = cfg.GroqConfigured,
+                groqKeyHint = cfg.GroqKeyHint,
+                ttsVoice = cfg.TtsVoice
+            });
+        });
+
         app.MapPost("/api/v1/nara/tts", async (NaraTtsRequest req, CancellationToken ct) =>
         {
             var (ok, bytes, voice, err) = await _nara.SynthesizeNeuralTtsAsync(req.Text, req.Locale, ct);
@@ -299,7 +373,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/resolve", async (NaraResolveRequest req, CancellationToken ct) =>
         {
-            var res = await _nara.ResolveIntentWithOllamaAsync(req.Transcript, req.Locale, ct);
+            var res = await _nara.ResolveIntentAsync(req.Transcript, req.Locale, req.History, ct);
             return Results.Ok(res);
         });
     }

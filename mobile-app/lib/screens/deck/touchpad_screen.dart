@@ -251,14 +251,21 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       ('Enter', ['ENTER']),
                       ('Bksp', ['BACKSPACE']),
                       ('Win', ['WIN']),
-                      ('↑', ['UP']),
-                      ('↓', ['DOWN']),
-                      ('←', ['LEFT']),
-                      ('→', ['RIGHT']),
                     ])
                       ActionChip(
                         label: Text(entry.$1, style: const TextStyle(fontSize: 12)),
                         onPressed: () => widget.deckService.sendKeyboardCombo(entry.$2),
+                      ),
+                    for (final arrow in const [
+                      (Icons.keyboard_arrow_up_rounded, 'Up', ['UP']),
+                      (Icons.keyboard_arrow_down_rounded, 'Down', ['DOWN']),
+                      (Icons.keyboard_arrow_left_rounded, 'Left', ['LEFT']),
+                      (Icons.keyboard_arrow_right_rounded, 'Right', ['RIGHT']),
+                    ])
+                      ActionChip(
+                        tooltip: arrow.$2,
+                        label: Icon(arrow.$1, size: 17),
+                        onPressed: () => widget.deckService.sendKeyboardCombo(arrow.$3),
                       ),
                   ],
                 ),

@@ -44,7 +44,7 @@ class StatusBadge extends StatelessWidget {
       bgColor = latColor.withValues(alpha: isDark ? 0.14 : 0.10);
       primaryTextColor = accent;
     } else {
-      dotColor = isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+      dotColor = theme.colorScheme.secondary;
       borderColor = theme.dividerColor;
       bgColor = theme.colorScheme.surface;
       primaryTextColor = theme.colorScheme.secondary;

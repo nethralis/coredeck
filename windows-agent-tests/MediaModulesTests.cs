@@ -135,25 +135,32 @@ public sealed class MediaModulesTests
             Assert.DoesNotContain("-qmin", args);
             Assert.DoesNotContain("-qmax", args);
             Assert.DoesNotContain("vpp_qsv", args);
-            Assert.Contains("out_color_matrix=bt709:out_range=full", args);
+            Assert.DoesNotContain("cuda", args);
+            Assert.DoesNotContain("nvenc", args);
+            Assert.DoesNotContain("out_range=full", args);
+            Assert.DoesNotContain("color_range pc", args);
+            Assert.Contains("in_range=full:out_color_matrix=bt709:out_range=tv", args);
+            Assert.Contains("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", args);
             Assert.Contains("extra_hw_frames=8", args);
-            Assert.Contains("color_range pc", args);
-            Assert.Contains("colorspace bt709", args);
+            Assert.Contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv", args);
             Assert.Contains("-f flv pipe:1", args);
         }
 
         // Native 1:1 skips redundant luma scaling; downscale specifies explicit target dimensions and q=20 for <=10Mbps
         Assert.Contains("-thread_queue_size 2", gdiNative);
         Assert.Contains("-f lavfi -i \"ddagrab=output_idx=0:framerate=60:draw_mouse=1,hwdownload,format=bgra\"", dda);
-        Assert.Contains("scale=out_color_matrix=bt709:out_range=full,format=nv12", gdiNative);
-        Assert.Contains("scale=1280:720:out_color_matrix=bt709:out_range=full,format=nv12", gdiScaled);
+        Assert.Contains("scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", gdiNative);
+        Assert.Contains("scale=1280:720:in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", gdiScaled);
         Assert.Contains("-global_quality 20", gdiScaled);
 
-        // Turbo NVENC mode uses parallel ddagrab + CUDA h264_nvenc ULL zero-latency + FLV framing
+        // Turbo NVENC mode uses parallel ddagrab + CUDA h264_nvenc ULL zero-latency + BT.709 TV range + FLV framing
         var turbo = IntelQsvStreamRunner.BuildH264DdaNvencArgs(
             0, 1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080, 60, 16000, 21280, 32000, 90);
         Assert.Contains("-init_hw_device cuda=cu:0", turbo);
         Assert.Contains("ddagrab=output_idx=1:framerate=60:draw_mouse=1", turbo);
+        Assert.Contains("in_range=full:out_color_matrix=bt709:out_range=tv", turbo);
+        Assert.Contains("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", turbo);
+        Assert.Contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv", turbo);
         Assert.Contains("hwupload_cuda", turbo);
         Assert.Contains("-c:v h264_nvenc -preset p3 -tune ull -profile:v high", turbo);
         Assert.Contains("-zerolatency 1", turbo);

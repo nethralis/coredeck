@@ -1,6 +1,7 @@
-/// Deterministic offline voice intent parser (Bahasa Indonesia + English) for CoreDeck Jarvis.
+/// Deterministic offline voice intent parser (Bahasa Indonesia + English) for CoreDeck Nara.
 /// Runs instantaneously with zero network cost. Includes a pluggable [VoiceIntentFallback]
-/// interface (disabled/no-op by default) for future optional local LLM (Ollama) or Free Tier API integration.
+/// interface for cloud/LLM resolution (Gemini Flash / Groq via Windows Agent) including
+/// multi-step `actions[]` execution while preserving heavy-command confirmation guardrails.
 enum JarvisIntentType {
   muteMic,
   unmuteMic,
@@ -22,6 +23,7 @@ enum JarvisIntentType {
   openApp,
   focusApp,
   closeApp,
+  closeTab,
   webSearch,
   discordSearchGuild,
   discordJoinVoice,
@@ -38,6 +40,8 @@ class JarvisIntent {
   final int? numberValue;
   final bool requiresConfirmation;
   final String? confirmationPrompt;
+  final String? reply;
+  final List<JarvisIntent> actions;
 
   const JarvisIntent({
     required this.type,
@@ -47,19 +51,26 @@ class JarvisIntent {
     this.numberValue,
     this.requiresConfirmation = false,
     this.confirmationPrompt,
+    this.reply,
+    this.actions = const [],
   });
 
-  bool get isKnown => type != JarvisIntentType.unknown;
+  bool get isKnown => type != JarvisIntentType.unknown || actions.isNotEmpty;
+  bool get isMultiStep => actions.length > 1;
 }
 
-/// Optional pluggable fallback interface for future LLM integration (e.g., local Ollama
-/// or Free Tier API) invoked ONLY when the local deterministic parser returns [JarvisIntentType.unknown].
+/// Optional pluggable fallback interface for LLM integration (Gemini Flash / Groq via Windows Agent)
+/// invoked when the local deterministic parser returns [JarvisIntentType.unknown].
 /// Default implementation is [NoOpVoiceIntentFallback] (disabled, zero network/CPU overhead).
 abstract interface class VoiceIntentFallback {
   bool get isEnabled;
   String get providerName;
 
-  Future<JarvisIntent?> resolve(String transcript, {String locale = 'id_ID'});
+  Future<JarvisIntent?> resolve(
+    String transcript, {
+    String locale = 'id_ID',
+    List<Map<String, String>> history = const [],
+  });
 }
 
 /// Default no-op fallback (disabled by default — 100% offline & zero cost).
@@ -73,11 +84,18 @@ class NoOpVoiceIntentFallback implements VoiceIntentFallback {
   String get providerName => 'disabled';
 
   @override
-  Future<JarvisIntent?> resolve(String transcript, {String locale = 'id_ID'}) async => null;
+  Future<JarvisIntent?> resolve(
+    String transcript, {
+    String locale = 'id_ID',
+    List<Map<String, String>> history = const [],
+  }) async =>
+      null;
 }
 
 class JarvisIntentParser {
   static const Map<String, String> _appAliases = {
+    'helium browser': 'helium',
+    'helium': 'helium',
     'google chrome': 'chrome',
     'chrome': 'chrome',
     'krom': 'chrome',
@@ -148,12 +166,31 @@ class JarvisIntentParser {
         confirmationPrompt: 'Yakin ingin menidurkan laptop ke mode Sleep?',
       );
     }
+
+    // Defer explicit multi-step chains ("buka helium lalu cari ...", "open helium and then close tab")
+    // to backend AI resolver so all steps execute in order.
+    if (_looksLikeMultiStepCommand(text)) {
+      return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
+    }
+
     if (RegExp(r'\b(lock|kunci)\b').hasMatch(text) &&
-        (text.contains('pc') || text.contains('laptop') || text.contains('layar') || text.contains('screen') || text == 'lock' || text == 'kunci')) {
+        (text.contains('pc') ||
+            text.contains('laptop') ||
+            text.contains('layar') ||
+            text.contains('screen') ||
+            text == 'lock' ||
+            text == 'kunci')) {
       return JarvisIntent(type: JarvisIntentType.lockPc, rawTranscript: original);
     }
 
-    // 2. Discord Voice & Server Commands
+    // 2. Close Browser Tab (MUST run before Close App so "tutup tab" NEVER closes the whole browser!)
+    if (RegExp(
+      r'\b(tutup|close)\s+(?:the\s+|this\s+|current\s+|browser\s+|active\s+)?tab(?:\s+(?:ini|sekarang|browser|chrome|helium))?\b',
+    ).hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.closeTab, rawTranscript: original);
+    }
+
+    // 3. Discord Voice & Server Commands
     if (RegExp(r'\b(keluar|leave|disconnect|putus)\b.*\b(voice|vc|call|discord)\b').hasMatch(text) ||
         RegExp(r'\b(leave voice|keluar voice|keluar vc)\b').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.discordLeaveVoice, rawTranscript: original);
@@ -203,7 +240,7 @@ class JarvisIntentParser {
       }
     }
 
-    // 3. Safe Web Search ("cari <kata> di Google/YouTube" or "search <query> on Google/YouTube")
+    // 4. Safe Web Search ("cari <kata> di Google/YouTube" or "search <query> on Google/YouTube")
     final searchWithEngine = RegExp(
       r'\b(?:cari|carikan|search|google|putar)\s+(.+?)\s+(?:di|on|in)\s+(youtube|yt|google)\b',
     ).firstMatch(text);
@@ -249,8 +286,9 @@ class JarvisIntentParser {
       }
     }
 
-    // 4. Mic Mute / Unmute
-    if (RegExp(r'\b(unmute|nyalakan|nyalain|hidupkan|aktifkan|open)\b.*\b(mic|mik|mikrofon|microphone)\b').hasMatch(text) ||
+    // 5. Mic Mute / Unmute
+    if (RegExp(r'\b(unmute|nyalakan|nyalain|hidupkan|aktifkan|open)\b.*\b(mic|mik|mikrofon|microphone)\b')
+            .hasMatch(text) ||
         RegExp(r'\b(mic|mik|mikrofon)\b.*\b(on|nyala|hidup|aktif|unmute)\b').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.unmuteMic, rawTranscript: original);
     }
@@ -262,7 +300,7 @@ class JarvisIntentParser {
       return JarvisIntent(type: JarvisIntentType.toggleMic, rawTranscript: original);
     }
 
-    // 5. Volume Control (Volume X%, naik/turun, up/down)
+    // 6. Volume Control (Volume X%, naik/turun, up/down)
     if (RegExp(r'\b(volume|vol|suara|audio)\b').hasMatch(text)) {
       final numMatch = RegExp(r'\b(\d{1,3})\s*%?').firstMatch(text);
       if (numMatch != null) {
@@ -275,15 +313,17 @@ class JarvisIntentParser {
           );
         }
       }
-      if (RegExp(r'\b(naik|naikkan|naikin|besar|besarkan|keras|keraskan|tambah|up|increase|louder|higher)\b').hasMatch(text)) {
+      if (RegExp(r'\b(naik|naikkan|naikin|besar|besarkan|keras|keraskan|tambah|up|increase|louder|higher)\b')
+          .hasMatch(text)) {
         return JarvisIntent(type: JarvisIntentType.volumeUp, rawTranscript: original);
       }
-      if (RegExp(r'\b(turun|turunkan|turunin|kecil|kecilkan|pelan|pelankan|kurang|down|decrease|lower|quieter)\b').hasMatch(text)) {
+      if (RegExp(r'\b(turun|turunkan|turunin|kecil|kecilkan|pelan|pelankan|kurang|down|decrease|lower|quieter)\b')
+          .hasMatch(text)) {
         return JarvisIntent(type: JarvisIntentType.volumeDown, rawTranscript: original);
       }
     }
 
-    // 6. Screenshot (all screens first, then single primary screen)
+    // 7. Screenshot (all screens first, then single primary screen)
     if (RegExp(r'\b(screenshot|screen shot|tangkap layar|ss|foto layar)\b').hasMatch(text)) {
       if (RegExp(r'\b(semua|all|seluruh|kedua|multi|dua monitor|2 monitor|all screens|both)\b').hasMatch(text)) {
         return JarvisIntent(type: JarvisIntentType.screenshotAll, rawTranscript: original);
@@ -295,7 +335,7 @@ class JarvisIntentParser {
       return JarvisIntent(type: JarvisIntentType.screenshotAll, rawTranscript: original);
     }
 
-    // 7. Quick Profiles (Mode Gaming / Kerja / Nonton)
+    // 8. Quick Profiles (Mode Gaming / Kerja / Nonton)
     if (RegExp(r'\b(mode|profile|profil)\b').hasMatch(text)) {
       if (RegExp(r'\b(gaming|game|main)\b').hasMatch(text)) {
         return JarvisIntent(type: JarvisIntentType.applyProfile, rawTranscript: original, target: 'gaming');
@@ -308,7 +348,7 @@ class JarvisIntentParser {
       }
     }
 
-    // 8. Monitor Switching / Window Move (Monitor 1 / Monitor 2)
+    // 9. Monitor Switching / Window Move (Monitor 1 / Monitor 2)
     if (RegExp(r'\b(monitor|layar|display)\b').hasMatch(text)) {
       if (RegExp(r'\b(1|satu|utama|primary|kiri|left)\b').hasMatch(text)) {
         return JarvisIntent(type: JarvisIntentType.switchMonitor, rawTranscript: original, numberValue: 0);
@@ -318,7 +358,7 @@ class JarvisIntentParser {
       }
     }
 
-    // 9. Media Controls (Pause / Play / Next / Prev)
+    // 10. Media Controls (Pause / Play / Next / Prev)
     if (RegExp(r'\b(next|selanjutnya|berikutnya|skip|lanjut lagu)\b').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.mediaNext, rawTranscript: original);
     }
@@ -329,7 +369,7 @@ class JarvisIntentParser {
       return JarvisIntent(type: JarvisIntentType.mediaPlayPause, rawTranscript: original);
     }
 
-    // 10. Whitelisted App Open / Focus / Close
+    // 11. Whitelisted App Open / Focus / Close
     final matchedApp = _matchWhitelistedApp(text);
     if (matchedApp != null) {
       if (RegExp(r'\b(tutup|close|exit|keluar|matikan|kill)\b').hasMatch(text)) {
@@ -346,34 +386,146 @@ class JarvisIntentParser {
     return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
   }
 
+  static bool _looksLikeMultiStepCommand(String text) {
+    final connector = RegExp(
+      r'\b(lalu|terus|kemudian|habis itu|trus|and then|then)\b|\b(dan|and)\s+(?:buka|bukain|tutup|cari|carikan|putar|mute|unmute|screenshot|ss|pindah|set|atur|open|close|search|play|pause|lock)\b',
+    );
+    return connector.hasMatch(text);
+  }
+
   /// Resolves a transcript using the instant local parser first, and ONLY delegates to
   /// [fallback] if the local parser returns [JarvisIntentType.unknown] and fallback is enabled.
   static Future<JarvisIntent> resolve(
     String rawTranscript, {
     VoiceIntentFallback fallback = const NoOpVoiceIntentFallback(),
     String locale = 'id_ID',
+    List<Map<String, String>> history = const [],
   }) async {
     final local = parseLocal(rawTranscript);
     if (local.isKnown || !fallback.isEnabled) {
       return local;
     }
-    final llmResult = await fallback.resolve(rawTranscript, locale: locale);
+    final llmResult = await fallback.resolve(rawTranscript, locale: locale, history: history);
     return llmResult ?? local;
   }
 
-  /// Maps a safe JSON intent payload returned by Windows Agent Ollama (`qwen2.5:3b`)
-  /// into a strongly-typed [JarvisIntent] while preserving heavy-command guardrails.
-  static JarvisIntent? fromOllamaJson(String rawTranscript, Map<String, dynamic>? json) {
+  /// Maps a safe JSON intent payload returned by Windows Agent Nara AI (Gemini Flash / Groq)
+  /// into a strongly-typed [JarvisIntent] supporting both single-step and multi-step `actions[]`,
+  /// while preserving heavy-command guardrails (`shutdownPc`, `restartPc`, `sleepPc`).
+  static JarvisIntent? fromNaraJson(String rawTranscript, Map<String, dynamic>? json) {
     if (json == null || json['ok'] != true) return null;
-    final intentName = (json['intent'] ?? '').toString().trim();
-    final target = json['target']?.toString().trim();
-    final secondary = json['secondaryTarget']?.toString().trim();
-    final numVal = json['numberValue'] is int
-        ? json['numberValue'] as int
-        : int.tryParse('${json['numberValue']}');
     final reply = json['reply']?.toString().trim();
 
-    final type = switch (intentName) {
+    // Parse optional multi-step actions[] array
+    final parsedActions = <JarvisIntent>[];
+    final rawActions = json['actions'];
+    if (rawActions is List) {
+      for (final item in rawActions) {
+        if (item is Map) {
+          final map = Map<String, dynamic>.from(item);
+          final step = _parseSingleActionMap(rawTranscript, map, replyOverride: reply);
+          if (step != null && step.type != JarvisIntentType.unknown) {
+            parsedActions.add(step);
+          }
+        }
+      }
+    }
+
+    if (parsedActions.isNotEmpty) {
+      final heavy = _firstHeavyStep(parsedActions);
+      final first = parsedActions.first;
+      return JarvisIntent(
+        type: first.type,
+        rawTranscript: rawTranscript,
+        target: first.target,
+        secondaryTarget: first.type == JarvisIntentType.chat
+            ? (reply?.isNotEmpty == true ? reply : first.secondaryTarget)
+            : first.secondaryTarget,
+        numberValue: first.numberValue,
+        requiresConfirmation: heavy != null,
+        confirmationPrompt: heavy?.confirmationPrompt,
+        reply: reply,
+        actions: List.unmodifiable(parsedActions),
+      );
+    }
+
+    // Backward-compatible single top-level intent object
+    final single = _parseSingleActionMap(rawTranscript, json, replyOverride: reply);
+    if (single == null) return null;
+    return JarvisIntent(
+      type: single.type,
+      rawTranscript: rawTranscript,
+      target: single.target,
+      secondaryTarget: single.secondaryTarget,
+      numberValue: single.numberValue,
+      requiresConfirmation: single.requiresConfirmation,
+      confirmationPrompt: single.confirmationPrompt,
+      reply: reply,
+      actions: single.type == JarvisIntentType.chat ? const [] : List.unmodifiable([single]),
+    );
+  }
+
+  /// Backward-compatible alias for [fromNaraJson].
+  static JarvisIntent? fromOllamaJson(String rawTranscript, Map<String, dynamic>? json) {
+    return fromNaraJson(rawTranscript, json);
+  }
+
+  static JarvisIntent? _firstHeavyStep(List<JarvisIntent> steps) {
+    for (final s in steps) {
+      if (s.requiresConfirmation) return s;
+    }
+    return null;
+  }
+
+  static JarvisIntent? _parseSingleActionMap(
+    String rawTranscript,
+    Map<String, dynamic> map, {
+    String? replyOverride,
+  }) {
+    final intentName = (map['intent'] ?? '').toString().trim();
+    var target = map['target']?.toString().trim();
+    final secondary = map['secondaryTarget']?.toString().trim();
+    final numVal = map['numberValue'] is int
+        ? map['numberValue'] as int
+        : int.tryParse('${map['numberValue']}');
+    final reply = map['reply']?.toString().trim() ?? replyOverride;
+
+    final type = _mapIntentType(intentName);
+    if (type == JarvisIntentType.unknown) return null;
+
+    if ((type == JarvisIntentType.openApp ||
+            type == JarvisIntentType.focusApp ||
+            type == JarvisIntentType.closeApp) &&
+        target != null &&
+        target.isNotEmpty) {
+      final lower = target.toLowerCase();
+      target = _appAliases[lower] ?? lower;
+    }
+
+    final requiresConfirm = type == JarvisIntentType.shutdownPc ||
+        type == JarvisIntentType.restartPc ||
+        type == JarvisIntentType.sleepPc;
+    final confirmPrompt = switch (type) {
+      JarvisIntentType.shutdownPc => 'Yakin ingin mematikan laptop sekarang?',
+      JarvisIntentType.restartPc => 'Yakin ingin restart laptop sekarang?',
+      JarvisIntentType.sleepPc => 'Yakin ingin menidurkan laptop ke mode Sleep?',
+      _ => null,
+    };
+
+    return JarvisIntent(
+      type: type,
+      rawTranscript: rawTranscript,
+      target: target,
+      secondaryTarget: type == JarvisIntentType.chat ? reply : secondary,
+      numberValue: numVal,
+      requiresConfirmation: requiresConfirm,
+      confirmationPrompt: confirmPrompt,
+      reply: reply,
+    );
+  }
+
+  static JarvisIntentType _mapIntentType(String intentName) {
+    return switch (intentName) {
       'muteMic' => JarvisIntentType.muteMic,
       'unmuteMic' => JarvisIntentType.unmuteMic,
       'toggleMic' => JarvisIntentType.toggleMic,
@@ -394,6 +546,7 @@ class JarvisIntentParser {
       'openApp' => JarvisIntentType.openApp,
       'focusApp' => JarvisIntentType.focusApp,
       'closeApp' => JarvisIntentType.closeApp,
+      'closeTab' || 'close_tab' => JarvisIntentType.closeTab,
       'webSearch' => JarvisIntentType.webSearch,
       'discordSearchGuild' => JarvisIntentType.discordSearchGuild,
       'discordJoinVoice' => JarvisIntentType.discordJoinVoice,
@@ -401,28 +554,6 @@ class JarvisIntentParser {
       'reply' || 'chat' => JarvisIntentType.chat,
       _ => JarvisIntentType.unknown,
     };
-
-    if (type == JarvisIntentType.unknown) return null;
-
-    final requiresConfirm = type == JarvisIntentType.shutdownPc ||
-        type == JarvisIntentType.restartPc ||
-        type == JarvisIntentType.sleepPc;
-    final confirmPrompt = switch (type) {
-      JarvisIntentType.shutdownPc => 'Yakin ingin mematikan laptop sekarang?',
-      JarvisIntentType.restartPc => 'Yakin ingin restart laptop sekarang?',
-      JarvisIntentType.sleepPc => 'Yakin ingin menidurkan laptop ke mode Sleep?',
-      _ => null,
-    };
-
-    return JarvisIntent(
-      type: type,
-      rawTranscript: rawTranscript,
-      target: target,
-      secondaryTarget: type == JarvisIntentType.chat ? reply : secondary,
-      numberValue: numVal,
-      requiresConfirmation: requiresConfirm,
-      confirmationPrompt: confirmPrompt,
-    );
   }
 
   static String? _matchWhitelistedApp(String text) {

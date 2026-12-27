@@ -253,9 +253,11 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                               Expanded(
                                 child: OutlinedButton.icon(
                                   style: OutlinedButton.styleFrom(
-                                    backgroundColor: const Color(0x8814161B),
+                                    backgroundColor: Colors.black.withValues(alpha: 0.55),
                                     foregroundColor: Colors.white,
-                                    side: const BorderSide(color: Color(0xFF334155)),
+                                    side: BorderSide(
+                                      color: Colors.white.withValues(alpha: 0.28),
+                                    ),
                                   ),
                                   onPressed: _shareImage,
                                   icon: const Icon(Icons.share_rounded, size: 18),

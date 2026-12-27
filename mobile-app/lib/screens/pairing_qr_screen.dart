@@ -138,7 +138,7 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Buka CoreDeck di System Tray PC → Pair New Device (QR)',
+                    'Buka CoreDeck di System Tray PC > Pair New Device (QR)',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                   const SizedBox(height: 4),
@@ -150,9 +150,9 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
                     const SizedBox(height: 10),
                     Text(
                       _errorText!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: Color(0xFFF87171),
+                        color: theme.colorScheme.error,
                         fontWeight: FontWeight.w500,
                       ),
                     ),

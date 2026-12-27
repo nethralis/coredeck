@@ -8,10 +8,14 @@ class _MockLlmFallback implements VoiceIntentFallback {
   bool get isEnabled => true;
 
   @override
-  String get providerName => 'mock_ollama';
+  String get providerName => 'mock_nara_cloud';
 
   @override
-  Future<JarvisIntent?> resolve(String transcript, {String locale = 'id_ID'}) async {
+  Future<JarvisIntent?> resolve(
+    String transcript, {
+    String locale = 'id_ID',
+    List<Map<String, String>> history = const [],
+  }) async {
     callCount++;
     return JarvisIntent(
       type: JarvisIntentType.openApp,
@@ -54,6 +58,42 @@ void main() {
       expect(intent.requiresConfirmation, isTrue, reason: phrase);
       expect(intent.confirmationPrompt, isNotEmpty);
     }
+  });
+
+  test('JarvisIntentParser separates closeTab from closeApp and Helium from Chrome', () {
+    for (final phrase in const [
+      'tutup tab',
+      'tutup tab ini',
+      'close tab',
+      'close the tab',
+      'close this tab',
+      'tutup tab chrome',
+      'tutup tab helium',
+    ]) {
+      final intent = JarvisIntentParser.parseLocal(phrase);
+      expect(intent.type, JarvisIntentType.closeTab, reason: phrase);
+      expect(intent.type, isNot(JarvisIntentType.closeApp), reason: phrase);
+    }
+
+    final closeChrome = JarvisIntentParser.parseLocal('tutup Chrome');
+    expect(closeChrome.type, JarvisIntentType.closeApp);
+    expect(closeChrome.target, 'chrome');
+
+    final openHelium = JarvisIntentParser.parseLocal('buka Helium');
+    expect(openHelium.type, JarvisIntentType.openApp);
+    expect(openHelium.target, 'helium');
+
+    final openHeliumBrowser = JarvisIntentParser.parseLocal('open helium browser');
+    expect(openHeliumBrowser.type, JarvisIntentType.openApp);
+    expect(openHeliumBrowser.target, 'helium');
+
+    final closeHelium = JarvisIntentParser.parseLocal('tutup Helium');
+    expect(closeHelium.type, JarvisIntentType.closeApp);
+    expect(closeHelium.target, 'helium');
+
+    final openChrome = JarvisIntentParser.parseLocal('buka Chrome');
+    expect(openChrome.type, JarvisIntentType.openApp);
+    expect(openChrome.target, 'chrome');
   });
 
   test('JarvisIntentParser parses whitelisted apps, safe search, and Discord commands', () {
@@ -105,12 +145,59 @@ void main() {
     expect(viaFallback.type, JarvisIntentType.openApp);
     expect(viaFallback.target, 'spotify');
     expect(mock.callCount, 1);
+
+    // Explicit multi-step natural command defers to cloud AI resolver
+    final chained = JarvisIntentParser.parseLocal('buka helium lalu cari lofi di youtube lalu tutup tab');
+    expect(chained.type, JarvisIntentType.unknown);
   });
 
-  test('JarvisIntentParser supports Nara wake word and safe Ollama JSON mapping with guardrails', () {
+  test('JarvisIntentParser supports Nara wake word, multi-step actions[], and heavy guardrails', () {
     final naraVol = JarvisIntentParser.parseLocal('Hey Nara volume 40%');
     expect(naraVol.type, JarvisIntentType.setVolume);
     expect(naraVol.numberValue, 40);
+
+    final multi = JarvisIntentParser.fromNaraJson(
+      'buka helium lalu cari lofi di youtube lalu tutup tab',
+      {
+        'ok': true,
+        'intent': 'openApp',
+        'target': 'helium',
+        'reply': 'Membuka Helium, mencari lofi di YouTube, lalu menutup tab.',
+        'actions': [
+          {'intent': 'openApp', 'target': 'helium browser'},
+          {'intent': 'webSearch', 'target': 'youtube', 'secondaryTarget': 'lofi'},
+          {'intent': 'closeTab'},
+        ],
+      },
+    );
+    expect(multi, isNotNull);
+    expect(multi!.isMultiStep, isTrue);
+    expect(multi.actions.length, 3);
+    expect(multi.actions[0].type, JarvisIntentType.openApp);
+    expect(multi.actions[0].target, 'helium');
+    expect(multi.actions[1].type, JarvisIntentType.webSearch);
+    expect(multi.actions[1].target, 'youtube');
+    expect(multi.actions[1].secondaryTarget, 'lofi');
+    expect(multi.actions[2].type, JarvisIntentType.closeTab);
+    expect(multi.requiresConfirmation, isFalse);
+    expect(multi.reply, contains('Helium'));
+
+    // Multi-step chain containing a heavy command MUST still enforce confirmation guardrail!
+    final multiHeavy = JarvisIntentParser.fromNaraJson(
+      'tutup tab lalu matikan laptop',
+      {
+        'ok': true,
+        'intent': 'closeTab',
+        'actions': [
+          {'intent': 'closeTab'},
+          {'intent': 'shutdownPc'},
+        ],
+      },
+    );
+    expect(multiHeavy, isNotNull);
+    expect(multiHeavy!.actions.length, 2);
+    expect(multiHeavy.requiresConfirmation, isTrue);
+    expect(multiHeavy.confirmationPrompt, isNotEmpty);
 
     final ollamaShutdown = JarvisIntentParser.fromOllamaJson('matikan komputer dong', {
       'ok': true,

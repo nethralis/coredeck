@@ -250,7 +250,8 @@ public static class IntelQsvStreamRunner
     }
 
     /// <summary>
-    /// Streams low-latency H.264 Annex-B Access Units with accurate BT.709 Full Range color.
+    /// Streams low-latency H.264 Annex-B Access Units with standard BT.709 Limited Range (tv / yuv420p)
+    /// for 100% consistent rendering across Android MediaCodec + Impeller SurfaceProducer decoders.
     /// - Eco mode (default): Intel UHD only (ddagrab_h264_qsv -> gdigrab_h264_qsv), keeping GTX 1650 Ti asleep (D3cold).
     /// - Turbo mode (opt-in): DXGI ddagrab + GTX 1650 Ti NVENC ULL zero-latency (60 FPS), with safe fallback to Intel QSV.
     /// </summary>
@@ -343,7 +344,7 @@ public static class IntelQsvStreamRunner
             return (false, "none");
         }
 
-        // 2. Reliable Fallback: Intel UHD gdigrab -> accurate BT.709 Full Range swscale -> h264_qsv QVBR (zero dGPU wake)
+        // 2. Reliable Fallback: Intel UHD gdigrab -> accurate BT.709 Limited Range (tv) swscale -> h264_qsv QVBR (zero dGPU wake)
         perfTracker?.SetEngine("gdigrab_h264_qsv");
         int gdiAdapterIdx = ffmpegPowerSavingReady ? 0 : intel.IntelAdapterIndex.Value;
         var gdiArgs = BuildH264GdiArgs(
@@ -401,20 +402,23 @@ public static class IntelQsvStreamRunner
         int? qvbrQuality = null)
     {
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
+        // Convert full-range sRGB BGRA desktop capture cleanly to standard HD BT.709 Limited Range (tv / yuv420p).
+        // Android MediaCodec + Impeller Vulkan SurfaceProducer handles BT.709 TV range (video_full_range_flag=0)
+        // consistently without the washed-out / milky fog seen on Full Range (pc / yuvj420p) streams.
         var scaleFilter = (targetWidth == monitorBounds.Width && targetHeight == monitorBounds.Height)
-            ? "scale=out_color_matrix=bt709:out_range=full"
-            : $"scale={targetWidth}:{targetHeight}:out_color_matrix=bt709:out_range=full";
+            ? "scale=in_range=full:out_color_matrix=bt709:out_range=tv"
+            : $"scale={targetWidth}:{targetHeight}:in_range=full:out_color_matrix=bt709:out_range=tv";
 
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
             $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
             $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
-            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full,hwupload=extra_hw_frames=8\" " +
+            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,hwupload=extra_hw_frames=8\" " +
             $"-fps_mode passthrough " +
             $"-c:v h264_qsv -preset fast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
             $"-async_depth 1 -look_ahead 0 -mbbrc 1 -rdo 1 " +
             $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
-            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv " +
             $"-flush_packets 1 -f flv pipe:1";
     }
 
@@ -431,18 +435,18 @@ public static class IntelQsvStreamRunner
         int gop)
     {
         var scaleFilter = (targetWidth == monitorBounds.Width && targetHeight == monitorBounds.Height)
-            ? "scale=out_color_matrix=bt709:out_range=full"
-            : $"scale={targetWidth}:{targetHeight}:out_color_matrix=bt709:out_range=full";
+            ? "scale=in_range=full:out_color_matrix=bt709:out_range=tv"
+            : $"scale={targetWidth}:{targetHeight}:in_range=full:out_color_matrix=bt709:out_range=tv";
 
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
             $"-init_hw_device d3d11va=d3d:{ddaAdapterIndex} -init_hw_device cuda=cu:0 -filter_hw_device d3d " +
             $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
-            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full,hwupload_cuda\" " +
+            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,hwupload_cuda\" " +
             $"-fps_mode passthrough " +
             $"-c:v h264_nvenc -preset p3 -tune ull -profile:v high -rc vbr -cq 19 -bf 0 -g {gop} -forced-idr 1 -zerolatency 1 " +
             $"-b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
-            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv " +
             $"-flush_packets 1 -f flv pipe:1";
     }
 
@@ -477,12 +481,12 @@ public static class IntelQsvStreamRunner
         int? qvbrQuality = null)
     {
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
-        // Use accurate libswscale BT.709 Full Range conversion (Intel UHD 630 vpp_qsv ignores out_range=full
-        // on BGRA input and crushes white/green to BT.601 limited range: 25.3 dB vs swscale 47+ dB PSNR).
+        // Use accurate libswscale full-range BGRA -> BT.709 Limited Range (tv / yuv420p) conversion
+        // (avoids Intel UHD 630 vpp_qsv BT.601 color crush AND avoids Android MediaCodec/Impeller full-range fog).
         // Skip redundant luma resize when capturing at native 1:1 resolution.
         var scaleFilter = (targetWidth == monitorBounds.Width && targetHeight == monitorBounds.Height)
-            ? "scale=out_color_matrix=bt709:out_range=full"
-            : $"scale={targetWidth}:{targetHeight}:out_color_matrix=bt709:out_range=full";
+            ? "scale=in_range=full:out_color_matrix=bt709:out_range=tv"
+            : $"scale={targetWidth}:{targetHeight}:in_range=full:out_color_matrix=bt709:out_range=tv";
 
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 " +
@@ -491,11 +495,11 @@ public static class IntelQsvStreamRunner
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
             $"-fps_mode passthrough " +
-            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full,hwupload=extra_hw_frames=8\" " +
+            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,hwupload=extra_hw_frames=8\" " +
             $"-c:v h264_qsv -preset fast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
             $"-async_depth 1 -look_ahead 0 -mbbrc 1 -rdo 1 " +
             $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
-            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv " +
             $"-flush_packets 1 -f flv pipe:1";
     }
 
@@ -644,7 +648,7 @@ public static class IntelQsvStreamRunner
             $"-f gdigrab -framerate {clampedFps} -draw_mouse 1 " +
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
-            $"-vf \"scale={targetW}:-2:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=8\" " +
+            $"-vf \"scale={targetW}:-2:in_range=full:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=8\" " +
             $"-c:v mjpeg_qsv -global_quality {clampedQuality} -flush_packets 1 -f mpjpeg pipe:1";
 
         var psi = new ProcessStartInfo

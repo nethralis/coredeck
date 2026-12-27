@@ -1,3 +1,6 @@
+using System.Net;
+using System.Text;
+using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.Deck;
 using Xunit;
@@ -45,6 +48,14 @@ public sealed class DeckModulesTests : IDisposable
 
         Assert.False(InputService.TryResolveVirtualKey("", out _));
         Assert.False(InputService.TryResolveVirtualKey("SUPER_FAKE_KEY", out _));
+
+        // Snip Tool (WIN+SHIFT+S) detection for cursor wake & Ctrl+W close tab key
+        Assert.True(InputService.IsSnipToolCombo(new[] { "WIN", "SHIFT", "S" }));
+        Assert.True(InputService.IsSnipToolCombo(new[] { "lwin", "shift", "s" }));
+        Assert.False(InputService.IsSnipToolCombo(new[] { "CTRL", "W" }));
+        Assert.False(InputService.IsSnipToolCombo(new[] { "WIN", "S" }));
+        Assert.True(InputService.TryResolveVirtualKey("W", out var wKey));
+        Assert.Equal((ushort)'W', wKey);
     }
 
     [Fact]
@@ -93,11 +104,27 @@ public sealed class DeckModulesTests : IDisposable
     [Fact]
     public void AppLauncherService_EnforcesStrictWhitelistAndSafeHttpsSearchUrls()
     {
-        // Whitelisted aliases resolve cleanly
+        // Whitelisted aliases resolve cleanly — Helium and Chrome are strictly distinct!
+        Assert.Equal("helium", AppLauncherService.ResolveWhitelistedApp("helium")?.Id);
+        Assert.Equal("helium", AppLauncherService.ResolveWhitelistedApp("Helium Browser")?.Id);
+        Assert.Equal("chrome", AppLauncherService.ResolveWhitelistedApp("chrome")?.Id);
         Assert.Equal("chrome", AppLauncherService.ResolveWhitelistedApp("Google Chrome")?.Id);
         Assert.Equal("vscode", AppLauncherService.ResolveWhitelistedApp("vs code")?.Id);
         Assert.Equal("antigravity", AppLauncherService.ResolveWhitelistedApp("Antigravity")?.Id);
         Assert.Equal("discord", AppLauncherService.ResolveWhitelistedApp("Discord")?.Id);
+
+        // Helium (imput\Helium\Application\chrome.exe) and Chrome (Google\Chrome\Application\chrome.exe) never collide
+        var heliumApp = AppLauncherService.ResolveWhitelistedApp("helium")!;
+        var chromeApp = AppLauncherService.ResolveWhitelistedApp("chrome")!;
+        var heliumWin = new WindowItemInfo(1, 100, "New Tab - Helium", "chrome", false, false, false, null,
+            @"C:\Users\lenovo\AppData\Local\imput\Helium\Application\chrome.exe");
+        var chromeWin = new WindowItemInfo(2, 200, "New Tab - Google Chrome", "chrome", false, false, false, null,
+            @"C:\Program Files\Google\Chrome\Application\chrome.exe");
+
+        Assert.True(AppLauncherService.MatchesWindow(heliumApp, heliumWin));
+        Assert.False(AppLauncherService.MatchesWindow(heliumApp, chromeWin));
+        Assert.True(AppLauncherService.MatchesWindow(chromeApp, chromeWin));
+        Assert.False(AppLauncherService.MatchesWindow(chromeApp, heliumWin));
 
         // Arbitrary shell commands are strictly rejected
         Assert.Null(AppLauncherService.ResolveWhitelistedApp("cmd.exe /c calc"));
@@ -175,32 +202,221 @@ public sealed class DeckModulesTests : IDisposable
     }
 
     [Fact]
-    public void NaraAssistantService_ResolvesNeuralVoicesAndParsesSafeOllamaJson()
+    public void NaraAssistantService_ValidatesKeys_StoresInDpapi_AndNeverExposesRawKey()
+    {
+        Assert.True(NaraAssistantService.IsValidGeminiApiKey("AQ.Ab8RN6SuperValidGeminiKeyValue7x9K"));
+        Assert.True(NaraAssistantService.IsValidGeminiApiKey("AIzaSyD1234567890abcdefghij1234"));
+        Assert.False(NaraAssistantService.IsValidGeminiApiKey("bad_key_1234567890123456"));
+        Assert.False(NaraAssistantService.IsValidGeminiApiKey("AQ.short"));
+        Assert.False(NaraAssistantService.IsValidGeminiApiKey("AQ.has spaces inside key 12345"));
+
+        Assert.True(NaraAssistantService.IsValidGroqApiKey("gsk_ValidGroqSecretKey1234561a2b"));
+        Assert.False(NaraAssistantService.IsValidGroqApiKey("sk-not-a-groq-key-1234567890"));
+
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara.dpapi"));
+        var svc = new NaraAssistantService(store);
+
+        var initCfg = svc.GetPublicConfig();
+        Assert.Equal("auto", initCfg.Provider);
+        Assert.False(initCfg.GeminiConfigured);
+        Assert.Null(initCfg.GeminiKeyHint);
+        Assert.Equal("en-US-AvaMultilingualNeural", initCfg.TtsVoice);
+
+        var rawGemini = "AQ.Ab8RN6SuperValidGeminiKeyValue7x9K";
+        var rawGroq = "gsk_ValidGroqSecretKey1234561a2b";
+        var (ok, cfg, err) = svc.UpdateConfig("gemini", rawGemini, rawGroq);
+        Assert.True(ok);
+        Assert.Null(err);
+        Assert.Equal("gemini", cfg.Provider);
+        Assert.True(cfg.GeminiConfigured);
+        Assert.Equal("AQ...7x9K", cfg.GeminiKeyHint);
+        Assert.True(cfg.GroqConfigured);
+        Assert.Equal("gsk...1a2b", cfg.GroqKeyHint);
+
+        // Public JSON must NEVER expose raw keys
+        var pubJson = System.Text.Json.JsonSerializer.Serialize(cfg);
+        Assert.DoesNotContain(rawGemini, pubJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(rawGroq, pubJson, StringComparison.Ordinal);
+
+        // Null preserves existing keys; empty string clears specific key
+        var (ok2, cfg2, _) = svc.UpdateConfig("auto", null, "");
+        Assert.True(ok2);
+        Assert.Equal("auto", cfg2.Provider);
+        Assert.True(cfg2.GeminiConfigured);
+        Assert.Equal("AQ...7x9K", cfg2.GeminiKeyHint);
+        Assert.False(cfg2.GroqConfigured);
+        Assert.Null(cfg2.GroqKeyHint);
+
+        // Invalid key is rejected without wiping existing key
+        var (badOk, cfg3, badErr) = svc.UpdateConfig(null, "not-valid-key", null);
+        Assert.False(badOk);
+        Assert.NotNull(badErr);
+        Assert.True(cfg3.GeminiConfigured);
+
+        // Log sanitizer scrubs all key patterns
+        var scrubbed = NaraAssistantService.SanitizeLogText($"err {rawGemini} and {rawGroq} Bearer secret123");
+        Assert.DoesNotContain("SuperValid", scrubbed);
+        Assert.DoesNotContain("ValidGroq", scrubbed);
+        Assert.DoesNotContain("secret123", scrubbed);
+    }
+
+    [Fact]
+    public void NaraAssistantService_ParsesMultiStepActions_CloseTabVsCloseApp_Helium_AndSanitizesTts()
     {
         Assert.Equal("en-US-AvaMultilingualNeural", NaraAssistantService.ResolveVoiceForLocale("id_ID"));
         Assert.Equal("en-US-AvaMultilingualNeural", NaraAssistantService.ResolveVoiceForLocale("en_US"));
 
-        var parsedOpen = NaraAssistantService.ParseOllamaModelJson(
-            "```json\n{\"intent\":\"openApp\",\"target\":\"VS Code\",\"secondaryTarget\":null,\"numberValue\":null,\"reply\":null}\n```");
-        Assert.True(parsedOpen.Ok);
-        Assert.Equal("openApp", parsedOpen.Intent);
-        Assert.Equal("vscode", parsedOpen.Target);
+        // Multi-step: openApp(helium) -> webSearch(youtube, lofi) -> closeTab
+        var multi = NaraAssistantService.ParseAiModelJson(
+            """
+            ```json
+            {
+              "intent": "openApp",
+              "target": "Helium Browser",
+              "reply": "Siap, aku buka Helium, cari lofi di YouTube, terus tutup tab.",
+              "actions": [
+                {"intent": "openApp", "target": "helium"},
+                {"intent": "webSearch", "target": "youtube", "secondaryTarget": "lofi chill"},
+                {"intent": "closeTab", "target": null}
+              ]
+            }
+            ```
+            """,
+            "gemini:gemini-2.5-flash");
+
+        Assert.True(multi.Ok);
+        Assert.Equal("gemini:gemini-2.5-flash", multi.Provider);
+        Assert.Equal("openApp", multi.Intent);
+        Assert.Equal("helium", multi.Target);
+        Assert.Equal(3, multi.Actions.Count);
+        Assert.Equal("openApp", multi.Actions[0].Intent);
+        Assert.Equal("helium", multi.Actions[0].Target);
+        Assert.Equal("webSearch", multi.Actions[1].Intent);
+        Assert.Equal("youtube", multi.Actions[1].Target);
+        Assert.Equal("lofi chill", multi.Actions[1].SecondaryTarget);
+        Assert.Equal("closeTab", multi.Actions[2].Intent);
+        Assert.Null(multi.Actions[2].Target);
+
+        // closeTab is strictly distinct from closeApp
+        var closeTab = NaraAssistantService.ParseAiModelJson("{\"intent\":\"closeTab\",\"reply\":\"Tab ditutup.\"}");
+        Assert.True(closeTab.Ok);
+        Assert.Equal("closeTab", closeTab.Intent);
+        Assert.Single(closeTab.Actions);
+        Assert.Equal("closeTab", closeTab.Actions[0].Intent);
+
+        var closeApp = NaraAssistantService.ParseAiModelJson("{\"intent\":\"closeApp\",\"target\":\"chrome\"}");
+        Assert.True(closeApp.Ok);
+        Assert.Equal("closeApp", closeApp.Intent);
+        Assert.Equal("chrome", closeApp.Target);
 
         // Non-whitelisted app from LLM must be rejected safely
-        var unsafeApp = NaraAssistantService.ParseOllamaModelJson(
-            "{\"intent\":\"openApp\",\"target\":\"powershell.exe\"}");
+        var unsafeApp = NaraAssistantService.ParseAiModelJson("{\"intent\":\"openApp\",\"target\":\"powershell.exe\"}");
         Assert.False(unsafeApp.Ok);
         Assert.Equal("unknown", unsafeApp.Intent);
+        Assert.Empty(unsafeApp.Actions);
 
-        var replyRes = NaraAssistantService.ParseOllamaModelJson(
-            "{\"intent\":\"reply\",\"reply\":\"Halo, Nara siap membantu.\"}");
+        // Conversational reply + screenshotAll
+        var replyRes = NaraAssistantService.ParseAiModelJson("{\"intent\":\"reply\",\"reply\":\"Halo, Nara siap membantu.\"}");
         Assert.True(replyRes.Ok);
         Assert.Equal("reply", replyRes.Intent);
         Assert.Equal("Halo, Nara siap membantu.", replyRes.Reply);
 
-        var ssAllRes = NaraAssistantService.ParseOllamaModelJson(
-            "{\"intent\":\"screenshotAll\",\"target\":null,\"secondaryTarget\":null,\"numberValue\":null,\"reply\":null}");
+        var ssAllRes = NaraAssistantService.ParseAiModelJson("{\"intent\":\"screenshotAll\"}");
         Assert.True(ssAllRes.Ok);
         Assert.Equal("screenshotAll", ssAllRes.Intent);
+
+        // TTS sanitization strips emojis, markdown, bullets, and extra spaces
+        var cleanTts = NaraAssistantService.SanitizeTextForTts("  **Siap!**   Buka `Helium` 🚀✨  \n-  dan tutup tab ✓  ");
+        Assert.Equal("Siap! Buka Helium - dan tutup tab", cleanTts);
+    }
+
+    [Fact]
+    public async Task NaraAssistantService_RoutesGeminiHeaderFallbackAndGroqCleanly()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_http.dpapi"));
+        var geminiKey = "AQ.Ab8RN6MockTestGeminiKeyValue7x9K";
+        var groqKey = "gsk_MockTestGroqSecretKey123451a2b";
+
+        var seenRequests = new List<(string Url, string? GoogleHeader, string? AuthHeader)>();
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            req.Headers.TryGetValues("x-goog-api-key", out var gVals);
+            req.Headers.TryGetValues("Authorization", out var aVals);
+            seenRequests.Add((url, gVals?.FirstOrDefault(), aVals?.FirstOrDefault()));
+
+            // Simulate 404 on gemini-2.5-flash -> automatic fallback to gemini-2.0-flash
+            if (url.Contains("gemini-2.5-flash"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"model not found\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.Contains("gemini-2.0-flash"))
+            {
+                var body = """
+                {"candidates":[{"content":{"parts":[{"text":"{\"intent\":\"closeTab\",\"reply\":\"Siap, tab ditutup.\",\"actions\":[{\"intent\":\"closeTab\"}]}"}]}}]}
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.Contains("api.groq.com"))
+            {
+                var body = """
+                {"choices":[{"message":{"content":"{\"intent\":\"openApp\",\"target\":\"helium\",\"reply\":\"Membuka Helium.\"}"}}]}
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        svc.UpdateConfig("auto", geminiKey, groqKey);
+
+        // 1. Gemini primary -> 404 fallback to gemini-2.0-flash, key passed via x-goog-api-key header (NEVER URL)
+        var res1 = await svc.ResolveIntentAsync("tutup tab ini", "id_ID", new[]
+        {
+            new NaraHistoryTurn("user", "buka helium"),
+            new NaraHistoryTurn("assistant", "Siap, Helium dibuka.")
+        });
+        Assert.True(res1.Ok);
+        Assert.Equal("gemini:gemini-2.0-flash", res1.Provider);
+        Assert.Equal("closeTab", res1.Intent);
+        Assert.Equal(2, seenRequests.Count);
+        Assert.DoesNotContain(geminiKey, seenRequests[0].Url);
+        Assert.Equal(geminiKey, seenRequests[0].GoogleHeader);
+        Assert.Equal(geminiKey, seenRequests[1].GoogleHeader);
+
+        // 2. Explicit Groq preference routes to Groq with Bearer header
+        seenRequests.Clear();
+        svc.UpdateConfig("groq", null, null);
+        var res2 = await svc.ResolveIntentAsync("buka helium", "id_ID");
+        Assert.True(res2.Ok);
+        Assert.Equal("groq:llama-3.3-70b-versatile", res2.Provider);
+        Assert.Equal("openApp", res2.Intent);
+        Assert.Equal("helium", res2.Target);
+        Assert.Single(seenRequests);
+        Assert.Equal($"Bearer {groqKey}", seenRequests[0].AuthHeader);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
+            => _responder = responder;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_responder(request));
     }
 }

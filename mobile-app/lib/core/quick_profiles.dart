@@ -35,6 +35,8 @@ class DeckQuickProfile {
   DeckQuickProfile copyWith({
     String? name,
     String? subtitle,
+    String? iconKey,
+    List<String>? audioKeywords,
     String? audioDeviceId,
     bool clearAudioDevice = false,
     String? audioDeviceName,
@@ -48,8 +50,8 @@ class DeckQuickProfile {
       id: id,
       name: name ?? this.name,
       subtitle: subtitle ?? this.subtitle,
-      iconKey: iconKey,
-      audioKeywords: audioKeywords,
+      iconKey: iconKey ?? this.iconKey,
+      audioKeywords: audioKeywords ?? this.audioKeywords,
       audioDeviceId: clearAudioDevice ? null : (audioDeviceId ?? this.audioDeviceId),
       audioDeviceName: clearAudioDevice ? null : (audioDeviceName ?? this.audioDeviceName),
       muteMic: muteMic ?? this.muteMic,
@@ -60,6 +62,10 @@ class DeckQuickProfile {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'name': name,
+        'subtitle': subtitle,
+        'iconKey': iconKey,
+        'audioKeywords': audioKeywords,
         'audioDeviceId': audioDeviceId,
         'audioDeviceName': audioDeviceName,
         'muteMic': muteMic,
@@ -67,14 +73,53 @@ class DeckQuickProfile {
         'hotkeyPayload': hotkeyPayload,
       };
 
-  DeckQuickProfile applyOverride(Map<String, dynamic> json) {
+  factory DeckQuickProfile.fromJson(Map<String, dynamic> json) {
+    final rawKeywords = json['audioKeywords'];
+    final keywords = rawKeywords is List
+        ? rawKeywords
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList()
+        : <String>[];
     final rawVol = json['masterVolume'];
     final vol = rawVol is int ? rawVol.clamp(0, 100) : null;
     final rawHotkey = json['hotkeyPayload']?.toString().trim();
     final rawDevId = json['audioDeviceId']?.toString().trim();
     final rawDevName = json['audioDeviceName']?.toString().trim();
 
+    return DeckQuickProfile(
+      id: (json['id'] ?? 'custom_${DateTime.now().millisecondsSinceEpoch}').toString(),
+      name: (json['name'] ?? 'Profile').toString(),
+      subtitle: (json['subtitle'] ?? '').toString(),
+      iconKey: (json['iconKey'] ?? 'bolt').toString(),
+      audioKeywords: keywords,
+      audioDeviceId: (rawDevId != null && rawDevId.isNotEmpty) ? rawDevId : null,
+      audioDeviceName: (rawDevName != null && rawDevName.isNotEmpty) ? rawDevName : null,
+      muteMic: json['muteMic'] == true,
+      masterVolume: vol,
+      hotkeyPayload: (rawHotkey != null && rawHotkey.isNotEmpty) ? rawHotkey : null,
+    );
+  }
+
+  DeckQuickProfile applyOverride(Map<String, dynamic> json) {
+    final rawVol = json['masterVolume'];
+    final vol = rawVol is int ? rawVol.clamp(0, 100) : null;
+    final rawHotkey = json['hotkeyPayload']?.toString().trim();
+    final rawDevId = json['audioDeviceId']?.toString().trim();
+    final rawDevName = json['audioDeviceName']?.toString().trim();
+    final rawName = json['name']?.toString().trim();
+    final rawSub = json['subtitle']?.toString().trim();
+    final rawIcon = json['iconKey']?.toString().trim();
+    final rawKeywords = json['audioKeywords'];
+    final keywords = rawKeywords is List
+        ? rawKeywords.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList()
+        : null;
+
     return copyWith(
+      name: (rawName != null && rawName.isNotEmpty) ? rawName : null,
+      subtitle: (rawSub != null && rawSub.isNotEmpty) ? rawSub : null,
+      iconKey: (rawIcon != null && rawIcon.isNotEmpty) ? rawIcon : null,
+      audioKeywords: keywords,
       audioDeviceId: (rawDevId != null && rawDevId.isNotEmpty) ? rawDevId : null,
       audioDeviceName: (rawDevName != null && rawDevName.isNotEmpty) ? rawDevName : null,
       clearAudioDevice: rawDevId == null || rawDevId.isEmpty,
@@ -119,10 +164,30 @@ class DeckQuickProfile {
         .where((e) => e.isNotEmpty)
         .toList();
   }
+
+  String autoSummarySubtitle() {
+    final parts = <String>[];
+    if (audioDeviceName != null && audioDeviceName!.isNotEmpty) {
+      parts.add(audioDeviceName!.split('(').first.trim());
+    } else if (audioKeywords.isNotEmpty) {
+      final first = audioKeywords.first;
+      parts.add(first.isNotEmpty
+          ? '${first[0].toUpperCase()}${first.substring(1)}'
+          : 'Auto');
+    }
+    if (masterVolume != null) {
+      parts.add('Vol $masterVolume%');
+    } else {
+      parts.add(muteMic ? 'Mic Mute' : 'Mic On');
+    }
+    return parts.join(' · ');
+  }
 }
 
 class QuickProfilesStore {
-  static const _prefKey = 'coredeck_quick_profiles_v1';
+  static const _prefKeyV1 = 'coredeck_quick_profiles_v1';
+  static const _prefListKeyV2 = 'coredeck_quick_profiles_list_v2';
+  static const _prefVisibleKey = 'coredeck_quick_profiles_visible_v1';
 
   static const List<DeckQuickProfile> defaults = [
     DeckQuickProfile(
@@ -157,13 +222,39 @@ class QuickProfilesStore {
     ),
   ];
 
+  static Future<bool> isQuickProfilesVisible() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_prefVisibleKey) ?? true;
+  }
+
+  static Future<void> setQuickProfilesVisible(bool visible) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefVisibleKey, visible);
+  }
+
   static Future<List<DeckQuickProfile>> loadProfiles() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefKey);
-    if (raw == null || raw.isEmpty) return List<DeckQuickProfile>.from(defaults);
+
+    final rawList = prefs.getString(_prefListKeyV2);
+    if (rawList != null && rawList.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawList);
+        if (decoded is List && decoded.isNotEmpty) {
+          return decoded
+              .whereType<Map<String, dynamic>>()
+              .map(DeckQuickProfile.fromJson)
+              .toList();
+        }
+      } catch (_) {}
+    }
+
+    final rawLegacy = prefs.getString(_prefKeyV1);
+    if (rawLegacy == null || rawLegacy.isEmpty) {
+      return List<DeckQuickProfile>.from(defaults);
+    }
 
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = jsonDecode(rawLegacy);
       if (decoded is! Map<String, dynamic>) {
         return List<DeckQuickProfile>.from(defaults);
       }
@@ -181,9 +272,16 @@ class QuickProfilesStore {
 
   static Future<void> saveProfiles(List<DeckQuickProfile> profiles) async {
     final prefs = await SharedPreferences.getInstance();
-    final map = <String, dynamic>{
-      for (final p in profiles) p.id: p.toJson(),
-    };
-    await prefs.setString(_prefKey, jsonEncode(map));
+    await prefs.setString(
+      _prefListKeyV2,
+      jsonEncode(profiles.map((p) => p.toJson()).toList()),
+    );
+  }
+
+  static Future<List<DeckQuickProfile>> resetToDefaults() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefListKeyV2);
+    await prefs.remove(_prefKeyV1);
+    return List<DeckQuickProfile>.from(defaults);
   }
 }

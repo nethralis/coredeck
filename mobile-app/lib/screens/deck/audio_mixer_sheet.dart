@@ -269,14 +269,14 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                                 ? Icons.laptop_windows_rounded
                                                 : (current == AudioRoutingMode.phone
                                                     ? Icons.smartphone_rounded
-                                                    : Icons.speaker_group_rounded),
+                                                    : Icons.devices_rounded),
                                             size: 18,
                                             color: accent,
                                           ),
                                           const SizedBox(width: 8),
                                           const Expanded(
                                             child: Text(
-                                              'Audio Routing (PC ↔ HP)',
+                                              'Audio Routing (PC & HP)',
                                               style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                                             ),
                                           ),
@@ -311,7 +311,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           color: ctrl.lastError != null
-                                              ? const Color(0xFFF87171)
+                                              ? theme.colorScheme.error
                                               : theme.colorScheme.secondary,
                                         ),
                                       ),
@@ -402,7 +402,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                         snap.masterMuted
                                             ? Icons.volume_off_rounded
                                             : Icons.volume_up_rounded,
-                                        color: snap.masterMuted ? const Color(0xFFF87171) : accent,
+                                        color: snap.masterMuted ? theme.colorScheme.error : accent,
                                       ),
                                     ),
                                     Expanded(
@@ -426,7 +426,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                         icon: Icon(
                                           snap.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
                                           size: 18,
-                                          color: snap.micMuted ? const Color(0xFFF87171) : accent,
+                                          color: snap.micMuted ? theme.colorScheme.error : accent,
                                         ),
                                         label: Text(snap.micMuted ? 'Mic Off' : 'Mic On'),
                                       ),
@@ -522,13 +522,13 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                         IconButton(
                                           visualDensity: VisualDensity.compact,
                                           onPressed: () => _toggleAppMute(app),
-                                          icon: Icon(
-                                            app.muted
-                                                ? Icons.volume_off_rounded
-                                                : Icons.volume_up_rounded,
-                                            size: 20,
-                                            color: app.muted ? const Color(0xFFF87171) : accent,
-                                          ),
+                                            icon: Icon(
+                                              app.muted
+                                                  ? Icons.volume_off_rounded
+                                                  : Icons.volume_up_rounded,
+                                              size: 20,
+                                              color: app.muted ? theme.colorScheme.error : accent,
+                                            ),
                                         ),
                                         Expanded(
                                           child: Text(

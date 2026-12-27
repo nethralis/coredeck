@@ -364,7 +364,7 @@ public sealed class MediaModuleRouter
         ulong lastHash = 0;
 
         // Capture loop:
-        //   - codec=h264 -> Intel UHD QuickSync h264_qsv (BT.709 Full Range, ddagrab -> gdigrab fallback)
+        //   - codec=h264 -> Intel UHD QuickSync h264_qsv (BT.709 Limited/TV Range, ddagrab -> gdigrab fallback)
         //   - codec=mjpeg -> Intel QSV mjpeg_qsv (60 FPS) or lightweight GDI + native cursor (30 FPS)
         var captureTask = Task.Run(async () =>
         {
@@ -450,6 +450,8 @@ public sealed class MediaModuleRouter
                         bitrateKbps,
                         gpuMode = wantTurboNvenc ? "turbo" : "eco",
                         codec = "h264",
+                        colorRange = "tv",
+                        colorStandard = "bt709",
                         engine = engineName
                     }), linkedCts.Token);
 
