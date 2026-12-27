@@ -11,18 +11,38 @@ class NativeMediaBridge {
   static const BasicMessageChannel<ByteData?> _audioPcmChannel =
       BasicMessageChannel<ByteData?>('dev.coredeck/audio_pcm', BinaryCodec());
 
+  static VoidCallback? _onDecodeError;
+  static void Function(Map<String, dynamic> stats)? _onDecodeStats;
+  static VoidCallback? _onNaraTtsDone;
+  static bool _handlerRegistered = false;
+
+  static void _ensureHandler() {
+    if (_handlerRegistered) return;
+    _handlerRegistered = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'h264Error') {
+        _onDecodeError?.call();
+      } else if (call.method == 'h264Stats' && call.arguments is Map) {
+        final map = Map<String, dynamic>.from(call.arguments as Map);
+        _onDecodeStats?.call(map);
+      } else if (call.method == 'naraTtsDone') {
+        _onNaraTtsDone?.call();
+      }
+    });
+  }
+
   static void setCallbacks({
     VoidCallback? onDecodeError,
     void Function(Map<String, dynamic> stats)? onDecodeStats,
   }) {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'h264Error') {
-        onDecodeError?.call();
-      } else if (call.method == 'h264Stats' && call.arguments is Map) {
-        final map = Map<String, dynamic>.from(call.arguments as Map);
-        onDecodeStats?.call(map);
-      }
-    });
+    _ensureHandler();
+    _onDecodeError = onDecodeError;
+    _onDecodeStats = onDecodeStats;
+  }
+
+  static void setNaraTtsDoneCallback(VoidCallback? onDone) {
+    _ensureHandler();
+    _onNaraTtsDone = onDone;
   }
 
   static void setErrorCallback(VoidCallback? onDecodeError) {
@@ -118,6 +138,21 @@ class NativeMediaBridge {
   static Future<void> stopAudioPlayback() async {
     try {
       await _channel.invokeMethod<bool>('audioStop');
+    } catch (_) {}
+  }
+
+  static Future<bool> playTtsAudioBytes(Uint8List mp3Bytes) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('playTtsAudio', {'bytes': mp3Bytes});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopTtsAudio() async {
+    try {
+      await _channel.invokeMethod<bool>('stopTtsAudio');
     } catch (_) {}
   }
 }

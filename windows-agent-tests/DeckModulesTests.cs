@@ -173,4 +173,29 @@ public sealed class DeckModulesTests : IDisposable
             try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
         }
     }
+
+    [Fact]
+    public void NaraAssistantService_ResolvesNeuralVoicesAndParsesSafeOllamaJson()
+    {
+        Assert.Equal("id-ID-GadisNeural", NaraAssistantService.ResolveVoiceForLocale("id_ID"));
+        Assert.Equal("en-GB-SoniaNeural", NaraAssistantService.ResolveVoiceForLocale("en_US"));
+
+        var parsedOpen = NaraAssistantService.ParseOllamaModelJson(
+            "```json\n{\"intent\":\"openApp\",\"target\":\"VS Code\",\"secondaryTarget\":null,\"numberValue\":null,\"reply\":null}\n```");
+        Assert.True(parsedOpen.Ok);
+        Assert.Equal("openApp", parsedOpen.Intent);
+        Assert.Equal("vscode", parsedOpen.Target);
+
+        // Non-whitelisted app from LLM must be rejected safely
+        var unsafeApp = NaraAssistantService.ParseOllamaModelJson(
+            "{\"intent\":\"openApp\",\"target\":\"powershell.exe\"}");
+        Assert.False(unsafeApp.Ok);
+        Assert.Equal("unknown", unsafeApp.Intent);
+
+        var chatRes = NaraAssistantService.ParseOllamaModelJson(
+            "{\"intent\":\"chat\",\"reply\":\"Halo, Nara siap membantu.\"}");
+        Assert.True(chatRes.Ok);
+        Assert.Equal("chat", chatRes.Intent);
+        Assert.Equal("Halo, Nara siap membantu.", chatRes.Reply);
+    }
 }

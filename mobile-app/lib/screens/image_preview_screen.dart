@@ -7,7 +7,10 @@ import 'package:share_plus/share_plus.dart';
 
 import '../core/native_media_bridge.dart';
 
-/// Fullscreen pinch-to-zoom image viewer with Save to Gallery (MediaStore) and Share actions.
+/// True fullscreen gallery-style image viewer:
+/// - Full edge-to-edge InteractiveViewer (zero top/bottom clipping bars when zoomed).
+/// - Double-tap toggles 2.5x zoom centered on tap point <-> 1.0x.
+/// - Single-tap toggles translucent top/bottom chrome like a native phone gallery.
 class ImagePreviewScreen extends StatefulWidget {
   final Uint8List imageBytes;
   final String title;
@@ -27,11 +30,41 @@ class ImagePreviewScreen extends StatefulWidget {
 class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
   final TransformationController _transformCtrl = TransformationController();
   bool _saving = false;
+  bool _showChrome = true;
+  Offset _doubleTapDownPos = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
 
   @override
   void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _transformCtrl.dispose();
     super.dispose();
+  }
+
+  void _handleDoubleTap(Size viewport) {
+    HapticFeedback.lightImpact();
+    final curScale = _transformCtrl.value.getMaxScaleOnAxis();
+    if (curScale > 1.15) {
+      setState(() => _transformCtrl.value = Matrix4.identity());
+      return;
+    }
+
+    const targetScale = 2.5;
+    final dx = (viewport.width / 2.0 - _doubleTapDownPos.dx * targetScale)
+        .clamp(viewport.width * (1.0 - targetScale), 0.0);
+    final dy = (viewport.height / 2.0 - _doubleTapDownPos.dy * targetScale)
+        .clamp(viewport.height * (1.0 - targetScale), 0.0);
+
+    setState(() {
+      _transformCtrl.value = Matrix4.identity()
+        ..translateByDouble(dx, dy, 0, 1)
+        ..scaleByDouble(targetScale, targetScale, 1, 1);
+    });
   }
 
   Future<void> _saveToGallery() async {
@@ -79,76 +112,167 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(
-          widget.title,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Simpan ke Galeri',
-            onPressed: _saving ? null : _saveToGallery,
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                  )
-                : const Icon(Icons.save_alt_rounded),
-          ),
-          IconButton(
-            tooltip: 'Share',
-            onPressed: _shareImage,
-            icon: const Icon(Icons.share_rounded),
-          ),
-        ],
-      ),
-      body: GestureDetector(
-        onDoubleTap: () {
-          setState(() => _transformCtrl.value = Matrix4.identity());
-        },
-        child: Center(
-          child: InteractiveViewer(
-            transformationController: _transformCtrl,
-            minScale: 1.0,
-            maxScale: 5.0,
-            child: Image.memory(
-              widget.imageBytes,
-              fit: BoxFit.contain,
-            ),
-          ),
-        ),
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-          child: Row(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final viewport = Size(constraints.maxWidth, constraints.maxHeight);
+          return Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _saving ? null : _saveToGallery,
-                  icon: const Icon(Icons.photo_library_outlined, size: 18),
-                  label: Text(_saving ? 'Menyimpan...' : 'Save to Gallery'),
+              // True edge-to-edge full-screen InteractiveViewer (fills entire screen!)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _showChrome = !_showChrome),
+                  onDoubleTapDown: (d) => _doubleTapDownPos = d.localPosition,
+                  onDoubleTap: () => _handleDoubleTap(viewport),
+                  child: InteractiveViewer(
+                    transformationController: _transformCtrl,
+                    minScale: 1.0,
+                    maxScale: 6.0,
+                    clipBehavior: Clip.none,
+                    boundaryMargin: EdgeInsets.zero,
+                    child: SizedBox(
+                      width: viewport.width,
+                      height: viewport.height,
+                      child: Image.memory(
+                        widget.imageBytes,
+                        fit: BoxFit.contain,
+                        width: viewport.width,
+                        height: viewport.height,
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Color(0xFF334155)),
+
+              // Floating Top Bar (fades out on tap for pure fullscreen gallery viewing)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  ignoring: !_showChrome,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 200),
+                    opacity: _showChrome ? 1.0 : 0.0,
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0xCC000000), Color(0x00000000)],
+                        ),
+                      ),
+                      child: SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                          child: Row(
+                            children: [
+                              IconButton(
+                                tooltip: 'Kembali',
+                                color: Colors.white,
+                                icon: const Icon(Icons.arrow_back_rounded),
+                                onPressed: () => Navigator.of(context).pop(),
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  widget.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Simpan ke Galeri',
+                                color: Colors.white,
+                                onPressed: _saving ? null : _saveToGallery,
+                                icon: _saving
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(Icons.save_alt_rounded),
+                              ),
+                              IconButton(
+                                tooltip: 'Share',
+                                color: Colors.white,
+                                onPressed: _shareImage,
+                                icon: const Icon(Icons.share_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  onPressed: _shareImage,
-                  icon: const Icon(Icons.share_rounded, size: 18),
-                  label: const Text('Share'),
+                ),
+              ),
+
+              // Floating Bottom Action Bar
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  ignoring: !_showChrome,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 200),
+                    opacity: _showChrome ? 1.0 : 0.0,
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [Color(0xCC000000), Color(0x00000000)],
+                        ),
+                      ),
+                      child: SafeArea(
+                        top: false,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: _saving ? null : _saveToGallery,
+                                  icon: const Icon(Icons.photo_library_outlined, size: 18),
+                                  label: Text(_saving ? 'Menyimpan...' : 'Save to Gallery'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    backgroundColor: const Color(0x8814161B),
+                                    foregroundColor: Colors.white,
+                                    side: const BorderSide(color: Color(0xFF334155)),
+                                  ),
+                                  onPressed: _shareImage,
+                                  icon: const Icon(Icons.share_rounded, size: 18),
+                                  label: const Text('Share'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }

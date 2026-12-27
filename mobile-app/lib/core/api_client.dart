@@ -156,6 +156,36 @@ class CoreDeckApiClient {
     return _decodeOrThrow(resp);
   }
 
+  Future<Uint8List> signedPostForBytes({
+    required String baseUrl,
+    required String pathAndQuery,
+    required PairedHostCredentials creds,
+    required Map<String, dynamic> payload,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final bodyString = jsonEncode(payload);
+    final bodyBytes = utf8.encode(bodyString);
+    final headers = {
+      'Content-Type': 'application/json',
+      ...HmacSigner.buildAuthHeaders(
+        clientId: creds.clientId,
+        clientSecretBase64: creds.clientSecretBase64,
+        method: 'POST',
+        pathAndQuery: pathAndQuery,
+        bodyBytes: bodyBytes,
+      ),
+    };
+
+    final resp = await _http
+        .post(Uri.parse('$baseUrl$pathAndQuery'), headers: headers, body: bodyBytes)
+        .timeout(timeout);
+
+    if (resp.statusCode >= 200 && resp.statusCode < 300) {
+      return resp.bodyBytes;
+    }
+    throw CoreDeckApiException(resp.statusCode, 'HTTP ${resp.statusCode}');
+  }
+
   Future<Map<String, dynamic>> signedDelete({
     required String baseUrl,
     required String pathAndQuery,

@@ -106,4 +106,27 @@ void main() {
     expect(viaFallback.target, 'spotify');
     expect(mock.callCount, 1);
   });
+
+  test('JarvisIntentParser supports Nara wake word and safe Ollama JSON mapping with guardrails', () {
+    final naraVol = JarvisIntentParser.parseLocal('Hey Nara volume 40%');
+    expect(naraVol.type, JarvisIntentType.setVolume);
+    expect(naraVol.numberValue, 40);
+
+    final ollamaShutdown = JarvisIntentParser.fromOllamaJson('matikan komputer dong', {
+      'ok': true,
+      'intent': 'shutdownPc',
+    });
+    expect(ollamaShutdown, isNotNull);
+    expect(ollamaShutdown!.type, JarvisIntentType.shutdownPc);
+    expect(ollamaShutdown.requiresConfirmation, isTrue);
+
+    final ollamaChat = JarvisIntentParser.fromOllamaJson('hai nara apa kabar', {
+      'ok': true,
+      'intent': 'chat',
+      'reply': 'Halo, Nara siap membantu.',
+    });
+    expect(ollamaChat, isNotNull);
+    expect(ollamaChat!.type, JarvisIntentType.chat);
+    expect(ollamaChat.secondaryTarget, 'Halo, Nara siap membantu.');
+  });
 }

@@ -3,6 +3,8 @@ package dev.coredeck.coredeck_mobile
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -26,6 +28,8 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
     private val pcmAudioPlayer = PcmAudioPlayer()
+    @Volatile
+    private var ttsMediaPlayer: MediaPlayer? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -204,6 +208,56 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "playTtsAudio" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        stopTtsMediaPlayer()
+                        val tmpFile = File(cacheDir, "nara_neural_tts.mp3")
+                        FileOutputStream(tmpFile).use { it.write(bytes) }
+
+                        val mp = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            setDataSource(tmpFile.absolutePath)
+                            setOnCompletionListener { player ->
+                                try { player.release() } catch (_: Exception) {}
+                                if (ttsMediaPlayer === player) ttsMediaPlayer = null
+                                runOnUiThread {
+                                    channel.invokeMethod("naraTtsDone", true)
+                                }
+                            }
+                            setOnErrorListener { player, _, _ ->
+                                try { player.release() } catch (_: Exception) {}
+                                if (ttsMediaPlayer === player) ttsMediaPlayer = null
+                                runOnUiThread {
+                                    channel.invokeMethod("naraTtsDone", false)
+                                }
+                                true
+                            }
+                            prepare()
+                            start()
+                        }
+                        ttsMediaPlayer = mp
+                        result.success(true)
+                    } catch (_: Exception) {
+                        stopTtsMediaPlayer()
+                        result.success(false)
+                    }
+                }
+
+                "stopTtsAudio" -> {
+                    stopTtsMediaPlayer()
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -246,7 +300,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun stopTtsMediaPlayer() {
+        val mp = ttsMediaPlayer
+        ttsMediaPlayer = null
+        if (mp != null) {
+            try { if (mp.isPlaying) mp.stop() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
     override fun onDestroy() {
+        stopTtsMediaPlayer()
         pcmAudioPlayer.stop()
         activeDecoder?.dispose()
         activeDecoder = null

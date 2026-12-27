@@ -182,12 +182,12 @@ class SettingsScreen extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Jarvis Voice Assistant',
+                                'Nara Voice Assistant',
                                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                               ),
                               SizedBox(height: 2),
                               Text(
-                                'Floating Orb asisten suara lokal (STT + TTS) aktif di semua tab & 2nd Monitor.',
+                                'Floating Siri-style Orb (Edge Neural TTS + Ollama qwen2.5:3b) di semua tab & 2nd Monitor.',
                                 style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                               ),
                             ],
@@ -210,6 +210,20 @@ class SettingsScreen extends StatelessWidget {
                         onSelectionChanged: (set) => jarvisController!.setLocale(set.first),
                       ),
                       const SizedBox(height: 8),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: const Text(
+                          'Wake Word "Nara" (Foreground)',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Hanya aktif saat app terbuka di layar, mati otomatis saat minimize.',
+                          style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
+                        ),
+                        value: jarvisController!.wakeWordEnabled,
+                        onChanged: (v) => jarvisController!.setWakeWordEnabled(v),
+                      ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
@@ -217,7 +231,7 @@ class SettingsScreen extends StatelessWidget {
                             jarvisController!.resetPosition();
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Posisi Jarvis Orb di-reset ke kiri bawah.'),
+                                content: Text('Posisi Nara Orb di-reset ke kiri bawah.'),
                                 duration: Duration(milliseconds: 1400),
                               ),
                             );
@@ -250,14 +264,14 @@ class SettingsScreen extends StatelessWidget {
                       style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.9.0 (build 14)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.10.0 (build 15)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(label: 'LAN IP', value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', ')),
                     _InfoRow(label: 'Port', value: '${creds.port}'),
                     _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.9.0 (build 14)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.10.0 (build 15)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: connectionManager.status.agentVersion != null &&

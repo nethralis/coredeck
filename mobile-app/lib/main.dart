@@ -62,7 +62,9 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _connectionManager.setAppForeground(state == AppLifecycleState.resumed);
+    final fg = state == AppLifecycleState.resumed;
+    _connectionManager.setAppForeground(fg);
+    _jarvisController.setAppForeground(fg);
   }
 
   @override
