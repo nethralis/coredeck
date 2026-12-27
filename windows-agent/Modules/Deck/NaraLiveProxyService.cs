@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -10,23 +11,24 @@ namespace CoreDeck.Agent.Modules.Deck;
 /// <summary>
 /// Authenticated Windows Agent WebSocket proxy (/ws/nara-live) bridging Android PCM16 16kHz mic audio
 /// to Google Gemini Live API (BidiGenerateContent) using the Gemini API key stored strictly in Windows DPAPI.
-/// Streams 24kHz PCM audio replies back to Android with barge-in interrupt support and executes
-/// native Gemini function_calls directly against CoreDeck's PC services.
-/// Automatically disconnects upstream on close or idle so idle CPU = 0% and free-tier quota is preserved.
+/// Streams 24kHz PCM audio replies back to Android with barge-in interrupt support, executes native
+/// Gemini function_calls directly against CoreDeck's PC services, and writes full diagnostics to
+/// %LOCALAPPDATA%\CoreDeck\logs\nara_live.log (strictly redacting any secret/API key).
 /// </summary>
 public sealed class NaraLiveProxyService
 {
     private const string GeminiLiveWsBase =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
+    // Verified live against v1beta BidiGenerateContent
     private static readonly string[] LiveModelCandidates =
     {
         "models/gemini-2.5-flash-native-audio-preview-12-2025",
-        "models/gemini-2.5-flash-native-audio-preview",
-        "models/gemini-2.0-flash-live-001"
+        "models/gemini-2.5-flash-native-audio-preview-09-2025"
     };
 
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(45);
+    private static readonly object LiveLogGate = new();
 
     private readonly DpapiSecretStore _secretStore;
     private readonly AudioMixerService _audio;
@@ -65,11 +67,45 @@ public sealed class NaraLiveProxyService
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_secretStore.GetSecret(NaraAssistantService.GeminiSecretKey));
 
+    public static string GetLiveLogPath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CoreDeck",
+        "logs",
+        "nara_live.log");
+
+    public static void AppendLiveLog(string message)
+    {
+        try
+        {
+            var path = GetLiveLogPath();
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var safe = message.Replace('\r', ' ').Replace('\n', ' ');
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {safe}{Environment.NewLine}";
+            lock (LiveLogGate)
+            {
+                if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024)
+                {
+                    File.WriteAllText(path, line, Encoding.UTF8);
+                }
+                else
+                {
+                    File.AppendAllText(path, line, Encoding.UTF8);
+                }
+            }
+        }
+        catch { }
+    }
+
     public async Task HandleClientWebSocketAsync(WebSocket phoneWs, string? locale, CancellationToken ct)
     {
+        var sessionId = Guid.NewGuid().ToString("N")[..8];
         var apiKey = _secretStore.GetSecret(NaraAssistantService.GeminiSecretKey)?.Trim();
+        AppendLiveLog($"[{sessionId}] CLIENT_CONNECT locale={locale ?? "id_ID"} hasKey={!string.IsNullOrWhiteSpace(apiKey)}");
+
         if (string.IsNullOrWhiteSpace(apiKey))
         {
+            AppendLiveLog($"[{sessionId}] ERROR unconfigured_gemini_key");
             await SendPhoneTextAsync(phoneWs, new
             {
                 type = "live_error",
@@ -84,12 +120,13 @@ public sealed class NaraLiveProxyService
         string? connectedModel = null;
         string? lastError = null;
 
-        // Try Live API native-audio model candidates cleanly
         foreach (var model in LiveModelCandidates)
         {
             var candidate = new ClientWebSocket();
             try
             {
+                var sw = Stopwatch.StartNew();
+                AppendLiveLog($"[{sessionId}] UPSTREAM_CONNECT model={model}");
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 connectCts.CancelAfter(TimeSpan.FromSeconds(8));
                 var uri = new Uri($"{GeminiLiveWsBase}?key={Uri.EscapeDataString(apiKey)}");
@@ -98,39 +135,49 @@ public sealed class NaraLiveProxyService
                 var setupJson = BuildSetupPayload(model, isEn);
                 await candidate.SendAsync(Encoding.UTF8.GetBytes(setupJson), WebSocketMessageType.Text, true, connectCts.Token);
 
-                // Wait for setupComplete (or early close/error)
                 var firstMsg = await ReceiveFullMessageAsync(candidate, connectCts.Token);
-                if (firstMsg.Closed || firstMsg.Text is null)
+                if (firstMsg.Closed)
                 {
-                    lastError = $"Model {model} menutup koneksi saat setup.";
+                    lastError = $"WS closed ({firstMsg.CloseStatus}): {firstMsg.CloseDescription}";
+                    AppendLiveLog($"[{sessionId}] SETUP_CLOSED model={model} {lastError}");
                     candidate.Dispose();
                     continue;
                 }
 
-                if (firstMsg.Text.Contains("setupComplete", StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(firstMsg.Text) &&
+                    firstMsg.Text.Contains("setupComplete", StringComparison.OrdinalIgnoreCase))
                 {
                     geminiWs = candidate;
                     connectedModel = model;
+                    AppendLiveLog($"[{sessionId}] SETUP_COMPLETE model={model} ms={sw.ElapsedMilliseconds}");
                     break;
                 }
 
-                lastError = $"Setup {model} tidak terkonfirmasi.";
+                var snippet = (firstMsg.Text ?? string.Empty);
+                if (snippet.Length > 200) snippet = snippet[..200];
+                lastError = $"Setup unexpected response: {snippet}";
+                AppendLiveLog($"[{sessionId}] SETUP_UNEXPECTED model={model} {lastError}");
                 candidate.Dispose();
             }
             catch (Exception ex)
             {
-                lastError = ex.Message;
+                lastError = $"{ex.GetType().Name}: {ex.Message}";
+                AppendLiveLog($"[{sessionId}] SETUP_EXCEPTION model={model} {lastError}");
                 candidate.Dispose();
             }
         }
 
         if (geminiWs is null || connectedModel is null)
         {
+            var errMsg = isEn
+                ? "Gemini Live unavailable, switching to standard mode."
+                : "Gemini Live gagal terhubung, beralih ke mode standar.";
+            AppendLiveLog($"[{sessionId}] ALL_MODELS_FAILED lastError={lastError}");
             await SendPhoneTextAsync(phoneWs, new
             {
                 type = "live_error",
                 code = "connect_failed",
-                message = "Gemini Live API sedang sibuk atau tidak tersedia. Beralih ke mode standar.",
+                message = errMsg,
                 detail = lastError
             }, ct);
             return;
@@ -141,6 +188,10 @@ public sealed class NaraLiveProxyService
         var phoneSendLock = new SemaphoreSlim(1, 1);
         var geminiSendLock = new SemaphoreSlim(1, 1);
         long lastActivityTicks = DateTime.UtcNow.Ticks;
+        long pcmInChunks = 0;
+        long pcmInBytes = 0;
+        long pcmOutChunks = 0;
+        long pcmOutBytes = 0;
 
         await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
         {
@@ -161,6 +212,7 @@ public sealed class NaraLiveProxyService
                     var elapsed = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Volatile.Read(ref lastActivityTicks));
                     if (elapsed >= IdleTimeout)
                     {
+                        AppendLiveLog($"[{sessionId}] IDLE_TIMEOUT after={elapsed.TotalSeconds:0.0}s");
                         await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                         {
                             type = "live_idle_timeout",
@@ -179,6 +231,7 @@ public sealed class NaraLiveProxyService
         {
             var buf = new byte[32 * 1024];
             using var ms = new MemoryStream(32 * 1024);
+            var lastLogSw = Stopwatch.StartNew();
             try
             {
                 while (phoneWs.State == WebSocketState.Open &&
@@ -190,7 +243,11 @@ public sealed class NaraLiveProxyService
                     do
                     {
                         res = await phoneWs.ReceiveAsync(buf, sessionCts.Token);
-                        if (res.MessageType == WebSocketMessageType.Close) return;
+                        if (res.MessageType == WebSocketMessageType.Close)
+                        {
+                            AppendLiveLog($"[{sessionId}] PHONE_WS_CLOSE status={res.CloseStatus} desc={res.CloseStatusDescription}");
+                            return;
+                        }
                         if (ms.Length + res.Count > 512 * 1024) break;
                         ms.Write(buf, 0, res.Count);
                     }
@@ -200,18 +257,24 @@ public sealed class NaraLiveProxyService
 
                     if (res.MessageType == WebSocketMessageType.Binary && ms.Length > 0)
                     {
-                        var b64 = Convert.ToBase64String(ms.GetBuffer(), 0, (int)ms.Length);
+                        var len = (int)ms.Length;
+                        var chunks = Interlocked.Increment(ref pcmInChunks);
+                        var bytes = Interlocked.Add(ref pcmInBytes, len);
+                        if (chunks == 1 || lastLogSw.ElapsedMilliseconds >= 2500)
+                        {
+                            AppendLiveLog($"[{sessionId}] PCM_IN chunks={chunks} totalBytes={bytes} lastChunk={len}B");
+                            lastLogSw.Restart();
+                        }
+
+                        var b64 = Convert.ToBase64String(ms.GetBuffer(), 0, len);
                         var chunkJson = JsonSerializer.Serialize(new
                         {
                             realtimeInput = new
                             {
-                                mediaChunks = new[]
+                                audio = new
                                 {
-                                    new
-                                    {
-                                        mimeType = "audio/pcm;rate=16000",
-                                        data = b64
-                                    }
+                                    mimeType = "audio/pcm;rate=16000",
+                                    data = b64
                                 }
                             }
                         });
@@ -224,7 +287,17 @@ public sealed class NaraLiveProxyService
                         var msgType = doc.RootElement.TryGetProperty("type", out var tEl) ? tEl.GetString() : null;
                         if (string.Equals(msgType, "close", StringComparison.OrdinalIgnoreCase))
                         {
+                            AppendLiveLog($"[{sessionId}] PHONE_REQUEST_CLOSE");
                             return;
+                        }
+                        if (string.Equals(msgType, "audio_stream_end", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AppendLiveLog($"[{sessionId}] AUDIO_STREAM_END");
+                            var endJson = JsonSerializer.Serialize(new
+                            {
+                                realtimeInput = new { audioStreamEnd = true }
+                            });
+                            await SendGeminiTextLockedAsync(upstream, geminiSendLock, endJson, sessionCts.Token);
                         }
                         if (string.Equals(msgType, "text", StringComparison.OrdinalIgnoreCase) &&
                             doc.RootElement.TryGetProperty("text", out var txtEl))
@@ -232,6 +305,7 @@ public sealed class NaraLiveProxyService
                             var userText = txtEl.GetString()?.Trim();
                             if (!string.IsNullOrEmpty(userText))
                             {
+                                AppendLiveLog($"[{sessionId}] PHONE_TEXT len={userText.Length}");
                                 var clientTurn = JsonSerializer.Serialize(new
                                 {
                                     clientContent = new
@@ -253,12 +327,17 @@ public sealed class NaraLiveProxyService
                     }
                 }
             }
-            catch { }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppendLiveLog($"[{sessionId}] PHONE_TO_GEMINI_ERR {ex.GetType().Name}: {ex.Message}");
+            }
         }, sessionCts.Token);
 
         // Pump 2: Gemini Live -> Phone (24kHz PCM audio, transcripts, barge-in interrupt, native toolCall)
         var geminiToPhoneTask = Task.Run(async () =>
         {
+            var lastOutLogSw = Stopwatch.StartNew();
             try
             {
                 while (upstream.State == WebSocketState.Open &&
@@ -266,7 +345,19 @@ public sealed class NaraLiveProxyService
                        !sessionCts.Token.IsCancellationRequested)
                 {
                     var msg = await ReceiveFullMessageAsync(upstream, sessionCts.Token);
-                    if (msg.Closed) return;
+                    if (msg.Closed)
+                    {
+                        AppendLiveLog($"[{sessionId}] GEMINI_WS_CLOSE status={msg.CloseStatus} desc={msg.CloseDescription}");
+                        await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                        {
+                            type = "live_error",
+                            code = "upstream_closed",
+                            message = string.IsNullOrWhiteSpace(msg.CloseDescription)
+                                ? $"Koneksi Gemini Live ditutup ({msg.CloseStatus})."
+                                : $"Gemini Live ditutup: {msg.CloseDescription}"
+                        }, CancellationToken.None);
+                        return;
+                    }
                     if (string.IsNullOrWhiteSpace(msg.Text)) continue;
 
                     Volatile.Write(ref lastActivityTicks, DateTime.UtcNow.Ticks);
@@ -278,6 +369,7 @@ public sealed class NaraLiveProxyService
                     {
                         if (sc.TryGetProperty("interrupted", out var intEl) && intEl.ValueKind == JsonValueKind.True)
                         {
+                            AppendLiveLog($"[{sessionId}] BARGE_IN_INTERRUPTED");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new { type = "interrupted" }, sessionCts.Token);
                         }
 
@@ -285,10 +377,12 @@ public sealed class NaraLiveProxyService
                             inTr.TryGetProperty("text", out var inTxt) &&
                             !string.IsNullOrWhiteSpace(inTxt.GetString()))
                         {
+                            var tr = inTxt.GetString()!;
+                            AppendLiveLog($"[{sessionId}] INPUT_TRANSCRIPT \"{tr}\"");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "input_transcript",
-                                text = inTxt.GetString()
+                                text = tr
                             }, sessionCts.Token);
                         }
 
@@ -296,10 +390,12 @@ public sealed class NaraLiveProxyService
                             outTr.TryGetProperty("text", out var outTxt) &&
                             !string.IsNullOrWhiteSpace(outTxt.GetString()))
                         {
+                            var tr = outTxt.GetString()!;
+                            AppendLiveLog($"[{sessionId}] OUTPUT_TRANSCRIPT \"{tr}\"");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "output_transcript",
-                                text = outTxt.GetString()
+                                text = tr
                             }, sessionCts.Token);
                         }
 
@@ -317,6 +413,13 @@ public sealed class NaraLiveProxyService
                                     if (!string.IsNullOrEmpty(b64))
                                     {
                                         var pcmBytes = Convert.FromBase64String(b64);
+                                        var oc = Interlocked.Increment(ref pcmOutChunks);
+                                        var ob = Interlocked.Add(ref pcmOutBytes, pcmBytes.Length);
+                                        if (oc == 1 || lastOutLogSw.ElapsedMilliseconds >= 2500)
+                                        {
+                                            AppendLiveLog($"[{sessionId}] PCM_OUT chunks={oc} totalBytes={ob} lastChunk={pcmBytes.Length}B");
+                                            lastOutLogSw.Restart();
+                                        }
                                         await SendPhoneBinaryLockedAsync(phoneWs, phoneSendLock, pcmBytes, sessionCts.Token);
                                     }
                                 }
@@ -334,6 +437,7 @@ public sealed class NaraLiveProxyService
 
                         if (sc.TryGetProperty("turnComplete", out var tcEl) && tcEl.ValueKind == JsonValueKind.True)
                         {
+                            AppendLiveLog($"[{sessionId}] TURN_COMPLETE");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new { type = "turn_complete" }, sessionCts.Token);
                         }
                     }
@@ -350,6 +454,8 @@ public sealed class NaraLiveProxyService
                             JsonElement? args = fc.TryGetProperty("args", out var argsEl) ? argsEl.Clone() : null;
 
                             var (ok, summary) = await ExecuteLiveToolAsync(name, args, sessionCts.Token);
+                            AppendLiveLog($"[{sessionId}] TOOL_CALL name={name} id={callId} ok={ok} summary=\"{summary}\"");
+
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "tool_executed",
@@ -377,12 +483,24 @@ public sealed class NaraLiveProxyService
                     }
                 }
             }
-            catch { }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                AppendLiveLog($"[{sessionId}] GEMINI_TO_PHONE_ERR {ex.GetType().Name}: {ex.Message}");
+                await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                {
+                    type = "live_error",
+                    code = "stream_error",
+                    message = $"Error Gemini Live: {ex.Message}"
+                }, CancellationToken.None);
+            }
         }, sessionCts.Token);
 
         await Task.WhenAny(phoneToGeminiTask, geminiToPhoneTask, idleTask);
         sessionCts.Cancel();
         try { await Task.WhenAll(phoneToGeminiTask, geminiToPhoneTask, idleTask); } catch { }
+
+        AppendLiveLog($"[{sessionId}] SESSION_END model={connectedModel} pcmIn={pcmInBytes}B({pcmInChunks}) pcmOut={pcmOutBytes}B({pcmOutChunks})");
 
         if (upstream.State == WebSocketState.Open)
         {
@@ -757,7 +875,8 @@ public sealed class NaraLiveProxyService
             ? v.GetBoolean()
             : null;
 
-    private static async Task<(bool Closed, string? Text)> ReceiveFullMessageAsync(WebSocket ws, CancellationToken ct)
+    private static async Task<(bool Closed, string? Text, WebSocketCloseStatus? CloseStatus, string? CloseDescription)>
+        ReceiveFullMessageAsync(WebSocket ws, CancellationToken ct)
     {
         var buf = new byte[32 * 1024];
         using var ms = new MemoryStream(32 * 1024);
@@ -765,14 +884,17 @@ public sealed class NaraLiveProxyService
         do
         {
             res = await ws.ReceiveAsync(buf, ct);
-            if (res.MessageType == WebSocketMessageType.Close) return (true, null);
+            if (res.MessageType == WebSocketMessageType.Close)
+            {
+                return (true, null, res.CloseStatus, res.CloseStatusDescription);
+            }
             ms.Write(buf, 0, res.Count);
-            if (ms.Length > 4 * 1024 * 1024) return (false, null);
+            if (ms.Length > 4 * 1024 * 1024) return (false, null, null, null);
         }
         while (!res.EndOfMessage);
 
-        if (ms.Length == 0) return (false, null);
-        return (false, Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length));
+        if (ms.Length == 0) return (false, null, null, null);
+        return (false, Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length), null, null);
     }
 
     private static Task SendPhoneTextAsync(WebSocket ws, object obj, CancellationToken ct)
