@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
+using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Deck;
 using CoreDeck.Agent.Modules.Guard;
@@ -22,7 +23,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.13.0";
+    public const string AgentVersion = "0.14.0";
 
     private readonly DpapiSecretStore _secretStore;
     private readonly PairingService _pairingService;
@@ -33,6 +34,7 @@ public sealed class LocalApiHost : IAsyncDisposable
     private readonly MonitorModuleRouter? _monitorRouter;
     private readonly GuardModuleRouter? _guardRouter;
     private readonly MediaModuleRouter? _mediaRouter;
+    private readonly AppsModuleRouter? _appsRouter;
     private readonly int _port;
     private readonly ConcurrentDictionary<string, WsClientConnection> _wsClients = new();
     private WebApplication? _app;
@@ -53,7 +55,8 @@ public sealed class LocalApiHost : IAsyncDisposable
         ClipDropModuleRouter? clipDropRouter = null,
         MonitorModuleRouter? monitorRouter = null,
         GuardModuleRouter? guardRouter = null,
-        MediaModuleRouter? mediaRouter = null)
+        MediaModuleRouter? mediaRouter = null,
+        AppsModuleRouter? appsRouter = null)
     {
         _secretStore = secretStore;
         _pairingService = pairingService;
@@ -65,6 +68,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         _monitorRouter = monitorRouter;
         _guardRouter = guardRouter;
         _mediaRouter = mediaRouter;
+        _appsRouter = appsRouter;
 
         if (_deckRouter is not null)
         {
@@ -74,6 +78,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         _clipDropRouter?.AttachApiHost(this);
         _monitorRouter?.AttachApiHost(this);
         _guardRouter?.AttachApiHost(this);
+        _appsRouter?.AttachApiHost(this);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -189,8 +194,11 @@ public sealed class LocalApiHost : IAsyncDisposable
         // Phase 4 Guard endpoints
         _guardRouter?.MapEndpoints(app);
 
-        // Phase 5 Media (Phone Webcam + 2nd Monitor + Touch) endpoints
+        // Phase 5 Media (Phone Webcam + Monitor + Touch + Audio + Phone-as-Mic) endpoints
         _mediaRouter?.MapEndpoints(app);
+
+        // Stage 2 Apps (Refryt + Task Manager + OBS + Browser Extension / WhatsApp Web) endpoints
+        _appsRouter?.MapEndpoints(app);
     }
 
     private async Task HandleControlWebSocketAsync(HttpContext context)

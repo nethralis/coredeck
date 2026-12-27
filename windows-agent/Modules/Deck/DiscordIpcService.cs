@@ -34,6 +34,12 @@ public sealed record DiscordVoiceActionResult(
     string? ChannelName,
     string Message);
 
+public sealed record DiscordVoiceSettingsResult(
+    bool Ok,
+    bool Mute,
+    bool Deaf,
+    string Message);
+
 /// <summary>
 /// Official Discord Local IPC / RPC integration via Windows Named Pipe (\\?\pipe\discord-ipc-0..9).
 /// Uses OAuth2 AUTHORIZE / AUTHENTICATE with credentials encrypted in Windows DPAPI (CurrentUser).
@@ -407,6 +413,69 @@ public sealed class DiscordIpcService : IDisposable
             _lastError = ex.Message;
             DisconnectPipe();
             return new DiscordVoiceActionResult(false, disconnect ? "leave" : "join", null, channelId, null, ex.Message);
+        }
+        finally
+        {
+            _ipcLock.Release();
+        }
+    }
+
+    public async Task<DiscordVoiceSettingsResult> GetVoiceSettingsAsync(CancellationToken ct = default)
+    {
+        await _ipcLock.WaitAsync(ct);
+        try
+        {
+            await EnsureConnectedAndAuthenticatedLockedAsync(allowInteractiveAuthorize: false, ct);
+            var resp = await SendRpcCommandLockedAsync("GET_VOICE_SETTINGS", new { }, ct);
+            if (!TryGetData(resp, out var data, out var err))
+            {
+                _lastError = err;
+                return new DiscordVoiceSettingsResult(false, false, false, err ?? "Gagal membaca status voice Discord.");
+            }
+            bool mute = data.TryGetProperty("mute", out var mEl) && mEl.ValueKind == JsonValueKind.True;
+            bool deaf = data.TryGetProperty("deaf", out var dEl) && dEl.ValueKind == JsonValueKind.True;
+            return new DiscordVoiceSettingsResult(true, mute, deaf, "OK");
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+            DisconnectPipe();
+            return new DiscordVoiceSettingsResult(false, false, false, ex.Message);
+        }
+        finally
+        {
+            _ipcLock.Release();
+        }
+    }
+
+    public async Task<DiscordVoiceSettingsResult> SetVoiceSettingsAsync(
+        bool? mute = null,
+        bool? deaf = null,
+        CancellationToken ct = default)
+    {
+        await _ipcLock.WaitAsync(ct);
+        try
+        {
+            await EnsureConnectedAndAuthenticatedLockedAsync(allowInteractiveAuthorize: false, ct);
+            var args = new Dictionary<string, object>();
+            if (mute.HasValue) args["mute"] = mute.Value;
+            if (deaf.HasValue) args["deaf"] = deaf.Value;
+
+            var resp = await SendRpcCommandLockedAsync("SET_VOICE_SETTINGS", args, ct);
+            if (!TryGetData(resp, out var data, out var err))
+            {
+                _lastError = err;
+                return new DiscordVoiceSettingsResult(false, mute ?? false, deaf ?? false, err ?? "Gagal mengubah voice settings Discord.");
+            }
+            bool resMute = data.TryGetProperty("mute", out var mEl) && mEl.ValueKind == JsonValueKind.True;
+            bool resDeaf = data.TryGetProperty("deaf", out var dEl) && dEl.ValueKind == JsonValueKind.True;
+            return new DiscordVoiceSettingsResult(true, resMute, resDeaf, "Voice settings Discord diperbarui.");
+        }
+        catch (Exception ex)
+        {
+            _lastError = ex.Message;
+            DisconnectPipe();
+            return new DiscordVoiceSettingsResult(false, mute ?? false, deaf ?? false, ex.Message);
         }
         finally
         {

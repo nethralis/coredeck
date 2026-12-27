@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>CoreDeck Browser Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 300px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0A0B0E;
+      color: #F1F5F9;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid #23262F;
+      background: #14161B;
+      color: #94A3B8;
+    }
+    .badge.online {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: rgba(16, 185, 129, 0.14);
+      color: #10B981;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      color: #94A3B8;
+      margin: 8px 0 4px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #23262F;
+      background: #14161B;
+      color: #F1F5F9;
+      font-size: 12px;
+      outline: none;
+    }
+    input:focus {
+      border-color: #10B981;
+    }
+    button {
+      margin-top: 12px;
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      border-radius: 8px;
+      background: #10B981;
+      color: #06281E;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.92; }
+    .hint {
+      margin-top: 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #94A3B8;
+    }
+    .status {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #10B981;
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">CoreDeck Bridge</div>
+    <span id="badge" class="badge">Offline</span>
+  </div>
+
+  <label for="token">Auth Token (dari System Tray PC / HP)</label>
+  <input id="token" type="password" placeholder="Paste token 48 karakter..." autocomplete="off" />
+
+  <label for="browserName">Nama Browser</label>
+  <input id="browserName" type="text" placeholder="Helium" />
+
+  <button id="saveBtn">Simpan &amp; Hubungkan</button>
+  <div id="status" class="status"></div>
+
+  <div class="hint">
+    Koneksi khusus lokal <code>127.0.0.1:51820</code>. Ambil token lewat klik kanan icon CoreDeck di System Tray PC &rarr; <b>Copy Browser Extension Token</b>.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

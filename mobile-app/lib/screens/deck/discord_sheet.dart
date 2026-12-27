@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/deck_service.dart';
 
@@ -42,6 +43,8 @@ class _DiscordSheetBody extends StatefulWidget {
 }
 
 class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
+  static const _prefPinnedGuildsKey = 'coredeck_discord_pinned_guilds_v1';
+
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _clientIdCtrl = TextEditingController();
   final TextEditingController _clientSecretCtrl = TextEditingController();
@@ -49,8 +52,11 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
 
   DiscordStatusModel? _status;
   List<DiscordGuildModel> _guilds = const [];
+  Set<String> _pinnedGuildIds = <String>{};
   DiscordGuildModel? _selectedGuild;
   List<DiscordChannelModel> _channels = const [];
+  bool _voiceMuted = false;
+  bool _voiceDeafened = false;
 
   bool _loading = true;
   bool _loadingChannels = false;
@@ -66,7 +72,89 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
     if (widget.initialGuildQuery != null && widget.initialGuildQuery!.trim().isNotEmpty) {
       _searchCtrl.text = widget.initialGuildQuery!.trim();
     }
+    _loadPinnedGuilds();
     _refreshAll();
+  }
+
+  Future<void> _loadPinnedGuilds() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(_prefPinnedGuildsKey) ?? const [];
+    if (mounted) {
+      setState(() => _pinnedGuildIds = saved.toSet());
+    }
+  }
+
+  Future<void> _togglePinGuild(String guildId) async {
+    HapticFeedback.selectionClick();
+    final next = Set<String>.from(_pinnedGuildIds);
+    if (next.contains(guildId)) {
+      next.remove(guildId);
+    } else {
+      next.add(guildId);
+    }
+    setState(() => _pinnedGuildIds = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_prefPinnedGuildsKey, next.toList());
+  }
+
+  Future<void> _refreshVoiceSettings() async {
+    try {
+      final vs = await widget.deckService.getDiscordVoiceSettings();
+      if (mounted && vs.ok) {
+        setState(() {
+          _voiceMuted = vs.mute;
+          _voiceDeafened = vs.deaf;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleDiscordMute() async {
+    if (_busyAction) return;
+    HapticFeedback.selectionClick();
+    setState(() => _busyAction = true);
+    try {
+      final res = await widget.deckService.setDiscordVoiceSettings(mute: !_voiceMuted);
+      if (mounted) {
+        setState(() {
+          _busyAction = false;
+          if (res.ok) {
+            _voiceMuted = res.mute;
+            _voiceDeafened = res.deaf;
+          }
+        });
+        _snack(res.ok ? (_voiceMuted ? 'Discord Mic Mute' : 'Discord Mic Aktif') : res.message);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busyAction = false);
+        _snack('Gagal ubah mute Discord: $e');
+      }
+    }
+  }
+
+  Future<void> _toggleDiscordDeafen() async {
+    if (_busyAction) return;
+    HapticFeedback.selectionClick();
+    setState(() => _busyAction = true);
+    try {
+      final res = await widget.deckService.setDiscordVoiceSettings(deaf: !_voiceDeafened);
+      if (mounted) {
+        setState(() {
+          _busyAction = false;
+          if (res.ok) {
+            _voiceMuted = res.mute;
+            _voiceDeafened = res.deaf;
+          }
+        });
+        _snack(res.ok ? (_voiceDeafened ? 'Discord Deafen Aktif' : 'Discord Deafen Mati') : res.message);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busyAction = false);
+        _snack('Gagal ubah deafen Discord: $e');
+      }
+    }
   }
 
   @override
@@ -100,7 +188,10 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
       });
 
       if (st.configured && st.pipeAvailable && (st.authenticated || st.hasAccessToken)) {
-        await _fetchGuilds(_searchCtrl.text);
+        await Future.wait([
+          _fetchGuilds(_searchCtrl.text),
+          _refreshVoiceSettings(),
+        ]);
       } else {
         setState(() {
           _guilds = const [];
@@ -547,6 +638,59 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
             ),
           ),
 
+        // Voice Controls (Mute / Deafen / Leave)
+        if (st?.authenticated == true)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _voiceMuted ? errorColor : theme.colorScheme.onSurface,
+                      side: BorderSide(
+                        color: _voiceMuted ? errorColor.withValues(alpha: 0.55) : theme.dividerColor,
+                      ),
+                      backgroundColor: _voiceMuted ? errorColor.withValues(alpha: 0.12) : null,
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                    ),
+                    onPressed: _busyAction ? null : _toggleDiscordMute,
+                    icon: Icon(
+                      _voiceMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      _voiceMuted ? 'Muted' : 'Mute',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _voiceDeafened ? errorColor : theme.colorScheme.onSurface,
+                      side: BorderSide(
+                        color: _voiceDeafened ? errorColor.withValues(alpha: 0.55) : theme.dividerColor,
+                      ),
+                      backgroundColor: _voiceDeafened ? errorColor.withValues(alpha: 0.12) : null,
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                    ),
+                    onPressed: _busyAction ? null : _toggleDiscordDeafen,
+                    icon: Icon(
+                      _voiceDeafened ? Icons.headset_off_rounded : Icons.headphones_rounded,
+                      size: 16,
+                    ),
+                    label: Text(
+                      _voiceDeafened ? 'Deafened' : 'Deafen',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
         // Fuzzy Server Search Bar
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
@@ -776,40 +920,82 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                 ),
                               ),
                             )
-                          : ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
-                              itemCount: _guilds.length,
-                              separatorBuilder: (_, __) => const SizedBox(height: 6),
-                              itemBuilder: (_, idx) {
-                                final g = _guilds[idx];
-                                return Card(
-                                  child: ListTile(
-                                    dense: true,
-                                    leading: CircleAvatar(
-                                      radius: 16,
-                                      backgroundColor: accent.withValues(alpha: 0.14),
-                                      child: Text(
-                                        g.name.isNotEmpty ? g.name[0].toUpperCase() : 'D',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: accent,
+                          : Builder(
+                              builder: (_) {
+                                final sortedGuilds = List<DiscordGuildModel>.from(_guilds)
+                                  ..sort((a, b) {
+                                    final ap = _pinnedGuildIds.contains(a.id) ? 0 : 1;
+                                    final bp = _pinnedGuildIds.contains(b.id) ? 0 : 1;
+                                    if (ap != bp) return ap.compareTo(bp);
+                                    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+                                  });
+                                return ListView.separated(
+                                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                                  itemCount: sortedGuilds.length,
+                                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                                  itemBuilder: (_, idx) {
+                                    final g = sortedGuilds[idx];
+                                    final pinned = _pinnedGuildIds.contains(g.id);
+                                    return Card(
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(11),
+                                        side: BorderSide(
+                                          color: pinned
+                                              ? accent.withValues(alpha: 0.45)
+                                              : theme.dividerColor,
                                         ),
                                       ),
-                                    ),
-                                    title: Text(
-                                      g.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                                    ),
-                                    trailing: Icon(
-                                      Icons.chevron_right_rounded,
-                                      size: 19,
-                                      color: theme.colorScheme.secondary,
-                                    ),
-                                    onTap: () => _selectGuild(g),
-                                  ),
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: CircleAvatar(
+                                          radius: 16,
+                                          backgroundColor: accent.withValues(alpha: 0.14),
+                                          child: Text(
+                                            g.name.isNotEmpty ? g.name[0].toUpperCase() : 'D',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ),
+                                        title: Text(
+                                          g.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              tooltip: pinned ? 'Lepas Pin' : 'Pin Favorit',
+                                              visualDensity: VisualDensity.compact,
+                                              onPressed: () => _togglePinGuild(g.id),
+                                              icon: Icon(
+                                                pinned
+                                                    ? Icons.push_pin_rounded
+                                                    : Icons.push_pin_outlined,
+                                                size: 17,
+                                                color: pinned
+                                                    ? accent
+                                                    : theme.colorScheme.secondary,
+                                              ),
+                                            ),
+                                            Icon(
+                                              Icons.chevron_right_rounded,
+                                              size: 19,
+                                              color: theme.colorScheme.secondary,
+                                            ),
+                                          ],
+                                        ),
+                                        onTap: () => _selectGuild(g),
+                                      ),
+                                    );
+                                  },
                                 );
                               },
                             ),

@@ -114,10 +114,12 @@ public sealed class HmacAuthMiddleware
             return true;
         }
 
-        // OBS Browser/Media Source bridge: strictly 127.0.0.1 loopback AND validated via ephemeral token in MediaModuleRouter.
-        if (HttpMethods.IsGet(method) &&
-            (path.Equals("/local/v1/webcam/mjpeg", StringComparison.OrdinalIgnoreCase) ||
-             path.Equals("/local/v1/webcam/view", StringComparison.OrdinalIgnoreCase)))
+        // OBS Browser/Media Source bridge & CoreDeck Browser Extension WS:
+        // strictly 127.0.0.1 loopback AND validated via per-session / DPAPI token in their routers.
+        if ((HttpMethods.IsGet(method) &&
+             (path.Equals("/local/v1/webcam/mjpeg", StringComparison.OrdinalIgnoreCase) ||
+              path.Equals("/local/v1/webcam/view", StringComparison.OrdinalIgnoreCase))) ||
+            path.Equals("/ws/browser-ext", StringComparison.OrdinalIgnoreCase))
         {
             var ip = context.Connection.RemoteIpAddress;
             return ip is not null && IPAddress.IsLoopback(ip);

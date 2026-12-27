@@ -6,18 +6,19 @@ import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
+import '../../core/phone_mic_controller.dart';
 import '../../core/quick_profiles.dart';
 import '../../models/deck_feature_models.dart';
 import '../media/phone_webcam_screen.dart';
 import '../media/second_screen_page.dart';
 import 'audio_mixer_sheet.dart';
-import 'discord_sheet.dart';
 import 'touchpad_screen.dart';
 import 'window_manager_sheet.dart';
 
 class DeckScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController? audioRoutingController;
+  final PhoneMicController? phoneMicController;
   final JarvisController? jarvisController;
   final VoidCallback onScanQr;
 
@@ -25,6 +26,7 @@ class DeckScreen extends StatefulWidget {
     super.key,
     required this.connectionManager,
     this.audioRoutingController,
+    this.phoneMicController,
     this.jarvisController,
     required this.onScanQr,
   });
@@ -1749,62 +1751,75 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ),
 
-          const SizedBox(height: 16),
-          Text(
-            'APPS',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
-              color: muted,
-            ),
-          ),
-          const SizedBox(height: 8),
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: online ? () => showDiscordControlSheet(context, _deckService) : null,
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF5865F2).withValues(alpha: online ? 0.16 : 0.06),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(
-                        Icons.headset_mic_rounded,
-                        size: 19,
-                        color: online ? const Color(0xFF818CF8) : muted,
-                      ),
+          if (widget.phoneMicController != null) ...[
+            const SizedBox(height: 10),
+            AnimatedBuilder(
+              animation: widget.phoneMicController!,
+              builder: (ctx, _) {
+                final mic = widget.phoneMicController!;
+                final active = mic.isActive;
+                return Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(
+                      color: active ? accent : theme.dividerColor,
+                      width: active ? 1.4 : 1,
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Discord',
-                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: active ? 0.2 : 0.12),
+                            borderRadius: BorderRadius.circular(9),
                           ),
-                          Text(
-                            'Cari server & join/leave voice channel (Local IPC)',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: muted),
+                          child: Icon(
+                            active ? Icons.mic_rounded : Icons.mic_none_rounded,
+                            size: 18,
+                            color: accent,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Phone-as-Mic',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                active
+                                    ? 'Aktif · ${mic.deviceName}'
+                                    : 'Mic HP -> Laptop (16kHz PCM)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: active ? accent : muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: active,
+                          onChanged: (!online || mic.isConnecting)
+                              ? null
+                              : (_) async {
+                                  HapticFeedback.mediumImpact();
+                                  await mic.toggle();
+                                  if (mic.error != null) _showSnack(mic.error!);
+                                },
+                        ),
+                      ],
                     ),
-                    Icon(Icons.chevron_right_rounded, size: 19, color: muted),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
-          ),
+          ],
 
           const SizedBox(height: 16),
           Row(

@@ -10,21 +10,25 @@ using Microsoft.AspNetCore.Http;
 namespace CoreDeck.Agent.Modules.Media;
 
 public sealed record AudioRoutingRequest(string? Mode);
+public sealed record PhoneMicDeviceRequest(int DeviceNumber);
 
 public sealed class MediaModuleRouter
 {
     private readonly PhoneWebcamService _webcam;
     private readonly TouchInputService _touch;
     private readonly AudioStreamService _audioStream;
+    private readonly PhoneMicService _phoneMic;
 
     public MediaModuleRouter(
         PhoneWebcamService webcam,
         TouchInputService touch,
-        AudioStreamService? audioStream = null)
+        AudioStreamService? audioStream = null,
+        PhoneMicService? phoneMic = null)
     {
         _webcam = webcam;
         _touch = touch;
         _audioStream = audioStream ?? new AudioStreamService();
+        _phoneMic = phoneMic ?? new PhoneMicService();
     }
 
     public void MapEndpoints(WebApplication app)
@@ -87,6 +91,70 @@ public sealed class MediaModuleRouter
         });
 
         app.Map("/ws/audio", HandleAudioStreamWsAsync);
+
+        // --- Phone-as-Mic (Android Mic -> PC Virtual Cable / Output, low-latency PCM16 16kHz) ---
+        app.MapGet("/api/v1/media/mic/status", () => Results.Ok(_phoneMic.GetStatus()));
+
+        app.MapPost("/api/v1/media/mic/device", (PhoneMicDeviceRequest req) =>
+            Results.Ok(_phoneMic.SelectDevice(req.DeviceNumber)));
+
+        app.MapPost("/api/v1/media/mic/stop", () =>
+        {
+            _phoneMic.Stop();
+            return Results.Ok(_phoneMic.GetStatus());
+        });
+
+        app.Map("/ws/mic/ingest", HandlePhoneMicIngestWsAsync);
+    }
+
+    private async Task HandlePhoneMicIngestWsAsync(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+        var status = _phoneMic.Start();
+        var readyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            type = "mic_ready",
+            sampleRate = status.SampleRate,
+            channels = status.Channels,
+            deviceName = status.SelectedDeviceName,
+            vbCableDetected = status.VbCableDetected
+        }));
+        await socket.SendAsync(readyBytes, WebSocketMessageType.Text, true, ctx.RequestAborted);
+
+        var buf = new byte[16 * 1024];
+        using var chunkMs = new MemoryStream(16 * 1024);
+        try
+        {
+            while (socket.State == WebSocketState.Open && !ctx.RequestAborted.IsCancellationRequested)
+            {
+                chunkMs.SetLength(0);
+                WebSocketReceiveResult res;
+                do
+                {
+                    res = await socket.ReceiveAsync(buf, ctx.RequestAborted);
+                    if (res.MessageType == WebSocketMessageType.Close) return;
+                    if (chunkMs.Length + res.Count > 64 * 1024) break;
+                    chunkMs.Write(buf, 0, res.Count);
+                }
+                while (!res.EndOfMessage);
+
+                if (res.MessageType == WebSocketMessageType.Binary && chunkMs.Length > 0)
+                {
+                    _phoneMic.FeedPcm16(chunkMs.GetBuffer(), (int)chunkMs.Length);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            _phoneMic.Stop();
+        }
     }
 
     private async Task HandleAudioStreamWsAsync(HttpContext ctx)

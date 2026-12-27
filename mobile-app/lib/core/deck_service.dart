@@ -724,6 +724,43 @@ class DeckService {
     );
   }
 
+  Future<({bool ok, bool mute, bool deaf, String message})> getDiscordVoiceSettings() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/voice-settings',
+      creds: creds,
+    );
+    return (
+      ok: json['ok'] == true,
+      mute: json['mute'] == true,
+      deaf: json['deaf'] == true,
+      message: (json['message'] ?? '').toString(),
+    );
+  }
+
+  Future<({bool ok, bool mute, bool deaf, String message})> setDiscordVoiceSettings({
+    bool? mute,
+    bool? deaf,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/voice-settings',
+      creds: creds,
+      payload: {
+        if (mute != null) 'mute': mute,
+        if (deaf != null) 'deaf': deaf,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      mute: json['mute'] == true,
+      deaf: json['deaf'] == true,
+      message: (json['message'] ?? 'Voice settings diperbarui.').toString(),
+    );
+  }
+
   // --- Nara Voice & AI Assistant: Edge Neural TTS, Config & Multi-Step Intent Resolve ---
   Future<NaraConfigModel> getNaraConfig() async {
     final (baseUrl, creds) = _requireOnline();

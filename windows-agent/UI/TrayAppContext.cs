@@ -5,6 +5,7 @@ using System.Windows.Forms;
 using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Update;
+using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
 
@@ -19,6 +20,7 @@ public sealed class TrayAppContext : ApplicationContext
     private readonly int _port;
     private readonly string? _clipDropFolder;
     private readonly PhoneWebcamService? _phoneWebcam;
+    private readonly BrowserBridgeService? _browserBridge;
     private readonly SelfUpdaterService _updaterService;
     private QrPairingForm? _activeQrForm;
     private bool _checkingUpdates;
@@ -29,7 +31,8 @@ public sealed class TrayAppContext : ApplicationContext
         LocalApiHost apiHost,
         int port,
         string? clipDropFolder = null,
-        PhoneWebcamService? phoneWebcam = null)
+        PhoneWebcamService? phoneWebcam = null,
+        BrowserBridgeService? browserBridge = null)
     {
         _pairingService = pairingService;
         _secretStore = secretStore;
@@ -37,6 +40,7 @@ public sealed class TrayAppContext : ApplicationContext
         _port = port;
         _clipDropFolder = clipDropFolder;
         _phoneWebcam = phoneWebcam;
+        _browserBridge = browserBridge;
         _updaterService = new SelfUpdaterService(LocalApiHost.AgentVersion);
 
         var menu = new ContextMenuStrip();
@@ -63,6 +67,7 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon?.ShowBalloonTip(2500, "CoreDeck Explorer Menu", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
         };
         var obsUrlItem = new ToolStripMenuItem("Copy OBS Phone Webcam URL", null, (_, _) => CopyObsWebcamUrl());
+        var browserTokenItem = new ToolStripMenuItem("Copy Browser Extension Token", null, (_, _) => CopyBrowserExtensionToken());
         var statusItem = new ToolStripMenuItem("Status & Active IP...", null, (_, _) => ShowStatusDialog());
         var updateItem = new ToolStripMenuItem("Check for Updates...", null, async (_, _) => await CheckForUpdatesAsync());
         var exitItem = new ToolStripMenuItem("Exit CoreDeck", null, (_, _) => ExitThread());
@@ -72,6 +77,7 @@ public sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(filesFolderItem);
         menu.Items.Add(sendToItem);
         menu.Items.Add(obsUrlItem);
+        menu.Items.Add(browserTokenItem);
         menu.Items.Add(statusItem);
         menu.Items.Add(updateItem);
         menu.Items.Add(new ToolStripSeparator());
@@ -126,6 +132,22 @@ public sealed class TrayAppContext : ApplicationContext
         {
             // Ignore shell open errors.
         }
+    }
+
+    private void CopyBrowserExtensionToken()
+    {
+        if (_browserBridge is null) return;
+        try
+        {
+            var token = _browserBridge.EnsureAuthToken();
+            Clipboard.SetText(token);
+            _trayIcon.ShowBalloonTip(
+                2500,
+                "Browser Extension Token Disalin",
+                "Paste token ke popup CoreDeck Browser Extension di Helium/Chrome.",
+                ToolTipIcon.Info);
+        }
+        catch { }
     }
 
     private void CopyObsWebcamUrl()

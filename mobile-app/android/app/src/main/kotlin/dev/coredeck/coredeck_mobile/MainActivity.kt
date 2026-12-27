@@ -1,14 +1,18 @@
 package dev.coredeck.coredeck_mobile
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BasicMessageChannel
@@ -17,17 +21,25 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
         private const val H264_FRAME_CHANNEL = "dev.coredeck/h264_frame"
         private const val AUDIO_PCM_CHANNEL = "dev.coredeck/audio_pcm"
+        private const val MIC_PCM_CHANNEL = "dev.coredeck/mic_pcm"
+        private const val REQ_RECORD_AUDIO = 4401
     }
 
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
     private val pcmAudioPlayer = PcmAudioPlayer()
+    @Volatile
+    private var phoneMicStreamer: PhoneMicStreamer? = null
+    @Volatile
+    private var offlineWakeWord: OfflineWakeWordDetector? = null
+    private var micPcmChannel: BasicMessageChannel<ByteBuffer>? = null
     @Volatile
     private var ttsMediaPlayer: MediaPlayer? = null
     @Volatile
@@ -67,6 +79,7 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val channel = MethodChannel(messenger, MEDIA_CHANNEL)
         mediaChannel = channel
+        micPcmChannel = BasicMessageChannel(messenger, MIC_PCM_CHANNEL, BinaryCodec.INSTANCE)
 
         // Zero-copy raw binary channel on a background TaskQueue: H.264 frames bypass the Android Main UI thread!
         val bgTaskQueue = messenger.makeBackgroundTaskQueue()
@@ -314,6 +327,77 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "micStreamStart" -> {
+                    if (!hasRecordAudioPermission()) {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.RECORD_AUDIO),
+                            REQ_RECORD_AUDIO,
+                        )
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    // Pause wake-word detector so AudioRecord is never contested
+                    offlineWakeWord?.stop()
+                    phoneMicStreamer?.stop()
+                    val streamer = PhoneMicStreamer(
+                        onPcmChunk = { chunk ->
+                            val direct = ByteBuffer.allocateDirect(chunk.size)
+                            direct.put(chunk)
+                            direct.rewind()
+                            runOnUiThread {
+                                micPcmChannel?.send(direct)
+                            }
+                        },
+                        onLevel = { lvl ->
+                            runOnUiThread {
+                                channel.invokeMethod("micLevel", lvl.toDouble())
+                            }
+                        },
+                    )
+                    val ok = streamer.start()
+                    if (ok) {
+                        phoneMicStreamer = streamer
+                    }
+                    result.success(ok)
+                }
+
+                "micStreamStop" -> {
+                    phoneMicStreamer?.stop()
+                    phoneMicStreamer = null
+                    result.success(true)
+                }
+
+                "wakeWordStart" -> {
+                    if (!hasRecordAudioPermission()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    if (phoneMicStreamer?.isRunning() == true) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    offlineWakeWord?.stop()
+                    val detector = OfflineWakeWordDetector(
+                        onDetected = {
+                            runOnUiThread {
+                                channel.invokeMethod("offlineWakeWordDetected", true)
+                            }
+                        },
+                    )
+                    val ok = detector.start()
+                    if (ok) {
+                        offlineWakeWord = detector
+                    }
+                    result.success(ok)
+                }
+
+                "wakeWordStop" -> {
+                    offlineWakeWord?.stop()
+                    offlineWakeWord = null
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -365,7 +449,24 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onPause() {
+        // Strictly foreground-only offline wake word: stop mic capture immediately on background
+        offlineWakeWord?.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        offlineWakeWord?.stop()
+        offlineWakeWord = null
+        phoneMicStreamer?.stop()
+        phoneMicStreamer = null
         stopTtsMediaPlayer()
         pcmAudioPlayer.stop()
         activeDecoder?.dispose()
