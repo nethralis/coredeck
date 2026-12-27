@@ -385,11 +385,13 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                             child: Text(
                                               switch (state) {
                                                 JarvisVisualState.listening =>
-                                                  ctrl.liveTranscript.isEmpty
-                                                      ? (ctrl.isEnglish
-                                                          ? 'Listening...'
-                                                          : 'Mendengarkan...')
-                                                      : ctrl.liveTranscript,
+                                                  ctrl.liveTranscript.isNotEmpty
+                                                      ? ctrl.liveTranscript
+                                                      : (ctrl.responseText.isNotEmpty
+                                                          ? ctrl.responseText
+                                                          : (ctrl.isEnglish
+                                                              ? 'Listening...'
+                                                              : 'Mendengarkan...')),
                                                 JarvisVisualState.thinking =>
                                                   ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
                                                 JarvisVisualState.scanning =>
@@ -514,8 +516,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (state == JarvisVisualState.idle) {
                               ctrl.startListening();
                             } else if (state == JarvisVisualState.listening) {
-                              // Only finalize if user already spoke; otherwise keep listening!
-                              if (ctrl.liveTranscript.trim().isNotEmpty) {
+                              if (ctrl.isLiveActive) {
+                                ctrl.nudgeLiveTurnEnd();
+                              } else if (ctrl.liveTranscript.trim().isNotEmpty) {
                                 ctrl.stopListeningNow();
                               }
                             } else if (state != JarvisVisualState.confirming) {

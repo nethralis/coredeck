@@ -41,16 +41,31 @@ class PhoneMicStreamer(
         )
         if (minBuf <= 0) return false
 
-        val rec = try {
+        var rec = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf * 2, CHUNK_SAMPLES * 4),
             )
         } catch (_: Exception) {
-            return false
+            null
+        }
+
+        if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+            try { rec?.release() } catch (_: Exception) {}
+            rec = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf * 2, CHUNK_SAMPLES * 4),
+                )
+            } catch (_: Exception) {
+                return false
+            }
         }
 
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
@@ -94,7 +109,7 @@ class PhoneMicStreamer(
                     onPcmChunk(out)
 
                     levelTick++
-                    if (onLevel != null && levelTick % 3 == 0) {
+                    if (onLevel != null && levelTick % 2 == 0) {
                         var sumSq = 0.0
                         val count = read / 2
                         var i = 0
@@ -104,7 +119,7 @@ class PhoneMicStreamer(
                             i += 2
                         }
                         val rms = if (count > 0) sqrt(sumSq / count) / 32768.0 else 0.0
-                        onLevel.invoke((rms * 4.5).toFloat().coerceIn(0f, 1f))
+                        onLevel.invoke((rms * 6.5).toFloat().coerceIn(0f, 1f))
                     }
                 } else if (read < 0) {
                     break

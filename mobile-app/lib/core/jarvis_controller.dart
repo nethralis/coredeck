@@ -238,6 +238,7 @@ class JarvisController extends ChangeNotifier {
 
   JarvisVisualState get visualState => _visualState;
   bool get isActive => _visualState != JarvisVisualState.idle;
+  bool get isLiveActive => _liveActive;
   String get liveTranscript => _liveTranscript;
   String get responseText => _responseText;
   String get scanningAppName => _scanningAppName;
@@ -580,16 +581,32 @@ class JarvisController extends ChangeNotifier {
     ).hasMatch(clean);
   }
 
-  Future<bool> _tryStartGeminiLiveSession(int gen) async {
-    if (!connectionManager.status.isOnline || _pausedByExternalMic) return false;
+  void nudgeLiveTurnEnd() {
+    final s = _liveSocket;
+    if (_liveActive && s != null && s.readyState == WebSocket.open) {
+      HapticFeedback.selectionClick();
+      try {
+        s.add(jsonEncode({'type': 'audio_stream_end'}));
+      } catch (_) {}
+    }
+  }
+
+  Future<({bool started, String? error, bool micPermissionNeeded})> _tryStartGeminiLiveSession(int gen) async {
+    if (!connectionManager.status.isOnline || _pausedByExternalMic) {
+      return (started: false, error: null, micPermissionNeeded: false);
+    }
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
-    if (baseUrl == null || creds == null) return false;
+    if (baseUrl == null || creds == null) {
+      return (started: false, error: null, micPermissionNeeded: false);
+    }
 
     await _stopLiveSession();
-    if (gen != _sessionGen) return false;
+    if (gen != _sessionGen) {
+      return (started: false, error: null, micPermissionNeeded: false);
+    }
 
-    final readyCompleter = Completer<bool>();
+    final readyCompleter = Completer<({bool started, String? error, bool micPermissionNeeded})>();
     try {
       final path = '/ws/nara-live?locale=${Uri.encodeQueryComponent(_localeId)}';
       final wsUri = Uri.parse(baseUrl.replaceFirst('http://', 'ws://') + path);
@@ -606,7 +623,7 @@ class JarvisController extends ChangeNotifier {
         try {
           await socket.close();
         } catch (_) {}
-        return false;
+        return (started: false, error: null, micPermissionNeeded: false);
       }
 
       socket.pingInterval = const Duration(seconds: 20);
@@ -647,25 +664,37 @@ class JarvisController extends ChangeNotifier {
                   onLevel: (lvl) {
                     if (gen == _sessionGen && _liveActive) {
                       final mapped = (0.14 + lvl * 0.86).clamp(0.12, 1.0);
-                      if ((mapped - _soundLevel).abs() > 0.03) {
+                      if ((mapped - _soundLevel).abs() > 0.02) {
                         _soundLevel = mapped;
                         notifyListeners();
                       }
                     }
                   },
                 );
+                _liveActive = true;
                 final micOk = await NativeMediaBridge.startPhoneMicCapture();
                 if (!micOk) {
-                  if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+                  _liveActive = false;
+                  if (!readyCompleter.isCompleted) {
+                    readyCompleter.complete((
+                      started: false,
+                      error: isEnglish
+                          ? 'Microphone permission required. Allow mic then tap Nara again.'
+                          : 'Izin mikrofon diperlukan. Izinkan lalu tap Nara lagi.',
+                      micPermissionNeeded: true,
+                    ));
+                  }
                   await _stopLiveSession();
                   return;
                 }
-                _liveActive = true;
                 _visualState = JarvisVisualState.listening;
                 _liveTranscript = '';
-                _responseText = isEnglish ? 'Nara Live connected' : 'Nara Live aktif';
+                _responseText = isEnglish ? 'Nara Live · Speak now' : 'Nara Live · Silakan bicara';
+                _soundLevel = 0.28;
                 notifyListeners();
-                if (!readyCompleter.isCompleted) readyCompleter.complete(true);
+                if (!readyCompleter.isCompleted) {
+                  readyCompleter.complete((started: true, error: null, micPermissionNeeded: false));
+                }
               } else if (type == 'interrupted') {
                 // Instant barge-in: flush AudioTrack immediately when user interrupts Nara
                 _liveAudioPlaying = false;
@@ -699,10 +728,19 @@ class JarvisController extends ChangeNotifier {
                   _liveOutputBuffer = '';
                 }
                 _visualState = JarvisVisualState.listening;
+                _liveTranscript = '';
+                _responseText = isEnglish ? 'Nara Live · Listening...' : 'Nara Live · Mendengarkan...';
                 notifyListeners();
               } else if (type == 'live_error') {
-                if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+                final msg = (map['message'] ?? 'Gemini Live terputus.').toString();
+                final wasAlreadyReady = readyCompleter.isCompleted;
+                if (!wasAlreadyReady) {
+                  readyCompleter.complete((started: false, error: msg, micPermissionNeeded: false));
+                }
                 await _stopLiveSession();
+                if (wasAlreadyReady && gen == _sessionGen) {
+                  _showResult(JarvisVisualState.warning, msg, speak: false, recordInHistory: false, gen: gen);
+                }
               } else if (type == 'live_idle_timeout') {
                 await _stopLiveSession();
                 if (gen == _sessionGen) _collapseToIdle();
@@ -711,32 +749,63 @@ class JarvisController extends ChangeNotifier {
           }
         },
         onDone: () {
-          if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+          if (!readyCompleter.isCompleted) {
+            readyCompleter.complete((
+              started: false,
+              error: isEnglish ? 'Live connection closed.' : 'Koneksi Nara Live tertutup.',
+              micPermissionNeeded: false,
+            ));
+          }
           if (_liveActive) {
             _stopLiveSession();
-            if (gen == _sessionGen) _collapseToIdle();
+            if (gen == _sessionGen) {
+              _showResult(
+                JarvisVisualState.warning,
+                isEnglish ? 'Nara Live disconnected.' : 'Koneksi Nara Live terputus.',
+                speak: false,
+                recordInHistory: false,
+                gen: gen,
+              );
+            }
           }
         },
-        onError: (_) {
-          if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+        onError: (err) {
+          final msg = isEnglish ? 'Nara Live error.' : 'Koneksi Nara Live gagal.';
+          if (!readyCompleter.isCompleted) {
+            readyCompleter.complete((started: false, error: msg, micPermissionNeeded: false));
+          }
           if (_liveActive) {
             _stopLiveSession();
-            if (gen == _sessionGen) _collapseToIdle();
+            if (gen == _sessionGen) {
+              _showResult(JarvisVisualState.warning, msg, speak: false, recordInHistory: false, gen: gen);
+            }
           }
         },
       );
 
-      final ready = await readyCompleter.future.timeout(
-        const Duration(seconds: 6),
-        onTimeout: () => false,
+      final result = await readyCompleter.future.timeout(
+        const Duration(seconds: 7),
+        onTimeout: () => (
+          started: false,
+          error: isEnglish
+              ? 'Nara Live timed out, switching to standard mode.'
+              : 'Nara Live timeout, beralih ke mode standar.',
+          micPermissionNeeded: false,
+        ),
       );
-      if (!ready) {
+      if (!result.started) {
         await _stopLiveSession();
       }
-      return ready;
+      return result;
     } catch (_) {
       await _stopLiveSession();
-      return false;
+      return (
+        started: false,
+        error: isEnglish
+            ? 'Nara Live unavailable, using standard mode.'
+            : 'Nara Live tidak tersedia, memakai mode standar.',
+        micPermissionNeeded: false,
+      );
     }
   }
 
@@ -792,14 +861,26 @@ class JarvisController extends ChangeNotifier {
     await _stopAllSpeech();
 
     // Prefer Gemini Live API bidirectional audio stream when PC is online (automatic fallback to STT if unavailable)
+    String? liveFallbackNotice;
     if (!isFollowUp && connectionManager.status.isOnline && !_pausedByExternalMic) {
       _visualState = JarvisVisualState.listening;
       _liveTranscript = '';
       _responseText = isEnglish ? 'Connecting Nara Live...' : 'Menghubungkan Nara Live...';
       _soundLevel = 0.24;
       notifyListeners();
-      final liveStarted = await _tryStartGeminiLiveSession(gen);
-      if (liveStarted || gen != _sessionGen) return;
+      final liveRes = await _tryStartGeminiLiveSession(gen);
+      if (liveRes.started || gen != _sessionGen) return;
+      if (liveRes.micPermissionNeeded) {
+        _showResult(
+          JarvisVisualState.warning,
+          liveRes.error ?? 'Izin mikrofon diperlukan.',
+          speak: false,
+          recordInHistory: false,
+          gen: gen,
+        );
+        return;
+      }
+      liveFallbackNotice = liveRes.error;
     }
 
     final ready = await _ensureSttReady();
@@ -810,9 +891,10 @@ class JarvisController extends ChangeNotifier {
       } else {
         _showResult(
           JarvisVisualState.warning,
-          isEnglish
-              ? 'Speech recognition unavailable.'
-              : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.',
+          liveFallbackNotice ??
+              (isEnglish
+                  ? 'Speech recognition unavailable.'
+                  : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.'),
           speak: false,
           recordInHistory: false,
           gen: gen,
@@ -829,7 +911,7 @@ class JarvisController extends ChangeNotifier {
 
     _visualState = JarvisVisualState.listening;
     _liveTranscript = '';
-    _responseText = '';
+    _responseText = liveFallbackNotice ?? '';
     _soundLevel = isFollowUp ? 0.22 : 0.26;
     notifyListeners();
 

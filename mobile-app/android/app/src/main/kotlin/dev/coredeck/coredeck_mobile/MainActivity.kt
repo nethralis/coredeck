@@ -343,8 +343,12 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     // Pause wake-word detector so AudioRecord is never contested
+                    val wasWakeRunning = offlineWakeWord?.isRunning() == true
                     offlineWakeWord?.stop()
                     phoneMicStreamer?.stop()
+                    if (wasWakeRunning) {
+                        try { Thread.sleep(45) } catch (_: Exception) {}
+                    }
                     val streamer = PhoneMicStreamer(
                         onPcmChunk = { chunk ->
                             val direct = ByteBuffer.allocateDirect(chunk.size)

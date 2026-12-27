@@ -601,12 +601,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final oldBounds = _lastSafeVideoBounds;
     _lastSafeVideoBounds = safeVideo;
 
-    // Reclamp floating toolbar inside the new punch-hole-safe video bounds
-    final maxW = _draggingToolbar ? 44.0 : (_showOverlay ? 44.0 : 38.0);
-    final minX = safeVideo.left;
-    final maxX = (safeVideo.right - maxW).clamp(minX, newSize.width);
+    // Reclamp floating toolbar strictly inside the punch-hole-safe video bounds (never in black bar)
+    const edgeInset = 6.0;
+    final maxW = _draggingToolbar ? 44.0 : (_showOverlay ? 44.0 : _collapsedToolbarStripW);
+    final minX = safeVideo.left + edgeInset;
+    final maxX = (safeVideo.right - maxW - edgeInset).clamp(minX, newSize.width);
     final minY = safeVideo.top;
-    final maxY = (safeVideo.bottom - maxW).clamp(minY, newSize.height);
+    final maxY = (safeVideo.bottom - _collapsedToolbarStripH).clamp(minY, newSize.height);
 
     if (!_toolbarPosInitialized) {
       _toolbarPosInitialized = true;
@@ -2437,8 +2438,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   _lastMediaSize = boxSize;
                   if (_toolbarPosInitialized) {
                     const edgeW = _collapsedToolbarStripW;
-                    final bMinX = safeVideo.left;
-                    final bMaxX = (safeVideo.right - edgeW).clamp(bMinX, boxSize.width);
+                    const edgeInset = 6.0;
+                    final bMinX = safeVideo.left + edgeInset;
+                    final bMaxX = (safeVideo.right - edgeW - edgeInset).clamp(bMinX, boxSize.width);
                     final bMinY = safeVideo.top;
                     final bMaxY = (safeVideo.bottom - _collapsedToolbarStripH).clamp(bMinY, boxSize.height);
                     if (!_showOverlay && oldBounds != Rect.zero) {
@@ -2460,13 +2462,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                 const bubbleSize = 44.0;
                 const miniStripW = _collapsedToolbarStripW;
+                const videoEdgeInset = 6.0;
                 if (!_toolbarPosInitialized) {
                   _toolbarPosInitialized = true;
-                  _toolbarPos = Offset(safeVideo.left, safeVideo.top);
+                  _toolbarPos = Offset(safeVideo.left + videoEdgeInset, safeVideo.top);
                 }
 
-                final minX = safeVideo.left;
-                final maxX = (safeVideo.right - (_draggingToolbar ? bubbleSize : miniStripW))
+                final minX = safeVideo.left + videoEdgeInset;
+                final maxX = (safeVideo.right - (_draggingToolbar ? bubbleSize : miniStripW) - videoEdgeInset)
                     .clamp(minX, boxSize.width);
                 final minY = safeVideo.top;
                 final maxY = (safeVideo.bottom - (_draggingToolbar ? bubbleSize : _collapsedToolbarStripH))
@@ -2481,7 +2484,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     ? safeVideo.left
                     : (_draggingToolbar
                         ? clampedX
-                        : (collapsedLeftEdge ? safeVideo.left : (safeVideo.right - miniStripW).clamp(minX, boxSize.width)));
+                        : (collapsedLeftEdge
+                            ? minX
+                            : (safeVideo.right - miniStripW - videoEdgeInset).clamp(minX, boxSize.width)));
                 final double barTop = showFullBar
                     ? clampedY.clamp(minY, (safeVideo.bottom - 52).clamp(minY, boxSize.height))
                     : clampedY;
@@ -2636,17 +2641,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                               ? Alignment.centerLeft
                                               : Alignment.centerRight,
                                           child: Opacity(
-                                            opacity: 0.32,
+                                            opacity: 0.72,
                                             child: Container(
-                                              width: 8,
+                                              width: 10,
                                               height: _collapsedToolbarStripH,
                                               decoration: BoxDecoration(
-                                                color: const Color(0xFF14161B),
-                                                borderRadius: collapsedLeftEdge
-                                                    ? const BorderRadius.horizontal(right: Radius.circular(8))
-                                                    : const BorderRadius.horizontal(left: Radius.circular(8)),
+                                                color: const Color(0xE614161B),
+                                                borderRadius: BorderRadius.circular(8),
                                                 border: Border.all(
-                                                  color: accent.withValues(alpha: 0.55),
+                                                  color: accent.withValues(alpha: 0.65),
                                                   width: 1,
                                                 ),
                                               ),
