@@ -1,6 +1,8 @@
 using System.Text.Json;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
+using CoreDeck.Agent.Modules.ClipDrop;
+using CoreDeck.Agent.Modules.Media;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -17,12 +19,13 @@ public sealed record TypeTextRequest(string? Text);
 public sealed record WindowActionRequest(long Hwnd, string? Action);
 public sealed record CloseBatchRequest(List<long>? Hwnds);
 public sealed record AppActionRequest(string? App, string? Action);
-public sealed record WebSearchRequest(string? Engine, string? Query);
+public sealed record WebSearchRequest(string? Engine, string? Query, string? Browser = null);
 public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
 public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
+public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
 
 public sealed class DeckModuleRouter : IDisposable
 {
@@ -33,6 +36,8 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly AppDbStore _dbStore;
     private readonly DiscordIpcService _discord;
     private readonly NaraAssistantService _nara;
+    private readonly ScreenshotService _screenshot;
+    private readonly TouchInputService _touch;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -45,7 +50,9 @@ public sealed class DeckModuleRouter : IDisposable
         AppDbStore dbStore,
         DiscordIpcService? discord = null,
         DpapiSecretStore? secretStore = null,
-        NaraAssistantService? nara = null)
+        NaraAssistantService? nara = null,
+        ScreenshotService? screenshot = null,
+        TouchInputService? touch = null)
     {
         _power = power;
         _audio = audio;
@@ -54,6 +61,8 @@ public sealed class DeckModuleRouter : IDisposable
         _dbStore = dbStore;
         _discord = discord ?? new DiscordIpcService();
         _nara = nara ?? new NaraAssistantService(secretStore);
+        _screenshot = screenshot ?? new ScreenshotService();
+        _touch = touch ?? new TouchInputService();
     }
 
     public void MapEndpoints(WebApplication app)
@@ -266,8 +275,38 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/deck/search", (WebSearchRequest req) =>
         {
-            var res = AppLauncherService.OpenSearchUrl(req.Engine, req.Query);
+            var res = AppLauncherService.OpenSearchUrl(req.Engine, req.Query, req.Browser);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/v1/nara/click-on-screen", async (NaraClickOnScreenRequest req, CancellationToken ct) =>
+        {
+            var dispIdx = Math.Clamp(req.DisplayIndex, 0, 3);
+            var vision = await _nara.FindElementOnScreenAsync(req.Target, dispIdx, _screenshot, ct);
+            if (!vision.Ok || !vision.Found)
+            {
+                return Results.Ok(new
+                {
+                    ok = false,
+                    found = false,
+                    label = vision.Label,
+                    provider = vision.Provider,
+                    message = vision.Reason ?? "Elemen tidak ditemukan di layar."
+                });
+            }
+
+            _touch.InjectTouch(dispIdx, "tap", vision.X, vision.Y);
+            var targetLabel = string.IsNullOrWhiteSpace(vision.Label) ? (req.Target ?? "elemen") : vision.Label;
+            return Results.Ok(new
+            {
+                ok = true,
+                found = true,
+                x = vision.X,
+                y = vision.Y,
+                label = targetLabel,
+                provider = vision.Provider,
+                message = $"Mengklik {targetLabel}."
+            });
         });
 
         // --- Discord Local IPC / RPC Integration (Named Pipe + DPAPI OAuth2) ---

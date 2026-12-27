@@ -251,15 +251,28 @@ public sealed class AppLauncherService
         };
 
         var query = (rawQuery ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(query) || query.Length > 256)
+        if (query.Length > 256)
         {
             return false;
         }
 
-        var encoded = Uri.EscapeDataString(query);
-        var urlString = normalizedEngine == "youtube"
-            ? $"https://www.youtube.com/results?search_query={encoded}"
-            : $"https://www.google.com/search?q={encoded}";
+        string urlString;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            // Allow opening YouTube homepage directly (e.g. "open YouTube"), while rejecting blank Google searches
+            if (normalizedEngine != "youtube")
+            {
+                return false;
+            }
+            urlString = "https://www.youtube.com/";
+        }
+        else
+        {
+            var encoded = Uri.EscapeDataString(query);
+            urlString = normalizedEngine == "youtube"
+                ? $"https://www.youtube.com/results?search_query={encoded}"
+                : $"https://www.google.com/search?q={encoded}";
+        }
 
         if (!Uri.TryCreate(urlString, UriKind.Absolute, out var uri)) return false;
         if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
@@ -273,7 +286,28 @@ public sealed class AppLauncherService
         return true;
     }
 
-    public static WebSearchResult OpenSearchUrl(string? engine, string? query)
+    /// <summary>
+    /// Resolves the browser executable to launch URLs with:
+    /// - Explicitly respects "chrome" when the user specifically asks for Chrome ("di Chrome").
+    /// - Otherwise ALWAYS prioritizes Helium Browser (`imput\Helium\Application\chrome.exe`) if installed.
+    /// - Returns null to fall back to OS default browser only when neither targeted exe exists.
+    /// </summary>
+    public static string? ResolveUrlBrowserExecutable(string? preferredBrowser = null)
+    {
+        var pref = (preferredBrowser ?? string.Empty).Trim().ToLowerInvariant();
+        if (pref is "chrome" or "google chrome")
+        {
+            var chromeExe = FindChromeExecutable();
+            if (!string.IsNullOrWhiteSpace(chromeExe)) return chromeExe;
+        }
+
+        var heliumExe = FindHeliumExecutable();
+        if (!string.IsNullOrWhiteSpace(heliumExe)) return heliumExe;
+
+        return null;
+    }
+
+    public static WebSearchResult OpenSearchUrl(string? engine, string? query, string? preferredBrowser = null)
     {
         if (!TryBuildSafeSearchUrl(engine, query, out var uri, out var normalizedEngine) || uri is null)
         {
@@ -282,18 +316,39 @@ public sealed class AppLauncherService
 
         try
         {
-            Process.Start(new ProcessStartInfo
+            var browserExe = ResolveUrlBrowserExecutable(preferredBrowser);
+            if (!string.IsNullOrWhiteSpace(browserExe) && File.Exists(browserExe))
             {
-                FileName = uri.AbsoluteUri,
-                UseShellExecute = true
-            });
+                var psi = new ProcessStartInfo
+                {
+                    FileName = browserExe,
+                    WorkingDirectory = Path.GetDirectoryName(browserExe) ?? string.Empty,
+                    UseShellExecute = false
+                };
+                psi.ArgumentList.Add(uri.AbsoluteUri);
+                Process.Start(psi);
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = uri.AbsoluteUri,
+                    UseShellExecute = true
+                });
+            }
+
+            var cleanQuery = (query ?? string.Empty).Trim();
+            var msg = string.IsNullOrEmpty(cleanQuery)
+                ? (normalizedEngine == "youtube" ? "Membuka YouTube." : "Membuka Google.")
+                : (normalizedEngine == "youtube"
+                    ? $"Membuka pencarian YouTube untuk '{cleanQuery}'."
+                    : $"Membuka pencarian Google untuk '{cleanQuery}'.");
+
             return new WebSearchResult(
                 Ok: true,
                 Engine: normalizedEngine,
                 Url: uri.AbsoluteUri,
-                Message: normalizedEngine == "youtube"
-                    ? $"Membuka pencarian YouTube untuk '{query!.Trim()}'."
-                    : $"Membuka pencarian Google untuk '{query!.Trim()}'.");
+                Message: msg);
         }
         catch (Exception ex)
         {
@@ -345,23 +400,40 @@ public sealed class AppLauncherService
         };
     }
 
-    private static bool TryLaunchHelium(string localApp, string roamingApp, string progFiles, string progFilesX86)
+    public static string? FindChromeExecutable()
     {
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        foreach (var p in new[]
+        {
+            Path.Combine(progFiles, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(progFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+            Path.Combine(localApp, "Google", "Chrome", "Application", "chrome.exe")
+        })
+        {
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    public static string? FindHeliumExecutable()
+    {
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+
         var candidates = new List<string>
         {
-            // Official imput Helium Windows install path
             Path.Combine(localApp, "imput", "Helium", "Application", "chrome.exe"),
             Path.Combine(localApp, "imput", "Helium", "Application", "helium.exe"),
             Path.Combine(localApp, "Programs", "Helium", "helium.exe"),
             Path.Combine(localApp, "Programs", "Helium", "chrome.exe"),
             Path.Combine(progFiles, "Helium", "Application", "helium.exe"),
             Path.Combine(progFiles, "Helium", "Application", "chrome.exe"),
-            Path.Combine(progFilesX86, "Helium", "Application", "helium.exe"),
-            Path.Combine(roamingApp, "Microsoft", "Windows", "Start Menu", "Programs", "Helium.lnk"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", "Helium.lnk")
+            Path.Combine(progFilesX86, "Helium", "Application", "helium.exe")
         };
 
-        // Check Registry App Paths if registered
         try
         {
             foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
@@ -376,7 +448,26 @@ public sealed class AppLauncherService
         }
         catch { }
 
-        return TryStartFirstExisting(candidates);
+        foreach (var c in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
+        }
+        return null;
+    }
+
+    private static bool TryLaunchHelium(string localApp, string roamingApp, string progFiles, string progFilesX86)
+    {
+        var exe = FindHeliumExecutable();
+        if (!string.IsNullOrWhiteSpace(exe) && TryStartFirstExisting(new[] { exe }))
+        {
+            return true;
+        }
+
+        return TryStartFirstExisting(new[]
+        {
+            Path.Combine(roamingApp, "Microsoft", "Windows", "Start Menu", "Programs", "Helium.lnk"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs", "Helium.lnk")
+        });
     }
 
     private static bool TryLaunchDiscord(string localApp)

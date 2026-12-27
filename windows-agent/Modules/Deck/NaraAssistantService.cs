@@ -9,8 +9,18 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Modules.ClipDrop;
 
 namespace CoreDeck.Agent.Modules.Deck;
+
+public sealed record NaraVisionClickResult(
+    bool Ok,
+    bool Found,
+    double X,
+    double Y,
+    string? Label,
+    string? Reason,
+    string? Provider);
 
 public sealed record NaraHistoryTurn(
     string? Role,
@@ -95,6 +105,7 @@ public sealed class NaraAssistantService
         "mediaPlayPause", "mediaNext", "mediaPrev",
         "switchMonitor",
         "openApp", "focusApp", "closeApp", "closeTab",
+        "clickOnScreen",
         "webSearch",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
@@ -1006,10 +1017,22 @@ public sealed class NaraAssistantService
                 _ => "work"
             };
         }
+        else if (matchedIntent == "clickOnScreen")
+        {
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                target = secondary;
+            }
+            if (string.IsNullOrWhiteSpace(target)) return null;
+            if (target.Length > 180) target = target[..180];
+            secondary = null;
+            num = Math.Clamp(num ?? 0, 0, 3);
+        }
         else if (matchedIntent == "webSearch")
         {
             target = (target ?? "google").ToLowerInvariant() is "youtube" or "yt" ? "youtube" : "google";
-            if (string.IsNullOrWhiteSpace(secondary)) return null;
+            // Allow empty secondaryTarget so "open YouTube" opens YouTube homepage cleanly!
+            secondary = string.IsNullOrWhiteSpace(secondary) ? string.Empty : secondary;
         }
         else if (matchedIntent == "setVolume")
         {
@@ -1055,7 +1078,8 @@ public sealed class NaraAssistantService
             - openApp, focusApp, closeApp (target ONLY: "helium"|"chrome"|"discord"|"spotify"|"vscode"|"antigravity"|"explorer"|"settings"|"obs")
               CRITICAL: "helium" (Helium Browser) and "chrome" (Google Chrome) are STRICTLY DIFFERENT apps. Never substitute "chrome" when user says "helium"!
             - closeTab (closes ONLY the active browser/editor tab via Ctrl+W, e.g. "tutup tab", "close tab", "tutup tab ini" — NEVER use closeApp for closing a tab!)
-            - webSearch (target: "google"|"youtube", secondaryTarget: search query)
+            - clickOnScreen (target: clear visual description of the element/button/video thumbnail on the PC screen to locate via Vision and click, e.g. "the second video", "first video thumbnail", "Subscribe button", "Skip Ads button", "Search bar"; numberValue: optional monitor index 0 for Monitor 1, 1 for Monitor 2, default 0. ALWAYS use clickOnScreen — NEVER mediaPlayPause — when user asks to click/play a specific video, thumbnail, button, or link on screen!)
+            - webSearch (target: "google"|"youtube", secondaryTarget: search query, or "" to open YouTube/Google homepage directly)
             - discordSearchGuild (target: server name)
             - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
             - discordLeaveVoice
@@ -1068,6 +1092,212 @@ public sealed class NaraAssistantService
             - Never invent shell commands, file paths, or non-whitelisted apps.
             - Output ONLY raw valid JSON.
             """;
+    }
+
+    /// <summary>
+    /// Captures the target monitor strictly in RAM (zero disk writes, GDI D3cold-safe) and asks
+    /// Gemini Vision to locate the normalized center (x, y in [0..1]) of the requested UI element.
+    /// </summary>
+    public async Task<NaraVisionClickResult> FindElementOnScreenAsync(
+        string? rawElementDescription,
+        int displayIndex,
+        ScreenshotService screenshotService,
+        CancellationToken ct = default)
+    {
+        var desc = (rawElementDescription ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(desc) || desc.Length > 240)
+        {
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Deskripsi elemen layar kosong.", "vision:invalid");
+        }
+
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        if (string.IsNullOrWhiteSpace(geminiKey))
+        {
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Gemini API key belum diatur di Settings.", "vision:unconfigured");
+        }
+
+        // 1. Capture active monitor strictly in RAM (never saved to disk!)
+        ScreenshotCaptureResult capture;
+        try
+        {
+            capture = screenshotService.CaptureDisplayJpeg(displayIndex, maxWidth: 1280, quality: 75);
+        }
+        catch (Exception ex)
+        {
+            AppendAiLog($"VISION capture_error msg={ex.Message}");
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Gagal membaca layar PC.", "vision:capture_error");
+        }
+
+        var base64Jpeg = Convert.ToBase64String(capture.JpegBytes);
+        var visionPrompt =
+            $"Look at this Windows desktop screenshot ({capture.Width}x{capture.Height}). " +
+            $"Find the exact clickable center of the UI element requested by the user: \"{desc}\".\n" +
+            "Return STRICTLY ONE valid JSON object:\n" +
+            "{\"found\": true|false, \"x\": number, \"y\": number, \"label\": string|null, \"reason\": string|null}\n" +
+            "Rules:\n" +
+            "- x and y MUST be normalized floats in [0.0, 1.0] where (0.0, 0.0) is top-left and (1.0, 1.0) is bottom-right.\n" +
+            "- For videos/thumbnails (e.g. 'first video', 'second video'), count left-to-right then top-to-bottom in the main content grid and target the center of that thumbnail.\n" +
+            "- If the requested element is clearly not visible on screen, return {\"found\": false, \"x\": 0, \"y\": 0, \"label\": null, \"reason\": \"short explanation\"}.\n" +
+            "- Output ONLY raw JSON.";
+
+        var modelChain = new (string Model, int TimeoutSec)[]
+        {
+            (GeminiPrimaryModel, 8),
+            (GeminiFallbackModel, 16),
+            (GeminiLatestFallbackModel, 14),
+        };
+
+        var now = DateTimeOffset.UtcNow;
+        var ordered = modelChain
+            .Where(m => !_modelCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
+            .ToList();
+        if (ordered.Count == 0) ordered.AddRange(modelChain);
+
+        AppendAiLog($"VISION start target=\"{desc}\" disp={displayIndex} bytes={capture.JpegBytes.Length}");
+
+        NaraVisionClickResult? lastFailure = null;
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var (model, timeoutSec) = ordered[i];
+            var providerTag = $"gemini-vision:{model}";
+            try
+            {
+                var payload = new
+                {
+                    contents = new object[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            parts = new object[]
+                            {
+                                new { text = visionPrompt },
+                                new
+                                {
+                                    inlineData = new
+                                    {
+                                        mimeType = "image/jpeg",
+                                        data = base64Jpeg
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    generationConfig = new
+                    {
+                        temperature = 0.1,
+                        maxOutputTokens = 256,
+                        responseMimeType = "application/json"
+                    }
+                };
+
+                var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("x-goog-api-key", geminiKey);
+
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+                using var resp = await _http.SendAsync(req, attemptCts.Token);
+                var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
+                var status = (int)resp.StatusCode;
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var snippet = rawJson.Length > 200 ? rawJson[..200] : rawJson;
+                    AppendAiLog($"VISION http_error model={model} status={status} body={snippet}");
+                    lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, $"Gemini Vision HTTP {status}", $"{providerTag}:http_{status}");
+                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError)
+                    {
+                        _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+                        continue;
+                    }
+                    break;
+                }
+
+                var modelText = ExtractGeminiText(rawJson);
+                var parsed = ParseVisionClickJson(modelText, providerTag);
+                AppendAiLog($"VISION done model={model} ok={parsed.Ok} found={parsed.Found} x={parsed.X:F3} y={parsed.Y:F3} label={parsed.Label}");
+                return parsed;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                AppendAiLog($"VISION timeout model={model} after={timeoutSec}s");
+                _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+                lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, "Timeout menghubungi Gemini Vision.", $"{providerTag}:timeout");
+            }
+            catch (Exception ex)
+            {
+                AppendAiLog($"VISION exception model={model} msg={ex.Message}");
+                lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, ex.Message, $"{providerTag}:error");
+                break;
+            }
+        }
+
+        return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemen tidak ditemukan di layar.", "vision:error");
+    }
+
+    public static NaraVisionClickResult ParseVisionClickJson(string? modelJson, string provider = "gemini-vision")
+    {
+        if (string.IsNullOrWhiteSpace(modelJson))
+        {
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Respon Vision kosong.", provider);
+        }
+
+        try
+        {
+            var trimmed = modelJson.Trim();
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            {
+                var firstNewline = trimmed.IndexOf('\n');
+                var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
+                if (firstNewline > 0 && lastFence > firstNewline)
+                {
+                    trimmed = trimmed[(firstNewline + 1)..lastFence].Trim();
+                }
+            }
+
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new NaraVisionClickResult(false, false, 0, 0, null, "Format respon Vision tidak valid.", provider);
+            }
+
+            var found = root.TryGetProperty("found", out var fEl) && fEl.ValueKind == JsonValueKind.True;
+            string? label = root.TryGetProperty("label", out var lEl) && lEl.ValueKind == JsonValueKind.String
+                ? lEl.GetString()?.Trim()
+                : null;
+            string? reason = root.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String
+                ? rEl.GetString()?.Trim()
+                : null;
+
+            double x = 0, y = 0;
+            bool hasX = root.TryGetProperty("x", out var xEl) && xEl.ValueKind == JsonValueKind.Number && xEl.TryGetDouble(out x);
+            bool hasY = root.TryGetProperty("y", out var yEl) && yEl.ValueKind == JsonValueKind.Number && yEl.TryGetDouble(out y);
+
+            if (!found || !hasX || !hasY || double.IsNaN(x) || double.IsNaN(y))
+            {
+                return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Elemen tidak terlihat di layar.", provider);
+            }
+
+            // Tolerate accidental 0..1000 normalized coordinates (Gemini box_2d scale) just in case
+            if (x > 1.0 && x <= 1000.0 && y > 1.0 && y <= 1000.0)
+            {
+                x /= 1000.0;
+                y /= 1000.0;
+            }
+
+            var clampedX = Math.Clamp(x, 0.0, 1.0);
+            var clampedY = Math.Clamp(y, 0.0, 1.0);
+            return new NaraVisionClickResult(true, true, clampedX, clampedY, label, null, provider);
+        }
+        catch
+        {
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Gagal membaca koordinat Vision.", provider);
+        }
     }
 
     private static async Task<bool> RunEdgeTtsProcessAsync(string voice, string text, string outputMp3, CancellationToken ct)

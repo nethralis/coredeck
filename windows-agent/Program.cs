@@ -51,10 +51,13 @@ internal static class Program
         var inputService = new InputService();
         var windowManager = new WindowManagerService();
         using var discordIpc = new DiscordIpcService();
-        using var deckRouter = new DeckModuleRouter(powerService, audioMixer, inputService, windowManager, dbStore, discordIpc, secretStore);
+        var screenshotService = new ScreenshotService();
+        var touchInputService = new TouchInputService();
+        using var deckRouter = new DeckModuleRouter(
+            powerService, audioMixer, inputService, windowManager, dbStore,
+            discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService);
 
         using var clipboardService = new ClipboardSyncService();
-        var screenshotService = new ScreenshotService();
         var fileTransferService = new FileTransferService();
         using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService);
 
@@ -68,7 +71,6 @@ internal static class Program
         using var guardRouter = new GuardModuleRouter(guardEngine, alarmService, powerService);
 
         var phoneWebcamService = new PhoneWebcamService(port);
-        var touchInputService = new TouchInputService();
         using var audioStreamService = new AudioStreamService();
         var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService, audioStreamService);
 
