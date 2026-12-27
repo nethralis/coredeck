@@ -351,11 +351,8 @@ class MainActivity : FlutterActivity() {
                     }
                     val streamer = PhoneMicStreamer(
                         onPcmChunk = { chunk ->
-                            val direct = ByteBuffer.allocateDirect(chunk.size)
-                            direct.put(chunk)
-                            direct.rewind()
                             runOnUiThread {
-                                micPcmChannel?.send(direct)
+                                channel.invokeMethod("micPcm", chunk)
                             }
                         },
                         onLevel = { lvl ->

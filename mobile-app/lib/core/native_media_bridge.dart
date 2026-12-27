@@ -35,6 +35,8 @@ class NativeMediaBridge {
         _onNaraTtsDone?.call();
       } else if (call.method == 'sharedTextReceived' && call.arguments is String) {
         _onSharedTextReceived?.call(call.arguments as String);
+      } else if (call.method == 'micPcm' && call.arguments is Uint8List) {
+        _onMicPcmChunk?.call(call.arguments as Uint8List);
       } else if (call.method == 'micLevel' && call.arguments is num) {
         _onMicLevel?.call((call.arguments as num).toDouble());
       } else if (call.method == 'offlineWakeWordDetected') {
