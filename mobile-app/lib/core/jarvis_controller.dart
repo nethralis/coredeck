@@ -183,6 +183,11 @@ class JarvisController extends ChangeNotifier {
   final List<NaraChatMessage> _messages = [];
   int _messageSeq = 0;
 
+  // Live background activity (e.g., auto_scroll) rendered as ONE sleek pill (zero chat spam)
+  ({String id, String label, bool canStop})? _activeLiveActivity;
+  bool _isChatSheetOpen = false;
+  bool _disposed = false;
+
   // Strict single-execution & speech cancellation locks to completely prevent duplicate/cut-off TTS!
   bool _isHandlingCommand = false;
   bool _finalHandledForCurrentSession = false;
@@ -319,6 +324,25 @@ class JarvisController extends ChangeNotifier {
   JarvisIntent? get pendingConfirmIntent => _pendingConfirmIntent;
   int get confirmCountdownSec => _confirmCountdownSec;
   List<NaraChatMessage> get messages => List.unmodifiable(_messages);
+  ({String id, String label, bool canStop})? get activeLiveActivity => _activeLiveActivity;
+  bool get isChatSheetOpen => _isChatSheetOpen;
+
+  void setChatSheetOpen(bool open) {
+    if (_disposed || _isChatSheetOpen == open) return;
+    _isChatSheetOpen = open;
+    notifyListeners();
+  }
+
+  Future<void> stopLiveActivity() async {
+    final current = _activeLiveActivity;
+    _activeLiveActivity = null;
+    notifyListeners();
+    if (current == null || !connectionManager.status.isOnline) return;
+    try {
+      final deck = DeckService(connectionManager);
+      await deck.stopAutoScroll();
+    } catch (_) {}
+  }
 
   void clearHistory() {
     if (_messages.isEmpty) return;
@@ -1126,13 +1150,11 @@ class JarvisController extends ChangeNotifier {
               if (map is! Map<String, dynamic>) return;
               final type = (map['type'] ?? '').toString();
               if (type == 'live_ready') {
-                final rate = map['sampleRate'] is int ? map['sampleRate'] as int : 24000;
-                final ch = map['channels'] is int ? map['channels'] as int : 1;
                 _liveManualVad = map['manualVad'] == true;
-                // speechMode: true -> LinkedBlockingQueue (allowDrop=false) + ~120ms AudioTrack buffer = 0 skipped words!
+                // Strictly enforce 24kHz MONO PCM16 in speechMode (LinkedBlockingQueue, ~240ms buffer, odd-byte carry alignment, ~80ms pre-buffer)
                 await NativeMediaBridge.startAudioPlayback(
-                  sampleRate: rate,
-                  channels: ch,
+                  sampleRate: 24000,
+                  channels: 1,
                   speechMode: true,
                 );
 
@@ -1270,12 +1292,42 @@ class JarvisController extends ChangeNotifier {
                   _responseText = _liveOutputBuffer;
                   notifyListeners();
                 }
+              } else if (type == 'live_activity') {
+                final activeNow = map['active'] == true;
+                final id = (map['id'] ?? 'activity').toString().trim();
+                if (activeNow) {
+                  final label = (map['label'] ?? (isEnglish ? 'Running...' : 'Berjalan...'))
+                      .toString()
+                      .trim();
+                  final canStop = map['canStop'] != false;
+                  _activeLiveActivity = (
+                    id: id.isEmpty ? 'activity' : id,
+                    label: label.isEmpty ? (isEnglish ? 'Running...' : 'Berjalan...') : label,
+                    canStop: canStop,
+                  );
+                } else {
+                  if (id.isEmpty || _activeLiveActivity?.id == id) {
+                    _activeLiveActivity = null;
+                  }
+                }
+                notifyListeners();
               } else if (type == 'tool_executed') {
+                final toolName = (map['tool'] ?? '').toString().trim().toLowerCase();
+                final silent = map['silent'] == true ||
+                    map['isLiveActivity'] == true ||
+                    toolName == 'auto_scroll';
                 final summary = (map['summary'] ?? '').toString().trim();
                 _commitLiveInputIfNeeded();
-                if (summary.isNotEmpty) {
+                if (!silent && summary.isNotEmpty) {
                   _responseText = summary;
-                  _appendMessage(NaraMessageRole.assistant, summary);
+                  final last = _messages.isNotEmpty ? _messages.last : null;
+                  final isRecentDup = last != null &&
+                      last.role == NaraMessageRole.assistant &&
+                      last.text == summary &&
+                      DateTime.now().difference(last.timestamp).inSeconds < 3;
+                  if (!isRecentDup) {
+                    _appendMessage(NaraMessageRole.assistant, summary);
+                  }
                   notifyListeners();
                 }
               } else if (type == 'turn_complete') {
@@ -2421,6 +2473,7 @@ class JarvisController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     NativeMediaBridge.setNaraTtsDoneCallback(null);
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();

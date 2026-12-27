@@ -179,6 +179,14 @@ class CoreDeckTheme {
     return AppThemePreset.dark;
   }
 
+  static Color glassCanvasColor(AppThemePreset preset) => switch (preset) {
+        AppThemePreset.dark => const Color(0xFF06080C),
+        AppThemePreset.light => const Color(0xFFEEF2F8),
+        AppThemePreset.monochrome => const Color(0xFF030406),
+        AppThemePreset.slate => const Color(0xFF090C11),
+        AppThemePreset.galaxy => const Color(0xFF050410),
+      };
+
   static ThemeData buildTheme(
     AppThemePreset preset, {
     AppUiStyle uiStyle = AppUiStyle.glass,
@@ -187,13 +195,18 @@ class CoreDeckTheme {
     final isDark = m.isDark;
     final isGlass = uiStyle == AppUiStyle.glass;
     final errorColor = isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final scaffoldBg = isGlass ? glassCanvasColor(preset) : m.bg;
     final cardSurface = isGlass
-        ? (isDark ? m.surface.withValues(alpha: 0.84) : m.surface.withValues(alpha: 0.94))
+        ? (isDark
+            ? Color.lerp(m.surface, const Color(0xFF151C26), 0.30)!.withValues(alpha: 0.62)
+            : Colors.white.withValues(alpha: 0.78))
         : m.surface;
     final cardBorder = isGlass
-        ? (isDark ? Colors.white.withValues(alpha: 0.10) : m.border.withValues(alpha: 0.9))
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.white.withValues(alpha: 0.85))
         : m.border.withValues(alpha: isDark ? 0.72 : 0.85);
-    final cardRadius = isGlass ? 16.0 : 14.0;
+    final cardRadius = isGlass ? 18.0 : 14.0;
 
     final colorScheme = ColorScheme(
       brightness: m.brightness,
@@ -233,14 +246,16 @@ class CoreDeckTheme {
       useMaterial3: true,
       brightness: m.brightness,
       colorScheme: colorScheme,
-      scaffoldBackgroundColor: m.bg,
+      scaffoldBackgroundColor: scaffoldBg,
       canvasColor: m.surface,
-      cardColor: m.surface,
+      cardColor: cardSurface,
       dividerColor: m.border,
       splashColor: m.primary.withValues(alpha: 0.08),
       highlightColor: m.primary.withValues(alpha: 0.05),
       appBarTheme: AppBarTheme(
-        backgroundColor: isDark ? m.bg : m.surface,
+        backgroundColor: isGlass
+            ? (isDark ? scaffoldBg.withValues(alpha: 0.88) : Colors.white.withValues(alpha: 0.86))
+            : (isDark ? m.bg : m.surface),
         foregroundColor: m.onSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -255,19 +270,23 @@ class CoreDeckTheme {
           borderRadius: BorderRadius.circular(cardRadius),
           side: BorderSide(
             color: cardBorder,
-            width: isGlass ? 0.95 : 0.9,
+            width: isGlass ? 1.0 : 0.9,
           ),
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: cardSurface,
+        backgroundColor: isGlass
+            ? (isDark
+                ? Color.lerp(m.surface, const Color(0xFF151C26), 0.35)!.withValues(alpha: 0.94)
+                : Colors.white.withValues(alpha: 0.96))
+            : m.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(isGlass ? 20 : 18),
+          borderRadius: BorderRadius.circular(isGlass ? 22 : 18),
           side: BorderSide(
             color: cardBorder,
-            width: 0.95,
+            width: isGlass ? 1.0 : 0.95,
           ),
         ),
       ),
@@ -313,12 +332,12 @@ class CoreDeckTheme {
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: m.bg,
-        modalBackgroundColor: m.bg,
+        backgroundColor: isGlass ? scaffoldBg : m.bg,
+        modalBackgroundColor: isGlass ? scaffoldBg : m.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(isGlass ? 22 : 18)),
         ),
       ),
       dividerTheme: DividerThemeData(

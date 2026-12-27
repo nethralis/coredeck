@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -382,10 +383,86 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
       child: AnimatedBuilder(
         animation: Listenable.merge([_connectionManager, UiStyleController.instance]),
         builder: (context, _) {
+          final isGlass = UiStyleController.instance.isGlass;
+          final isDark = theme.brightness == Brightness.dark;
+          final pageView = PageView(
+            controller: _pageController,
+            physics: const BouncingScrollPhysics(),
+            onPageChanged: (i) {
+              if (i != _tabIndex) {
+                HapticFeedback.selectionClick();
+                setState(() => _tabIndex = i);
+              }
+            },
+            children: [
+              _KeepAliveTab(
+                child: DeckScreen(
+                  connectionManager: _connectionManager,
+                  audioRoutingController: _audioRoutingController,
+                  phoneMicController: widget.phoneMicController,
+                  jarvisController: _jarvisController,
+                  onScanQr: _openQrPairing,
+                ),
+              ),
+              _KeepAliveTab(
+                child: AppsScreen(
+                  connectionManager: _connectionManager,
+                  phoneMicController: widget.phoneMicController,
+                ),
+              ),
+              _KeepAliveTab(
+                child: ClipDropScreen(
+                  connectionManager: _connectionManager,
+                  jarvisController: _jarvisController,
+                  sharedTextNotifier: widget.sharedHandoffNotifier,
+                ),
+              ),
+              _KeepAliveTab(
+                child: MonitorScreen(
+                  connectionManager: _connectionManager,
+                  isVisible: _tabIndex == 3,
+                ),
+              ),
+              _KeepAliveTab(
+                child: GuardScreen(
+                  connectionManager: _connectionManager,
+                ),
+              ),
+            ],
+          );
+
           return Stack(
             children: [
+              if (isGlass)
+                Positioned.fill(
+                  child: CoreDeckAmbientBackdrop(preset: widget.themePreset),
+                ),
               Scaffold(
+                backgroundColor:
+                    isGlass ? Colors.transparent : theme.scaffoldBackgroundColor,
                 appBar: AppBar(
+                  backgroundColor: isGlass ? Colors.transparent : null,
+                  flexibleSpace: isGlass
+                      ? ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: (isDark ? const Color(0xFF0A0F18) : Colors.white)
+                                    .withValues(alpha: isDark ? 0.52 : 0.70),
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: isDark
+                                        ? Colors.white.withValues(alpha: 0.09)
+                                        : Colors.white.withValues(alpha: 0.78),
+                                    width: 0.8,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : null,
                   titleSpacing: 16,
                   title: Row(
                     children: [
@@ -427,51 +504,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                     ),
                   ],
                 ),
-                body: PageView(
-                  controller: _pageController,
-                  physics: const BouncingScrollPhysics(),
-                  onPageChanged: (i) {
-                    if (i != _tabIndex) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _tabIndex = i);
-                    }
-                  },
-                  children: [
-                    _KeepAliveTab(
-                      child: DeckScreen(
-                        connectionManager: _connectionManager,
-                        audioRoutingController: _audioRoutingController,
-                        phoneMicController: widget.phoneMicController,
-                        jarvisController: _jarvisController,
-                        onScanQr: _openQrPairing,
-                      ),
-                    ),
-                    _KeepAliveTab(
-                      child: AppsScreen(
-                        connectionManager: _connectionManager,
-                        phoneMicController: widget.phoneMicController,
-                      ),
-                    ),
-                    _KeepAliveTab(
-                      child: ClipDropScreen(
-                        connectionManager: _connectionManager,
-                        jarvisController: _jarvisController,
-                        sharedTextNotifier: widget.sharedHandoffNotifier,
-                      ),
-                    ),
-                    _KeepAliveTab(
-                      child: MonitorScreen(
-                        connectionManager: _connectionManager,
-                        isVisible: _tabIndex == 3,
-                      ),
-                    ),
-                    _KeepAliveTab(
-                      child: GuardScreen(
-                        connectionManager: _connectionManager,
-                      ),
-                    ),
-                  ],
-                ),
+                body: isGlass ? BackdropGroup(child: pageView) : pageView,
                 bottomNavigationBar: _FloatingPillNavBar(
                   selectedIndex: _tabIndex,
                   onSelected: _selectTab,
@@ -514,16 +547,18 @@ class _FloatingPillNavBar extends StatelessWidget {
       (Icons.shield_outlined, Icons.shield_rounded, 'Guard'),
     ];
 
+    final isGlass = UiStyleController.instance.isGlass;
     final alignmentX = -1.0 + (2.0 * selectedIndex / (items.length - 1));
 
     return Container(
-      color: theme.scaffoldBackgroundColor,
+      color: isGlass ? Colors.transparent : theme.scaffoldBackgroundColor,
       child: SafeArea(
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
           child: GlassSurface(
-            enableBlur: UiStyleController.instance.isGlass,
+            enableBlur: isGlass,
+            blurSigma: 18.0,
             borderRadius: BorderRadius.circular(30),
             padding: const EdgeInsets.all(4),
             child: SizedBox(
@@ -541,10 +576,18 @@ class _FloatingPillNavBar extends StatelessWidget {
                         width: pillWidth,
                         height: double.infinity,
                         decoration: BoxDecoration(
-                          color: accent.withValues(alpha: isDark ? 0.16 : 0.13),
+                          color: accent.withValues(
+                            alpha: isGlass
+                                ? (isDark ? 0.22 : 0.15)
+                                : (isDark ? 0.16 : 0.13),
+                          ),
                           borderRadius: BorderRadius.circular(25),
                           border: Border.all(
-                            color: accent.withValues(alpha: isDark ? 0.32 : 0.24),
+                            color: accent.withValues(
+                              alpha: isGlass
+                                  ? (isDark ? 0.44 : 0.30)
+                                  : (isDark ? 0.32 : 0.24),
+                            ),
                             width: 0.9,
                           ),
                         ),

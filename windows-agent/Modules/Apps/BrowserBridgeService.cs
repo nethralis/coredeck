@@ -103,12 +103,37 @@ public sealed class BrowserBridgeService
                 {
                     using var doc = JsonDocument.Parse(ms.GetBuffer().AsMemory(0, (int)ms.Length));
                     var root = doc.RootElement.Clone();
-                    if (root.TryGetProperty("type", out var tEl) &&
-                        string.Equals(tEl.GetString(), "hello", StringComparison.OrdinalIgnoreCase) &&
-                        root.TryGetProperty("browser", out var bEl) && bEl.ValueKind == JsonValueKind.String)
+                    if (root.TryGetProperty("type", out var tEl) && tEl.ValueKind == JsonValueKind.String)
                     {
-                        _browserName = bEl.GetString() ?? _browserName;
-                        continue;
+                        var msgType = tEl.GetString();
+                        if (string.Equals(msgType, "hello", StringComparison.OrdinalIgnoreCase) &&
+                            root.TryGetProperty("browser", out var bEl) && bEl.ValueKind == JsonValueKind.String)
+                        {
+                            _browserName = bEl.GetString() ?? _browserName;
+                            continue;
+                        }
+
+                        if (string.Equals(msgType, "ping", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var pongWire = JsonSerializer.Serialize(new
+                            {
+                                type = "pong",
+                                ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                            });
+                            await _sendLock.WaitAsync(ct);
+                            try
+                            {
+                                if (socket.State == WebSocketState.Open)
+                                {
+                                    await socket.SendAsync(Encoding.UTF8.GetBytes(pongWire), WebSocketMessageType.Text, true, ct);
+                                }
+                            }
+                            finally
+                            {
+                                _sendLock.Release();
+                            }
+                            continue;
+                        }
                     }
 
                     if (root.TryGetProperty("reqId", out var idEl) && idEl.ValueKind == JsonValueKind.String)
@@ -143,7 +168,7 @@ public sealed class BrowserBridgeService
     public async Task<(bool Ok, JsonElement? Data, string? Error)> SendCommandAsync(
         string command,
         object? payload = null,
-        int timeoutMs = 6000,
+        int timeoutMs = 9500,
         CancellationToken ct = default)
     {
         WebSocket? ws;

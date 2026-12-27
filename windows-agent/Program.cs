@@ -99,7 +99,9 @@ internal static class Program
             secretStore, audioMixer, inputService, windowManager, discordIpc,
             screenshotService, fileTransferService, browserBridgeService, refrytService,
             () => deckRouter.GetPersistedScrollStep(),
-            dbStore);
+            dbStore,
+            deckRouter.Nara,
+            touchInputService);
         deckRouter.AttachNaraLiveProxy(naraLiveProxy);
 
         var apiHost = new LocalApiHost(

@@ -11,6 +11,7 @@ import '../widgets/automations_settings_card.dart';
 import '../widgets/nara_api_keys_card.dart';
 import 'nara/nara_chat_sheet.dart';
 import 'nara/nara_memory_sheet.dart';
+import 'settings/monitor_ui_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -212,7 +213,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Text(
                             uiCtrl.isGlass
                                 ? 'Kartu Dark Glass halus dengan animasi spring (bisa balik ke Classic kapan saja).'
-                                : 'Tampilan flat klasik v0.15.3 dengan seluruh fitur baru v0.16.0 tetap aktif.',
+                                : 'Tampilan flat klasik dengan seluruh fitur v0.16.1 tetap aktif.',
                             style: TextStyle(fontSize: 11.5, color: muted),
                           ),
                         ],
@@ -575,11 +576,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: jarvis.wakeWordEnabled,
                         onChanged: (v) => jarvis.setWakeWordEnabled(v),
                       ),
+                      const SizedBox(height: 8),
+                      AnimatedBuilder(
+                        animation: AutoHideTabController.instance,
+                        builder: (_, __) {
+                          final tabPrefs = AutoHideTabController.instance;
+                          return _TabSliderRow(
+                            label: 'Opasitas Nara Orb',
+                            valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
+                            value: tabPrefs.orbOpacity,
+                            min: AutoHideTabController.minOrbOpacity,
+                            max: AutoHideTabController.maxOrbOpacity,
+                            divisions: 15,
+                            accent: accent,
+                            muted: muted,
+                            onChanged: tabPrefs.setOrbOpacity,
+                          );
+                        },
+                      ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
                           onPressed: () {
                             jarvis.resetPosition();
+                            AutoHideTabController.instance.setCustomOrbNormPos(null);
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
                                 content: Text('Posisi Nara Orb di-reset ke kiri bawah.'),
@@ -597,9 +617,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            _AutoHideTabSettingsCard(accent: accent, muted: muted),
+            _MonitorUiEntryCard(accent: accent, muted: muted),
             const SizedBox(height: 14),
             NaraApiKeysCard(connectionManager: widget.connectionManager),
+          ],
+          if (jarvis == null) ...[
+            const SizedBox(height: 14),
+            _MonitorUiEntryCard(accent: accent, muted: muted),
           ],
 
           const SizedBox(height: 14),
@@ -631,7 +655,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.16.0 (build 29)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.16.1 (build 30)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(
@@ -645,7 +669,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
                     ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.16.0 (build 29)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.16.1 (build 30)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: widget.connectionManager.status.agentVersion != null &&
@@ -890,213 +914,82 @@ class _ActiveQuickActionRow extends StatelessWidget {
   }
 }
 
-class _AutoHideTabSettingsCard extends StatelessWidget {
+class _MonitorUiEntryCard extends StatelessWidget {
   final Color accent;
   final Color muted;
 
-  const _AutoHideTabSettingsCard({
+  const _MonitorUiEntryCard({
     required this.accent,
     required this.muted,
   });
 
+  static String _styleName(MonitorIconStyle style) => switch (style) {
+        MonitorIconStyle.plain => 'Polos',
+        MonitorIconStyle.glassOutline => 'Outline',
+        MonitorIconStyle.solidPill => 'Solid',
+      };
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final tabPrefs = AutoHideTabController.instance;
 
     return AnimatedBuilder(
       animation: tabPrefs,
       builder: (context, _) {
-        final h = tabPrefs.height;
-        final w = tabPrefs.width;
-        final op = tabPrefs.opacity;
-
+        final summary =
+            'Ikon ${_styleName(tabPrefs.exitIconStyle)} · Orb ${(tabPrefs.orbOpacity * 100).round()}% · Tab ${tabPrefs.width.round()}×${tabPrefs.height.round()}';
         return Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(Icons.tune_rounded, size: 18, color: accent),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const MonitorUiSettingsScreen(),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Ukuran Tab Auto-Hide',
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    child: Icon(Icons.monitor_rounded, size: 19, color: accent),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Monitor UI',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Atur ukuran & transparansi tab tepi Toolbar Monitor dan Nara Orb saat idle.',
-                            style: TextStyle(fontSize: 12, color: muted),
-                          ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          summary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: muted),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-
-                // Live Mini Preview right above sliders
-                Container(
-                  height: 92,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0A0B0E),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.dividerColor),
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    children: [
-                      Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Live Preview',
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.72),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${w.round()}×${h.round()} px · ${(op * 100).round()}%',
-                              style: const TextStyle(
-                                color: Color(0xFF94A3B8),
-                                fontSize: 10.5,
-                                fontFamily: 'monospace',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      // Left edge preview tab (Toolbar Monitor)
-                      Positioned(
-                        left: 0,
-                        top: (92 - h) / 2,
-                        child: Opacity(
-                          opacity: op,
-                          child: Container(
-                            width: w,
-                            height: h,
-                            decoration: BoxDecoration(
-                              color: const Color(0xE614161B),
-                              borderRadius: BorderRadius.horizontal(right: Radius.circular(w)),
-                              border: Border(
-                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                                right: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                              ),
-                            ),
-                            child: Center(
-                              child: Container(
-                                width: (w * 0.24).clamp(2.2, 4.0),
-                                height: (h * 0.44).clamp(14.0, 32.0),
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      // Right edge preview tab (Nara Orb)
-                      Positioned(
-                        right: 0,
-                        top: (92 - h) / 2,
-                        child: Opacity(
-                          opacity: op,
-                          child: Container(
-                            width: w,
-                            height: h,
-                            decoration: BoxDecoration(
-                              color: const Color(0xE614161B),
-                              borderRadius: BorderRadius.horizontal(left: Radius.circular(w)),
-                              border: Border(
-                                top: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                                bottom: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                                left: BorderSide(color: accent.withValues(alpha: 0.78), width: 1),
-                              ),
-                            ),
-                            child: Center(
-                              child: Container(
-                                width: (w * 0.24).clamp(2.2, 4.0),
-                                height: (h * 0.44).clamp(14.0, 32.0),
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-                _TabSliderRow(
-                  label: 'Tinggi Tab',
-                  valueLabel: '${h.round()} px',
-                  value: h,
-                  min: AutoHideTabController.minHeight,
-                  max: AutoHideTabController.maxHeight,
-                  divisions: 36,
-                  accent: accent,
-                  muted: muted,
-                  onChanged: (v) => tabPrefs.setHeight(v),
-                ),
-                _TabSliderRow(
-                  label: 'Lebar Tab',
-                  valueLabel: '${w.round()} px',
-                  value: w,
-                  min: AutoHideTabController.minWidth,
-                  max: AutoHideTabController.maxWidth,
-                  divisions: 8,
-                  accent: accent,
-                  muted: muted,
-                  onChanged: (v) => tabPrefs.setWidth(v),
-                ),
-                _TabSliderRow(
-                  label: 'Transparansi',
-                  valueLabel: '${(op * 100).round()}%',
-                  value: op,
-                  min: AutoHideTabController.minOpacity,
-                  max: AutoHideTabController.maxOpacity,
-                  divisions: 15,
-                  accent: accent,
-                  muted: muted,
-                  onChanged: (v) => tabPrefs.setOpacity(v),
-                ),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      tabPrefs.resetDefaults();
-                    },
-                    icon: const Icon(Icons.restore_rounded, size: 16),
-                    label: const Text('Reset Default'),
-                  ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+                ],
+              ),
             ),
           ),
         );
