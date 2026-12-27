@@ -24,6 +24,26 @@ public sealed class ScreenshotService
     }
 
     /// <summary>
+    /// Captures a specific display (0 = primary/first screen, 1 = second monitor, etc.) strictly in RAM
+    /// without writing to disk or waking the dGPU (GDI CopyFromScreen).
+    /// </summary>
+    public ScreenshotCaptureResult CaptureDisplayJpeg(int displayIndex = 0, int maxWidth = 1280, long quality = 75)
+    {
+        var screens = Screen.AllScreens;
+        Rectangle bounds;
+        if (screens.Length == 0)
+        {
+            bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        }
+        else
+        {
+            var idx = Math.Clamp(displayIndex, 0, screens.Length - 1);
+            bounds = screens[idx].Bounds;
+        }
+        return CaptureBoundsJpeg(bounds, maxWidth, quality);
+    }
+
+    /// <summary>
     /// Captures all connected monitors across the Windows virtual desktop (e.g. Mon 1 + Mon 2)
     /// using GDI CopyFromScreen so GTX 1650 Ti stays asleep in D3cold.
     /// </summary>

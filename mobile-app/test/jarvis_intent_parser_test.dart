@@ -216,4 +216,41 @@ void main() {
     expect(ollamaChat!.type, JarvisIntentType.chat);
     expect(ollamaChat.secondaryTarget, 'Halo, Nara siap membantu.');
   });
+
+  test('JarvisIntentParser never hijacks contextual/vision sentences and maps clickOnScreen', () {
+    for (final phrase in const [
+      'play the second video',
+      'play first video on youtube',
+      'click subscribe',
+      'pencet tombol skip iklan',
+      'open YouTube and play the second video',
+      'buka chrome cari berita hari ini',
+    ]) {
+      final local = JarvisIntentParser.parseLocal(phrase);
+      expect(local.type, JarvisIntentType.unknown, reason: 'Must defer "$phrase" to Gemini Flash');
+    }
+
+    // Exact short media commands still work offline instantaneously
+    expect(JarvisIntentParser.parseLocal('play').type, JarvisIntentType.mediaPlayPause);
+    expect(JarvisIntentParser.parseLocal('pause').type, JarvisIntentType.mediaPlayPause);
+    expect(JarvisIntentParser.parseLocal('next').type, JarvisIntentType.mediaNext);
+
+    final vision = JarvisIntentParser.fromNaraJson(
+      'play the second video',
+      {
+        'ok': true,
+        'intent': 'clickOnScreen',
+        'target': 'the second video thumbnail',
+        'numberValue': 0,
+        'reply': 'Oke, mengklik video kedua.',
+        'actions': [
+          {'intent': 'clickOnScreen', 'target': 'the second video thumbnail', 'numberValue': 0},
+        ],
+      },
+    );
+    expect(vision, isNotNull);
+    expect(vision!.type, JarvisIntentType.clickOnScreen);
+    expect(vision.target, 'the second video thumbnail');
+    expect(vision.numberValue, 0);
+  });
 }

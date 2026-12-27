@@ -24,6 +24,7 @@ enum JarvisIntentType {
   focusApp,
   closeApp,
   closeTab,
+  clickOnScreen,
   webSearch,
   discordSearchGuild,
   discordJoinVoice,
@@ -168,24 +169,19 @@ class JarvisIntentParser {
     }
 
     // Defer explicit multi-step chains ("buka helium lalu cari ...", "open helium and then close tab")
-    // to backend AI resolver so all steps execute in order.
-    if (_looksLikeMultiStepCommand(text)) {
+    // or vision/screen-click/contextual sentences ("play the second video", "click subscribe", etc.)
+    // directly to Gemini Flash so local regex NEVER hijacks natural commands.
+    if (_looksLikeMultiStepCommand(text) || _looksLikeScreenVisionOrContextualCommand(text)) {
       return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
     }
 
-    if (RegExp(r'\b(lock|kunci)\b').hasMatch(text) &&
-        (text.contains('pc') ||
-            text.contains('laptop') ||
-            text.contains('layar') ||
-            text.contains('screen') ||
-            text == 'lock' ||
-            text == 'kunci')) {
+    if (RegExp(r'^(?:lock|kunci)(?:\s+(?:pc|laptop|layar|screen|komputer))?$').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.lockPc, rawTranscript: original);
     }
 
     // 2. Close Browser Tab (MUST run before Close App so "tutup tab" NEVER closes the whole browser!)
     if (RegExp(
-      r'\b(tutup|close)\s+(?:the\s+|this\s+|current\s+|browser\s+|active\s+)?tab(?:\s+(?:ini|sekarang|browser|chrome|helium))?\b',
+      r'^(?:tutup|close)\s+(?:the\s+|this\s+|current\s+|browser\s+|active\s+)?tab(?:\s+(?:ini|sekarang|browser|chrome|helium))?$',
     ).hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.closeTab, rawTranscript: original);
     }
@@ -358,29 +354,31 @@ class JarvisIntentParser {
       }
     }
 
-    // 10. Media Controls (Pause / Play / Next / Prev)
-    if (RegExp(r'\b(next|selanjutnya|berikutnya|skip|lanjut lagu)\b').hasMatch(text)) {
+    // 10. Media Controls — STRICT exact short commands ONLY (never hijack "play the second video"!)
+    if (RegExp(
+      r'^(?:next|next song|next track|skip|skip lagu|lagu selanjutnya|lagu berikutnya|lanjut lagu)$',
+    ).hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.mediaNext, rawTranscript: original);
     }
-    if (RegExp(r'\b(prev|previous|sebelumnya|kembali lagu)\b').hasMatch(text)) {
+    if (RegExp(
+      r'^(?:prev|previous|previous song|previous track|lagu sebelumnya|kembali lagu)$',
+    ).hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.mediaPrev, rawTranscript: original);
     }
-    if (RegExp(r'\b(pause|play|jeda|lanjutkan|resume|putar musik|stop musik)\b').hasMatch(text)) {
+    if (RegExp(
+      r'^(?:pause|play|play pause|jeda|lanjutkan|resume|putar musik|stop musik|pause musik|jeda musik|play music|pause music)$',
+    ).hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.mediaPlayPause, rawTranscript: original);
     }
 
-    // 11. Whitelisted App Open / Focus / Close
-    final matchedApp = _matchWhitelistedApp(text);
-    if (matchedApp != null) {
-      if (RegExp(r'\b(tutup|close|exit|keluar|matikan|kill)\b').hasMatch(text)) {
-        return JarvisIntent(type: JarvisIntentType.closeApp, rawTranscript: original, target: matchedApp);
-      }
-      if (RegExp(r'\b(fokus|focus|pindah ke|switch to|tampilkan|show)\b').hasMatch(text)) {
-        return JarvisIntent(type: JarvisIntentType.focusApp, rawTranscript: original, target: matchedApp);
-      }
-      if (RegExp(r'\b(buka|bukain|open|launch|jalankan|start)\b').hasMatch(text) || text == matchedApp) {
-        return JarvisIntent(type: JarvisIntentType.openApp, rawTranscript: original, target: matchedApp);
-      }
+    // 11. Whitelisted App Open / Focus / Close — STRICT exact short command ONLY (no extra clauses!)
+    final exactApp = _matchExactAppCommand(text);
+    if (exactApp != null) {
+      return JarvisIntent(
+        type: exactApp.type,
+        rawTranscript: original,
+        target: exactApp.appId,
+      );
     }
 
     return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
@@ -388,9 +386,32 @@ class JarvisIntentParser {
 
   static bool _looksLikeMultiStepCommand(String text) {
     final connector = RegExp(
-      r'\b(lalu|terus|kemudian|habis itu|trus|and then|then)\b|\b(dan|and)\s+(?:buka|bukain|tutup|cari|carikan|putar|mute|unmute|screenshot|ss|pindah|set|atur|open|close|search|play|pause|lock)\b',
+      r'\b(lalu|terus|kemudian|habis itu|trus|and then|then)\b|\b(dan|and)\s+(?:buka|bukain|tutup|cari|carikan|putar|mute|unmute|screenshot|ss|pindah|set|atur|open|close|search|play|pause|lock|click|klik|pencet)\b',
     );
     return connector.hasMatch(text);
+  }
+
+  static bool _looksLikeScreenVisionOrContextualCommand(String text) {
+    return RegExp(
+      r'\b(video|tombol|button|klik|click|pencet|tekan|tap|subscribe|like|comment|komentar|thumbnail|iklan|ads?|first|second|third|pertama|kedua|ketiga|paling atas|di atas|di bawah|kanan|kiri|yang ini|yang itu)\b',
+    ).hasMatch(text) &&
+        !RegExp(r'\b(monitor|layar|display)\s+(?:1|2|satu|dua|kiri|kanan|utama|kedua)\b').hasMatch(text);
+  }
+
+  static ({JarvisIntentType type, String appId})? _matchExactAppCommand(String text) {
+    for (final entry in _appAliases.entries) {
+      final esc = RegExp.escape(entry.key);
+      if (RegExp('^(?:tutup|close|exit|keluar|matikan|kill)\\s+(?:aplikasi\\s+|app\\s+)?$esc\$').hasMatch(text)) {
+        return (type: JarvisIntentType.closeApp, appId: entry.value);
+      }
+      if (RegExp('^(?:fokus|focus|pindah ke|switch to|tampilkan|show)\\s+(?:aplikasi\\s+|app\\s+)?$esc\$').hasMatch(text)) {
+        return (type: JarvisIntentType.focusApp, appId: entry.value);
+      }
+      if (RegExp('^(?:(?:buka|bukain|open|launch|jalankan|start)\\s+(?:aplikasi\\s+|app\\s+)?)?$esc\$').hasMatch(text)) {
+        return (type: JarvisIntentType.openApp, appId: entry.value);
+      }
+    }
+    return null;
   }
 
   /// Resolves a transcript using the instant local parser first, and ONLY delegates to
@@ -547,6 +568,7 @@ class JarvisIntentParser {
       'focusApp' => JarvisIntentType.focusApp,
       'closeApp' => JarvisIntentType.closeApp,
       'closeTab' || 'close_tab' => JarvisIntentType.closeTab,
+      'clickOnScreen' || 'click_on_screen' => JarvisIntentType.clickOnScreen,
       'webSearch' => JarvisIntentType.webSearch,
       'discordSearchGuild' => JarvisIntentType.discordSearchGuild,
       'discordJoinVoice' => JarvisIntentType.discordJoinVoice,
@@ -554,14 +576,5 @@ class JarvisIntentParser {
       'reply' || 'chat' => JarvisIntentType.chat,
       _ => JarvisIntentType.unknown,
     };
-  }
-
-  static String? _matchWhitelistedApp(String text) {
-    for (final entry in _appAliases.entries) {
-      if (RegExp('\\b${RegExp.escape(entry.key)}\\b').hasMatch(text)) {
-        return entry.value;
-      }
-    }
-    return null;
   }
 }

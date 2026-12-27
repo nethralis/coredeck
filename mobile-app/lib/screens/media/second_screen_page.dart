@@ -1791,36 +1791,31 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  /// Ultra-thin right edge handle docked cleanly INSIDE the video display area (never in black bar!).
-  Widget _buildVideoRightThinHandle(Rect safeVideo, Color accent) {
-    return Positioned(
-      left: (safeVideo.right - 26).clamp(safeVideo.left, safeVideo.right),
-      top: safeVideo.top,
-      height: safeVideo.height,
-      child: Center(
-        child: Tooltip(
-          message: 'Audio, Scroll & Zoom Teks',
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              _toolbarAutoHideTimer?.cancel();
-              setState(() {
-                _rightUtilityOpen = !_rightUtilityOpen;
-                if (!_rightUtilityOpen) _audioSectionExpanded = false;
-              });
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                width: _rightUtilityOpen ? 6 : 4,
-                height: _rightUtilityOpen ? 46 : 34,
-                decoration: BoxDecoration(
-                  color: _rightUtilityOpen ? accent : Colors.white.withValues(alpha: 0.32),
-                  borderRadius: BorderRadius.circular(999),
-                ),
+  /// Ultra-thin right edge handle content (parent `Positioned` MUST stay a direct child of `Stack`!).
+  Widget _buildVideoRightThinHandle(Color accent) {
+    return Center(
+      child: Tooltip(
+        message: 'Audio, Scroll & Zoom Teks',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            _toolbarAutoHideTimer?.cancel();
+            setState(() {
+              _rightUtilityOpen = !_rightUtilityOpen;
+              if (!_rightUtilityOpen) _audioSectionExpanded = false;
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              width: _rightUtilityOpen ? 6 : 4,
+              height: _rightUtilityOpen ? 46 : 34,
+              decoration: BoxDecoration(
+                color: _rightUtilityOpen ? accent : Colors.white.withValues(alpha: 0.32),
+                borderRadius: BorderRadius.circular(999),
               ),
             ),
           ),
@@ -2363,26 +2358,32 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       fit: StackFit.expand,
                       children: [
                         videoChild,
-                        ValueListenableBuilder<Offset?>(
-                          valueListenable: _holdRingNotifier,
-                          builder: (_, ringPos, __) {
-                            if (ringPos == null) return const SizedBox.shrink();
-                            return Positioned(
-                              left: ringPos.dx - 22,
-                              top: ringPos.dy - 22,
-                              child: IgnorePointer(
-                                child: Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: accent, width: 2),
-                                    color: accent.withValues(alpha: 0.18),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: ValueListenableBuilder<Offset?>(
+                              valueListenable: _holdRingNotifier,
+                              builder: (_, ringPos, __) {
+                                if (ringPos == null) return const SizedBox.shrink();
+                                return Stack(
+                                  children: [
+                                    Positioned(
+                                      left: ringPos.dx - 22,
+                                      top: ringPos.dy - 22,
+                                      child: Container(
+                                        width: 44,
+                                        height: 44,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: accent, width: 2),
+                                          color: accent.withValues(alpha: 0.18),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -2452,20 +2453,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                 return Stack(
                   children: [
-                    // Subtle right edge handle inside video display area (hidden when zoomed or keyboard open)
-                    ValueListenableBuilder<({double scale, Offset pan})>(
-                      valueListenable: _viewportZoomNotifier,
-                      builder: (_, viewport, __) {
-                        final showHandle = viewport.scale <= 1.05 && !_showKeyboard && !_pausedForGame;
-                        return IgnorePointer(
-                          ignoring: !showHandle,
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 200),
-                            opacity: showHandle ? 1.0 : 0.0,
-                            child: _buildVideoRightThinHandle(safeVideo, accent),
-                          ),
-                        );
-                      },
+                    // Subtle right edge handle inside video display area (Positioned MUST be direct child of Stack!)
+                    Positioned(
+                      left: (safeVideo.right - 26).clamp(safeVideo.left, safeVideo.right),
+                      top: safeVideo.top,
+                      height: safeVideo.height,
+                      child: ValueListenableBuilder<({double scale, Offset pan})>(
+                        valueListenable: _viewportZoomNotifier,
+                        builder: (_, viewport, __) {
+                          final showHandle = viewport.scale <= 1.05 && !_showKeyboard && !_pausedForGame;
+                          return IgnorePointer(
+                            ignoring: !showHandle,
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 200),
+                              opacity: showHandle ? 1.0 : 0.0,
+                              child: _buildVideoRightThinHandle(accent),
+                            ),
+                          );
+                        },
+                      ),
                     ),
 
                     // Dismiss scrim when unified right popover is open

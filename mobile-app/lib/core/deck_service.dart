@@ -292,18 +292,48 @@ class DeckService {
   Future<({bool ok, String engine, String message})> openWebSearch(
     String query, {
     String engine = 'google',
+    String? browser,
   }) async {
     final (baseUrl, creds) = _requireOnline();
     final json = await connectionManager.apiClient.signedPost(
       baseUrl: baseUrl,
       pathAndQuery: '/api/v1/deck/search',
       creds: creds,
-      payload: {'engine': engine, 'query': query},
+      payload: {
+        'engine': engine,
+        'query': query,
+        if (browser != null && browser.isNotEmpty) 'browser': browser,
+      },
     );
     return (
       ok: json['ok'] == true,
       engine: (json['engine'] ?? engine).toString(),
       message: (json['message'] ?? 'Pencarian dibuka di PC.').toString(),
+    );
+  }
+
+  /// Captures active monitor in RAM on PC, asks Gemini Vision for normalized (x, y),
+  /// and clicks the target UI element via Win32 SendInput.
+  Future<({bool ok, bool found, String message, String? label})> clickOnScreen(
+    String target, {
+    int displayIndex = 0,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/click-on-screen',
+      creds: creds,
+      payload: {
+        'target': target,
+        'displayIndex': displayIndex,
+      },
+      timeout: const Duration(seconds: 28),
+    );
+    return (
+      ok: json['ok'] == true,
+      found: json['found'] == true,
+      label: json['label']?.toString(),
+      message: (json['message'] ?? 'Mencari elemen di layar...').toString(),
     );
   }
 

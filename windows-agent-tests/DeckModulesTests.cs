@@ -409,6 +409,40 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal($"Bearer {groqKey}", seenRequests[0].AuthHeader);
     }
 
+    [Fact]
+    public void NaraAssistantService_ParsesClickOnScreenAndVisionCoordinates_AndYoutubeHomepage()
+    {
+        // clickOnScreen intent parsing
+        var clickIntent = NaraAssistantService.ParseAiModelJson(
+            "{\"intent\":\"clickOnScreen\",\"target\":\"second video thumbnail\",\"numberValue\":0,\"reply\":\"Mengklik video kedua.\",\"actions\":[{\"intent\":\"clickOnScreen\",\"target\":\"second video thumbnail\",\"numberValue\":0}]}");
+        Assert.True(clickIntent.Ok);
+        Assert.Equal("clickOnScreen", clickIntent.Intent);
+        Assert.Equal("second video thumbnail", clickIntent.Target);
+        Assert.Single(clickIntent.Actions);
+
+        // Vision coordinate parsing ([0..1] and [0..1000] fallback + not found)
+        var v1 = NaraAssistantService.ParseVisionClickJson("{\"found\":true,\"x\":0.42,\"y\":0.63,\"label\":\"Second Video\"}");
+        Assert.True(v1.Ok);
+        Assert.True(v1.Found);
+        Assert.InRange(v1.X, 0.419, 0.421);
+        Assert.InRange(v1.Y, 0.629, 0.631);
+        Assert.Equal("Second Video", v1.Label);
+
+        var v1000 = NaraAssistantService.ParseVisionClickJson("{\"found\":true,\"x\":500,\"y\":250,\"label\":\"Subscribe\"}");
+        Assert.True(v1000.Ok);
+        Assert.InRange(v1000.X, 0.499, 0.501);
+        Assert.InRange(v1000.Y, 0.249, 0.251);
+
+        var vMiss = NaraAssistantService.ParseVisionClickJson("{\"found\":false,\"x\":0,\"y\":0,\"reason\":\"Not visible\"}");
+        Assert.False(vMiss.Ok);
+        Assert.False(vMiss.Found);
+
+        // Empty YouTube query builds YouTube homepage cleanly
+        Assert.True(AppLauncherService.TryBuildSafeSearchUrl("youtube", "", out var ytHome, out var ytEng));
+        Assert.Equal("youtube", ytEng);
+        Assert.Equal("https://www.youtube.com/", ytHome!.AbsoluteUri);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;

@@ -1287,14 +1287,30 @@ class JarvisController extends ChangeNotifier {
           message: isEnglish ? 'Tab closed.' : 'Tab ditutup.',
         );
 
+      case JarvisIntentType.clickOnScreen:
+        final desc = (intent.target ?? intent.secondaryTarget ?? intent.rawTranscript).trim();
+        final dispIdx = (intent.numberValue ?? 0).clamp(0, 3);
+        final res = await deck.clickOnScreen(desc, displayIndex: dispIdx);
+        return (
+          ok: res.ok,
+          label: res.label?.isNotEmpty == true ? 'Klik ${res.label}' : 'Klik Layar',
+          message: res.message,
+        );
+
       case JarvisIntentType.webSearch:
         final engine = intent.target ?? 'google';
         final query = intent.secondaryTarget ?? '';
-        final res = await deck.openWebSearch(query, engine: engine);
+        final lowerRaw = intent.rawTranscript.toLowerCase();
+        final explicitChrome = RegExp(r'\b(di|in|on|pakai|via|using)\s+(google\s+)?chrome\b').hasMatch(lowerRaw);
+        final res = await deck.openWebSearch(
+          query,
+          engine: engine,
+          browser: explicitChrome ? 'chrome' : null,
+        );
         final engLabel = engine.toLowerCase() == 'youtube' ? 'YouTube' : 'Google';
         return (
           ok: res.ok,
-          label: 'Cari $engLabel',
+          label: query.isEmpty ? 'Buka $engLabel' : 'Cari $engLabel',
           message: res.message,
         );
 
