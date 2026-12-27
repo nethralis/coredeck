@@ -203,12 +203,39 @@ public sealed class ClipDropModuleRouter : IDisposable
             roots = _browser.ListRoots()
         }));
 
-        app.MapGet("/api/v1/files/browse", (string? root, string? path, string? q) =>
+        app.MapGet("/api/v1/files/browse", (string? root, string? path, string? q, int? offset, int? limit, bool? refresh) =>
         {
-            var (ok, currentPath, entries, err) = _browser.Browse(root ?? "downloads", path, q);
-            return ok
-                ? Results.Ok(new { ok = true, root = root ?? "downloads", currentPath, entries })
-                : Results.BadRequest(new { ok = false, error = err ?? "browse_failed" });
+            var page = _browser.BrowsePaged(
+                root ?? "downloads",
+                path,
+                q,
+                offset ?? 0,
+                limit ?? 40,
+                bypassCache: refresh == true);
+            return page.Ok
+                ? Results.Ok(new
+                {
+                    ok = true,
+                    root = root ?? "downloads",
+                    currentPath = page.CurrentPath,
+                    entries = page.Entries,
+                    totalCount = page.TotalCount,
+                    offset = page.Offset,
+                    limit = page.Limit,
+                    hasMore = page.HasMore
+                })
+                : Results.BadRequest(new { ok = false, error = page.Error ?? "browse_failed" });
+        });
+
+        app.MapGet("/api/v1/files/browse/thumb", async (HttpContext ctx, string? root, string? path, int? size, CancellationToken ct) =>
+        {
+            var bytes = await _browser.GetOrGenerateThumbnailAsync(root, path, size ?? 160, ct);
+            if (bytes is null || bytes.Length == 0)
+            {
+                return Results.NotFound();
+            }
+            ctx.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.File(bytes, contentType: "image/jpeg");
         });
 
         app.MapGet("/api/v1/files/browse/content", (string? root, string? path) =>
@@ -232,18 +259,19 @@ public sealed class ClipDropModuleRouter : IDisposable
             }
 
             var (token, entry) = created.Value;
+            var safeUrlFile = Uri.EscapeDataString(entry.FileName);
             return Results.Ok(new
             {
                 ok = true,
                 token,
-                streamUrlPath = $"/api/v1/files/stream/{token}",
+                streamUrlPath = $"/api/v1/files/stream/{token}/{safeUrlFile}",
                 contentType = entry.ContentType,
                 fileName = entry.FileName,
                 sizeBytes = entry.SizeBytes
             });
         });
 
-        app.MapMethods("/api/v1/files/stream/{token}", new[] { "GET", "HEAD" }, (string token) =>
+        IResult ServeStreamToken(HttpContext ctx, string token)
         {
             var entry = _browser.ValidateStreamToken(token);
             if (entry is null)
@@ -251,8 +279,29 @@ public sealed class ClipDropModuleRouter : IDisposable
                 return Results.Unauthorized();
             }
 
-            return Results.File(entry.FullPath, contentType: entry.ContentType, enableRangeProcessing: true);
-        });
+            ctx.Response.Headers.AcceptRanges = "bytes";
+            ctx.Response.Headers.CacheControl = "private, max-age=300";
+
+            if (HttpMethods.IsHead(ctx.Request.Method))
+            {
+                ctx.Response.ContentType = entry.ContentType;
+                ctx.Response.ContentLength = entry.SizeBytes;
+                return Results.StatusCode(StatusCodes.Status200OK);
+            }
+
+            var stream = new FileStream(
+                entry.FullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite,
+                bufferSize: 64 * 1024,
+                useAsync: true);
+            return Results.File(stream, contentType: entry.ContentType, enableRangeProcessing: true);
+        }
+
+        app.MapMethods("/api/v1/files/stream/{token}", new[] { "GET", "HEAD" }, ServeStreamToken);
+        app.MapMethods("/api/v1/files/stream/{token}/{*fileName}", new[] { "GET", "HEAD" },
+            (HttpContext ctx, string token, string? fileName) => ServeStreamToken(ctx, token));
     }
 
     public void Dispose()

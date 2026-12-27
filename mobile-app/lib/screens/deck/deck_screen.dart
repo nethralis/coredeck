@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1978,14 +1980,36 @@ class _DeckScreenState extends State<DeckScreen> {
               editMode: _deckEditMode,
               hidden: _isSectionHidden(_secShortcutPad),
               onToggleVisibility: () => _toggleSectionHidden(_secShortcutPad),
-              trailing: TextButton.icon(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                onPressed: online ? _openAddShortcutDialog : null,
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Tambah', style: TextStyle(fontSize: 12.5)),
+              showTrailingInEdit: true,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: _toggleDeckEditMode,
+                    icon: Icon(
+                      _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
+                      size: 15,
+                    ),
+                    label: Text(
+                      _deckEditMode ? 'Selesai' : 'Edit',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  if (!_deckEditMode)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: online ? _openAddShortcutDialog : null,
+                      icon: const Icon(Icons.add_rounded, size: 17),
+                      label: const Text('Tambah', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
               ),
             ),
             if (!_isSectionHidden(_secShortcutPad)) ...[
@@ -2604,6 +2628,7 @@ class _DeckSectionHeader extends StatelessWidget {
   final bool hidden;
   final VoidCallback onToggleVisibility;
   final Widget? trailing;
+  final bool showTrailingInEdit;
 
   const _DeckSectionHeader({
     required this.title,
@@ -2611,6 +2636,7 @@ class _DeckSectionHeader extends StatelessWidget {
     required this.hidden,
     required this.onToggleVisibility,
     this.trailing,
+    this.showTrailingInEdit = false,
   });
 
   @override
@@ -2632,7 +2658,7 @@ class _DeckSectionHeader extends StatelessWidget {
             ),
           ),
         ),
-        if (trailing != null && !editMode) trailing!,
+        if (trailing != null && (!editMode || showTrailingInEdit)) trailing!,
         if (editMode)
           TactilePress(
             onTap: onToggleVisibility,
@@ -2827,7 +2853,11 @@ class _ReorderableShortcutGrid extends StatelessWidget {
                   top: (i ~/ _columns) * (tileH + _gap),
                   width: tileW,
                   height: tileH,
-                  child: _buildSlotChild(context, shortcuts[i], tileW, tileH),
+                  child: _WiggleTile(
+            active: editMode,
+            seed: i,
+            child: _buildSlotChild(context, shortcuts[i], tileW, tileH),
+          ),
                 ),
             ],
           ),
@@ -2927,6 +2957,72 @@ class _ReorderableShortcutGrid extends StatelessWidget {
       pressedScale: 0.95,
       haptic: TactileHaptic.light,
       child: visual,
+    );
+  }
+}
+
+/// Gentle iOS/Android-style edit wiggle (±1.1 deg) that runs ONLY when [active] is true
+/// and stops completely (0% CPU) when Edit mode is turned off or reduced-motion is enabled.
+class _WiggleTile extends StatefulWidget {
+  final bool active;
+  final int seed;
+  final Widget child;
+
+  const _WiggleTile({
+    required this.active,
+    required this.seed,
+    required this.child,
+  });
+
+  @override
+  State<_WiggleTile> createState() => _WiggleTileState();
+}
+
+class _WiggleTileState extends State<_WiggleTile> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: 270 + (widget.seed % 3) * 28),
+    );
+    if (widget.active) {
+      _ctrl.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _WiggleTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !_ctrl.isAnimating) {
+      _ctrl.repeat(reverse: true);
+    } else if (!widget.active && _ctrl.isAnimating) {
+      _ctrl.stop();
+      _ctrl.value = 0.5;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active || MediaQuery.disableAnimationsOf(context)) {
+      return widget.child;
+    }
+    final phaseSign = widget.seed.isEven ? 1.0 : -1.0;
+    return AnimatedBuilder(
+      animation: _ctrl,
+      child: widget.child,
+      builder: (_, child) {
+        final angle = math.sin((_ctrl.value - 0.5) * math.pi) * 0.019 * phaseSign;
+        return Transform.rotate(angle: angle, child: child);
+      },
     );
   }
 }

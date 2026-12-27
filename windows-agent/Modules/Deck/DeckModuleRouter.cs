@@ -63,6 +63,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly ScreenshotService _screenshot;
     private readonly TouchInputService _touch;
     private readonly AutomationsService _automations;
+    private NaraLiveProxyService? _naraLive;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -94,6 +95,11 @@ public sealed class DeckModuleRouter : IDisposable
 
     public AutomationsService Automations => _automations;
     public NaraAssistantService Nara => _nara;
+
+    public void AttachNaraLiveProxy(NaraLiveProxyService liveProxy)
+    {
+        _naraLive = liveProxy;
+    }
 
     public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
     {
@@ -629,6 +635,32 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var res = await _nara.ResolveIntentAsync(req.Transcript, req.Locale, req.History, ct);
             return Results.Ok(res);
+        });
+
+        // --- Nara Gemini Live API WebSocket Proxy (DPAPI key stays strictly on PC) ---
+        app.MapGet("/api/v1/nara/live/status", () => Results.Ok(new
+        {
+            available = _naraLive?.IsConfigured == true,
+            inputSampleRate = 16000,
+            outputSampleRate = 24000,
+            channels = 1
+        }));
+
+        app.Map("/ws/nara-live", async (HttpContext ctx) =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+            if (_naraLive is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return;
+            }
+            var locale = ctx.Request.Query["locale"].FirstOrDefault();
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            await _naraLive.HandleClientWebSocketAsync(socket, locale, ctx.RequestAborted);
         });
     }
 

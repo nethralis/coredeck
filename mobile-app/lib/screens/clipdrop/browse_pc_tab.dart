@@ -9,7 +9,8 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/native_media_bridge.dart';
-import '../image_preview_screen.dart';
+import '../../widgets/tactile_press.dart';
+import 'browse_gallery_screen.dart';
 import 'file_reader_screen.dart';
 
 /// Whitelisted PC Folder Browser (`Downloads`, `Desktop`, `Documents`, `Pictures`, `CoreDeck`):
@@ -33,7 +34,11 @@ class BrowsePcTab extends StatefulWidget {
 }
 
 class _BrowsePcTabState extends State<BrowsePcTab> {
+  static const int _pageSize = 40;
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  final Map<String, ({String currentPath, List<BrowseFileEntry> entries, int totalCount, bool hasMore})>
+      _folderCache = {};
   Timer? _searchDebounce;
 
   List<BrowseRootItem> _roots = const [
@@ -48,7 +53,10 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
   String _currentPath = '';
   String _query = '';
   List<BrowseFileEntry> _entries = const [];
+  int _totalCount = 0;
+  bool _hasMore = false;
   bool _loading = false;
+  bool _loadingMore = false;
   bool _busyFile = false;
   String? _error;
   bool _initializedOnline = false;
@@ -56,6 +64,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
   @override
   void initState() {
     super.initState();
+    _scrollCtrl.addListener(_onScroll);
     widget.connectionManager.addListener(_onConnChanged);
     if (widget.connectionManager.status.isOnline) {
       _initBrowse();
@@ -65,10 +74,21 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     widget.connectionManager.removeListener(_onConnChanged);
     super.dispose();
   }
+
+  void _onScroll() {
+    if (!_hasMore || _loadingMore || _loading) return;
+    if (_scrollCtrl.position.pixels >= _scrollCtrl.position.maxScrollExtent - 320) {
+      _loadMore();
+    }
+  }
+
+  String get _cacheKey => '$_activeRoot|$_currentPath|$_query';
 
   void _onConnChanged() {
     if (widget.connectionManager.status.isOnline && !_initializedOnline) {
@@ -90,10 +110,25 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     await _loadFolder();
   }
 
-  Future<void> _loadFolder() async {
+  Future<void> _loadFolder({bool forceRefresh = false}) async {
     if (!widget.connectionManager.status.isOnline) return;
+    final key = _cacheKey;
+    final cached = !forceRefresh ? _folderCache[key] : null;
+    if (cached != null) {
+      setState(() {
+        _currentPath = cached.currentPath;
+        _entries = cached.entries;
+        _totalCount = cached.totalCount;
+        _hasMore = cached.hasMore;
+        _loading = false;
+        _error = null;
+      });
+      return;
+    }
+
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
     });
     try {
@@ -101,11 +136,17 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         root: _activeRoot,
         path: _currentPath,
         query: _query,
+        offset: 0,
+        limit: _pageSize,
+        refresh: forceRefresh,
       );
       if (!mounted) return;
+      _folderCache[key] = res;
       setState(() {
         _currentPath = res.currentPath;
         _entries = res.entries;
+        _totalCount = res.totalCount;
+        _hasMore = res.hasMore;
         _loading = false;
       });
     } catch (e) {
@@ -114,6 +155,36 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         _error = 'Gagal memuat isi folder PC: $e';
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (!_hasMore || _loadingMore || !widget.connectionManager.status.isOnline) return;
+    setState(() => _loadingMore = true);
+    try {
+      final res = await widget.service.browsePcFolder(
+        root: _activeRoot,
+        path: _currentPath,
+        query: _query,
+        offset: _entries.length,
+        limit: _pageSize,
+      );
+      if (!mounted) return;
+      final merged = [..._entries, ...res.entries];
+      _folderCache[_cacheKey] = (
+        currentPath: res.currentPath,
+        entries: merged,
+        totalCount: res.totalCount,
+        hasMore: res.hasMore,
+      );
+      setState(() {
+        _entries = merged;
+        _totalCount = res.totalCount;
+        _hasMore = res.hasMore;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -168,57 +239,25 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     if (_busyFile) return;
     HapticFeedback.lightImpact();
 
-    // 1. Video -> HTTP Range Streaming without downloading the file!
-    if (entry.category == 'video') {
-      setState(() => _busyFile = true);
-      try {
-        final stream = await widget.service.createBrowseVideoStreamUrl(
-          root: _activeRoot,
-          path: entry.relativePath,
-        );
-        final ok = await NativeMediaBridge.openVideoStream(
-          url: stream.streamUrl,
-          title: stream.fileName,
-        );
-        if (!ok) {
-          _snack('Gagal membuka player video.');
-        }
-      } catch (e) {
-        _snack('Gagal memulai stream video: $e');
-      } finally {
-        if (mounted) setState(() => _busyFile = false);
-      }
-      return;
-    }
-
-    // 2. Image -> Fullscreen pinch-zoom preview with Save & Share
-    if (entry.category == 'image') {
-      if (entry.sizeBytes > 30 * 1024 * 1024) {
-        _snack('Ukuran gambar terlalu besar (>30 MB), gunakan Download.');
-        return;
-      }
-      setState(() => _busyFile = true);
-      try {
-        final bytes = await widget.service.fetchBrowseFileBytes(
-          root: _activeRoot,
-          path: entry.relativePath,
-        );
-        if (!mounted) return;
+    // 1 & 2. Photo or Video -> Unified Swipe Gallery (PageView.builder across folder media!)
+    if (entry.category == 'image' || entry.category == 'video') {
+      final mediaItems = _entries
+          .where((e) => !e.isDirectory && (e.category == 'image' || e.category == 'video'))
+          .toList();
+      final startIdx = mediaItems.indexWhere((e) => e.relativePath == entry.relativePath);
+      if (mediaItems.isNotEmpty && startIdx >= 0) {
         await Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => ImagePreviewScreen(
-              imageBytes: bytes,
-              title: entry.name,
-              filePrefix: 'CoreDeck_PC',
+            builder: (_) => BrowseGalleryScreen(
+              service: widget.service,
+              rootId: _activeRoot,
+              mediaEntries: mediaItems,
+              initialIndex: startIdx,
             ),
           ),
         );
-      } catch (e) {
-        _snack('Gagal memuat gambar: $e');
-      } finally {
-        if (mounted) setState(() => _busyFile = false);
+        return;
       }
-      return;
     }
 
     // 3. Document (.pdf / .txt / .md / .json / .log / ...) -> Clean Reader
@@ -429,7 +468,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         // File List
         Expanded(
           child: RefreshIndicator(
-            onRefresh: _loadFolder,
+            onRefresh: () => _loadFolder(forceRefresh: true),
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
@@ -454,92 +493,127 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                             ],
                           )
                         : ListView.separated(
+                            controller: _scrollCtrl,
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                            itemCount: _entries.length,
+                            itemCount: _entries.length + (_hasMore ? 1 : 0),
                             separatorBuilder: (_, __) => const SizedBox(height: 6),
                             itemBuilder: (_, i) {
+                              if (i >= _entries.length) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  child: Center(
+                                    child: _loadingMore
+                                        ? const SizedBox(
+                                            width: 20,
+                                            height: 20,
+                                            child: CircularProgressIndicator(strokeWidth: 2),
+                                          )
+                                        : TextButton(
+                                            onPressed: _loadMore,
+                                            child: Text(
+                                              'Muat lebih banyak (${_entries.length}/$_totalCount)',
+                                              style: const TextStyle(fontSize: 12.5),
+                                            ),
+                                          ),
+                                  ),
+                                );
+                              }
+
                               final item = _entries[i];
-                              return Card(
-                                margin: EdgeInsets.zero,
-                                child: ListTile(
-                                  dense: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                                  leading: Container(
-                                    width: 36,
-                                    height: 36,
-                                    decoration: BoxDecoration(
-                                      color: (item.isDirectory || item.category == 'video'
-                                              ? accent
-                                              : muted)
-                                          .withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(9),
-                                    ),
-                                    child: Icon(
-                                      _iconForEntry(item),
-                                      size: 19,
-                                      color: item.isDirectory || item.category == 'video' ? accent : null,
-                                    ),
-                                  ),
-                                  title: Text(
-                                    item.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                                  ),
-                                  subtitle: Text(
-                                    item.category == 'video'
-                                        ? '${item.formattedSize} · Stream langsung'
-                                        : item.formattedSize,
-                                    style: TextStyle(fontSize: 11, color: muted),
-                                  ),
-                                  onTap: () => _openEntry(item),
-                                  trailing: item.isDirectory
-                                      ? Icon(Icons.chevron_right_rounded, size: 20, color: muted)
-                                      : PopupMenuButton<String>(
-                                          icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
-                                          onSelected: (act) {
-                                            if (act == 'download') {
-                                              _downloadOrShareEntry(item, share: false);
-                                            } else if (act == 'share') {
-                                              _downloadOrShareEntry(item, share: true);
-                                            } else if (act == 'gallery') {
-                                              _saveImageEntryToGallery(item);
-                                            }
-                                          },
-                                          itemBuilder: (_) => [
-                                            const PopupMenuItem(
-                                              value: 'download',
-                                              child: Row(
-                                                children: [
-                                                  Icon(Icons.download_rounded, size: 17),
-                                                  SizedBox(width: 8),
-                                                  Text('Download'),
-                                                ],
-                                              ),
+                              final hasThumb = !item.isDirectory &&
+                                  (item.category == 'image' || item.category == 'video');
+                              return TactilePress(
+                                onTap: () => _openEntry(item),
+                                pressedScale: 0.98,
+                                child: Card(
+                                  margin: EdgeInsets.zero,
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                    leading: hasThumb
+                                        ? _LazyBrowseThumb(
+                                            key: ValueKey('$_activeRoot|${item.relativePath}'),
+                                            service: widget.service,
+                                            rootId: _activeRoot,
+                                            entry: item,
+                                            fallbackIcon: _iconForEntry(item),
+                                            accent: accent,
+                                            muted: muted,
+                                          )
+                                        : Container(
+                                            width: 40,
+                                            height: 40,
+                                            decoration: BoxDecoration(
+                                              color: (item.isDirectory ? accent : muted)
+                                                  .withValues(alpha: 0.12),
+                                              borderRadius: BorderRadius.circular(9),
                                             ),
-                                            const PopupMenuItem(
-                                              value: 'share',
-                                              child: Row(
-                                                children: [
-                                                  Icon(Icons.share_rounded, size: 17),
-                                                  SizedBox(width: 8),
-                                                  Text('Share'),
-                                                ],
-                                              ),
+                                            child: Icon(
+                                              _iconForEntry(item),
+                                              size: 19,
+                                              color: item.isDirectory ? accent : null,
                                             ),
-                                            if (item.category == 'image')
+                                          ),
+                                    title: Text(
+                                      item.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                    ),
+                                    subtitle: Text(
+                                      item.category == 'video'
+                                          ? '${item.formattedSize} · Stream'
+                                          : item.formattedSize,
+                                      style: TextStyle(fontSize: 11, color: muted),
+                                    ),
+                                    trailing: item.isDirectory
+                                        ? Icon(Icons.chevron_right_rounded, size: 20, color: muted)
+                                        : PopupMenuButton<String>(
+                                            icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
+                                            onSelected: (act) {
+                                              if (act == 'download') {
+                                                _downloadOrShareEntry(item, share: false);
+                                              } else if (act == 'share') {
+                                                _downloadOrShareEntry(item, share: true);
+                                              } else if (act == 'gallery') {
+                                                _saveImageEntryToGallery(item);
+                                              }
+                                            },
+                                            itemBuilder: (_) => [
                                               const PopupMenuItem(
-                                                value: 'gallery',
+                                                value: 'download',
                                                 child: Row(
                                                   children: [
-                                                    Icon(Icons.photo_library_outlined, size: 17),
+                                                    Icon(Icons.download_rounded, size: 17),
                                                     SizedBox(width: 8),
-                                                    Text('Save to Gallery'),
+                                                    Text('Download'),
                                                   ],
                                                 ),
                                               ),
-                                          ],
-                                        ),
+                                              const PopupMenuItem(
+                                                value: 'share',
+                                                child: Row(
+                                                  children: [
+                                                    Icon(Icons.share_rounded, size: 17),
+                                                    SizedBox(width: 8),
+                                                    Text('Share'),
+                                                  ],
+                                                ),
+                                              ),
+                                              if (item.category == 'image')
+                                                const PopupMenuItem(
+                                                  value: 'gallery',
+                                                  child: Row(
+                                                    children: [
+                                                      Icon(Icons.photo_library_outlined, size: 17),
+                                                      SizedBox(width: 8),
+                                                      Text('Save to Gallery'),
+                                                    ],
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                  ),
                                 ),
                               );
                             },
@@ -547,6 +621,86 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _LazyBrowseThumb extends StatefulWidget {
+  final ClipDropService service;
+  final String rootId;
+  final BrowseFileEntry entry;
+  final IconData fallbackIcon;
+  final Color accent;
+  final Color muted;
+
+  const _LazyBrowseThumb({
+    super.key,
+    required this.service,
+    required this.rootId,
+    required this.entry,
+    required this.fallbackIcon,
+    required this.accent,
+    required this.muted,
+  });
+
+  @override
+  State<_LazyBrowseThumb> createState() => _LazyBrowseThumbState();
+}
+
+class _LazyBrowseThumbState extends State<_LazyBrowseThumb> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = widget.service.getCachedBrowseThumbnail(widget.rootId, widget.entry.relativePath);
+    if (_bytes == null) {
+      _loadThumb();
+    }
+  }
+
+  Future<void> _loadThumb() async {
+    final res = await widget.service.fetchBrowseThumbnailBytes(
+      root: widget.rootId,
+      path: widget.entry.relativePath,
+      size: 160,
+    );
+    if (mounted && res != null) {
+      setState(() => _bytes = res);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isVideo = widget.entry.category == 'video';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(9),
+      child: SizedBox(
+        width: 40,
+        height: 40,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_bytes != null)
+              Image.memory(_bytes!, fit: BoxFit.cover, gaplessPlayback: true)
+            else
+              Container(
+                color: (isVideo ? widget.accent : widget.muted).withValues(alpha: 0.13),
+                child: Icon(
+                  widget.fallbackIcon,
+                  size: 19,
+                  color: isVideo ? widget.accent : widget.muted,
+                ),
+              ),
+            if (isVideo && _bytes != null)
+              Container(
+                color: Colors.black.withValues(alpha: 0.28),
+                alignment: Alignment.center,
+                child: const Icon(Icons.play_arrow_rounded, size: 18, color: Colors.white),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

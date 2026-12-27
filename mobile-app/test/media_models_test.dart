@@ -90,7 +90,7 @@ void main() {
     ctrl.dispose();
   });
 
-  test('DisplayTouchMapper.clampPanForViewport prevents right/left black gaps at 1.3x zoom on 20:9 landscape', () {
+  test('DisplayTouchMapper.clampPanForViewport keeps Fit zoomed inside 16:9 safe frame and Fill full-width', () {
     // Typical 20:9 phone in landscape (915x412) displaying 16:9 monitor (1920x1080) in Fit mode
     const box = Size(915, 412);
     const src = Size(1920, 1080);
@@ -100,7 +100,7 @@ void main() {
       fitMode: DisplayFitMode.fit,
     );
 
-    // At 1.3x, scaled video width (~952px) > 915px -> video must cover full screen width with ZERO black gap
+    // At 1.3x Fit: video covers the entire fitted 16:9 frame (left/right black bars stay intact as punch-hole safe margins)
     final panRightAttempt = DisplayTouchMapper.clampPanForViewport(
       pan: const Offset(-500, -100),
       scale: 1.3,
@@ -109,7 +109,7 @@ void main() {
       fitMode: DisplayFitMode.fit,
     );
     final screenRightEdge = rect.right * 1.3 + panRightAttempt.dx;
-    expect(screenRightEdge, greaterThanOrEqualTo(box.width - 0.01));
+    expect(screenRightEdge, closeTo(rect.right, 0.01));
 
     final panLeftAttempt = DisplayTouchMapper.clampPanForViewport(
       pan: const Offset(100, 100),
@@ -119,19 +119,18 @@ void main() {
       fitMode: DisplayFitMode.fit,
     );
     final screenLeftEdge = rect.left * 1.3 + panLeftAttempt.dx;
-    expect(screenLeftEdge, lessThanOrEqualTo(0.01));
+    expect(screenLeftEdge, closeTo(rect.left, 0.01));
 
-    // At 1.1x, scaled video width (~805px) < 915px -> stays symmetrically centered
-    final panCentered = DisplayTouchMapper.clampPanForViewport(
-      pan: const Offset(-200, 0),
-      scale: 1.1,
+    // In Fill mode: covers full viewport width freely (0..box.width)
+    final fillRect = DisplayTouchMapper.computeTransformedRect(
       boxSize: box,
       sourceSize: src,
-      fitMode: DisplayFitMode.fit,
+      fitMode: DisplayFitMode.fill,
+      scale: 1.3,
+      pan: const Offset(-500, -100),
     );
-    final leftMargin = rect.left * 1.1 + panCentered.dx;
-    final rightMargin = box.width - (rect.right * 1.1 + panCentered.dx);
-    expect(leftMargin, closeTo(rightMargin, 0.01));
+    expect(fillRect.left, lessThanOrEqualTo(0.01));
+    expect(fillRect.right, greaterThanOrEqualTo(box.width - 0.01));
   });
 
   test('DisplayTouchMapper.shouldAutoShowKeyboard triggers strictly for cursor_input I-beam events', () {
@@ -184,40 +183,35 @@ void main() {
     expect(r10.width, closeTo(412.0 * 16 / 9, 0.01));
     expect(r10.left, closeTo(box.width - r10.right, 0.01));
 
-    // 1.15x Fit: scaled width (~842px) < 915px -> symmetrically centered horizontally, full coverage vertically
-    final r115 = DisplayTouchMapper.computeTransformedRect(
+    // 1.15x & 1.3x Fit: always covers the entire 16:9 fitted frame with zero internal gaps
+    final fitBase = DisplayTouchMapper.computeRenderRect(
       boxSize: box,
       sourceSize: src,
       fitMode: DisplayFitMode.fit,
-      scale: 1.15,
-      pan: const Offset(-400, -100),
     );
-    expect(r115.left, closeTo(box.width - r115.right, 0.01));
-    expect(r115.top, lessThanOrEqualTo(0.01));
-    expect(r115.bottom, greaterThanOrEqualTo(box.height - 0.01));
-
-    // 1.3x Fit: scaled width (~952px) > 915px -> zero right OR left black gap even under extreme pan attempts
-    for (final extremePan in const [
-      Offset(-999, -999),
-      Offset(999, 999),
-      Offset(-135, -60),
-      Offset.zero,
-    ]) {
-      final r13 = DisplayTouchMapper.computeTransformedRect(
-        boxSize: box,
-        sourceSize: src,
-        fitMode: DisplayFitMode.fit,
-        scale: 1.3,
-        pan: extremePan,
-      );
-      expect(r13.left, lessThanOrEqualTo(0.01));
-      expect(r13.right, greaterThanOrEqualTo(box.width - 0.01));
-      expect(r13.top, lessThanOrEqualTo(0.01));
-      expect(r13.bottom, greaterThanOrEqualTo(box.height - 0.01));
+    for (final scale in const [1.15, 1.3]) {
+      for (final extremePan in const [
+        Offset(-999, -999),
+        Offset(999, 999),
+        Offset(-135, -60),
+        Offset.zero,
+      ]) {
+        final r = DisplayTouchMapper.computeTransformedRect(
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+          scale: scale,
+          pan: extremePan,
+        );
+        expect(r.left, lessThanOrEqualTo(fitBase.left + 0.01));
+        expect(r.right, greaterThanOrEqualTo(fitBase.right - 0.01));
+        expect(r.top, lessThanOrEqualTo(fitBase.top + 0.01));
+        expect(r.bottom, greaterThanOrEqualTo(fitBase.bottom - 0.01));
+      }
     }
 
-    // 2.0x Fit, Fill, Stretch: full viewport coverage on all 4 edges
-    for (final mode in DisplayFitMode.values) {
+    // 2.0x Fill & Stretch: full viewport coverage on all 4 edges
+    for (final mode in const [DisplayFitMode.fill, DisplayFitMode.stretch]) {
       final r20 = DisplayTouchMapper.computeTransformedRect(
         boxSize: box,
         sourceSize: src,
@@ -264,14 +258,15 @@ void main() {
           pan: step.pan,
         );
 
-        if (rect.width >= box.width) {
-          expect(rect.left, lessThanOrEqualTo(0.01));
-          expect(rect.right, greaterThanOrEqualTo(box.width - 0.01));
-        } else {
-          expect(rect.left, closeTo(box.width - rect.right, 0.01));
-        }
-        expect(rect.top, lessThanOrEqualTo(0.01));
-        expect(rect.bottom, greaterThanOrEqualTo(box.height - 0.01));
+        final fitBase = DisplayTouchMapper.computeRenderRect(
+          boxSize: box,
+          sourceSize: src,
+          fitMode: DisplayFitMode.fit,
+        );
+        expect(rect.left, lessThanOrEqualTo(fitBase.left + 0.01));
+        expect(rect.right, greaterThanOrEqualTo(fitBase.right - 0.01));
+        expect(rect.top, lessThanOrEqualTo(fitBase.top + 0.01));
+        expect(rect.bottom, greaterThanOrEqualTo(fitBase.bottom - 0.01));
 
         // Round-trip hitbox check: tapping an arbitrary normalized point rendered inside transformedRect
         // must map back to the exact same normalized coordinates via both explicit (scale, pan) and Matrix4!
@@ -364,10 +359,15 @@ void main() {
       scale: zoomedIn.scale,
       pan: zoomedIn.pan,
     );
-    expect(rect.left, lessThanOrEqualTo(0.01));
-    expect(rect.right, greaterThanOrEqualTo(box.width - 0.01));
-    expect(rect.top, lessThanOrEqualTo(0.01));
-    expect(rect.bottom, greaterThanOrEqualTo(box.height - 0.01));
+    final fitBase = DisplayTouchMapper.computeRenderRect(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    expect(rect.left, lessThanOrEqualTo(fitBase.left + 0.01));
+    expect(rect.right, greaterThanOrEqualTo(fitBase.right - 0.01));
+    expect(rect.top, lessThanOrEqualTo(fitBase.top + 0.01));
+    expect(rect.bottom, greaterThanOrEqualTo(fitBase.bottom - 0.01));
 
     final zoomedOut = DisplayTouchMapper.computeDoubleTapZoom(
       localFocal: const Offset(750, 120),

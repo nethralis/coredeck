@@ -196,7 +196,7 @@ public static class IntelQsvStreamRunner
         }
     }
 
-    private static string? ResolveFfmpegFullPath()
+    public static string? ResolveFfmpegFullPath()
     {
         try
         {

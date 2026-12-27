@@ -95,6 +95,12 @@ internal static class Program
         using var appsRouter = new AppsModuleRouter(
             refrytService, taskManagerService, obsControlService, browserBridgeService, inputService, deckRouter.Nara);
 
+        var naraLiveProxy = new NaraLiveProxyService(
+            secretStore, audioMixer, inputService, windowManager, discordIpc,
+            screenshotService, fileTransferService, browserBridgeService, refrytService,
+            () => deckRouter.GetPersistedScrollStep());
+        deckRouter.AttachNaraLiveProxy(naraLiveProxy);
+
         var apiHost = new LocalApiHost(
             secretStore, pairingService, hmacVerifier, dbStore, port,
             deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter);

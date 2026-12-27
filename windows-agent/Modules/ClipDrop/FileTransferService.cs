@@ -66,11 +66,11 @@ public sealed class FileTransferService
     {
         var ext = Path.GetExtension(safeFileName).ToLowerInvariant();
         var lower = safeFileName.ToLowerInvariant();
+        // Screenshots are ALWAYS stored flat directly inside Downloads\CoreDeck\ (no Screenshots/ subfolder).
         if ((ext is ".jpg" or ".jpeg" or ".png" or ".webp") &&
             (lower.Contains("screenshot") || lower.Contains("coredeck_screen") || lower.Contains("coredeck_allscreens") || lower.Contains("autoclip_")))
         {
-            var ts = timestampUtc ?? DateTimeOffset.UtcNow;
-            return Path.Combine("Screenshots", ts.ToString("yyyy-MM"));
+            return null;
         }
 
         return ext switch
