@@ -20,6 +20,25 @@ public sealed class ScreenshotService
     public ScreenshotCaptureResult CapturePrimaryScreenJpeg(int maxWidth = 1920, long quality = 82)
     {
         var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        return CaptureBoundsJpeg(bounds, maxWidth, quality);
+    }
+
+    /// <summary>
+    /// Captures all connected monitors across the Windows virtual desktop (e.g. Mon 1 + Mon 2)
+    /// using GDI CopyFromScreen so GTX 1650 Ti stays asleep in D3cold.
+    /// </summary>
+    public ScreenshotCaptureResult CaptureAllScreensJpeg(int maxWidth = 3840, long quality = 82)
+    {
+        var bounds = SystemInformation.VirtualScreen;
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        }
+        return CaptureBoundsJpeg(bounds, maxWidth, quality);
+    }
+
+    private static ScreenshotCaptureResult CaptureBoundsJpeg(Rectangle bounds, int maxWidth, long quality)
+    {
         using var fullBmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
         using (var g = Graphics.FromImage(fullBmp))
         {

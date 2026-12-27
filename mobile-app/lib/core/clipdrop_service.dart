@@ -70,12 +70,21 @@ class ClipDropService {
     );
   }
 
-  Future<Uint8List> captureScreenshot({int maxWidth = 1920, int quality = 82}) async {
+  Future<Uint8List> captureScreenshot({
+    int maxWidth = 1920,
+    int quality = 82,
+    bool allScreens = false,
+    bool saveToClipDrop = false,
+  }) async {
     final (baseUrl, creds) = _requireOnline();
+    final query = StringBuffer('/api/v1/clipdrop/screenshot?maxWidth=$maxWidth&quality=$quality');
+    if (allScreens) query.write('&allScreens=true');
+    if (saveToClipDrop) query.write('&saveToClipDrop=true');
     return connectionManager.apiClient.signedGetBytes(
       baseUrl: baseUrl,
-      pathAndQuery: '/api/v1/clipdrop/screenshot?maxWidth=$maxWidth&quality=$quality',
+      pathAndQuery: query.toString(),
       creds: creds,
+      timeout: allScreens ? const Duration(seconds: 25) : const Duration(seconds: 15),
     );
   }
 

@@ -70,17 +70,40 @@ public sealed class ClipDropModuleRouter : IDisposable
                 : Results.BadRequest(new { ok = false, error = err });
         });
 
-        // --- 1-Tap Screenshot (PC -> Phone) ---
-        app.MapGet("/api/v1/clipdrop/screenshot", (int? maxWidth, int? quality) =>
+        // --- 1-Tap Screenshot (PC -> Phone, supports primary or all screens + optional ClipDrop save) ---
+        app.MapGet("/api/v1/clipdrop/screenshot", async (
+            int? maxWidth,
+            int? quality,
+            bool? allScreens,
+            bool? saveToClipDrop,
+            CancellationToken ct) =>
         {
-            var capture = _screenshot.CapturePrimaryScreenJpeg(
-                maxWidth ?? 1920,
-                quality ?? 82);
+            var captureAll = allScreens == true;
+            var capture = captureAll
+                ? _screenshot.CaptureAllScreensJpeg(maxWidth ?? 3840, quality ?? 82)
+                : _screenshot.CapturePrimaryScreenJpeg(maxWidth ?? 1920, quality ?? 82);
+
+            var fileName = captureAll
+                ? $"CoreDeck_AllScreens_{capture.CapturedAtUtc:yyyyMMdd_HHmmss}.jpg"
+                : $"coredeck-screen-{capture.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
+
+            if (saveToClipDrop == true)
+            {
+                try
+                {
+                    using var ms = new MemoryStream(capture.JpegBytes, writable: false);
+                    await _files.SaveIncomingFileAsync(fileName, ms, ct);
+                }
+                catch
+                {
+                    // Best-effort ClipDrop folder save; still return image bytes to phone
+                }
+            }
 
             return Results.File(
                 capture.JpegBytes,
                 contentType: "image/jpeg",
-                fileDownloadName: $"coredeck-screen-{capture.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg");
+                fileDownloadName: fileName);
         });
 
         // --- Fast LAN/USB File Transfer ---

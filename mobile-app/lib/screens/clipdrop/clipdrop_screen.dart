@@ -10,13 +10,19 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/clipboard_smart_parser.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
+import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
 import '../image_preview_screen.dart';
 
 class ClipDropScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
+  final JarvisController? jarvisController;
 
-  const ClipDropScreen({super.key, required this.connectionManager});
+  const ClipDropScreen({
+    super.key,
+    required this.connectionManager,
+    this.jarvisController,
+  });
 
   @override
   State<ClipDropScreen> createState() => _ClipDropScreenState();
@@ -44,6 +50,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     super.initState();
     _service = ClipDropService(widget.connectionManager);
     widget.connectionManager.addListener(_onConnectionChanged);
+    widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
     _wsSub = widget.connectionManager.wsEvents.listen(_onWsEvent);
     if (widget.connectionManager.status.isOnline) {
       _refreshAll();
@@ -53,9 +60,19 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   @override
   void dispose() {
     _wsSub?.cancel();
+    widget.jarvisController?.latestClipDropScreenshot.removeListener(_onNaraScreenshot);
     widget.connectionManager.removeListener(_onConnectionChanged);
     _clipInputCtrl.dispose();
     super.dispose();
+  }
+
+  void _onNaraScreenshot() {
+    final latest = widget.jarvisController?.latestClipDropScreenshot.value;
+    if (latest == null || !mounted) return;
+    setState(() => _screenshotBytes = latest.bytes);
+    if (widget.connectionManager.status.isOnline) {
+      _refreshAll();
+    }
   }
 
   void _onConnectionChanged() {

@@ -10,6 +10,7 @@ import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
 import 'screens/deck/discord_sheet.dart';
 import 'screens/guard/guard_screen.dart';
+import 'screens/image_preview_screen.dart';
 import 'screens/monitor/monitor_screen.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
@@ -55,6 +56,20 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
           ctx,
           DeckService(_connectionManager),
           initialGuildQuery: guildQuery,
+        );
+      }
+    };
+    _jarvisController.onShowScreenshotPreview = (bytes, title) {
+      final nav = _navigatorKey.currentState;
+      if (nav != null) {
+        nav.push(
+          MaterialPageRoute(
+            builder: (_) => ImagePreviewScreen(
+              imageBytes: bytes,
+              title: title,
+              filePrefix: 'CoreDeck_AllScreens',
+            ),
+          ),
         );
       }
     };
@@ -251,6 +266,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   ),
                   ClipDropScreen(
                     connectionManager: _connectionManager,
+                    jarvisController: _jarvisController,
                   ),
                   MonitorScreen(
                     connectionManager: _connectionManager,
