@@ -68,7 +68,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      if (_snapshot == null) _loading = true;
       _error = null;
     });
     try {

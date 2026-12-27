@@ -8,8 +8,13 @@
     <Nullable>enable</Nullable>
     <AssemblyName>CoreDeck.Agent</AssemblyName>
     <RootNamespace>CoreDeck.Agent</RootNamespace>
-    <Version>0.15.3</Version>
+    <Version>0.16.0</Version>
+    <ApplicationIcon>Assets\coredeck.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\coredeck.ico" LogicalName="CoreDeck.Agent.Assets.coredeck.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="FlashCap" Version="1.10.0" />

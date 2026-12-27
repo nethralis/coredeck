@@ -13,6 +13,7 @@ import '../../core/phone_mic_controller.dart';
 import '../../core/quick_profiles.dart';
 import '../../models/deck_feature_models.dart';
 import '../../widgets/tactile_press.dart';
+import '../../widgets/undo_toast.dart';
 import '../media/phone_webcam_screen.dart';
 import '../media/second_screen_page.dart';
 import 'audio_mixer_sheet.dart';
@@ -1317,8 +1318,25 @@ class _DeckScreenState extends State<DeckScreen> {
       ),
     );
     if (ok == true) {
+      final backup = shortcut;
       await _deckService.deleteShortcut(shortcut.id);
       await _refreshDeckData();
+      if (!mounted) return;
+      showUndoBar(
+        context,
+        message: 'Shortcut "${backup.label}" dihapus',
+        onUndo: () async {
+          try {
+            await _deckService.createShortcut(
+              label: backup.label,
+              icon: backup.icon,
+              actionType: backup.actionType,
+              payload: backup.payload,
+            );
+            await _refreshDeckData();
+          } catch (_) {}
+        },
+      );
     }
   }
 

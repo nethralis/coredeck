@@ -5,10 +5,12 @@ import '../core/auto_hide_tab_prefs.dart';
 import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
 import '../core/quick_access_prefs.dart';
+import '../core/ui_style_prefs.dart';
 import '../theme/coredeck_theme.dart';
 import '../widgets/automations_settings_card.dart';
 import '../widgets/nara_api_keys_card.dart';
 import 'nara/nara_chat_sheet.dart';
+import 'nara/nara_memory_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -152,6 +154,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         selected: isSelected,
                         accent: accent,
                         onTap: () => _selectTheme(meta.preset),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Divider(height: 1, color: theme.dividerColor),
+                  const SizedBox(height: 12),
+                  AnimatedBuilder(
+                    animation: UiStyleController.instance,
+                    builder: (_, __) {
+                      final uiCtrl = UiStyleController.instance;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  'Gaya Antarmuka (UI Style)',
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              Text(
+                                uiCtrl.isGlass ? 'Dark Glass' : 'Classic',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<AppUiStyle>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: AppUiStyle.glass,
+                                  icon: Icon(Icons.blur_on_rounded, size: 16),
+                                  label: Text('Glass'),
+                                ),
+                                ButtonSegment(
+                                  value: AppUiStyle.classic,
+                                  icon: Icon(Icons.layers_outlined, size: 16),
+                                  label: Text('Classic'),
+                                ),
+                              ],
+                              selected: {uiCtrl.style},
+                              onSelectionChanged: (set) {
+                                HapticFeedback.selectionClick();
+                                uiCtrl.setStyle(set.first);
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            uiCtrl.isGlass
+                                ? 'Kartu Dark Glass halus dengan animasi spring (bisa balik ke Classic kapan saja).'
+                                : 'Tampilan flat klasik v0.15.3 dengan seluruh fitur baru v0.16.0 tetap aktif.',
+                            style: TextStyle(fontSize: 11.5, color: muted),
+                          ),
+                        ],
                       );
                     },
                   ),
@@ -404,13 +468,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.tonalIcon(
-                        onPressed: () => showNaraChatSheet(context, jarvis),
-                        icon: Icon(Icons.forum_outlined, size: 18, color: accent),
-                        label: const Text('Buka Nara Chat'),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: () => showNaraChatSheet(context, jarvis),
+                            icon: Icon(Icons.forum_outlined, size: 17, color: accent),
+                            label: const Text(
+                              'Nara Chat',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => showNaraMemorySheet(
+                              context,
+                              widget.connectionManager,
+                              jarvisController: jarvis,
+                            ),
+                            icon: Icon(Icons.psychology_alt_outlined, size: 17, color: accent),
+                            label: const Text(
+                              'Nara Memory',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (jarvis.enabled) ...[
                       const SizedBox(height: 12),
@@ -544,7 +631,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.15.3 (build 28)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.16.0 (build 29)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(
@@ -558,7 +645,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
                     ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.15.3 (build 28)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.16.0 (build 29)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: widget.connectionManager.status.agentVersion != null &&

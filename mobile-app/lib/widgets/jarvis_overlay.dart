@@ -16,8 +16,13 @@ import '../screens/nara/nara_chat_sheet.dart';
 /// - Auto-hides smoothly (`viewInsets.bottom > 0`) whenever soft keyboard is open.
 class JarvisOverlay extends StatefulWidget {
   final JarvisController controller;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
-  const JarvisOverlay({super.key, required this.controller});
+  const JarvisOverlay({
+    super.key,
+    required this.controller,
+    this.navigatorKey,
+  });
 
   @override
   State<JarvisOverlay> createState() => _JarvisOverlayState();
@@ -144,6 +149,11 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   void _openNaraChat(BuildContext context, JarvisController ctrl) {
     HapticFeedback.selectionClick();
     _armIdleDimTimer();
+    final navCtx = widget.navigatorKey?.currentContext;
+    if (navCtx != null && Navigator.maybeOf(navCtx) != null) {
+      showNaraChatSheet(navCtx, ctrl);
+      return;
+    }
     if (Navigator.maybeOf(context) != null) {
       showNaraChatSheet(context, ctrl);
       return;
@@ -300,9 +310,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                 final bool hiddenToEdgeStrip = !isActive && _idleDimmed && !_isDragging;
                 final bool snappedLeft = ctrl.normX < 0.5;
-                final double hiddenStripLeft = snappedLeft
+                double hiddenStripLeft = snappedLeft
                     ? bounds.left
                     : (bounds.right + _idleVisualSize - hiddenTabW);
+                // Strictly lock Nara edge tab INSIDE the 16:9 video frame (NEVER spill into black bars!)
+                if (videoRect != null && videoRect.width > hiddenTabW + 8) {
+                  hiddenStripLeft = hiddenStripLeft.clamp(
+                    videoRect.left,
+                    (videoRect.right - hiddenTabW).clamp(videoRect.left, viewport.width),
+                  );
+                }
                 final double hiddenStripTop = (clampedIdle.dy + (_idleVisualSize - hiddenTabH) / 2.0)
                     .clamp(bounds.top, (bounds.bottom + _idleVisualSize - hiddenTabH).clamp(bounds.top, viewport.height));
 
@@ -350,8 +367,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 };
 
                 final String? pillSubHint = switch (state) {
-                  JarvisVisualState.listening when ctrl.isHoldRecording && ctrl.liveTranscript.isNotEmpty =>
-                    ctrl.isEnglish ? 'Release orb to send' : 'Lepas jari untuk kirim',
+                  JarvisVisualState.listening when ctrl.isHoldRecording =>
+                    '${ctrl.formattedRecordingTime} · ${ctrl.isEnglish ? "Release to send" : "Lepas untuk kirim"}',
                   JarvisVisualState.thinking when ctrl.liveTranscript.isNotEmpty =>
                     ctrl.isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...',
                   JarvisVisualState.speaking when ctrl.liveTranscript.isNotEmpty =>
@@ -785,6 +802,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                   state: state,
                                                   soundLevel: ctrl.soundLevel,
                                                   isAmber: isAmber,
+                                                  primaryColor: themePrimary,
                                                 ),
                                               )
                                             : _buildOrbCanvas(
@@ -792,6 +810,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                 state: JarvisVisualState.idle,
                                                 soundLevel: 0.0,
                                                 isAmber: false,
+                                                primaryColor: themePrimary,
                                               ),
                                       ),
                                     ],
@@ -815,6 +834,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     required JarvisVisualState state,
     required double soundLevel,
     required bool isAmber,
+    required Color primaryColor,
   }) {
     final isIdle = state == JarvisVisualState.idle;
     final isListen = state == JarvisVisualState.listening;
@@ -833,6 +853,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
           ampScale: ampScale,
           isIdle: isIdle,
           isAmber: isAmber,
+          primaryColor: primaryColor,
         ),
       ),
     );
@@ -840,7 +861,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 }
 
 /// 1:1 Flutter translation of `nara_orb_preview.html`:
-/// - Soft radial outer halo (#10B981 28% -> #22D3EE 12% -> transparent 72%)
+/// - Soft radial outer halo driven by theme primary (#10B981 on Dark)
 /// - Dark glass center core (#1B2430 -> #0C0F14)
 /// - 2 breathing aurora blobs clipped inside the glass core
 /// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (96 steps, glow + crisp stroke)
@@ -849,12 +870,14 @@ class _NaraPreviewOrbPainter extends CustomPainter {
   final double ampScale;
   final bool isIdle;
   final bool isAmber;
+  final Color primaryColor;
 
   const _NaraPreviewOrbPainter({
     required this.t,
     required this.ampScale,
     required this.isIdle,
     required this.isAmber,
+    required this.primaryColor,
   });
 
   @override
@@ -866,9 +889,9 @@ class _NaraPreviewOrbPainter extends CustomPainter {
     final s = math.min(w, h) / 128.0; // Exact 128px preview coordinate scale
     final r = 42.0 * s;
 
-    final c1 = isAmber ? const Color(0xFFF59E0B) : const Color(0xFF10B981);
-    final c2 = isAmber ? const Color(0xFFFBBF24) : const Color(0xFF22D3EE);
-    final c3 = isAmber ? const Color(0xFFFDE68A) : const Color(0xFFA7F3D0);
+    final c1 = isAmber ? const Color(0xFFF59E0B) : primaryColor;
+    final c2 = isAmber ? const Color(0xFFFBBF24) : Color.lerp(primaryColor, const Color(0xFF22D3EE), 0.35)!;
+    final c3 = isAmber ? const Color(0xFFFDE68A) : Color.lerp(primaryColor, Colors.white, 0.55)!;
 
     // 1. Outer ambient radial glow (matches #orb-glow)
     final glowOpacity = isIdle ? 0.35 : 1.0;

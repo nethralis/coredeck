@@ -53,7 +53,7 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      if (_tasks.isEmpty) _loading = true;
       _error = null;
     });
     try {

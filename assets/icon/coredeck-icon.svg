@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 236" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14171F"/>
+      <stop offset="55%" stop-color="#0B0D12"/>
+      <stop offset="100%" stop-color="#050608"/>
+    </linearGradient>
+    <linearGradient id="silverTop" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#D2DAE6"/>
+      <stop offset="45%" stop-color="#B0BDCB"/>
+      <stop offset="100%" stop-color="#7E8DA0"/>
+    </linearGradient>
+    <linearGradient id="silverC" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EEF2F7"/>
+      <stop offset="50%" stop-color="#C0CBD8"/>
+      <stop offset="100%" stop-color="#8A99AC"/>
+    </linearGradient>
+    <linearGradient id="silverDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B99AC"/>
+      <stop offset="100%" stop-color="#586475"/>
+    </linearGradient>
+    <clipPath id="squircleClip">
+      <rect x="0" y="0" width="236" height="236" rx="56" ry="56"/>
+    </clipPath>
+    <clipPath id="sliceBand1">
+      <rect x="0" y="0" width="236" height="66"/>
+    </clipPath>
+    <clipPath id="sliceBand2">
+      <rect x="0" y="72" width="236" height="39"/>
+    </clipPath>
+    <clipPath id="sliceBand3">
+      <rect x="0" y="116" width="236" height="37"/>
+    </clipPath>
+    <clipPath id="sliceBand4">
+      <rect x="0" y="158" width="236" height="78"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircleClip)">
+    <!-- Dark Obsidian Squircle Background -->
+    <rect x="0" y="0" width="236" height="236" fill="url(#bgGrad)"/>
+
+    <!-- Geometric Rotated 'D' (Upper-Right) sliced into cyberpunk glitch bands -->
+    <g clip-path="url(#sliceBand1)">
+      <path d="M 116 0 L 182 0 C 218 0 236 28 236 66 L 204 66 C 202 36 184 22 158 22 C 138 22 126 30 108 45 L 124 66 L 80 66 L 56 42 Z" fill="url(#silverTop)"/>
+    </g>
+    <g clip-path="url(#sliceBand2)">
+      <path d="M 65 72 L 106 72 L 138 111 L 96 111 Z" fill="url(#silverTop)"/>
+      <path d="M 205 72 L 236 72 L 236 111 L 194 111 C 202 99 206 86 205 72 Z" fill="url(#silverTop)"/>
+    </g>
+    <g clip-path="url(#sliceBand3)">
+      <path d="M 111 116 L 154 116 L 181 149 L 210 124 L 236 116 L 236 146 L 224 153 L 140 153 Z" fill="url(#silverTop)"/>
+    </g>
+    <g clip-path="url(#sliceBand4)">
+      <path d="M 132 158 L 212 158 L 160 198 Z" fill="url(#silverDark)"/>
+    </g>
+
+    <!-- Geometric 'C' (Lower-Left) sliced into cyberpunk glitch bands -->
+    <g clip-path="url(#sliceBand2)">
+      <path d="M 73 82 C 42 84 18 96 4 111 L 78 111 L 78 82 Z" fill="url(#silverC)"/>
+    </g>
+    <g clip-path="url(#sliceBand3)">
+      <path d="M 14 116 L 94 116 L 94 126 C 69 127 50 137 41 153 L 8 153 L 8 122 Z" fill="url(#silverC)"/>
+    </g>
+    <g clip-path="url(#sliceBand4)">
+      <path d="M 0 158 L 32 158 C 24 184 34 212 64 221 C 96 230 124 218 138 197 L 177 210 C 160 232 135 236 96 236 L 34 236 C 12 224 0 194 0 158 Z" fill="url(#silverC)"/>
+    </g>
+
+    <!-- Signature Cyberpunk Horizontal Scanline Glitch Bars -->
+    <rect x="8" y="67.5" width="96" height="4.2" rx="2.1" fill="#A0ACB9"/>
+    <rect x="133" y="112" width="96" height="3.8" rx="1.9" fill="#8C97A4"/>
+    <rect x="20" y="154" width="64" height="3.4" rx="1.7" fill="#5D6774"/>
+  </g>
+</svg>

@@ -24,6 +24,9 @@ enum JarvisIntentType {
   focusApp,
   closeApp,
   closeTab,
+  pressKey,
+  windowAction,
+  saveMemory,
   scanScreen,
   clickOnScreen,
   scrollUp,
@@ -179,6 +182,41 @@ class JarvisIntentParser {
     // 2. Universal Screen Scan ("scan", "scan layar", "pindai layar", "scan screen")
     if (RegExp(r'^(?:scan|pindai)(?:\s+(?:layar|screen|halaman|page|ini|sekarang))?$').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.scanScreen, rawTranscript: original, numberValue: 0);
+    }
+
+    // 2a. Save Memory guided trigger ("save memory", "simpan memory", "ingat ini")
+    final saveMemMatch = RegExp(
+      r'^(?:save\s+memory|simpan\s+memory|simpan\s+memori|ingat\s+ini|remember\s+this)(?:\s+(.+))?$',
+    ).firstMatch(text);
+    if (saveMemMatch != null) {
+      return JarvisIntent(
+        type: JarvisIntentType.saveMemory,
+        rawTranscript: original,
+        target: saveMemMatch.group(1)?.trim(),
+      );
+    }
+
+    // 2a2. Instant Local (<50ms) Window & Fullscreen / Key Actions
+    if (RegExp(r'^(?:fullscreen|full screen|layar penuh|f11|tekan f11|press f11)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.pressKey, rawTranscript: original, target: 'F11');
+    }
+    if (RegExp(r'^(?:minimize|minimise|kecilkan|sembunyikan)(?:\s+(?:window|jendela|layar|app|ini|sekarang))?$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.windowAction, rawTranscript: original, target: 'minimize');
+    }
+    if (RegExp(r'^(?:maximize|maximise|besarkan|perbesar|maksimalkan)(?:\s+(?:window|jendela|layar|app|ini|sekarang))?$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.windowAction, rawTranscript: original, target: 'maximize');
+    }
+    if (RegExp(r'^(?:restore|kembalikan)(?:\s+(?:window|jendela|ukuran))?$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.windowAction, rawTranscript: original, target: 'restore');
+    }
+    final quickKeyMatch = RegExp(
+      r'^(?:tekan|pencet|press)\s+((?:(?:ctrl|alt|shift|win)\s*\+\s*)*[a-z0-9]+|f(?:1[0-2]|[1-9])|esc|escape|enter|tab|space|backspace)$',
+    ).firstMatch(text);
+    if (quickKeyMatch != null) {
+      final rawKey = (quickKeyMatch.group(1) ?? '').replaceAll(' ', '').toUpperCase();
+      if (rawKey.isNotEmpty) {
+        return JarvisIntent(type: JarvisIntentType.pressKey, rawTranscript: original, target: rawKey);
+      }
     }
 
     // 2b. Instant 0ms SendInput Scroll & Adaptive Scroll Sensitivity (zero AI quota!)

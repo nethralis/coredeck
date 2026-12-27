@@ -5,23 +5,31 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.BlockingQueue
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Ultra-low-latency PCM16 stereo AudioTrack player fed from CoreDeck's /ws/audio WebSocket.
- * Uses a bounded drop-oldest queue on a dedicated playback thread so network jitter never
- * accumulates multi-second audio latency and never blocks the Android UI thread.
+ * Dual-mode PCM16 AudioTrack player:
+ * - Music / PC Audio Routing (`speechMode = false`, `allowDrop = true`):
+ *   Bounded drop-oldest queue (48 chunks) + ~40ms buffer for razor-low latency.
+ * - Nara Voice Speech (`speechMode = true`, `allowDrop = false`):
+ *   Unbounded LinkedBlockingQueue + ~120ms AudioTrack buffer so Gemini Live 24kHz PCM bursts
+ *   NEVER drop middle words or skip syllables.
  */
 class PcmAudioPlayer {
     private val running = AtomicBoolean(false)
-    private val queue = ArrayBlockingQueue<ByteArray>(48)
+    @Volatile
+    private var allowDrop: Boolean = true
+    @Volatile
+    private var queue: BlockingQueue<ByteArray> = ArrayBlockingQueue(48)
     @Volatile
     private var audioTrack: AudioTrack? = null
     @Volatile
     private var playbackThread: Thread? = null
 
     @Synchronized
-    fun start(sampleRate: Int = 48000, channels: Int = 2): Boolean {
+    fun start(sampleRate: Int = 48000, channels: Int = 2, speechMode: Boolean = false): Boolean {
         stop()
 
         val safeRate = sampleRate.coerceIn(8000, 96000)
@@ -38,15 +46,22 @@ class PcmAudioPlayer {
         )
         if (minBuf <= 0) return false
 
-        // Target ~40ms low-latency buffer (smooth playback without crackle)
         val bytesPerFrame = (if (channels <= 1) 1 else 2) * 2
-        val target40msBytes = (safeRate * bytesPerFrame * 40) / 1000
-        val bufferBytes = maxOf(minBuf, target40msBytes)
+        val targetMs = if (speechMode) 120 else 40
+        val targetBytes = (safeRate * bytesPerFrame * targetMs) / 1000
+        val bufferBytes = maxOf(minBuf, targetBytes)
 
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN)
-            .build()
+        val attrs = if (speechMode) {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        } else {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN)
+                .build()
+        }
 
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -60,14 +75,13 @@ class PcmAudioPlayer {
             .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (!speechMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         }
 
         val track = try {
             builder.build()
         } catch (_: Exception) {
-            // Fallback without LOW_LATENCY flag on rare devices that reject it
             try {
                 AudioTrack.Builder()
                     .setAudioAttributes(attrs)
@@ -85,7 +99,13 @@ class PcmAudioPlayer {
             return false
         }
 
-        queue.clear()
+        allowDrop = !speechMode
+        val activeQueue: BlockingQueue<ByteArray> = if (speechMode) {
+            LinkedBlockingQueue()
+        } else {
+            ArrayBlockingQueue(48)
+        }
+        queue = activeQueue
         audioTrack = track
         running.set(true)
         try {
@@ -99,7 +119,7 @@ class PcmAudioPlayer {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
             while (running.get()) {
                 val chunk = try {
-                    queue.take()
+                    activeQueue.take()
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -111,7 +131,7 @@ class PcmAudioPlayer {
                     break
                 }
             }
-        }, "CoreDeck-AudioTrack")
+        }, if (speechMode) "CoreDeck-NaraSpeechTrack" else "CoreDeck-AudioTrack")
         thread.isDaemon = true
         playbackThread = thread
         thread.start()
@@ -120,9 +140,15 @@ class PcmAudioPlayer {
 
     fun enqueuePcm(bytes: ByteArray) {
         if (!running.get() || bytes.isEmpty()) return
-        // Drop-oldest when saturated to guarantee razor-low latency
-        while (!queue.offer(bytes)) {
-            queue.poll()
+        val q = queue
+        if (allowDrop) {
+            // Music routing: drop-oldest when saturated for razor-low latency
+            while (!q.offer(bytes)) {
+                q.poll()
+            }
+        } else {
+            // Nara speech mode: NEVER drop chunks so 0 words ever skip
+            q.offer(bytes)
         }
     }
 

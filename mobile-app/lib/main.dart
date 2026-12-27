@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/audio_routing_controller.dart';
@@ -11,6 +12,7 @@ import 'core/jarvis_controller.dart';
 import 'core/native_media_bridge.dart';
 import 'core/phone_mic_controller.dart';
 import 'core/quick_access_prefs.dart';
+import 'core/ui_style_prefs.dart';
 import 'screens/apps/apps_screen.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
@@ -19,10 +21,12 @@ import 'screens/guard/guard_screen.dart';
 import 'screens/image_preview_screen.dart';
 import 'screens/monitor/monitor_screen.dart';
 import 'screens/nara/nara_chat_sheet.dart';
+import 'screens/nara/nara_memory_sheet.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/coredeck_theme.dart';
 import 'widgets/floating_quick_access.dart';
+import 'widgets/glass_surface.dart';
 import 'widgets/jarvis_overlay.dart';
 import 'widgets/status_badge.dart';
 import 'widgets/tactile_press.dart';
@@ -66,7 +70,19 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _quickAccessController.load();
     _jarvisController.load();
     AutoHideTabController.instance.load();
+    UiStyleController.instance.load();
     _setupShareIntentAndAutomations();
+    _jarvisController.onOpenSaveMemoryPrompt = (initialTrigger) {
+      final ctx = _navigatorKey.currentContext;
+      if (ctx != null) {
+        showNaraMemorySheet(
+          ctx,
+          _connectionManager,
+          jarvisController: _jarvisController,
+          initialTrigger: initialTrigger,
+        );
+      }
+    };
     _jarvisController.onOpenDiscordSheet = (guildQuery) {
       final ctx = _navigatorKey.currentContext;
       if (ctx != null && _connectionManager.status.isOnline) {
@@ -178,35 +194,46 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final activeTheme = CoreDeckTheme.buildTheme(_themePreset);
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'CoreDeck',
-      debugShowCheckedModeBanner: false,
-      theme: activeTheme,
-      darkTheme: activeTheme,
-      themeMode: activeTheme.brightness == Brightness.dark
-          ? ThemeMode.dark
-          : ThemeMode.light,
-      builder: (context, child) {
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            if (child != null) child,
-            JarvisOverlay(controller: _jarvisController),
-          ],
+    return AnimatedBuilder(
+      animation: UiStyleController.instance,
+      builder: (context, _) {
+        final activeTheme = CoreDeckTheme.buildTheme(
+          _themePreset,
+          uiStyle: UiStyleController.instance.style,
+        );
+        return MaterialApp(
+          navigatorKey: _navigatorKey,
+          title: 'CoreDeck',
+          debugShowCheckedModeBanner: false,
+          theme: activeTheme,
+          darkTheme: activeTheme,
+          themeMode: activeTheme.brightness == Brightness.dark
+              ? ThemeMode.dark
+              : ThemeMode.light,
+          builder: (context, child) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (child != null) child,
+                JarvisOverlay(
+                  controller: _jarvisController,
+                  navigatorKey: _navigatorKey,
+                ),
+              ],
+            );
+          },
+          home: CoreDeckShell(
+            connectionManager: _connectionManager,
+            audioRoutingController: _audioRoutingController,
+            phoneMicController: _phoneMicController,
+            quickAccessController: _quickAccessController,
+            jarvisController: _jarvisController,
+            sharedHandoffNotifier: _sharedHandoffNotifier,
+            themePreset: _themePreset,
+            onThemePresetChanged: _setThemePreset,
+          ),
         );
       },
-      home: CoreDeckShell(
-        connectionManager: _connectionManager,
-        audioRoutingController: _audioRoutingController,
-        phoneMicController: _phoneMicController,
-        quickAccessController: _quickAccessController,
-        jarvisController: _jarvisController,
-        sharedHandoffNotifier: _sharedHandoffNotifier,
-        themePreset: _themePreset,
-        onThemePresetChanged: _setThemePreset,
-      ),
     );
   }
 }
@@ -239,26 +266,67 @@ class CoreDeckShell extends StatefulWidget {
 
 class _CoreDeckShellState extends State<CoreDeckShell> {
   int _tabIndex = 0;
+  late final PageController _pageController;
+  DateTime _lastBackPressAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
-    widget.sharedHandoffNotifier.addListener(_onIncomingShare);
     if (widget.sharedHandoffNotifier.value != null) {
       _tabIndex = 2; // Files tab
     }
+    _pageController = PageController(initialPage: _tabIndex);
+    widget.sharedHandoffNotifier.addListener(_onIncomingShare);
   }
 
   @override
   void dispose() {
     widget.sharedHandoffNotifier.removeListener(_onIncomingShare);
+    _pageController.dispose();
     super.dispose();
+  }
+
+  void _selectTab(int idx) {
+    if (idx == _tabIndex) return;
+    setState(() => _tabIndex = idx);
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        idx,
+        duration: const Duration(milliseconds: 240),
+        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+      );
+    }
   }
 
   void _onIncomingShare() {
     if (widget.sharedHandoffNotifier.value != null && mounted && _tabIndex != 2) {
-      setState(() => _tabIndex = 2);
+      _selectTab(2);
     }
+  }
+
+  void _handleHomeBackPress() {
+    // 1. If Nara floating overlay is active, close ONLY Nara overlay
+    if (_jarvisController.isActive) {
+      _jarvisController.cancel();
+      return;
+    }
+
+    // 2. Double-tap Back on Home to exit cleanly
+    final now = DateTime.now();
+    if (now.difference(_lastBackPressAt) < const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackPressAt = now;
+    HapticFeedback.selectionClick();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      const SnackBar(
+        content: Text('Tekan Back sekali lagi untuk keluar'),
+        duration: Duration(milliseconds: 1800),
+      ),
+    );
   }
 
   ConnectionManager get _connectionManager => widget.connectionManager;
@@ -306,95 +374,118 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     final accent = theme.colorScheme.primary;
     const titles = ['CoreDeck', 'Apps', 'Files', 'Monitor', 'Guard'];
 
-    return AnimatedBuilder(
-      animation: _connectionManager,
-      builder: (context, _) {
-        return Stack(
-          children: [
-            Scaffold(
-              appBar: AppBar(
-                titleSpacing: 16,
-                title: Row(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleHomeBackPress();
+      },
+      child: AnimatedBuilder(
+        animation: Listenable.merge([_connectionManager, UiStyleController.instance]),
+        builder: (context, _) {
+          return Stack(
+            children: [
+              Scaffold(
+                appBar: AppBar(
+                  titleSpacing: 16,
+                  title: Row(
+                    children: [
+                      Text(
+                        titles[_tabIndex],
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 18,
+                          letterSpacing: -0.3,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: StatusBadge(
+                          status: _connectionManager.status,
+                          isConnecting: _connectionManager.isConnecting,
+                          onTap: _connectionManager.isPaired
+                              ? _connectionManager.reconnect
+                              : _openQrPairing,
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Nara Chat',
+                      icon: const Icon(Icons.graphic_eq_rounded, size: 20),
+                      onPressed: _openNaraChat,
+                    ),
+                    IconButton(
+                      tooltip: 'Scan QR Pairing',
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+                      onPressed: _openQrPairing,
+                    ),
+                    IconButton(
+                      tooltip: 'Pengaturan',
+                      icon: const Icon(Icons.tune_rounded, size: 20),
+                      onPressed: _openSettings,
+                    ),
+                  ],
+                ),
+                body: PageView(
+                  controller: _pageController,
+                  physics: const BouncingScrollPhysics(),
+                  onPageChanged: (i) {
+                    if (i != _tabIndex) {
+                      HapticFeedback.selectionClick();
+                      setState(() => _tabIndex = i);
+                    }
+                  },
                   children: [
-                    Text(
-                      titles[_tabIndex],
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 18,
-                        letterSpacing: -0.3,
+                    _KeepAliveTab(
+                      child: DeckScreen(
+                        connectionManager: _connectionManager,
+                        audioRoutingController: _audioRoutingController,
+                        phoneMicController: widget.phoneMicController,
+                        jarvisController: _jarvisController,
+                        onScanQr: _openQrPairing,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: StatusBadge(
-                        status: _connectionManager.status,
-                        isConnecting: _connectionManager.isConnecting,
-                        onTap: _connectionManager.isPaired
-                            ? _connectionManager.reconnect
-                            : _openQrPairing,
+                    _KeepAliveTab(
+                      child: AppsScreen(
+                        connectionManager: _connectionManager,
+                        phoneMicController: widget.phoneMicController,
+                      ),
+                    ),
+                    _KeepAliveTab(
+                      child: ClipDropScreen(
+                        connectionManager: _connectionManager,
+                        jarvisController: _jarvisController,
+                        sharedTextNotifier: widget.sharedHandoffNotifier,
+                      ),
+                    ),
+                    _KeepAliveTab(
+                      child: MonitorScreen(
+                        connectionManager: _connectionManager,
+                        isVisible: _tabIndex == 3,
+                      ),
+                    ),
+                    _KeepAliveTab(
+                      child: GuardScreen(
+                        connectionManager: _connectionManager,
                       ),
                     ),
                   ],
                 ),
-                actions: [
-                  IconButton(
-                    tooltip: 'Nara Chat',
-                    icon: const Icon(Icons.auto_awesome_rounded, size: 20),
-                    onPressed: _openNaraChat,
-                  ),
-                  IconButton(
-                    tooltip: 'Scan QR Pairing',
-                    icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
-                    onPressed: _openQrPairing,
-                  ),
-                  IconButton(
-                    tooltip: 'Pengaturan',
-                    icon: const Icon(Icons.tune_rounded, size: 20),
-                    onPressed: _openSettings,
-                  ),
-                ],
+                bottomNavigationBar: _FloatingPillNavBar(
+                  selectedIndex: _tabIndex,
+                  onSelected: _selectTab,
+                  accent: accent,
+                ),
               ),
-              body: IndexedStack(
-                index: _tabIndex,
-                children: [
-                  DeckScreen(
-                    connectionManager: _connectionManager,
-                    audioRoutingController: _audioRoutingController,
-                    phoneMicController: widget.phoneMicController,
-                    jarvisController: _jarvisController,
-                    onScanQr: _openQrPairing,
-                  ),
-                  AppsScreen(
-                    connectionManager: _connectionManager,
-                    phoneMicController: widget.phoneMicController,
-                  ),
-                  ClipDropScreen(
-                    connectionManager: _connectionManager,
-                    jarvisController: _jarvisController,
-                    sharedTextNotifier: widget.sharedHandoffNotifier,
-                  ),
-                  MonitorScreen(
-                    connectionManager: _connectionManager,
-                    isVisible: _tabIndex == 3,
-                  ),
-                  GuardScreen(
-                    connectionManager: _connectionManager,
-                  ),
-                ],
+              FloatingQuickAccessOverlay(
+                connectionManager: _connectionManager,
+                controller: _quickAccessController,
               ),
-              bottomNavigationBar: _FloatingPillNavBar(
-                selectedIndex: _tabIndex,
-                onSelected: (i) => setState(() => _tabIndex = i),
-                accent: accent,
-              ),
-            ),
-            FloatingQuickAccessOverlay(
-              connectionManager: _connectionManager,
-              controller: _quickAccessController,
-            ),
-          ],
-        );
-      },
+            ],
+          );
+        },
+      ),
     );
   }
 }
@@ -431,25 +522,13 @@ class _FloatingPillNavBar extends StatelessWidget {
         top: false,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
-          child: Container(
-            height: 58,
+          child: GlassSurface(
+            enableBlur: UiStyleController.instance.isGlass,
+            borderRadius: BorderRadius.circular(30),
             padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surface,
-              borderRadius: BorderRadius.circular(30),
-              border: Border.all(
-                color: theme.dividerColor.withValues(alpha: isDark ? 0.72 : 0.85),
-                width: 0.9,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.07),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: LayoutBuilder(
+            child: SizedBox(
+              height: 50,
+              child: LayoutBuilder(
               builder: (context, constraints) {
                 final pillWidth = constraints.maxWidth / items.length;
                 return Stack(
@@ -512,9 +591,29 @@ class _FloatingPillNavBar extends StatelessWidget {
                 );
               },
             ),
+            ),
           ),
         ),
       ),
     );
+  }
+}
+
+class _KeepAliveTab extends StatefulWidget {
+  final Widget child;
+  const _KeepAliveTab({required this.child});
+
+  @override
+  State<_KeepAliveTab> createState() => _KeepAliveTabState();
+}
+
+class _KeepAliveTabState extends State<_KeepAliveTab> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }
