@@ -44,7 +44,7 @@ public sealed record NaraPublicConfig(
 /// Cloud-powered, zero-local-VRAM backend for Nara Assistant:
 /// 1. Microsoft Edge Neural TTS (`en-US-AvaMultilingualNeural`, natural ID + EN, zero API key)
 ///    with fast native C# WebSocket streaming, emoji/markdown sanitization, and phrase caching.
-/// 2. Google Gemini Flash primary (`gemini-2.5-flash` with automatic `gemini-2.0-flash` fallback)
+/// 2. Google Gemini Flash primary (`gemini-3.8-flash` -> `gemini-3.5-flash-lite` -> `gemini-flash-latest`)
 ///    + optional Groq (`llama-3.3-70b-versatile`) with API keys stored strictly in Windows DPAPI.
 /// </summary>
 public sealed class NaraAssistantService
@@ -52,8 +52,9 @@ public sealed class NaraAssistantService
     public const string DefaultIndonesianVoice = "en-US-AvaMultilingualNeural";
     public const string DefaultEnglishVoice = "en-US-AvaMultilingualNeural";
 
-    public const string GeminiPrimaryModel = "gemini-2.5-flash";
-    public const string GeminiFallbackModel = "gemini-2.0-flash";
+    public const string GeminiPrimaryModel = "gemini-3.8-flash";
+    public const string GeminiFallbackModel = "gemini-3.5-flash-lite";
+    public const string GeminiLatestFallbackModel = "gemini-flash-latest";
     public const string GroqDefaultModel = "llama-3.3-70b-versatile";
 
     public const string GeminiSecretKey = "nara.gemini_api_key";
@@ -102,6 +103,7 @@ public sealed class NaraAssistantService
     private readonly DpapiSecretStore _secretStore;
     private readonly HttpClient _http;
     private readonly ConcurrentDictionary<string, byte[]> _ttsCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _modelCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
 
     public NaraAssistantService(DpapiSecretStore? secretStore = null, HttpClient? httpClient = null)
     {
@@ -551,21 +553,43 @@ public sealed class NaraAssistantService
         string transcript,
         CancellationToken ct)
     {
-        var primary = await CallGeminiModelAsync(GeminiPrimaryModel, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: true, ct);
-        if (primary.Result.Ok)
+        var modelChain = new (string Model, int TimeoutSec)[]
         {
-            return primary.Result;
+            (GeminiPrimaryModel, 5),
+            (GeminiFallbackModel, 14),
+            (GeminiLatestFallbackModel, 12),
+        };
+
+        var now = DateTimeOffset.UtcNow;
+        var ordered = modelChain
+            .Where(m => !_modelCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
+            .ToList();
+        if (ordered.Count == 0) ordered.AddRange(modelChain);
+
+        NaraResolveResult? lastResult = null;
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var (model, timeoutSec) = ordered[i];
+            var attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, timeoutSec, ct);
+            if (attempt.Result.Ok)
+            {
+                _modelCooldownUntil.TryRemove(model, out _);
+                return attempt.Result;
+            }
+
+            lastResult = attempt.Result;
+            if (!attempt.ShouldFallbackModel || i + 1 >= ordered.Count)
+            {
+                break;
+            }
+
+            // Temporarily deprioritize timed-out/404/503 models for 10 min so follow-up turns stay fast
+            _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+            var nextModel = ordered[i + 1].Model;
+            AppendAiLog($"GEMINI fallback {model} -> {nextModel} (status={attempt.StatusCode})");
         }
 
-        // Automatic fallback to gemini-2.0-flash on 404 or model-related 400 error
-        if (primary.ShouldFallbackModel)
-        {
-            AppendAiLog($"GEMINI fallback {GeminiPrimaryModel} -> {GeminiFallbackModel} (status={primary.StatusCode})");
-            var fallback = await CallGeminiModelAsync(GeminiFallbackModel, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, ct);
-            return fallback.Result;
-        }
-
-        return primary.Result;
+        return lastResult ?? new NaraResolveResult(false, "unknown", null, null, null, null, "gemini:error", Array.Empty<NaraActionStep>());
     }
 
     private async Task<(NaraResolveResult Result, bool ShouldFallbackModel, int StatusCode)> CallGeminiModelAsync(
@@ -575,6 +599,7 @@ public sealed class NaraAssistantService
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
         bool includeZeroThinkingBudget,
+        int attemptTimeoutSec,
         CancellationToken ct)
     {
         var providerTag = $"gemini:{model}";
@@ -620,8 +645,10 @@ public sealed class NaraAssistantService
             };
             req.Headers.Add("x-goog-api-key", apiKey);
 
-            using var resp = await _http.SendAsync(req, ct);
-            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attemptCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(attemptTimeoutSec, 3, 25)));
+            using var resp = await _http.SendAsync(req, attemptCts.Token);
+            var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
             var status = (int)resp.StatusCode;
 
             if (!resp.IsSuccessStatusCode)
@@ -629,6 +656,9 @@ public sealed class NaraAssistantService
                 var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
                 AppendAiLog($"GEMINI http_error model={model} status={status} body={snippet}");
                 bool modelError = resp.StatusCode == HttpStatusCode.NotFound ||
+                                  resp.StatusCode == HttpStatusCode.TooManyRequests ||
+                                  resp.StatusCode == HttpStatusCode.ServiceUnavailable ||
+                                  resp.StatusCode == HttpStatusCode.InternalServerError ||
                                   (resp.StatusCode == HttpStatusCode.BadRequest &&
                                    (rawJson.Contains("model", StringComparison.OrdinalIgnoreCase) ||
                                     rawJson.Contains("thinkingConfig", StringComparison.OrdinalIgnoreCase) ||
@@ -642,6 +672,14 @@ public sealed class NaraAssistantService
             var modelText = ExtractGeminiText(rawJson);
             var parsed = ParseAiModelJson(modelText, providerTag);
             return (parsed, false, status);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            AppendAiLog($"GEMINI timeout model={model} after={attemptTimeoutSec}s");
+            return (
+                new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:timeout", Array.Empty<NaraActionStep>()),
+                true,
+                408);
         }
         catch (Exception ex)
         {

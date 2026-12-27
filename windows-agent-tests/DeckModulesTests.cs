@@ -345,8 +345,8 @@ public sealed class DeckModulesTests : IDisposable
             req.Headers.TryGetValues("Authorization", out var aVals);
             seenRequests.Add((url, gVals?.FirstOrDefault(), aVals?.FirstOrDefault()));
 
-            // Simulate 404 on gemini-2.5-flash -> automatic fallback to gemini-2.0-flash
-            if (url.Contains("gemini-2.5-flash"))
+            // Simulate 404 on gemini-3.8-flash -> automatic fallback to gemini-3.5-flash-lite
+            if (url.Contains("gemini-3.8-flash"))
             {
                 return new HttpResponseMessage(HttpStatusCode.NotFound)
                 {
@@ -354,7 +354,7 @@ public sealed class DeckModulesTests : IDisposable
                 };
             }
 
-            if (url.Contains("gemini-2.0-flash"))
+            if (url.Contains("gemini-3.5-flash-lite"))
             {
                 var body = """
                 {"candidates":[{"content":{"parts":[{"text":"{\"intent\":\"closeTab\",\"reply\":\"Siap, tab ditutup.\",\"actions\":[{\"intent\":\"closeTab\"}]}"}]}}]}
@@ -390,7 +390,7 @@ public sealed class DeckModulesTests : IDisposable
             new NaraHistoryTurn("assistant", "Siap, Helium dibuka.")
         });
         Assert.True(res1.Ok);
-        Assert.Equal("gemini:gemini-2.0-flash", res1.Provider);
+        Assert.Equal("gemini:gemini-3.5-flash-lite", res1.Provider);
         Assert.Equal("closeTab", res1.Intent);
         Assert.Equal(2, seenRequests.Count);
         Assert.DoesNotContain(geminiKey, seenRequests[0].Url);

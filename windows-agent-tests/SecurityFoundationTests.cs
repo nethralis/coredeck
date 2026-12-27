@@ -340,9 +340,9 @@ public sealed class SecurityFoundationTests : IDisposable
         Assert.DoesNotContain(rawGemini, getBody, StringComparison.Ordinal);
         Assert.DoesNotContain(rawGroq, getBody, StringComparison.Ordinal);
 
-        // 4. Health reports bumped version 0.11.0
+        // 4. Health reports current AgentVersion
         var healthBody = await http.GetStringAsync("/api/v1/health");
-        Assert.Contains("\"version\":\"0.11.0\"", healthBody);
+        Assert.Contains($"\"version\":\"{LocalApiHost.AgentVersion}\"", healthBody);
     }
 
     [Fact]
