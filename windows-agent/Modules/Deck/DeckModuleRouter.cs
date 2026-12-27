@@ -37,6 +37,7 @@ public sealed record KillHungRequest(int Pid);
 public sealed record ReadLaterAddRequest(string? Url, string? Title = null);
 public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
+public sealed record DiscordVoiceSettingsRequest(bool? Mute = null, bool? Deaf = null);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
 public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
@@ -92,6 +93,7 @@ public sealed class DeckModuleRouter : IDisposable
     }
 
     public AutomationsService Automations => _automations;
+    public NaraAssistantService Nara => _nara;
 
     public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
     {
@@ -551,6 +553,18 @@ public sealed class DeckModuleRouter : IDisposable
                 req.ChannelQuery,
                 req.Disconnect,
                 ct);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapGet("/api/v1/deck/discord/voice-settings", async (CancellationToken ct) =>
+        {
+            var res = await _discord.GetVoiceSettingsAsync(ct);
+            return res.Ok ? Results.Ok(res) : Results.Json(res, statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+
+        app.MapPost("/api/v1/deck/discord/voice-settings", async (DiscordVoiceSettingsRequest req, CancellationToken ct) =>
+        {
+            var res = await _discord.SetVoiceSettingsAsync(req.Mute, req.Deaf, ct);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 

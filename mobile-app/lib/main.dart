@@ -8,7 +8,9 @@ import 'core/connection_manager.dart';
 import 'core/deck_service.dart';
 import 'core/jarvis_controller.dart';
 import 'core/native_media_bridge.dart';
+import 'core/phone_mic_controller.dart';
 import 'core/quick_access_prefs.dart';
+import 'screens/apps/apps_screen.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
 import 'screens/deck/discord_sheet.dart';
@@ -44,6 +46,10 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   late final AudioRoutingController _audioRoutingController =
       AudioRoutingController(_connectionManager);
   late final JarvisController _jarvisController = JarvisController(_connectionManager);
+  late final PhoneMicController _phoneMicController = PhoneMicController(
+    _connectionManager,
+    onActiveChanged: (active) => _jarvisController.setPausedByExternalMic(active),
+  );
   final QuickAccessController _quickAccessController = QuickAccessController();
   final ValueNotifier<String?> _sharedHandoffNotifier = ValueNotifier<String?>(null);
   StreamSubscription<Map<String, dynamic>>? _globalWsSub;
@@ -139,6 +145,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _globalWsSub?.cancel();
     NativeMediaBridge.setSharedTextCallback(null);
     _sharedHandoffNotifier.dispose();
+    _phoneMicController.dispose();
     _jarvisController.dispose();
     _audioRoutingController.dispose();
     _connectionManager.dispose();
@@ -190,6 +197,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
       home: CoreDeckShell(
         connectionManager: _connectionManager,
         audioRoutingController: _audioRoutingController,
+        phoneMicController: _phoneMicController,
         quickAccessController: _quickAccessController,
         jarvisController: _jarvisController,
         sharedHandoffNotifier: _sharedHandoffNotifier,
@@ -203,6 +211,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
 class CoreDeckShell extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController audioRoutingController;
+  final PhoneMicController phoneMicController;
   final QuickAccessController quickAccessController;
   final JarvisController jarvisController;
   final ValueNotifier<String?> sharedHandoffNotifier;
@@ -213,6 +222,7 @@ class CoreDeckShell extends StatefulWidget {
     super.key,
     required this.connectionManager,
     required this.audioRoutingController,
+    required this.phoneMicController,
     required this.quickAccessController,
     required this.jarvisController,
     required this.sharedHandoffNotifier,
@@ -232,7 +242,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     super.initState();
     widget.sharedHandoffNotifier.addListener(_onIncomingShare);
     if (widget.sharedHandoffNotifier.value != null) {
-      _tabIndex = 1;
+      _tabIndex = 2; // Files tab
     }
   }
 
@@ -243,8 +253,8 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   }
 
   void _onIncomingShare() {
-    if (widget.sharedHandoffNotifier.value != null && mounted && _tabIndex != 1) {
-      setState(() => _tabIndex = 1);
+    if (widget.sharedHandoffNotifier.value != null && mounted && _tabIndex != 2) {
+      setState(() => _tabIndex = 2);
     }
   }
 
@@ -291,7 +301,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
-    const titles = ['CoreDeck', 'Files', 'Monitor', 'Guard'];
+    const titles = ['CoreDeck', 'Apps', 'Files', 'Monitor', 'Guard'];
 
     return AnimatedBuilder(
       animation: _connectionManager,
@@ -347,8 +357,13 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   DeckScreen(
                     connectionManager: _connectionManager,
                     audioRoutingController: _audioRoutingController,
+                    phoneMicController: widget.phoneMicController,
                     jarvisController: _jarvisController,
                     onScanQr: _openQrPairing,
+                  ),
+                  AppsScreen(
+                    connectionManager: _connectionManager,
+                    phoneMicController: widget.phoneMicController,
                   ),
                   ClipDropScreen(
                     connectionManager: _connectionManager,
@@ -357,7 +372,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   ),
                   MonitorScreen(
                     connectionManager: _connectionManager,
-                    isVisible: _tabIndex == 2,
+                    isVisible: _tabIndex == 3,
                   ),
                   GuardScreen(
                     connectionManager: _connectionManager,
@@ -399,6 +414,7 @@ class _FloatingPillNavBar extends StatelessWidget {
     final muted = theme.colorScheme.secondary;
     const items = [
       (Icons.dashboard_outlined, Icons.dashboard_rounded, 'Deck'),
+      (Icons.apps_outlined, Icons.apps_rounded, 'Apps'),
       (Icons.folder_outlined, Icons.folder_rounded, 'Files'),
       (Icons.monitor_heart_outlined, Icons.monitor_heart_rounded, 'Monitor'),
       (Icons.shield_outlined, Icons.shield_rounded, 'Guard'),
@@ -411,10 +427,10 @@ class _FloatingPillNavBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
           child: Container(
-            height: 60,
-            padding: const EdgeInsets.all(5),
+            height: 58,
+            padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
               color: theme.colorScheme.surface,
               borderRadius: BorderRadius.circular(30),

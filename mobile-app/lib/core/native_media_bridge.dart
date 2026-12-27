@@ -10,11 +10,16 @@ class NativeMediaBridge {
       BasicMessageChannel<ByteData?>('dev.coredeck/h264_frame', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _audioPcmChannel =
       BasicMessageChannel<ByteData?>('dev.coredeck/audio_pcm', BinaryCodec());
+  static const BasicMessageChannel<ByteData?> _micPcmChannel =
+      BasicMessageChannel<ByteData?>('dev.coredeck/mic_pcm', BinaryCodec());
 
   static VoidCallback? _onDecodeError;
   static void Function(Map<String, dynamic> stats)? _onDecodeStats;
   static VoidCallback? _onNaraTtsDone;
   static void Function(String sharedText)? _onSharedTextReceived;
+  static void Function(Uint8List pcmBytes)? _onMicPcmChunk;
+  static void Function(double level)? _onMicLevel;
+  static VoidCallback? _onOfflineWakeWordDetected;
   static bool _handlerRegistered = false;
 
   static void _ensureHandler() {
@@ -30,7 +35,18 @@ class NativeMediaBridge {
         _onNaraTtsDone?.call();
       } else if (call.method == 'sharedTextReceived' && call.arguments is String) {
         _onSharedTextReceived?.call(call.arguments as String);
+      } else if (call.method == 'micLevel' && call.arguments is num) {
+        _onMicLevel?.call((call.arguments as num).toDouble());
+      } else if (call.method == 'offlineWakeWordDetected') {
+        _onOfflineWakeWordDetected?.call();
       }
+    });
+    _micPcmChannel.setMessageHandler((ByteData? message) async {
+      if (message != null && _onMicPcmChunk != null) {
+        final bytes = message.buffer.asUint8List(message.offsetInBytes, message.lengthInBytes);
+        _onMicPcmChunk!.call(bytes);
+      }
+      return null;
     });
   }
 
@@ -186,6 +202,52 @@ class NativeMediaBridge {
   static Future<void> stopTtsAudio() async {
     try {
       await _channel.invokeMethod<bool>('stopTtsAudio');
+    } catch (_) {}
+  }
+
+  static void setMicCallbacks({
+    void Function(Uint8List pcmBytes)? onPcmChunk,
+    void Function(double level)? onLevel,
+  }) {
+    _ensureHandler();
+    _onMicPcmChunk = onPcmChunk;
+    _onMicLevel = onLevel;
+  }
+
+  static Future<bool> startPhoneMicCapture() async {
+    _ensureHandler();
+    try {
+      final ok = await _channel.invokeMethod<bool>('micStreamStart');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopPhoneMicCapture() async {
+    try {
+      await _channel.invokeMethod<bool>('micStreamStop');
+    } catch (_) {}
+  }
+
+  static void setOfflineWakeWordCallback(VoidCallback? onDetected) {
+    _ensureHandler();
+    _onOfflineWakeWordDetected = onDetected;
+  }
+
+  static Future<bool> startOfflineWakeWord() async {
+    _ensureHandler();
+    try {
+      final ok = await _channel.invokeMethod<bool>('wakeWordStart');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopOfflineWakeWord() async {
+    try {
+      await _channel.invokeMethod<bool>('wakeWordStop');
     } catch (_) {}
   }
 }

@@ -1,0 +1,369 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/apps_service.dart';
+import '../../core/connection_manager.dart';
+import '../../core/deck_service.dart';
+import '../../core/phone_mic_controller.dart';
+import '../deck/discord_sheet.dart';
+import 'browser_apps_sheet.dart';
+import 'obs_sheet.dart';
+import 'refryt_sheet.dart';
+import 'task_manager_sheet.dart';
+
+class AppsScreen extends StatefulWidget {
+  final ConnectionManager connectionManager;
+  final PhoneMicController phoneMicController;
+
+  const AppsScreen({
+    super.key,
+    required this.connectionManager,
+    required this.phoneMicController,
+  });
+
+  @override
+  State<AppsScreen> createState() => _AppsScreenState();
+}
+
+class _AppsScreenState extends State<AppsScreen> {
+  late final DeckService _deckService = DeckService(widget.connectionManager);
+  late final AppsService _appsService = AppsService(widget.connectionManager);
+
+  String? _refrytNowPlaying;
+  bool _browserExtConnected = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.connectionManager.addListener(_onConnChange);
+    if (widget.connectionManager.status.isOnline) {
+      _loadQuickBadges();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.connectionManager.removeListener(_onConnChange);
+    super.dispose();
+  }
+
+  void _onConnChange() {
+    if (widget.connectionManager.status.isOnline) {
+      _loadQuickBadges();
+    }
+  }
+
+  Future<void> _loadQuickBadges() async {
+    try {
+      final results = await Future.wait([
+        _appsService.getRefrytSnapshot().catchError((_) => const RefrytSnapshot(
+              installed: false,
+              currentIndex: -1,
+              positionSec: 0,
+              volumePercent: 50,
+              muted: false,
+              shuffle: false,
+              repeat: 'off',
+              queue: [],
+              liked: [],
+            )),
+        _appsService.getBrowserStatus().catchError((_) => (
+              connected: false,
+              browserName: 'Helium / Browser',
+              tokenHint: '',
+            )),
+      ]);
+      if (!mounted) return;
+      final refryt = results[0] as RefrytSnapshot;
+      final br = results[1] as ({bool connected, String browserName, String tokenHint});
+      setState(() {
+        _refrytNowPlaying = refryt.nowPlaying?.title;
+        _browserExtConnected = br.connected;
+      });
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    final muted = theme.colorScheme.secondary;
+    final online = widget.connectionManager.status.isOnline;
+
+    return RefreshIndicator(
+      onRefresh: _loadQuickBadges,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        children: [
+          Text(
+            'INTEGRASI APLIKASI PC',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.7,
+              color: muted,
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.headset_mic_rounded,
+            title: 'Discord',
+            subtitle: 'Server favorit, cari channel, join/leave voice, mute & deafen',
+            badge: 'Local IPC',
+            accent: accent,
+            enabled: online,
+            onTap: () => showDiscordControlSheet(context, _deckService),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.library_music_rounded,
+            title: 'Refryt',
+            subtitle: _refrytNowPlaying != null
+                ? 'Now Playing: $_refrytNowPlaying'
+                : 'Now Playing, Queue tap-to-jump, Liked Songs & kontrol media',
+            badge: _refrytNowPlaying != null ? 'Live' : 'Music',
+            accent: accent,
+            enabled: online,
+            onTap: () => showRefrytSheet(context, widget.connectionManager),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.public_rounded,
+            title: 'Helium / Browser',
+            subtitle: 'Kontrol tab, klik DOM, Like/Next, rangkum halaman (0 kuota Vision)',
+            badge: _browserExtConnected ? 'Connected' : 'Extension',
+            accent: accent,
+            enabled: online,
+            onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 0),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.chat_bubble_outline_rounded,
+            title: 'WhatsApp Web',
+            subtitle: 'Baca pesan terbaru & balas chat dengan konfirmasi Kirim / Batal',
+            badge: _browserExtConnected ? 'Ready' : 'Extension',
+            accent: accent,
+            enabled: online,
+            onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 1),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.memory_rounded,
+            title: 'Task Manager',
+            subtitle: 'Proses terberat & Not Responding + Force Close aman (whitelist)',
+            badge: 'Safe Kill',
+            accent: accent,
+            enabled: online,
+            onTap: () => showTaskManagerSheet(context, widget.connectionManager),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.videocam_rounded,
+            title: 'OBS Studio',
+            subtitle: 'Status Virtual Cam, 1-tap copy URL webcam, Start/Stop Stream',
+            badge: 'Studio',
+            accent: accent,
+            enabled: online,
+            onTap: () => showObsControlSheet(context, widget.connectionManager),
+          ),
+
+          const SizedBox(height: 18),
+          Text(
+            'PERANGKAT AUDIO HP -> PC',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.7,
+              color: muted,
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          AnimatedBuilder(
+            animation: widget.phoneMicController,
+            builder: (ctx, _) {
+              final mic = widget.phoneMicController;
+              final active = mic.isActive;
+              return Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: active ? accent : theme.dividerColor,
+                    width: active ? 1.5 : 1,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: active ? 0.20 : 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              active ? Icons.mic_rounded : Icons.mic_none_rounded,
+                              size: 20,
+                              color: accent,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Phone-as-Mic (HP -> Laptop)',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  active
+                                      ? 'Streaming 16kHz PCM -> ${mic.deviceName}'
+                                      : 'Jadikan mic HP sebagai mic laptop (VB-Cable / Output)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: active,
+                            onChanged: !online || mic.isConnecting
+                                ? null
+                                : (_) async {
+                                    HapticFeedback.mediumImpact();
+                                    await mic.toggle();
+                                    if (mic.error != null && ctx.mounted) {
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        SnackBar(content: Text(mic.error!)),
+                                      );
+                                    }
+                                  },
+                          ),
+                        ],
+                      ),
+                      if (active) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: mic.level.clamp(0.05, 1.0),
+                            minHeight: 6,
+                            backgroundColor: theme.dividerColor,
+                            valueColor: AlwaysStoppedAnimation<Color>(accent),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AppIntegrationTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String badge;
+  final Color accent;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _AppIntegrationTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.badge,
+    required this.accent,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.secondary;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.55,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: enabled ? onTap : null,
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.13),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(icon, size: 20, color: accent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(99),
+                              border: Border.all(color: accent.withValues(alpha: 0.35)),
+                            ),
+                            child: Text(
+                              badge,
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: accent),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: muted, height: 1.3),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

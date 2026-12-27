@@ -3,6 +3,7 @@ using System.Windows.Forms;
 using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
+using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Deck;
 using CoreDeck.Agent.Modules.Guard;
@@ -84,11 +85,19 @@ internal static class Program
 
         var phoneWebcamService = new PhoneWebcamService(port);
         using var audioStreamService = new AudioStreamService();
-        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService, audioStreamService);
+        using var phoneMicService = new PhoneMicService();
+        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService, audioStreamService, phoneMicService);
+
+        using var refrytService = new RefrytService();
+        var taskManagerService = new TaskManagerService();
+        var obsControlService = new ObsControlService(phoneWebcamService);
+        var browserBridgeService = new BrowserBridgeService(secretStore);
+        using var appsRouter = new AppsModuleRouter(
+            refrytService, taskManagerService, obsControlService, browserBridgeService, inputService, deckRouter.Nara);
 
         var apiHost = new LocalApiHost(
             secretStore, pairingService, hmacVerifier, dbStore, port,
-            deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter);
+            deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter);
 
         try
         {
@@ -126,9 +135,10 @@ internal static class Program
                 Application.SetCompatibleTextRenderingDefault(false);
                 clipDropRouter.StartEventListeners();
                 guardRouter.StartEventListeners();
+                appsRouter.StartWatchers();
                 Application.Run(new TrayAppContext(
                     pairingService, secretStore, apiHost, port,
-                    fileTransferService.SharedFolderPath, phoneWebcamService));
+                    fileTransferService.SharedFolderPath, phoneWebcamService, browserBridgeService));
             }
         }
         finally

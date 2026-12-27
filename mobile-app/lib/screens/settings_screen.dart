@@ -493,7 +493,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(fontSize: 13, color: muted),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.13.0 (build 22)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.14.0 (build 23)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(
@@ -507,7 +507,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
                     ),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.13.0 (build 22)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.14.0 (build 23)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: widget.connectionManager.status.agentVersion != null &&

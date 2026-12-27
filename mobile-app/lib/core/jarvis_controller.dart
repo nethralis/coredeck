@@ -156,6 +156,7 @@ class JarvisController extends ChangeNotifier {
   bool _speechInProgress = false;
   bool _isFollowUpListening = false;
   bool _expectFollowUpAfterSpeech = false;
+  bool _pausedByExternalMic = false;
 
   Timer? _autoCollapseTimer;
   Timer? _confirmTimer;
@@ -169,6 +170,29 @@ class JarvisController extends ChangeNotifier {
   }) {
     this.fallback = fallback ?? AgentNaraVoiceFallback(connectionManager);
     NativeMediaBridge.setNaraTtsDoneCallback(_onNativeSpeechCompleted);
+    NativeMediaBridge.setOfflineWakeWordCallback(_onOfflineWakeWordDetected);
+  }
+
+  void setPausedByExternalMic(bool paused) {
+    _pausedByExternalMic = paused;
+    if (paused) {
+      _stopWakeWordListening();
+    } else if (_enabled && _wakeWordEnabled && _appForeground && _visualState == JarvisVisualState.idle) {
+      _scheduleWakeWordLoop(delayMs: 500);
+    }
+  }
+
+  void _onOfflineWakeWordDetected() {
+    if (!_enabled || !_wakeWordEnabled || !_appForeground || _pausedByExternalMic) return;
+    if (_visualState != JarvisVisualState.idle || _isHandlingCommand || _speechInProgress) return;
+    _wakeWordListening = false;
+    HapticFeedback.mediumImpact();
+    // Immediately expand Nara orb and start live speech command capture (zero restart beep!)
+    _visualState = JarvisVisualState.listening;
+    _liveTranscript = '';
+    _soundLevel = 0.44;
+    notifyListeners();
+    startListening(isFollowUp: false, skipHaptic: true);
   }
 
   bool get enabled => _enabled;
@@ -674,11 +698,12 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  void _scheduleWakeWordLoop({int delayMs = 900}) {
+  void _scheduleWakeWordLoop({int delayMs = 600}) {
     _wakeRestartTimer?.cancel();
     if (!_enabled ||
         !_wakeWordEnabled ||
         !_appForeground ||
+        _pausedByExternalMic ||
         _visualState != JarvisVisualState.idle ||
         _speechInProgress) {
       return;
@@ -690,86 +715,25 @@ class JarvisController extends ChangeNotifier {
     if (!_enabled ||
         !_wakeWordEnabled ||
         !_appForeground ||
+        _pausedByExternalMic ||
         _visualState != JarvisVisualState.idle ||
         _speechInProgress) {
       return;
     }
     if (_wakeWordListening || _isHandlingCommand) return;
 
-    final ready = await _ensureSttReady();
-    if (!ready ||
-        !_appForeground ||
-        _visualState != JarvisVisualState.idle ||
-        _speechInProgress) {
-      return;
-    }
-
-    // Ensure previous Android SpeechRecognizer session is completely released before starting
-    if (_stt.isListening) {
-      try {
-        await _stt.cancel();
-        await Future<void>.delayed(const Duration(milliseconds: 120));
-      } catch (_) {}
-    }
-    if (!_enabled ||
-        !_wakeWordEnabled ||
-        !_appForeground ||
-        _visualState != JarvisVisualState.idle ||
-        _speechInProgress) {
-      return;
-    }
-
+    // Silent native offline AudioRecord wake-word detector (foreground-only, zero SpeechRecognizer beeps!)
     _wakeWordListening = true;
-    try {
-      await _stt.listen(
-        localeId: _localeId,
-        listenOptions: SpeechListenOptions(
-          partialResults: true,
-          cancelOnError: false,
-          listenMode: ListenMode.dictation,
-        ),
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 5),
-        onResult: (result) {
-          if (!_wakeWordListening || !_appForeground || _visualState != JarvisVisualState.idle) return;
-          final lower = result.recognizedWords.toLowerCase();
-          if (RegExp(r'\b(nara|narah)\b').hasMatch(lower)) {
-            _stopWakeWordListening();
-            HapticFeedback.mediumImpact();
-            final afterNara = lower.replaceFirst(RegExp(r'^.*?\b(?:nara|narah)\b'), '').trim();
-            if (afterNara.length >= 3 && result.finalResult) {
-              _finalHandledForCurrentSession = false;
-              final gen = ++_sessionGen;
-              _visualState = JarvisVisualState.thinking;
-              _liveTranscript = result.recognizedWords;
-              _soundLevel = 0.45;
-              notifyListeners();
-              _handleFinalTranscript(result.recognizedWords, gen, speakReply: true);
-            } else {
-              // Immediately expand orb & animate wave while transitioning into active listening
-              _visualState = JarvisVisualState.listening;
-              _liveTranscript = '';
-              _soundLevel = 0.42;
-              notifyListeners();
-              startListening(isFollowUp: false, skipHaptic: true);
-            }
-          }
-        },
-      );
-    } catch (_) {
+    final ok = await NativeMediaBridge.startOfflineWakeWord();
+    if (!ok) {
       _wakeWordListening = false;
-      _scheduleWakeWordLoop(delayMs: 1800);
     }
   }
 
   void _stopWakeWordListening() {
     _wakeRestartTimer?.cancel();
-    if (_wakeWordListening) {
-      _wakeWordListening = false;
-      try {
-        _stt.cancel();
-      } catch (_) {}
-    }
+    _wakeWordListening = false;
+    NativeMediaBridge.stopOfflineWakeWord();
   }
 
   Future<void> stopListeningNow() async {
