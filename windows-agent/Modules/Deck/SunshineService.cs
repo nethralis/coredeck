@@ -137,6 +137,134 @@ public sealed class SunshineService
             Message: "Sunshine belum terpasang di PC. Membuka Moonlight di HP...");
     }
 
+    public static async Task<SunshineStatusResult> StopAsync(CancellationToken ct = default)
+    {
+        bool anyServiceFound = false;
+        bool stoppedService = false;
+        bool serviceStopFailed = false;
+        string? matchedServiceName = null;
+
+        // 1. Stop Windows Service first so SCM does not immediately respawn sunshine.exe
+        foreach (var svcName in ServiceCandidates)
+        {
+            var (exists, running) = await QueryWindowsServiceAsync(svcName, ct);
+            if (!exists) continue;
+            anyServiceFound = true;
+            matchedServiceName ??= svcName;
+
+            if (!running) continue;
+
+            var stopped = await TryStopWindowsServiceAsync(svcName, ct);
+            if (stopped)
+            {
+                stoppedService = true;
+                // Give Windows SCM a moment to terminate the child sunshine process cleanly
+                await Task.Delay(500, ct);
+            }
+            else
+            {
+                serviceStopFailed = true;
+            }
+        }
+
+        // 2. Terminate any remaining sunshine/apollo user-mode process
+        var killedProcess = TryKillRunningProcesses();
+        if (killedProcess)
+        {
+            await Task.Delay(250, ct);
+        }
+
+        var stillRunning = IsProcessRunning();
+        var installed = anyServiceFound || FindInstalledExecutable() is not null || stillRunning;
+
+        if (!installed)
+        {
+            return new SunshineStatusResult(
+                Ok: true,
+                Installed: false,
+                Running: false,
+                ActionTaken: "not_installed",
+                Message: "Sunshine tidak terpasang di PC.");
+        }
+
+        if (!stillRunning && (stoppedService || killedProcess))
+        {
+            return new SunshineStatusResult(
+                Ok: true,
+                Installed: true,
+                Running: false,
+                ActionTaken: stoppedService ? "service_stopped" : "process_stopped",
+                Message: "Sunshine berhasil dimatikan di PC.");
+        }
+
+        if (!stillRunning)
+        {
+            return new SunshineStatusResult(
+                Ok: true,
+                Installed: true,
+                Running: false,
+                ActionTaken: "already_stopped",
+                Message: "Sunshine sudah dalam keadaan mati di PC.");
+        }
+
+        return new SunshineStatusResult(
+            Ok: false,
+            Installed: true,
+            Running: true,
+            ActionTaken: serviceStopFailed ? "service_stop_failed" : "stop_failed",
+            Message: $"Gagal mematikan {matchedServiceName ?? "Sunshine"} (pastikan CoreDeck Agent berjalan sebagai Administrator).");
+    }
+
+    private static bool TryKillRunningProcesses(IEnumerable<string>? processNames = null)
+    {
+        bool killedAny = false;
+        foreach (var name in processNames ?? ProcessCandidates)
+        {
+            try
+            {
+                foreach (var proc in Process.GetProcessesByName(name))
+                {
+                    using (proc)
+                    {
+                        try
+                        {
+                            proc.Kill(entireProcessTree: true);
+                            proc.WaitForExit(1500);
+                            killedAny = true;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+        return killedAny;
+    }
+
+    private static async Task<bool> TryStopWindowsServiceAsync(string serviceName, CancellationToken ct)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "sc.exe",
+                Arguments = $"stop \"{serviceName}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc is null) return false;
+            await proc.WaitForExitAsync(ct);
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static async Task<(bool Exists, bool Running)> QueryWindowsServiceAsync(string serviceName, CancellationToken ct)
     {
         try

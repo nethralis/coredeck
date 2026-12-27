@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
+import '../../core/native_media_bridge.dart';
 
 class MonitorScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -80,6 +81,10 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     _service.setLease(active: true, includeGpu: _includeGpu).then((st) {
       if (mounted) setState(() => _runtimeStatus = st);
     }).catchError((_) {});
+    // Fetch an immediate HTTP snapshot so telemetry populates instantly without waiting for the first WS tick
+    _service.getSnapshot(includeGpu: _includeGpu).then((snap) {
+      if (mounted) setState(() => _snapshot = snap);
+    }).catchError((_) {});
 
     _leaseRenewTimer?.cancel();
     _leaseRenewTimer = Timer.periodic(const Duration(seconds: 7), (_) {
@@ -137,6 +142,9 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
       _service.sendWsSubscription(active: true, includeGpu: next);
       await _service.setLease(active: true, includeGpu: next).then((st) {
         if (mounted) setState(() => _runtimeStatus = st);
+      }).catchError((_) {});
+      _service.getSnapshot(includeGpu: next).then((snap) {
+        if (mounted) setState(() => _snapshot = snap);
       }).catchError((_) {});
     }
   }
@@ -306,19 +314,48 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                         ],
                       ),
                     ),
-                    Switch(
-                      value: _includeGpu,
-                      onChanged: online ? _toggleGpuPolling : null,
+                    Transform.scale(
+                      scale: 0.86,
+                      alignment: Alignment.centerRight,
+                      child: Switch(
+                        value: _includeGpu,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        activeThumbColor: accent,
+                        activeTrackColor: accent.withValues(alpha: 0.28),
+                        inactiveThumbColor: theme.colorScheme.secondary,
+                        inactiveTrackColor: theme.scaffoldBackgroundColor,
+                        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+                          if (states.contains(WidgetState.selected)) {
+                            return accent.withValues(alpha: 0.6);
+                          }
+                          return theme.dividerColor;
+                        }),
+                        onChanged: online ? _toggleGpuPolling : null,
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: online ? accent : theme.colorScheme.secondary,
+                      backgroundColor: online ? accent.withValues(alpha: 0.08) : Colors.transparent,
+                      side: BorderSide(
+                        color: online ? accent.withValues(alpha: 0.4) : theme.dividerColor,
+                      ),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    ),
                     onPressed: online ? _openLandscapeDashboard : null,
-                    icon: const Icon(Icons.screen_rotation_rounded, size: 18),
-                    label: const Text('Buka Landscape Dashboard (Mini 2nd Screen)'),
+                    icon: const Icon(Icons.screen_rotation_rounded, size: 17),
+                    label: const Text(
+                      'Landscape Dashboard',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
                   ),
                 ),
               ],
@@ -424,9 +461,25 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                         ),
                       ),
                       const SizedBox(width: 10),
-                      FilledButton.tonal(
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: online ? accent : theme.colorScheme.secondary,
+                          backgroundColor: online
+                              ? accent.withValues(alpha: 0.14)
+                              : Colors.transparent,
+                          side: BorderSide(
+                            color: online ? accent.withValues(alpha: 0.45) : theme.dividerColor,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                         onPressed: online ? _openWatcherPicker : null,
-                        child: const Text('Pilih'),
+                        child: const Text(
+                          'Pilih',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
                       ),
                     ],
                   ),
@@ -464,9 +517,24 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                         ],
                       ),
                     ),
-                    Switch(
-                      value: st?.overheatEnabled ?? false,
-                      onChanged: online ? (v) => _toggleOverheat(v, st?.overheatThresholdC ?? 90) : null,
+                    Transform.scale(
+                      scale: 0.86,
+                      alignment: Alignment.centerRight,
+                      child: Switch(
+                        value: st?.overheatEnabled ?? false,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        activeThumbColor: accent,
+                        activeTrackColor: accent.withValues(alpha: 0.28),
+                        inactiveThumbColor: theme.colorScheme.secondary,
+                        inactiveTrackColor: theme.scaffoldBackgroundColor,
+                        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+                          if (states.contains(WidgetState.selected)) {
+                            return accent.withValues(alpha: 0.6);
+                          }
+                          return theme.dividerColor;
+                        }),
+                        onChanged: online ? (v) => _toggleOverheat(v, st?.overheatThresholdC ?? 90) : null,
+                      ),
                     ),
                   ],
                 ),
@@ -568,6 +636,7 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
   void initState() {
     super.initState();
     _snap = widget.initialSnapshot;
+    NativeMediaBridge.setScreenOrientation('sensor_landscape');
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
@@ -586,6 +655,7 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
   void dispose() {
     _sub?.cancel();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    NativeMediaBridge.setScreenOrientation('portrait');
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     super.dispose();
   }

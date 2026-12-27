@@ -85,4 +85,13 @@ class NativeMediaBridge {
       return false;
     }
   }
+
+  /// Forces native Android Activity orientation:
+  /// 'sensor_landscape' (locks horizontal AND flips 180° via sensor even if system Auto-Rotate is OFF),
+  /// 'portrait', or 'unspecified'.
+  static Future<void> setScreenOrientation(String mode) async {
+    try {
+      await _channel.invokeMethod<bool>('setScreenOrientation', {'mode': mode});
+    } catch (_) {}
+  }
 }

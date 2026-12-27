@@ -190,6 +190,15 @@ class DeckService {
     connectionManager.sendWsEvent({'type': 'keyboard_key', 'keys': keys});
   }
 
+  void sendKeyboardKeyState(String key, {required bool down}) {
+    if (key.isEmpty) return;
+    connectionManager.sendWsEvent({
+      'type': 'keyboard_state',
+      'key': key,
+      'down': down,
+    });
+  }
+
   // --- Window Manager (Alt+Tab) ---
   Future<List<WindowItem>> listWindows() async {
     final (baseUrl, creds) = _requireOnline();
@@ -239,6 +248,22 @@ class DeckService {
       installed: json['installed'] == true,
       running: json['running'] == true,
       message: (json['message'] ?? 'Memeriksa Sunshine...').toString(),
+    );
+  }
+
+  Future<({bool ok, bool installed, bool running, String message})> stopSunshine() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/gaming/sunshine/stop',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      installed: json['installed'] == true,
+      running: json['running'] == true,
+      message: (json['message'] ?? 'Mematikan Sunshine...').toString(),
     );
   }
 }

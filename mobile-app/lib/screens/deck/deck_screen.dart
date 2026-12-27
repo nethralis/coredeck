@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -42,6 +40,10 @@ class _DeckScreenState extends State<DeckScreen> {
   String? _activeProfileId;
   String? _applyingProfileId;
   bool _launchingGameStream = false;
+  bool _stoppingSunshine = false;
+  bool _altTabHoldActive = false;
+  double _altTabLastStepX = 0;
+  static const double _altTabStepThresholdPx = 36.0;
 
   @override
   void initState() {
@@ -168,6 +170,22 @@ class _DeckScreenState extends State<DeckScreen> {
       if (!mounted) return;
       setState(() => _launchingGameStream = false);
       _showSnack('Gagal mulai Game Stream: $e');
+    }
+  }
+
+  Future<void> _stopSunshine() async {
+    if (_stoppingSunshine) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _stoppingSunshine = true);
+    try {
+      final res = await _deckService.stopSunshine();
+      if (!mounted) return;
+      setState(() => _stoppingSunshine = false);
+      _showSnack(res.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _stoppingSunshine = false);
+      _showSnack('Gagal matikan Sunshine: $e');
     }
   }
 
@@ -342,8 +360,47 @@ class _DeckScreenState extends State<DeckScreen> {
 
   @override
   void dispose() {
+    _endNativeAltTab();
     widget.connectionManager.removeListener(_onConnectionChanged);
     super.dispose();
+  }
+
+  void _startNativeAltTab(double globalX) {
+    if (_altTabHoldActive) return;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _altTabHoldActive = true;
+      _altTabLastStepX = globalX;
+    });
+    _deckService.sendKeyboardKeyState('ALT', down: true);
+    _deckService.sendKeyboardCombo(const ['TAB']);
+  }
+
+  void _updateNativeAltTab(double globalX) {
+    if (!_altTabHoldActive) return;
+    double delta = globalX - _altTabLastStepX;
+    while (delta >= _altTabStepThresholdPx) {
+      HapticFeedback.selectionClick();
+      _deckService.sendKeyboardCombo(const ['TAB']);
+      _altTabLastStepX += _altTabStepThresholdPx;
+      delta = globalX - _altTabLastStepX;
+    }
+    while (delta <= -_altTabStepThresholdPx) {
+      HapticFeedback.selectionClick();
+      _deckService.sendKeyboardCombo(const ['SHIFT', 'TAB']);
+      _altTabLastStepX -= _altTabStepThresholdPx;
+      delta = globalX - _altTabLastStepX;
+    }
+  }
+
+  void _endNativeAltTab() {
+    if (!_altTabHoldActive) return;
+    _deckService.sendKeyboardKeyState('ALT', down: false);
+    if (mounted) {
+      setState(() => _altTabHoldActive = false);
+    } else {
+      _altTabHoldActive = false;
+    }
   }
 
   void _onConnectionChanged() {
@@ -692,161 +749,6 @@ class _DeckScreenState extends State<DeckScreen> {
     return up.contains('ALT') && up.contains('TAB');
   }
 
-  Future<void> _openAltTabHoldPeek() async {
-    HapticFeedback.mediumImpact();
-    List<WindowItem> windows = const [];
-    try {
-      windows = await _deckService.listWindows();
-    } catch (e) {
-      _showSnack('Gagal memuat window: $e');
-      return;
-    }
-    if (!mounted) return;
-
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Alt+Tab Peek',
-      barrierColor: Colors.black.withValues(alpha: 0.62),
-      transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (ctx, _, __) {
-        final theme = Theme.of(ctx);
-        final accent = theme.colorScheme.primary;
-        return Center(
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              width: MediaQuery.of(ctx).size.width * 0.88,
-              constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.62),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: accent.withValues(alpha: 0.45), width: 1.2),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    blurRadius: 24,
-                    offset: const Offset(0, 10),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
-                    child: Row(
-                      children: [
-                        Icon(Icons.swap_horiz_rounded, color: accent, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Alt+Tab Peek (${windows.length})',
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          icon: const Icon(Icons.close_rounded, size: 19),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 1, color: theme.dividerColor),
-                  if (windows.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        'Tidak ada window aktif.',
-                        style: TextStyle(color: theme.colorScheme.secondary),
-                      ),
-                    )
-                  else
-                    Flexible(
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.all(10),
-                        itemCount: windows.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 6),
-                        itemBuilder: (_, idx) {
-                          final w = windows[idx];
-                          Widget leading = Icon(Icons.web_asset_rounded, size: 20, color: accent);
-                          if (w.iconBase64 != null && w.iconBase64!.isNotEmpty) {
-                            try {
-                              leading = ClipRRect(
-                                borderRadius: BorderRadius.circular(5),
-                                child: Image.memory(
-                                  base64Decode(w.iconBase64!),
-                                  width: 22,
-                                  height: 22,
-                                  fit: BoxFit.contain,
-                                ),
-                              );
-                            } catch (_) {}
-                          }
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(11),
-                            onTap: () async {
-                              HapticFeedback.selectionClick();
-                              Navigator.of(ctx).pop();
-                              await _deckService.windowAction(w.hwnd, 'focus');
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: theme.scaffoldBackgroundColor,
-                                borderRadius: BorderRadius.circular(11),
-                                border: Border.all(color: theme.dividerColor),
-                              ),
-                              child: Row(
-                                children: [
-                                  leading,
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          w.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                        ),
-                                        Text(
-                                          w.processName,
-                                          style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(Icons.arrow_forward_ios_rounded, size: 13, color: theme.colorScheme.secondary),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-      transitionBuilder: (_, anim, __, child) {
-        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.92, end: 1.0).animate(curved),
-            child: child,
-          ),
-        );
-      },
-    );
-  }
-
   Future<void> _confirmDeleteShortcut(DeckShortcut shortcut) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -1102,68 +1004,137 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: _launchingGameStream ? null : _launchGameStream,
-            child: Card(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: accent.withValues(alpha: 0.45), width: 1),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 32,
-                      height: 32,
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: theme.dividerColor, width: 1),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: _launchingGameStream ? null : _launchGameStream,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: _launchingGameStream
+                                  ? Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                                    )
+                                  : Icon(Icons.videogame_asset_rounded, size: 18, color: accent),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Game Stream',
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                  ),
+                                  Text(
+                                    'Sunshine PC + Moonlight',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: _launchingGameStream ? null : _launchGameStream,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
                         color: accent.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: accent.withValues(alpha: 0.4)),
                       ),
-                      child: _launchingGameStream
-                          ? Padding(
-                              padding: const EdgeInsets.all(7),
-                              child: CircularProgressIndicator(strokeWidth: 2, color: accent),
-                            )
-                          : Icon(Icons.videogame_asset_rounded, size: 18, color: accent),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Text(
-                            'Game Stream',
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
+                          Icon(Icons.play_arrow_rounded, size: 14, color: accent),
+                          const SizedBox(width: 3),
                           Text(
-                            'Cek/jalankan Sunshine di PC & buka Moonlight',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                            'Start',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: (!online || _stoppingSunshine) ? null : _stopSunshine,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                       decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: accent.withValues(alpha: 0.4)),
-                      ),
-                      child: Text(
-                        '1-Tap',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          color: accent,
+                        color: const Color(0xFFF87171).withValues(alpha: online ? 0.12 : 0.05),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: const Color(0xFFF87171).withValues(alpha: online ? 0.4 : 0.18),
                         ),
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_stoppingSunshine)
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: Color(0xFFF87171),
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.stop_rounded,
+                              size: 14,
+                              color: online
+                                  ? const Color(0xFFF87171)
+                                  : theme.colorScheme.secondary.withValues(alpha: 0.5),
+                            ),
+                          const SizedBox(width: 3),
+                          Text(
+                            'Stop',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: online
+                                  ? const Color(0xFFF87171)
+                                  : theme.colorScheme.secondary.withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1303,6 +1274,68 @@ class _DeckScreenState extends State<DeckScreen> {
               itemBuilder: (_, i) {
                 final sc = _shortcuts[i];
                 final isAltTab = _isAltTabShortcut(sc);
+                final useNativeAltTabGesture = online && isAltTab && !_editShortcutsMode;
+
+                final tileCard = Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Card(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(
+                          color: (useNativeAltTabGesture && _altTabHoldActive)
+                              ? accent
+                              : theme.dividerColor,
+                          width: (useNativeAltTabGesture && _altTabHoldActive) ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              _resolveShortcutIcon(sc.icon),
+                              color: online ? accent : theme.colorScheme.secondary,
+                              size: 22,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              sc.label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                            ),
+                            if (isAltTab && !_editShortcutsMode)
+                              Text(
+                                _altTabHoldActive ? 'Geser ◀ ▶' : 'Hold & Slide',
+                                style: TextStyle(fontSize: 9.5, color: accent),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_editShortcutsMode)
+                      const Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Icon(Icons.cancel_rounded, size: 17, color: Color(0xFFF87171)),
+                      ),
+                  ],
+                );
+
+                if (useNativeAltTabGesture) {
+                  return GestureDetector(
+                    onTap: () => _runShortcut(sc),
+                    onLongPressStart: (details) => _startNativeAltTab(details.globalPosition.dx),
+                    onLongPressMoveUpdate: (details) => _updateNativeAltTab(details.globalPosition.dx),
+                    onLongPressEnd: (_) => _endNativeAltTab(),
+                    onLongPressCancel: _endNativeAltTab,
+                    child: tileCard,
+                  );
+                }
+
                 return InkWell(
                   borderRadius: BorderRadius.circular(12),
                   onTap: !online
@@ -1310,50 +1343,8 @@ class _DeckScreenState extends State<DeckScreen> {
                       : (_editShortcutsMode
                           ? () => _confirmDeleteShortcut(sc)
                           : () => _runShortcut(sc)),
-                  onLongPress: !online
-                      ? null
-                      : (isAltTab && !_editShortcutsMode
-                          ? _openAltTabHoldPeek
-                          : () => _confirmDeleteShortcut(sc)),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                _resolveShortcutIcon(sc.icon),
-                                color: online ? accent : theme.colorScheme.secondary,
-                                size: 22,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                sc.label,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                              ),
-                              if (isAltTab && !_editShortcutsMode)
-                                Text(
-                                  'Hold: Peek',
-                                  style: TextStyle(fontSize: 9.5, color: accent),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (_editShortcutsMode)
-                        const Positioned(
-                          top: 4,
-                          right: 4,
-                          child: Icon(Icons.cancel_rounded, size: 17, color: Color(0xFFF87171)),
-                        ),
-                    ],
-                  ),
+                  onLongPress: !online ? null : () => _confirmDeleteShortcut(sc),
+                  child: tileCard,
                 );
               },
             ),

@@ -2,6 +2,7 @@ package dev.coredeck.coredeck_mobile
 
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -154,6 +155,18 @@ class MainActivity : FlutterActivity() {
                         }
                     } catch (_: Exception) {
                         result.success(false)
+                    }
+                }
+
+                "setScreenOrientation" -> {
+                    val mode = call.argument<String>("mode")?.trim()?.lowercase() ?: "unspecified"
+                    runOnUiThread {
+                        requestedOrientation = when (mode) {
+                            "sensor_landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                        result.success(true)
                     }
                 }
 

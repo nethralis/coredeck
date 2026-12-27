@@ -285,7 +285,7 @@ class SecondScreenPage extends StatefulWidget {
   State<SecondScreenPage> createState() => _SecondScreenPageState();
 }
 
-class _SecondScreenPageState extends State<SecondScreenPage> {
+class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBindingObserver {
   static const _prefFitModeKey = 'coredeck_2nd_screen_fit_v1';
   static const _prefFpsOverrideKey = 'coredeck_2nd_screen_fps_v1';
   static const _prefGpuModeKey = 'coredeck_2nd_screen_gpu_v1';
@@ -381,17 +381,31 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       },
     );
 
+    WidgetsBinding.instance.addObserver(this);
+    _enforceSensorLandscape();
+    _scheduleToolbarAutoHide();
+    _initPrefsAndConnect();
+  }
+
+  void _enforceSensorLandscape() {
+    NativeMediaBridge.setScreenOrientation('sensor_landscape');
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
     ]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _scheduleToolbarAutoHide();
-    _initPrefsAndConnect();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _enforceSensorLandscape();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _holdTimer?.cancel();
     _toolbarAutoHideTimer?.cancel();
     widget.connectionManager.removeListener(_onConnectionStateChanged);
@@ -404,6 +418,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     _kbFocusNode.dispose();
     _closeStream();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    NativeMediaBridge.setScreenOrientation('portrait');
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     super.dispose();
   }
@@ -1325,38 +1340,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               ),
             ),
 
-          // Subtle top-center tap strip to reveal auto-hidden toolbar with 1 light tap
-          if (!_showOverlay)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: SafeArea(
-                bottom: false,
-                child: Center(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _revealToolbar();
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 6),
-                      child: Container(
-                        width: 44,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.34),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
           // Collapsible Auto-Hide Top Floating Toolbar with smooth 250ms Fade + Slide + IgnorePointer
+          // Zoom indicator ("1.3x Reset") stays anchored cleanly on the right side next to the toggle button.
           Positioned(
             top: 8,
             right: 10,
@@ -1377,7 +1362,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                         child: Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: Material(
-                            color: const Color(0xDC14161B),
+                            color: const Color(0xE814161B),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(11),
                               side: const BorderSide(color: Color(0xFF23262F)),
@@ -1398,184 +1383,181 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                     ),
                   ),
                   Expanded(
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        ValueListenableBuilder<Matrix4>(
-                          valueListenable: _transformController,
-                          builder: (_, matrix, __) {
-                            final scale = matrix.getMaxScaleOnAxis();
-                            if (scale <= 1.03) return const SizedBox.shrink();
-                            return Padding(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: IgnorePointer(
+                        ignoring: !_showOverlay,
+                        child: AnimatedSlide(
+                          duration: const Duration(milliseconds: 250),
+                          curve: Curves.easeOutCubic,
+                          offset: _showOverlay ? Offset.zero : const Offset(0, -0.35),
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 250),
+                            curve: Curves.easeOutCubic,
+                            opacity: _showOverlay ? 1.0 : 0.0,
+                            child: Padding(
                               padding: const EdgeInsets.only(right: 6),
-                              child: _ToolbarPill(
-                                label: '${scale.toStringAsFixed(1)}x Reset',
-                                icon: Icons.zoom_out_map_rounded,
-                                accent: accent,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _resetZoom();
-                                },
-                              ),
-                            );
-                          },
-                        ),
-                        Flexible(
-                          child: IgnorePointer(
-                            ignoring: !_showOverlay,
-                            child: AnimatedSlide(
-                              duration: const Duration(milliseconds: 250),
-                              curve: Curves.easeOutCubic,
-                              offset: _showOverlay ? Offset.zero : const Offset(0, -0.35),
-                              child: AnimatedOpacity(
-                                duration: const Duration(milliseconds: 250),
-                                curve: Curves.easeOutCubic,
-                                opacity: _showOverlay ? 1.0 : 0.0,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xE814161B),
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(color: const Color(0xFF23262F)),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                            decoration: BoxDecoration(
-                                              color: latColor.withValues(alpha: 0.14),
-                                              borderRadius: BorderRadius.circular(8),
-                                              border: Border.all(color: latColor.withValues(alpha: 0.4)),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xEE14161B),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: const Color(0xFF23262F)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: latColor.withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: latColor.withValues(alpha: 0.4)),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              width: 6,
+                                              height: 6,
+                                              decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
                                             ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Container(
-                                                  width: 6,
-                                                  height: 6,
-                                                  decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
-                                                ),
-                                                const SizedBox(width: 5),
-                                                Text(
-                                                  ms != null
-                                                      ? '${connStatus.compactModeLabel} · ${ms}ms'
-                                                      : connStatus.compactModeLabel,
-                                                  style: TextStyle(
-                                                    color: latColor,
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ],
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              ms != null
+                                                  ? '${connStatus.compactModeLabel} · ${ms}ms'
+                                                  : connStatus.compactModeLabel,
+                                              style: TextStyle(
+                                                color: latColor,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                             ),
-                                          ),
-                                          if (_displays.isNotEmpty) ...[
-                                            const SizedBox(width: 7),
-                                            _buildMonitorPicker(accent),
                                           ],
-                                          const SizedBox(width: 6),
-                                          _ToolbarPill(
-                                            label: DisplayTouchMapper.labelForFit(_fitMode),
-                                            icon: Icons.aspect_ratio_rounded,
-                                            accent: accent,
-                                            onTap: _cycleFitMode,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Tooltip(
-                                            message: _perfSummary.isNotEmpty
-                                                ? '$_activeEngineName | $_perfSummary'
-                                                : (_activeEngineName.isEmpty
-                                                    ? 'FPS & Codec'
-                                                    : 'Engine: $_activeEngineName'),
-                                            child: _ToolbarPill(
-                                              label: _activeCodecLabel.isNotEmpty
-                                                  ? '${profile.label} $_activeCodecLabel'
-                                                  : profile.label,
-                                              icon: Icons.speed_rounded,
-                                              accent: accent,
-                                              onTap: _cycleFpsOverride,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Tooltip(
-                                            message: _gpuMode == DisplayGpuMode.eco
-                                                ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
-                                                : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
-                                            child: _ToolbarPill(
-                                              label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
-                                              icon: _gpuMode == DisplayGpuMode.eco
-                                                  ? Icons.eco_rounded
-                                                  : Icons.bolt_rounded,
-                                              accent: _gpuMode == DisplayGpuMode.eco
-                                                  ? const Color(0xFF10B981)
-                                                  : const Color(0xFFF59E0B),
-                                              onTap: _toggleGpuMode,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          IconButton(
-                                            tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                                            visualDensity: VisualDensity.compact,
-                                            color: _showKeyboard ? accent : Colors.white70,
-                                            icon: Icon(
-                                              _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-                                              size: 18,
-                                            ),
-                                            onPressed: () {
-                                              HapticFeedback.selectionClick();
-                                              if (_showKeyboard) {
-                                                _closeSoftKeyboard();
-                                                _scheduleToolbarAutoHide();
-                                              } else {
-                                                _toolbarAutoHideTimer?.cancel();
-                                                _openSoftKeyboard();
-                                              }
-                                            },
-                                          ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
+                                      if (_displays.isNotEmpty) ...[
+                                        const SizedBox(width: 7),
+                                        _buildMonitorPicker(accent),
+                                      ],
+                                      const SizedBox(width: 6),
+                                      _ToolbarPill(
+                                        label: DisplayTouchMapper.labelForFit(_fitMode),
+                                        icon: Icons.aspect_ratio_rounded,
+                                        accent: accent,
+                                        onTap: _cycleFitMode,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Tooltip(
+                                        message: _perfSummary.isNotEmpty
+                                            ? '$_activeEngineName | $_perfSummary'
+                                            : (_activeEngineName.isEmpty
+                                                ? 'FPS & Codec'
+                                                : 'Engine: $_activeEngineName'),
+                                        child: _ToolbarPill(
+                                          label: _activeCodecLabel.isNotEmpty
+                                              ? '${profile.label} $_activeCodecLabel'
+                                              : profile.label,
+                                          icon: Icons.speed_rounded,
+                                          accent: accent,
+                                          onTap: _cycleFpsOverride,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Tooltip(
+                                        message: _gpuMode == DisplayGpuMode.eco
+                                            ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
+                                            : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
+                                        child: _ToolbarPill(
+                                          label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
+                                          icon: _gpuMode == DisplayGpuMode.eco
+                                              ? Icons.eco_rounded
+                                              : Icons.bolt_rounded,
+                                          accent: _gpuMode == DisplayGpuMode.eco
+                                              ? const Color(0xFF10B981)
+                                              : const Color(0xFFF59E0B),
+                                          onTap: _toggleGpuMode,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                                        visualDensity: VisualDensity.compact,
+                                        color: _showKeyboard ? accent : Colors.white70,
+                                        icon: Icon(
+                                          _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () {
+                                          HapticFeedback.selectionClick();
+                                          if (_showKeyboard) {
+                                            _closeSoftKeyboard();
+                                            _scheduleToolbarAutoHide();
+                                          } else {
+                                            _toolbarAutoHideTimer?.cancel();
+                                            _openSoftKeyboard();
+                                          }
+                                        },
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                        Material(
-                          color: _showOverlay
-                              ? const Color(0xDC14161B)
-                              : const Color(0x8814161B),
-                          shape: CircleBorder(
-                            side: BorderSide(
-                              color: _showOverlay
-                                  ? const Color(0xFF23262F)
-                                  : Colors.white.withValues(alpha: 0.14),
-                            ),
-                          ),
-                          child: IconButton(
-                            tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
-                            color: accent,
-                            icon: Icon(
-                              _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
-                              size: 18,
-                            ),
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              if (_showOverlay) {
-                                _toolbarAutoHideTimer?.cancel();
-                                setState(() => _showOverlay = false);
-                              } else {
-                                _revealToolbar();
-                              }
-                            },
-                          ),
+                      ),
+                    ),
+                  ),
+                  ValueListenableBuilder<Matrix4>(
+                    valueListenable: _transformController,
+                    builder: (_, matrix, __) {
+                      final scale = matrix.getMaxScaleOnAxis();
+                      if (scale <= 1.03) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: _ToolbarPill(
+                          label: '${scale.toStringAsFixed(1)}x Reset',
+                          icon: Icons.zoom_out_map_rounded,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            _resetZoom();
+                          },
                         ),
-                      ],
+                      );
+                    },
+                  ),
+                  Material(
+                    color: _showOverlay
+                        ? const Color(0xE814161B)
+                        : const Color(0x9914161B),
+                    shape: CircleBorder(
+                      side: BorderSide(
+                        color: _showOverlay
+                            ? const Color(0xFF23262F)
+                            : Colors.white.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: IconButton(
+                      tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
+                      visualDensity: VisualDensity.compact,
+                      color: accent,
+                      icon: Icon(
+                        _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
+                        size: 18,
+                      ),
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        if (_showOverlay) {
+                          _toolbarAutoHideTimer?.cancel();
+                          setState(() => _showOverlay = false);
+                        } else {
+                          _revealToolbar();
+                        }
+                      },
                     ),
                   ),
                 ],
