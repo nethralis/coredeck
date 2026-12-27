@@ -62,14 +62,16 @@ async function connectWs() {
     } catch (_) {
       return;
     }
-    const { reqId, command, payload } = msg || {};
+    const reqId = msg?.reqId || msg?.id;
+    const command = msg?.command;
+    const payload = msg?.payload || {};
     if (!reqId || !command) return;
 
     try {
-      const result = await handleCommand(command, payload || {});
-      sendResponse(reqId, { ok: true, ...result });
+      const result = await withTimeout(handleCommand(command, payload), 4500);
+      sendResponse(reqId, { ok: true, ...result }, msg?.id);
     } catch (err) {
-      sendResponse(reqId, { ok: false, error: err?.message || String(err) });
+      sendResponse(reqId, { ok: false, error: err?.message || String(err) }, msg?.id);
     }
   };
 
@@ -84,10 +86,29 @@ async function connectWs() {
   };
 }
 
-function sendResponse(reqId, body) {
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('Tab target tidak merespons tepat waktu. Pastikan halaman sudah selesai dimuat.'));
+    }, ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function sendResponse(reqId, body, legacyId) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   try {
-    ws.send(JSON.stringify({ reqId, ...body }));
+    const out = { reqId, id: legacyId ?? reqId, ...body };
+    ws.send(JSON.stringify(out));
   } catch (_) {}
 }
 
@@ -146,6 +167,9 @@ async function handleCommand(command, payload) {
       if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
         throw new Error('Halaman internal browser tidak bisa dikontrol DOM.');
       }
+      if (tab.status && tab.status !== 'complete') {
+        throw new Error('Halaman tab masih dimuat, tunggu selesai dulu.');
+      }
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedDomAction,
@@ -158,6 +182,9 @@ async function handleCommand(command, payload) {
       const tab = await resolveTargetTab(payload.tabId);
       if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
         throw new Error('Halaman internal tidak bisa dirangkum.');
+      }
+      if (tab.status && tab.status !== 'complete') {
+        throw new Error('Halaman masih dimuat, coba lagi sebentar.');
       }
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
@@ -175,10 +202,14 @@ async function handleCommand(command, payload) {
     case 'whatsapp_read': {
       const waTabs = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
       if (!waTabs || waTabs.length === 0) {
-        throw new Error('Tab WhatsApp Web belum dibuka di browser.');
+        throw new Error('Buka tab WhatsApp Web di Helium dulu.');
+      }
+      const waTab = waTabs[0];
+      if (waTab.status && waTab.status !== 'complete') {
+        throw new Error('WhatsApp Web masih loading, tunggu sebentar lalu refresh.');
       }
       const res = await chrome.scripting.executeScript({
-        target: { tabId: waTabs[0].id },
+        target: { tabId: waTab.id },
         func: injectedWhatsAppRead
       });
       return res?.[0]?.result || { chatName: null, messages: [] };
@@ -189,10 +220,14 @@ async function handleCommand(command, payload) {
       if (!text) throw new Error('Teks pesan kosong.');
       const waTabs = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
       if (!waTabs || waTabs.length === 0) {
-        throw new Error('Tab WhatsApp Web belum dibuka di browser.');
+        throw new Error('Buka tab WhatsApp Web di Helium dulu.');
+      }
+      const waTab = waTabs[0];
+      if (waTab.status && waTab.status !== 'complete') {
+        throw new Error('WhatsApp Web masih loading, tunggu sebentar.');
       }
       const res = await chrome.scripting.executeScript({
-        target: { tabId: waTabs[0].id },
+        target: { tabId: waTab.id },
         func: injectedWhatsAppSend,
         args: [text]
       });

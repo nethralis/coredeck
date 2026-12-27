@@ -138,6 +138,20 @@ class DisplayTouchMapper {
     final scaledH = rect.height * safeScale;
 
     final double clampedX;
+    final double clampedY;
+    if (fitMode == DisplayFitMode.fit) {
+      // Keep zoomed/panned Fit surface strictly inside the fitted 16:9 frame so
+      // left/right black bars remain as punch-hole safe margins on ultra-wide phones.
+      final minX = rect.right - rect.right * safeScale;
+      final maxX = rect.left - rect.left * safeScale;
+      clampedX = pan.dx.clamp(minX, maxX);
+
+      final minY = rect.bottom - rect.bottom * safeScale;
+      final maxY = rect.top - rect.top * safeScale;
+      clampedY = pan.dy.clamp(minY, maxY);
+      return Offset(clampedX, clampedY);
+    }
+
     if (scaledW <= boxSize.width) {
       // Narrower than viewport: keep video symmetrically centered
       clampedX = (boxSize.width - scaledW) / 2.0 - rect.left * safeScale;
@@ -148,7 +162,6 @@ class DisplayTouchMapper {
       clampedX = pan.dx.clamp(minX, maxX);
     }
 
-    final double clampedY;
     if (scaledH <= boxSize.height) {
       clampedY = (boxSize.height - scaledH) / 2.0 - rect.top * safeScale;
     } else {
@@ -1638,12 +1651,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             filterQuality: FilterQuality.medium,
           );
 
+    final baseFitFrame = _fitMode == DisplayFitMode.fit
+        ? DisplayTouchMapper.computeRenderRect(
+            boxSize: boxSize,
+            sourceSize: _sourceSize,
+            fitMode: DisplayFitMode.fit,
+          )
+        : null;
+
     // Strictly opaque black canvas behind Texture (ZERO Opacity, ColorFilter, or light scrim),
     // and direct screen-space Positioned.fromRect layout (ZERO Transform matrix layer) so Android
     // Impeller composites the hardware SurfaceProducer texture accurately with crisp true blacks.
+    // In Fit mode, ClipRect clips strictly to the 16:9 frame so letterbox margins stay punch-hole safe!
     return ColoredBox(
       color: Colors.black,
       child: ClipRect(
+        clipper: baseFitFrame != null ? _RectFrameClipper(baseFitFrame) : null,
         child: ValueListenableBuilder<({double scale, Offset pan})>(
           valueListenable: _viewportZoomNotifier,
           child: mediaChild,
@@ -3118,4 +3141,15 @@ class _MiniZoomBtn extends StatelessWidget {
       ),
     );
   }
+}
+
+class _RectFrameClipper extends CustomClipper<Rect> {
+  final Rect frame;
+  const _RectFrameClipper(this.frame);
+
+  @override
+  Rect getClip(Size size) => frame;
+
+  @override
+  bool shouldReclip(covariant _RectFrameClipper oldClipper) => oldClipper.frame != frame;
 }

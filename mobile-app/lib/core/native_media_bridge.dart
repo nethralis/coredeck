@@ -190,6 +190,12 @@ class NativeMediaBridge {
     } catch (_) {}
   }
 
+  static Future<void> flushAudioPlayback() async {
+    try {
+      await _channel.invokeMethod<bool>('audioFlush');
+    } catch (_) {}
+  }
+
   static Future<bool> playTtsAudioBytes(Uint8List mp3Bytes) async {
     try {
       final ok = await _channel.invokeMethod<bool>('playTtsAudio', {'bytes': mp3Bytes});

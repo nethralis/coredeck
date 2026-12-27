@@ -259,15 +259,24 @@ class ClipDropService {
     return raw.whereType<Map<String, dynamic>>().map(BrowseRootItem.fromJson).toList();
   }
 
-  Future<({String currentPath, List<BrowseFileEntry> entries})> browsePcFolder({
+  static final Map<String, Uint8List> _thumbMemCache = <String, Uint8List>{};
+
+  Future<({String currentPath, List<BrowseFileEntry> entries, int totalCount, bool hasMore})>
+      browsePcFolder({
     required String root,
     String path = '',
     String query = '',
+    int offset = 0,
+    int limit = 40,
+    bool refresh = false,
   }) async {
     final (baseUrl, creds) = _requireOnline();
-    final qBuf = StringBuffer('/api/v1/files/browse?root=${Uri.encodeQueryComponent(root)}');
+    final qBuf = StringBuffer(
+      '/api/v1/files/browse?root=${Uri.encodeQueryComponent(root)}&offset=$offset&limit=$limit',
+    );
     if (path.isNotEmpty) qBuf.write('&path=${Uri.encodeQueryComponent(path)}');
     if (query.trim().isNotEmpty) qBuf.write('&q=${Uri.encodeQueryComponent(query.trim())}');
+    if (refresh) qBuf.write('&refresh=true');
     final json = await connectionManager.apiClient.signedGet(
       baseUrl: baseUrl,
       pathAndQuery: qBuf.toString(),
@@ -275,10 +284,46 @@ class ClipDropService {
     );
     final raw = json['entries'] is List ? json['entries'] as List : const [];
     final entries = raw.whereType<Map<String, dynamic>>().map(BrowseFileEntry.fromJson).toList();
+    final total = json['totalCount'] is int ? json['totalCount'] as int : entries.length;
+    final hasMore = json['hasMore'] == true;
     return (
       currentPath: (json['currentPath'] ?? path).toString(),
       entries: entries,
+      totalCount: total,
+      hasMore: hasMore,
     );
+  }
+
+  Uint8List? getCachedBrowseThumbnail(String root, String path) =>
+      _thumbMemCache['$root|$path'];
+
+  Future<Uint8List?> fetchBrowseThumbnailBytes({
+    required String root,
+    required String path,
+    int size = 160,
+  }) async {
+    final key = '$root|$path';
+    final cached = _thumbMemCache[key];
+    if (cached != null) return cached;
+    try {
+      final (baseUrl, creds) = _requireOnline();
+      final q =
+          '/api/v1/files/browse/thumb?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}&size=$size';
+      final bytes = await connectionManager.apiClient.signedGetBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: q,
+        creds: creds,
+        timeout: const Duration(seconds: 8),
+      );
+      if (bytes.isEmpty) return null;
+      if (_thumbMemCache.length >= 140) {
+        _thumbMemCache.remove(_thumbMemCache.keys.first);
+      }
+      _thumbMemCache[key] = bytes;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Uint8List> fetchBrowseFileBytes({

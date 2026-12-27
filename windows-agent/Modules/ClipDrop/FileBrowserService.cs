@@ -1,7 +1,23 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Security.Cryptography;
+using System.Text;
+using CoreDeck.Agent.Modules.Media;
 
 namespace CoreDeck.Agent.Modules.ClipDrop;
+
+public sealed record BrowsePageResult(
+    bool Ok,
+    string CurrentPath,
+    IReadOnlyList<BrowseEntryInfo> Entries,
+    int TotalCount,
+    int Offset,
+    int Limit,
+    bool HasMore,
+    string? Error);
 
 public sealed record BrowseRootInfo(
     string Id,
@@ -31,12 +47,22 @@ public sealed record EphemeralStreamEntry(
 /// </summary>
 public sealed class FileBrowserService
 {
-    private static readonly TimeSpan StreamTokenTtl = TimeSpan.FromMinutes(15);
-    private const int MaxListEntries = 200;
-    private const int MaxSearchEntries = 120;
+    private static readonly TimeSpan StreamTokenTtl = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan ListingCacheTtl = TimeSpan.FromSeconds(15);
+    private const int MaxListEntries = 500;
+    private const int MaxSearchEntries = 160;
+    private const int MaxMemThumbs = 180;
 
     private readonly Dictionary<string, (string Label, string FullPath)> _roots;
     private readonly ConcurrentDictionary<string, EphemeralStreamEntry> _streamTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAtUtc, string CurrentPath, IReadOnlyList<BrowseEntryInfo> AllEntries)> _listingCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte[]> _thumbMemCache = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _videoThumbGate = new(2, 2);
+    private readonly string _thumbCacheDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CoreDeck",
+        "cache",
+        "thumbs");
 
     public FileBrowserService(Dictionary<string, (string Label, string FullPath)>? customRoots = null)
     {
@@ -120,10 +146,25 @@ public sealed class FileBrowserService
         string? relativePath = null,
         string? query = null)
     {
+        var page = BrowsePaged(rootId, relativePath, query, offset: 0, limit: 200, bypassCache: true);
+        return (page.Ok, page.CurrentPath, page.Entries, page.Error);
+    }
+
+    public BrowsePageResult BrowsePaged(
+        string? rootId,
+        string? relativePath = null,
+        string? query = null,
+        int offset = 0,
+        int limit = 40,
+        bool bypassCache = false)
+    {
+        var safeOffset = Math.Max(0, offset);
+        var safeLimit = Math.Clamp(limit, 10, 200);
         var fullDir = ResolveSafePath(rootId, relativePath, out var rootFull);
         if (fullDir is null || rootFull is null)
         {
-            return (false, string.Empty, Array.Empty<BrowseEntryInfo>(), "Folder tidak ada dalam whitelist atau path tidak valid.");
+            return new BrowsePageResult(false, string.Empty, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
+                "Folder tidak ada dalam whitelist atau path tidak valid.");
         }
 
         if (!Directory.Exists(fullDir))
@@ -134,24 +175,198 @@ public sealed class FileBrowserService
             }
             if (!Directory.Exists(fullDir))
             {
-                return (false, string.Empty, Array.Empty<BrowseEntryInfo>(), "Folder tidak ditemukan.");
+                return new BrowsePageResult(false, string.Empty, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
+                    "Folder tidak ditemukan.");
             }
         }
 
         var currentRel = GetRelativeUnixPath(rootFull, fullDir);
         var cleanQuery = (query ?? string.Empty).Trim();
+        var cacheKey = $"{rootId?.Trim()}|{currentRel}|{cleanQuery}";
+        var now = DateTimeOffset.UtcNow;
 
+        IReadOnlyList<BrowseEntryInfo> allEntries;
+        if (!bypassCache &&
+            _listingCache.TryGetValue(cacheKey, out var cached) &&
+            now - cached.CachedAtUtc <= ListingCacheTtl)
+        {
+            allEntries = cached.AllEntries;
+        }
+        else
+        {
+            try
+            {
+                allEntries = string.IsNullOrEmpty(cleanQuery)
+                    ? ListDirectoryDirect(fullDir, rootFull)
+                    : SearchDirectory(fullDir, rootFull, cleanQuery);
+                _listingCache[cacheKey] = (now, currentRel, allEntries);
+            }
+            catch (Exception ex)
+            {
+                return new BrowsePageResult(false, currentRel, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
+                    $"Gagal membaca folder: {ex.Message}");
+            }
+        }
+
+        var slice = allEntries.Skip(safeOffset).Take(safeLimit).ToList();
+        var hasMore = safeOffset + slice.Count < allEntries.Count;
+        return new BrowsePageResult(true, currentRel, slice, allEntries.Count, safeOffset, safeLimit, hasMore, null);
+    }
+
+    public async Task<byte[]?> GetOrGenerateThumbnailAsync(
+        string? rootId,
+        string? relativePath,
+        int maxSize = 160,
+        CancellationToken ct = default)
+    {
+        var fullPath = ResolveSafePath(rootId, relativePath, out _);
+        if (fullPath is null || !File.Exists(fullPath)) return null;
+
+        var cat = GetCategory(fullPath);
+        if (cat is not ("image" or "video")) return null;
+
+        FileInfo fi;
+        try { fi = new FileInfo(fullPath); } catch { return null; }
+
+        var keyRaw = $"{fullPath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{maxSize}";
+        var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(keyRaw))).ToLowerInvariant()[..24];
+
+        if (_thumbMemCache.TryGetValue(keyHash, out var memBytes))
+        {
+            return memBytes;
+        }
+
+        var diskPath = Path.Combine(_thumbCacheDir, keyHash + ".jpg");
+        if (File.Exists(diskPath))
+        {
+            try
+            {
+                var diskBytes = await File.ReadAllBytesAsync(diskPath, ct);
+                CacheThumbInMemory(keyHash, diskBytes);
+                return diskBytes;
+            }
+            catch { }
+        }
+
+        byte[]? generated = cat == "image"
+            ? GenerateImageThumbnail(fullPath, Math.Clamp(maxSize, 80, 320))
+            : await GenerateVideoThumbnailAsync(fullPath, Math.Clamp(maxSize, 80, 320), ct);
+
+        if (generated is { Length: > 0 })
+        {
+            CacheThumbInMemory(keyHash, generated);
+            try
+            {
+                Directory.CreateDirectory(_thumbCacheDir);
+                await File.WriteAllBytesAsync(diskPath, generated, ct);
+            }
+            catch { }
+        }
+        return generated;
+    }
+
+    private void CacheThumbInMemory(string key, byte[] bytes)
+    {
+        if (_thumbMemCache.Count >= MaxMemThumbs)
+        {
+            _thumbMemCache.Clear();
+        }
+        _thumbMemCache[key] = bytes;
+    }
+
+    private static byte[]? GenerateImageThumbnail(string fullPath, int maxSize)
+    {
         try
         {
-            var entries = string.IsNullOrEmpty(cleanQuery)
-                ? ListDirectoryDirect(fullDir, rootFull)
-                : SearchDirectory(fullDir, rootFull, cleanQuery);
+            using var src = Image.FromFile(fullPath);
+            int w = src.Width;
+            int h = src.Height;
+            if (w <= 0 || h <= 0) return null;
 
-            return (true, currentRel, entries, null);
+            double scale = Math.Min(1.0, (double)maxSize / Math.Max(w, h));
+            int dstW = Math.Max(1, (int)Math.Round(w * scale));
+            int dstH = Math.Max(1, (int)Math.Round(h * scale));
+
+            using var bmp = new Bitmap(dstW, dstH);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.CompositingQuality = CompositingQuality.HighSpeed;
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.SmoothingMode = SmoothingMode.HighSpeed;
+                g.DrawImage(src, 0, 0, dstW, dstH);
+            }
+
+            using var ms = new MemoryStream();
+            var jpegCodec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+            if (jpegCodec is not null)
+            {
+                using var ep = new EncoderParameters(1);
+                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 72L);
+                bmp.Save(ms, jpegCodec, ep);
+            }
+            else
+            {
+                bmp.Save(ms, ImageFormat.Jpeg);
+            }
+            return ms.ToArray();
         }
-        catch (Exception ex)
+        catch
         {
-            return (false, currentRel, Array.Empty<BrowseEntryInfo>(), $"Gagal membaca folder: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> GenerateVideoThumbnailAsync(string fullPath, int maxSize, CancellationToken ct)
+    {
+        var ffmpeg = IntelQsvStreamRunner.ResolveFfmpegFullPath();
+        if (string.IsNullOrWhiteSpace(ffmpeg)) return null;
+
+        await _videoThumbGate.WaitAsync(ct);
+        var tmpOut = Path.Combine(Path.GetTempPath(), $"cd_vthumb_{Guid.NewGuid():N}.jpg");
+        try
+        {
+            foreach (var seek in new[] { "00:00:01", "00:00:00" })
+            {
+                try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+                using var proc = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = ffmpeg,
+                        Arguments = $"-hide_banner -loglevel error -y -ss {seek} -i \"{fullPath}\" -frames:v 1 -vf \"scale='min({maxSize},iw)':-2\" -q:v 6 \"{tmpOut}\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardError = true,
+                        RedirectStandardOutput = true
+                    }
+                };
+                proc.Start();
+                using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tCts.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await proc.WaitForExitAsync(tCts.Token);
+                }
+                catch
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                }
+
+                if (File.Exists(tmpOut) && new FileInfo(tmpOut).Length > 0)
+                {
+                    return await File.ReadAllBytesAsync(tmpOut, ct);
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            try { if (File.Exists(tmpOut)) File.Delete(tmpOut); } catch { }
+            _videoThumbGate.Release();
         }
     }
 

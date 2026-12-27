@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class PcmAudioPlayer {
     private val running = AtomicBoolean(false)
-    private val queue = ArrayBlockingQueue<ByteArray>(6)
+    private val queue = ArrayBlockingQueue<ByteArray>(48)
     @Volatile
     private var audioTrack: AudioTrack? = null
     @Volatile
@@ -124,6 +124,19 @@ class PcmAudioPlayer {
         while (!queue.offer(bytes)) {
             queue.poll()
         }
+    }
+
+    @Synchronized
+    fun flush() {
+        queue.clear()
+        val track = audioTrack ?: return
+        try {
+            track.pause()
+            track.flush()
+            if (running.get()) {
+                track.play()
+            }
+        } catch (_: Exception) {}
     }
 
     @Synchronized

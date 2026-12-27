@@ -613,15 +613,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                 isAmber: false,
                                               ),
                                       ),
-                                      if (state == JarvisVisualState.scanning)
-                                        SizedBox(
-                                          width: 22,
-                                          height: 22,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2.2,
-                                            valueColor: AlwaysStoppedAnimation<Color>(accent),
-                                          ),
-                                        ),
                                     ],
                                   ),
                                 ),

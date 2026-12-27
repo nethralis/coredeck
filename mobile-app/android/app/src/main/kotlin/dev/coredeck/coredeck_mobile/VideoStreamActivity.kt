@@ -93,11 +93,28 @@ class VideoStreamActivity : Activity() {
         val controller = MediaController(this)
         controller.setAnchorView(videoView)
         videoView.setMediaController(controller)
-        videoView.setVideoURI(Uri.parse(streamUrl))
+
+        val headers = mapOf(
+            "Connection" to "keep-alive",
+            "Accept" to "*/*",
+        )
+        videoView.setVideoURI(Uri.parse(streamUrl), headers)
 
         videoView.setOnPreparedListener { mp ->
             spinner.visibility = View.GONE
             mp.isLooping = false
+            mp.setOnInfoListener { _, what, _ ->
+                when (what) {
+                    android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
+                        spinner.visibility = View.VISIBLE
+                    }
+                    android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                    android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                        spinner.visibility = View.GONE
+                    }
+                }
+                false
+            }
             videoView.start()
         }
         videoView.setOnErrorListener { _, what, extra ->

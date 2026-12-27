@@ -252,6 +252,11 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "audioFlush" -> {
+                    pcmAudioPlayer.flush()
+                    result.success(true)
+                }
+
                 "playTtsAudio" -> {
                     val bytes = call.argument<ByteArray>("bytes")
                     if (bytes == null || bytes.isEmpty()) {

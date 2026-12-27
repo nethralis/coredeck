@@ -123,4 +123,19 @@ public sealed class AppsModulesTests
         Assert.Equal(PhoneMicService.TargetSampleRate, status.SampleRate);
         Assert.Equal(PhoneMicService.TargetChannels, status.Channels);
     }
+
+    [Fact]
+    public void NaraLiveProxyService_SetupPayloadIncludesAudioAndAllTools()
+    {
+        var json = CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
+            "models/gemini-2.5-flash-native-audio-preview",
+            isEn: false);
+        Assert.Contains("\"AUDIO\"", json);
+        Assert.Contains("open_app", json);
+        Assert.Contains("close_tab", json);
+        Assert.Contains("browser_dom_action", json);
+        Assert.Contains("refryt_control", json);
+        Assert.Contains("discord_voice", json);
+        Assert.Contains("take_screenshot", json);
+    }
 }

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +11,7 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'clipdrop_service.dart';
 import 'connection_manager.dart';
 import 'deck_service.dart';
+import 'hmac_signer.dart';
 import 'jarvis_intent_parser.dart';
 import 'native_media_bridge.dart';
 import 'quick_profiles.dart';
@@ -52,6 +55,7 @@ class NaraChatMessage {
 /// detects a multi-step natural language chain.
 class AgentNaraVoiceFallback implements VoiceIntentFallback {
   final ConnectionManager connectionManager;
+  String? lastFailureMessage;
 
   AgentNaraVoiceFallback(this.connectionManager);
 
@@ -67,6 +71,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
     String locale = 'id_ID',
     List<Map<String, String>> history = const [],
   }) async {
+    lastFailureMessage = null;
     if (!connectionManager.status.isOnline) return null;
     final deck = DeckService(connectionManager);
     final json = await deck.resolveNaraIntent(
@@ -74,6 +79,28 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
       locale: locale,
       history: history,
     );
+    if (json == null) {
+      lastFailureMessage = locale.toLowerCase().startsWith('en')
+          ? 'AI server is busy or timed out. Please try again shortly.'
+          : 'Server AI sedang sibuk atau timeout, coba lagi sebentar.';
+      return null;
+    }
+    if (json['ok'] != true) {
+      final serverReply = (json['reply'] ?? '').toString().trim();
+      final prov = (json['provider'] ?? '').toString().toLowerCase();
+      if (serverReply.isNotEmpty) {
+        lastFailureMessage = serverReply;
+      } else if (prov.contains('timeout') ||
+          prov.contains('503') ||
+          prov.contains('429') ||
+          prov.contains('500') ||
+          prov.contains('error')) {
+        lastFailureMessage = locale.toLowerCase().startsWith('en')
+            ? 'AI server is busy or timed out. Please try again shortly.'
+            : 'Server AI sedang sibuk atau timeout, coba lagi sebentar.';
+      }
+      return null;
+    }
     return JarvisIntentParser.fromNaraJson(transcript, json);
   }
 }
@@ -157,6 +184,13 @@ class JarvisController extends ChangeNotifier {
   bool _isFollowUpListening = false;
   bool _expectFollowUpAfterSpeech = false;
   bool _pausedByExternalMic = false;
+
+  // Gemini Live API WebSocket proxy (/ws/nara-live) state
+  WebSocket? _liveSocket;
+  StreamSubscription<dynamic>? _liveWsSub;
+  bool _liveActive = false;
+  bool _liveAudioPlaying = false;
+  String _liveOutputBuffer = '';
 
   Timer? _autoCollapseTimer;
   Timer? _confirmTimer;
@@ -274,7 +308,7 @@ class JarvisController extends ChangeNotifier {
     _appForeground = foreground;
     if (!foreground) {
       _stopWakeWordListening();
-      if (_visualState == JarvisVisualState.listening) {
+      if (_liveActive || _visualState == JarvisVisualState.listening) {
         cancel();
       }
     } else if (_enabled && _wakeWordEnabled && _visualState == JarvisVisualState.idle) {
@@ -546,9 +580,196 @@ class JarvisController extends ChangeNotifier {
     ).hasMatch(clean);
   }
 
+  Future<bool> _tryStartGeminiLiveSession(int gen) async {
+    if (!connectionManager.status.isOnline || _pausedByExternalMic) return false;
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null) return false;
+
+    await _stopLiveSession();
+    if (gen != _sessionGen) return false;
+
+    final readyCompleter = Completer<bool>();
+    try {
+      final path = '/ws/nara-live?locale=${Uri.encodeQueryComponent(_localeId)}';
+      final wsUri = Uri.parse(baseUrl.replaceFirst('http://', 'ws://') + path);
+      final headers = HmacSigner.buildAuthHeaders(
+        clientId: creds.clientId,
+        clientSecretBase64: creds.clientSecretBase64,
+        method: 'GET',
+        pathAndQuery: path,
+      );
+
+      final socket = await WebSocket.connect(wsUri.toString(), headers: headers)
+          .timeout(const Duration(seconds: 4));
+      if (gen != _sessionGen) {
+        try {
+          await socket.close();
+        } catch (_) {}
+        return false;
+      }
+
+      socket.pingInterval = const Duration(seconds: 20);
+      _liveSocket = socket;
+      _liveOutputBuffer = '';
+
+      _liveWsSub = socket.listen(
+        (event) async {
+          if (gen != _sessionGen) return;
+          if (event is List<int>) {
+            final bytes = event is Uint8List ? event : Uint8List.fromList(event);
+            if (!_liveAudioPlaying) {
+              _liveAudioPlaying = true;
+              _visualState = JarvisVisualState.speaking;
+              notifyListeners();
+            }
+            await NativeMediaBridge.enqueueAudioPcm(bytes);
+            return;
+          }
+          if (event is String) {
+            try {
+              final map = jsonDecode(event);
+              if (map is! Map<String, dynamic>) return;
+              final type = (map['type'] ?? '').toString();
+              if (type == 'live_ready') {
+                final rate = map['sampleRate'] is int ? map['sampleRate'] as int : 24000;
+                final ch = map['channels'] is int ? map['channels'] as int : 1;
+                await NativeMediaBridge.startAudioPlayback(sampleRate: rate, channels: ch);
+                NativeMediaBridge.setMicCallbacks(
+                  onPcmChunk: (pcm) {
+                    final s = _liveSocket;
+                    if (_liveActive && s != null && s.readyState == WebSocket.open) {
+                      try {
+                        s.add(pcm);
+                      } catch (_) {}
+                    }
+                  },
+                  onLevel: (lvl) {
+                    if (gen == _sessionGen && _liveActive) {
+                      final mapped = (0.14 + lvl * 0.86).clamp(0.12, 1.0);
+                      if ((mapped - _soundLevel).abs() > 0.03) {
+                        _soundLevel = mapped;
+                        notifyListeners();
+                      }
+                    }
+                  },
+                );
+                final micOk = await NativeMediaBridge.startPhoneMicCapture();
+                if (!micOk) {
+                  if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+                  await _stopLiveSession();
+                  return;
+                }
+                _liveActive = true;
+                _visualState = JarvisVisualState.listening;
+                _liveTranscript = '';
+                _responseText = isEnglish ? 'Nara Live connected' : 'Nara Live aktif';
+                notifyListeners();
+                if (!readyCompleter.isCompleted) readyCompleter.complete(true);
+              } else if (type == 'interrupted') {
+                // Instant barge-in: flush AudioTrack immediately when user interrupts Nara
+                _liveAudioPlaying = false;
+                await NativeMediaBridge.flushAudioPlayback();
+                _visualState = JarvisVisualState.listening;
+                notifyListeners();
+              } else if (type == 'input_transcript') {
+                final txt = (map['text'] ?? '').toString().trim();
+                if (txt.isNotEmpty) {
+                  _liveTranscript = txt;
+                  notifyListeners();
+                }
+              } else if (type == 'output_transcript') {
+                final txt = (map['text'] ?? '').toString();
+                if (txt.isNotEmpty) {
+                  _liveOutputBuffer = (_liveOutputBuffer + txt).trim();
+                  _responseText = _liveOutputBuffer;
+                  notifyListeners();
+                }
+              } else if (type == 'tool_executed') {
+                final summary = (map['summary'] ?? '').toString().trim();
+                if (summary.isNotEmpty) {
+                  _responseText = summary;
+                  _appendMessage(NaraMessageRole.assistant, summary);
+                  notifyListeners();
+                }
+              } else if (type == 'turn_complete') {
+                _liveAudioPlaying = false;
+                if (_liveOutputBuffer.isNotEmpty) {
+                  _appendMessage(NaraMessageRole.assistant, _liveOutputBuffer);
+                  _liveOutputBuffer = '';
+                }
+                _visualState = JarvisVisualState.listening;
+                notifyListeners();
+              } else if (type == 'live_error') {
+                if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+                await _stopLiveSession();
+              } else if (type == 'live_idle_timeout') {
+                await _stopLiveSession();
+                if (gen == _sessionGen) _collapseToIdle();
+              }
+            } catch (_) {}
+          }
+        },
+        onDone: () {
+          if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+          if (_liveActive) {
+            _stopLiveSession();
+            if (gen == _sessionGen) _collapseToIdle();
+          }
+        },
+        onError: (_) {
+          if (!readyCompleter.isCompleted) readyCompleter.complete(false);
+          if (_liveActive) {
+            _stopLiveSession();
+            if (gen == _sessionGen) _collapseToIdle();
+          }
+        },
+      );
+
+      final ready = await readyCompleter.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => false,
+      );
+      if (!ready) {
+        await _stopLiveSession();
+      }
+      return ready;
+    } catch (_) {
+      await _stopLiveSession();
+      return false;
+    }
+  }
+
+  Future<void> _stopLiveSession() async {
+    final wasActive = _liveActive || _liveSocket != null;
+    _liveActive = false;
+    _liveAudioPlaying = false;
+    _liveOutputBuffer = '';
+
+    if (wasActive) {
+      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+      await NativeMediaBridge.stopPhoneMicCapture();
+      await NativeMediaBridge.stopAudioPlayback();
+    }
+
+    await _liveWsSub?.cancel();
+    _liveWsSub = null;
+    final s = _liveSocket;
+    _liveSocket = null;
+    if (s != null) {
+      try {
+        if (s.readyState == WebSocket.open) {
+          s.add(jsonEncode({'type': 'close'}));
+        }
+        await s.close();
+      } catch (_) {}
+    }
+  }
+
   Future<void> startListening({bool isFollowUp = false, bool skipHaptic = false}) async {
     if (!_enabled) return;
     _stopWakeWordListening();
+    await _stopLiveSession();
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
     _followUpSilenceTimer?.cancel();
@@ -569,6 +790,17 @@ class JarvisController extends ChangeNotifier {
       }
     }
     await _stopAllSpeech();
+
+    // Prefer Gemini Live API bidirectional audio stream when PC is online (automatic fallback to STT if unavailable)
+    if (!isFollowUp && connectionManager.status.isOnline && !_pausedByExternalMic) {
+      _visualState = JarvisVisualState.listening;
+      _liveTranscript = '';
+      _responseText = isEnglish ? 'Connecting Nara Live...' : 'Menghubungkan Nara Live...';
+      _soundLevel = 0.24;
+      notifyListeners();
+      final liveStarted = await _tryStartGeminiLiveSession(gen);
+      if (liveStarted || gen != _sessionGen) return;
+    }
 
     final ready = await _ensureSttReady();
     if (gen != _sessionGen) return;
@@ -754,6 +986,7 @@ class JarvisController extends ChangeNotifier {
   Future<void> cancel() async {
     _sessionGen++;
     _speechRequestId++;
+    await _stopLiveSession();
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
     _followUpSilenceTimer?.cancel();
@@ -853,11 +1086,15 @@ class JarvisController extends ChangeNotifier {
 
     if (!intent.isKnown) {
       _isHandlingCommand = false;
+      final aiFailure = fallback is AgentNaraVoiceFallback
+          ? (fallback as AgentNaraVoiceFallback).lastFailureMessage
+          : null;
       _showResult(
         JarvisVisualState.warning,
-        isEnglish
-            ? 'Sorry, I did not catch that command.'
-            : 'Maaf, Nara belum menangkap perintahnya.',
+        aiFailure ??
+            (isEnglish
+                ? 'Sorry, I did not catch that command.'
+                : 'Maaf, Nara belum menangkap perintahnya.'),
         speak: speakReply,
         gen: gen,
       );

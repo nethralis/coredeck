@@ -579,7 +579,7 @@ public sealed class NaraAssistantService
         foreach (var provider in attempts)
         {
             NaraResolveResult res = provider == "gemini"
-                ? await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, ct)
+                ? await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, isEn, ct)
                 : await CallGroqAsync(groqKey!, systemPrompt, cleanHistory, transcript, ct);
 
             if (res.Ok)
@@ -590,7 +590,32 @@ public sealed class NaraAssistantService
             lastFailure = res;
         }
 
-        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "ai_error", Array.Empty<NaraActionStep>());
+        if (lastFailure is not null && string.IsNullOrWhiteSpace(lastFailure.Reply))
+        {
+            var p = lastFailure.Provider ?? string.Empty;
+            if (p.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
+                p.Contains("http_503", StringComparison.OrdinalIgnoreCase) ||
+                p.Contains("http_429", StringComparison.OrdinalIgnoreCase) ||
+                p.Contains("http_500", StringComparison.OrdinalIgnoreCase))
+            {
+                return lastFailure with
+                {
+                    Reply = isEn
+                        ? "AI server is busy or timed out. Please try again shortly."
+                        : "Server AI sedang sibuk atau timeout, coba lagi sebentar."
+                };
+            }
+        }
+
+        return lastFailure ?? new NaraResolveResult(
+            false,
+            "unknown",
+            null,
+            null,
+            null,
+            isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
+            "ai_error",
+            Array.Empty<NaraActionStep>());
     }
 
     private async Task<NaraResolveResult> CallGeminiWithFallbackAsync(
@@ -598,13 +623,14 @@ public sealed class NaraAssistantService
         string systemPrompt,
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
+        bool isEn,
         CancellationToken ct)
     {
         var modelChain = new (string Model, int TimeoutSec)[]
         {
-            (GeminiPrimaryModel, 5),
-            (GeminiFallbackModel, 14),
-            (GeminiLatestFallbackModel, 12),
+            (GeminiPrimaryModel, 6),
+            (GeminiFallbackModel, 10),
+            (GeminiLatestFallbackModel, 10),
         };
 
         var now = DateTimeOffset.UtcNow;
@@ -617,7 +643,12 @@ public sealed class NaraAssistantService
         for (int i = 0; i < ordered.Count; i++)
         {
             var (model, timeoutSec) = ordered[i];
-            var attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, timeoutSec, ct);
+            // Always pass thinkingBudget: 0 for razor-fast text/intent replies; retry without it only if HTTP 400 rejects thinkingConfig.
+            var attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: true, timeoutSec, ct);
+            if (!attempt.Result.Ok && attempt.StatusCode == 400)
+            {
+                attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, timeoutSec, ct);
+            }
             if (attempt.Result.Ok)
             {
                 _modelCooldownUntil.TryRemove(model, out _);
@@ -630,13 +661,32 @@ public sealed class NaraAssistantService
                 break;
             }
 
-            // Temporarily deprioritize timed-out/404/503 models for 10 min so follow-up turns stay fast
-            _modelCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(10);
+            // Short cooldown (15s for 503/timeout/429, 60s for 404) so Nara NEVER gets stuck on gemini-flash-latest!
+            var cooldown = attempt.StatusCode == 404 ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(15);
+            _modelCooldownUntil[model] = DateTimeOffset.UtcNow.Add(cooldown);
             var nextModel = ordered[i + 1].Model;
-            AppendAiLog($"GEMINI fallback {model} -> {nextModel} (status={attempt.StatusCode})");
+            AppendAiLog($"GEMINI fallback {model} -> {nextModel} (status={attempt.StatusCode}, cooldown={cooldown.TotalSeconds:0}s)");
         }
 
-        return lastResult ?? new NaraResolveResult(false, "unknown", null, null, null, null, "gemini:error", Array.Empty<NaraActionStep>());
+        if (lastResult is not null && string.IsNullOrWhiteSpace(lastResult.Reply))
+        {
+            return lastResult with
+            {
+                Reply = isEn
+                    ? "AI server is busy or timed out. Please try again shortly."
+                    : "Server AI sedang sibuk atau timeout, coba lagi sebentar."
+            };
+        }
+
+        return lastResult ?? new NaraResolveResult(
+            false,
+            "unknown",
+            null,
+            null,
+            null,
+            isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
+            "gemini:error",
+            Array.Empty<NaraActionStep>());
     }
 
     private async Task<(NaraResolveResult Result, bool ShouldFallbackModel, int StatusCode)> CallGeminiModelAsync(
