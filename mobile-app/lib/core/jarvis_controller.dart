@@ -152,10 +152,14 @@ class JarvisController extends ChangeNotifier {
   String _lastSpokenText = '';
   DateTime _lastSpokenAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _speechInProgress = false;
+  bool _isFollowUpListening = false;
+  bool _expectFollowUpAfterSpeech = false;
 
   Timer? _autoCollapseTimer;
   Timer? _confirmTimer;
   Timer? _wakeRestartTimer;
+  Timer? _followUpSilenceTimer;
+  Timer? _followUpStartTimer;
 
   JarvisController(
     this.connectionManager, {
@@ -338,7 +342,23 @@ class JarvisController extends ChangeNotifier {
         _visualState == JarvisVisualState.success ||
         _visualState == JarvisVisualState.warning) {
       _autoCollapseTimer?.cancel();
-      _autoCollapseTimer = Timer(const Duration(milliseconds: 650), _collapseToIdle);
+      if (_expectFollowUpAfterSpeech && _enabled && _appForeground) {
+        _expectFollowUpAfterSpeech = false;
+        _followUpStartTimer?.cancel();
+        // Brief breath after TTS ends so Android AudioFocus releases & mic won't catch TTS echo
+        _followUpStartTimer = Timer(const Duration(milliseconds: 280), () {
+          if (_enabled &&
+              _appForeground &&
+              !_speechInProgress &&
+              _visualState != JarvisVisualState.idle &&
+              _visualState != JarvisVisualState.confirming) {
+            startListening(isFollowUp: true);
+          }
+        });
+      } else {
+        _expectFollowUpAfterSpeech = false;
+        _autoCollapseTimer = Timer(const Duration(milliseconds: 650), _collapseToIdle);
+      }
     }
   }
 
@@ -419,7 +439,7 @@ class JarvisController extends ChangeNotifier {
         onError: (_) {
           if (_wakeWordListening) {
             _wakeWordListening = false;
-            _scheduleWakeWordLoop(delayMs: 1800);
+            _scheduleWakeWordLoop(delayMs: 1200);
             return;
           }
           if (_visualState == JarvisVisualState.listening &&
@@ -427,6 +447,9 @@ class JarvisController extends ChangeNotifier {
               !_finalHandledForCurrentSession) {
             if (_liveTranscript.trim().isNotEmpty) {
               _handleFinalTranscript(_liveTranscript, _sessionGen, speakReply: true);
+            } else if (_isFollowUpListening) {
+              // Silent 7s follow-up expiry -> close cleanly back to Idle without warning
+              _collapseToIdle();
             } else {
               _showResult(
                 JarvisVisualState.warning,
@@ -436,6 +459,12 @@ class JarvisController extends ChangeNotifier {
                 gen: _sessionGen,
               );
             }
+          } else if (_enabled &&
+              _wakeWordEnabled &&
+              _appForeground &&
+              _visualState == JarvisVisualState.idle &&
+              !_speechInProgress) {
+            _scheduleWakeWordLoop(delayMs: 1400);
           }
         },
       );
@@ -474,44 +503,86 @@ class JarvisController extends ChangeNotifier {
     await _handleFinalTranscript(clean, gen, speakReply: speakReply);
   }
 
-  Future<void> startListening() async {
+  static bool _isFollowUpDismissal(String text) {
+    final clean = text
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\w\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (clean.isEmpty) return false;
+    return RegExp(
+      r'^(?:udah|sudah|cukup|cukup deh|udah deh|sudah cukup|makasih|terima kasih|thanks|thank you|done|stop|tutup|selesai|bye|nggak|tidak|engga|gak|gak ada|tidak ada|ga ada|nope|no thanks)$',
+    ).hasMatch(clean);
+  }
+
+  Future<void> startListening({bool isFollowUp = false, bool skipHaptic = false}) async {
     if (!_enabled) return;
     _stopWakeWordListening();
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
+    _followUpSilenceTimer?.cancel();
+    _followUpStartTimer?.cancel();
     _pendingConfirmIntent = null;
     _isHandlingCommand = false;
     _finalHandledForCurrentSession = false;
+    _isFollowUpListening = isFollowUp;
+    _expectFollowUpAfterSpeech = false;
     _speechRequestId++;
     final gen = ++_sessionGen;
 
-    HapticFeedback.mediumImpact();
+    if (!skipHaptic) {
+      if (isFollowUp) {
+        HapticFeedback.selectionClick();
+      } else {
+        HapticFeedback.mediumImpact();
+      }
+    }
     await _stopAllSpeech();
 
     final ready = await _ensureSttReady();
     if (gen != _sessionGen) return;
     if (!ready) {
-      _showResult(
-        JarvisVisualState.warning,
-        isEnglish
-            ? 'Speech recognition unavailable.'
-            : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.',
-        speak: false,
-        recordInHistory: false,
-        gen: gen,
-      );
+      if (isFollowUp) {
+        _collapseToIdle();
+      } else {
+        _showResult(
+          JarvisVisualState.warning,
+          isEnglish
+              ? 'Speech recognition unavailable.'
+              : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.',
+          speak: false,
+          recordInHistory: false,
+          gen: gen,
+        );
+      }
       return;
     }
 
     try {
-      await _stt.stop();
+      await _stt.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 90));
     } catch (_) {}
+    if (gen != _sessionGen) return;
 
     _visualState = JarvisVisualState.listening;
     _liveTranscript = '';
     _responseText = '';
-    _soundLevel = 0.16;
+    _soundLevel = isFollowUp ? 0.22 : 0.26;
     notifyListeners();
+
+    if (isFollowUp) {
+      _followUpSilenceTimer = Timer(const Duration(seconds: 7), () {
+        if (gen == _sessionGen &&
+            _visualState == JarvisVisualState.listening &&
+            _liveTranscript.trim().isEmpty &&
+            !_isHandlingCommand) {
+          try {
+            _stt.cancel();
+          } catch (_) {}
+          _collapseToIdle();
+        }
+      });
+    }
 
     try {
       await _stt.listen(
@@ -521,18 +592,21 @@ class JarvisController extends ChangeNotifier {
           cancelOnError: true,
           listenMode: ListenMode.confirmation,
         ),
-        listenFor: const Duration(seconds: 12),
-        pauseFor: const Duration(milliseconds: 2100),
+        listenFor: isFollowUp ? const Duration(seconds: 15) : const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 5),
         onSoundLevelChange: (level) {
           if (gen != _sessionGen || _visualState != JarvisVisualState.listening) return;
-          final normalized = ((level + 2.0) / 12.0).clamp(0.08, 1.0);
-          if ((normalized - _soundLevel).abs() > 0.025) {
+          final normalized = ((level + 2.0) / 12.0).clamp(0.10, 1.0);
+          if ((normalized - _soundLevel).abs() > 0.02) {
             _soundLevel = normalized;
             notifyListeners();
           }
         },
         onResult: (result) {
           if (gen != _sessionGen || _isHandlingCommand || _finalHandledForCurrentSession) return;
+          if (result.recognizedWords.trim().isNotEmpty) {
+            _followUpSilenceTimer?.cancel();
+          }
           _liveTranscript = result.recognizedWords;
           notifyListeners();
           if (result.finalResult) {
@@ -541,13 +615,17 @@ class JarvisController extends ChangeNotifier {
         },
       );
     } catch (_) {
-      _showResult(
-        JarvisVisualState.warning,
-        isEnglish ? 'Failed to start listening.' : 'Gagal mulai mendengarkan.',
-        speak: false,
-        recordInHistory: false,
-        gen: gen,
-      );
+      if (isFollowUp) {
+        _collapseToIdle();
+      } else {
+        _showResult(
+          JarvisVisualState.warning,
+          isEnglish ? 'Failed to start listening.' : 'Gagal mulai mendengarkan.',
+          speak: false,
+          recordInHistory: false,
+          gen: gen,
+        );
+      }
     }
   }
 
@@ -555,8 +633,12 @@ class JarvisController extends ChangeNotifier {
     if (_wakeWordListening) {
       if (status == 'done' || status == 'notListening') {
         _wakeWordListening = false;
-        if (_enabled && _wakeWordEnabled && _appForeground && _visualState == JarvisVisualState.idle) {
-          _scheduleWakeWordLoop(delayMs: 900);
+        if (_enabled &&
+            _wakeWordEnabled &&
+            _appForeground &&
+            _visualState == JarvisVisualState.idle &&
+            !_speechInProgress) {
+          _scheduleWakeWordLoop(delayMs: 750);
         }
       }
       return;
@@ -571,25 +653,64 @@ class JarvisController extends ChangeNotifier {
       } else {
         _collapseToIdle();
       }
+      return;
+    }
+
+    if ((status == 'done' || status == 'notListening') &&
+        _enabled &&
+        _wakeWordEnabled &&
+        _appForeground &&
+        _visualState == JarvisVisualState.idle &&
+        !_speechInProgress &&
+        !_isHandlingCommand) {
+      _scheduleWakeWordLoop(delayMs: 900);
     }
   }
 
-  void _scheduleWakeWordLoop({int delayMs = 1000}) {
+  void _scheduleWakeWordLoop({int delayMs = 900}) {
     _wakeRestartTimer?.cancel();
-    if (!_enabled || !_wakeWordEnabled || !_appForeground || _visualState != JarvisVisualState.idle) {
+    if (!_enabled ||
+        !_wakeWordEnabled ||
+        !_appForeground ||
+        _visualState != JarvisVisualState.idle ||
+        _speechInProgress) {
       return;
     }
     _wakeRestartTimer = Timer(Duration(milliseconds: delayMs), _startWakeWordPass);
   }
 
   Future<void> _startWakeWordPass() async {
-    if (!_enabled || !_wakeWordEnabled || !_appForeground || _visualState != JarvisVisualState.idle) {
+    if (!_enabled ||
+        !_wakeWordEnabled ||
+        !_appForeground ||
+        _visualState != JarvisVisualState.idle ||
+        _speechInProgress) {
       return;
     }
     if (_wakeWordListening || _isHandlingCommand) return;
 
     final ready = await _ensureSttReady();
-    if (!ready || !_appForeground || _visualState != JarvisVisualState.idle) return;
+    if (!ready ||
+        !_appForeground ||
+        _visualState != JarvisVisualState.idle ||
+        _speechInProgress) {
+      return;
+    }
+
+    // Ensure previous Android SpeechRecognizer session is completely released before starting
+    if (_stt.isListening) {
+      try {
+        await _stt.cancel();
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      } catch (_) {}
+    }
+    if (!_enabled ||
+        !_wakeWordEnabled ||
+        !_appForeground ||
+        _visualState != JarvisVisualState.idle ||
+        _speechInProgress) {
+      return;
+    }
 
     _wakeWordListening = true;
     try {
@@ -597,33 +718,40 @@ class JarvisController extends ChangeNotifier {
         localeId: _localeId,
         listenOptions: SpeechListenOptions(
           partialResults: true,
-          cancelOnError: true,
+          cancelOnError: false,
           listenMode: ListenMode.dictation,
         ),
-        listenFor: const Duration(seconds: 25),
-        pauseFor: const Duration(seconds: 4),
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 5),
         onResult: (result) {
           if (!_wakeWordListening || !_appForeground || _visualState != JarvisVisualState.idle) return;
           final lower = result.recognizedWords.toLowerCase();
-          if (RegExp(r'\bnara\b').hasMatch(lower)) {
+          if (RegExp(r'\b(nara|narah)\b').hasMatch(lower)) {
             _stopWakeWordListening();
-            final afterNara = lower.replaceFirst(RegExp(r'^.*?\bnara\b'), '').trim();
+            HapticFeedback.mediumImpact();
+            final afterNara = lower.replaceFirst(RegExp(r'^.*?\b(?:nara|narah)\b'), '').trim();
             if (afterNara.length >= 3 && result.finalResult) {
               _finalHandledForCurrentSession = false;
               final gen = ++_sessionGen;
               _visualState = JarvisVisualState.thinking;
               _liveTranscript = result.recognizedWords;
+              _soundLevel = 0.45;
               notifyListeners();
               _handleFinalTranscript(result.recognizedWords, gen, speakReply: true);
             } else {
-              startListening();
+              // Immediately expand orb & animate wave while transitioning into active listening
+              _visualState = JarvisVisualState.listening;
+              _liveTranscript = '';
+              _soundLevel = 0.42;
+              notifyListeners();
+              startListening(isFollowUp: false, skipHaptic: true);
             }
           }
         },
       );
     } catch (_) {
       _wakeWordListening = false;
-      _scheduleWakeWordLoop(delayMs: 2500);
+      _scheduleWakeWordLoop(delayMs: 1800);
     }
   }
 
@@ -657,9 +785,13 @@ class JarvisController extends ChangeNotifier {
     _speechRequestId++;
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
+    _followUpSilenceTimer?.cancel();
+    _followUpStartTimer?.cancel();
     _pendingConfirmIntent = null;
     _isHandlingCommand = false;
     _finalHandledForCurrentSession = false;
+    _isFollowUpListening = false;
+    _expectFollowUpAfterSpeech = false;
     try {
       await _stt.cancel();
     } catch (_) {}
@@ -679,8 +811,22 @@ class JarvisController extends ChangeNotifier {
       return;
     }
 
+    _followUpSilenceTimer?.cancel();
     final clean = transcript.trim();
     if (clean.isEmpty) {
+      _collapseToIdle();
+      return;
+    }
+
+    // Conversational dismissal ("udah", "cukup", "makasih", "done", "stop", etc.) -> exit cleanly to Idle
+    if (_isFollowUpDismissal(clean)) {
+      _lastHandledSessionGen = gen;
+      _finalHandledForCurrentSession = true;
+      _expectFollowUpAfterSpeech = false;
+      _isFollowUpListening = false;
+      try {
+        await _stt.stop();
+      } catch (_) {}
       _collapseToIdle();
       return;
     }
@@ -1222,8 +1368,12 @@ class JarvisController extends ChangeNotifier {
     }
     notifyListeners();
     if (speak) {
+      // Conversational Follow-Up Mode: after Nara finishes speaking a voice response,
+      // automatically re-open Listening for ~7s to catch follow-up commands!
+      _expectFollowUpAfterSpeech = state == JarvisVisualState.success;
       _speakOnce(message, gen: gen, enterSpeakingVisual: state == JarvisVisualState.success);
     } else {
+      _expectFollowUpAfterSpeech = false;
       _autoCollapseTimer?.cancel();
       _autoCollapseTimer = Timer(Duration(milliseconds: autoHideMs), _collapseToIdle);
     }
@@ -1232,11 +1382,15 @@ class JarvisController extends ChangeNotifier {
   void _collapseToIdle() {
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
+    _followUpSilenceTimer?.cancel();
+    _followUpStartTimer?.cancel();
     _visualState = JarvisVisualState.idle;
     _liveTranscript = '';
     _responseText = '';
     _pendingConfirmIntent = null;
     _soundLevel = 0.0;
+    _isFollowUpListening = false;
+    _expectFollowUpAfterSpeech = false;
     notifyListeners();
     if (_enabled && _wakeWordEnabled && _appForeground && !_speechInProgress) {
       _scheduleWakeWordLoop(delayMs: 800);
@@ -1249,6 +1403,8 @@ class JarvisController extends ChangeNotifier {
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
     _wakeRestartTimer?.cancel();
+    _followUpSilenceTimer?.cancel();
+    _followUpStartTimer?.cancel();
     monitorSwitchRequest.dispose();
     activeVideoBounds.dispose();
     latestClipDropScreenshot.dispose();
