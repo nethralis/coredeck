@@ -443,7 +443,7 @@ class DeckService {
         pathAndQuery: '/api/v1/nara/resolve',
         creds: creds,
         payload: {'transcript': transcript, 'locale': locale},
-        timeout: const Duration(seconds: 18),
+        timeout: const Duration(seconds: 35),
       );
     } catch (_) {
       return null;

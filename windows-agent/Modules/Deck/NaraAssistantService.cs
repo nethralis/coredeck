@@ -32,8 +32,30 @@ public sealed class NaraAssistantService
     public const string DefaultOllamaModel = "qwen2.5:3b";
     public const string OllamaBaseUrl = "http://127.0.0.1:11434";
 
-    private static readonly HttpClient OllamaHttp = new() { Timeout = TimeSpan.FromSeconds(18) };
-    private static readonly HttpClient PingHttp = new() { Timeout = TimeSpan.FromMilliseconds(900) };
+    private static readonly HttpClient OllamaHttp = new() { Timeout = TimeSpan.FromSeconds(35) };
+    private static readonly HttpClient PingHttp = new() { Timeout = TimeSpan.FromMilliseconds(1200) };
+
+    public static string OllamaLogPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CoreDeck",
+        "logs",
+        "nara_ollama.log");
+
+    private static void AppendOllamaLog(string line)
+    {
+        try
+        {
+            var path = OllamaLogPath;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (File.Exists(path) && new FileInfo(path).Length > 128 * 1024)
+            {
+                File.WriteAllText(path, string.Empty);
+            }
+            File.AppendAllText(path, $"[{DateTimeOffset.Now:HH:mm:ss.fff}] {line}{Environment.NewLine}");
+        }
+        catch { }
+    }
 
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -260,7 +282,9 @@ public sealed class NaraAssistantService
 
         try
         {
+            AppendOllamaLog($"RESOLVE start transcript=\"{transcript}\" locale={locale}");
             var ready = await EnsureOllamaRunningOnDemandAsync(ct);
+            AppendOllamaLog($"RESOLVE ollama_ready={ready}");
             if (!ready)
             {
                 return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_offline");
@@ -287,12 +311,14 @@ public sealed class NaraAssistantService
 
             using var content = new StringContent(reqBody, Encoding.UTF8, "application/json");
             using var resp = await OllamaHttp.PostAsync($"{OllamaBaseUrl}/api/chat", content, ct);
+            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            AppendOllamaLog($"RESOLVE http={(int)resp.StatusCode} bodyLen={rawJson.Length}");
             if (!resp.IsSuccessStatusCode)
             {
+                AppendOllamaLog($"RESOLVE http_error body={rawJson}");
                 return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_http_error");
             }
 
-            var rawJson = await resp.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(rawJson);
             string? modelContent = null;
             if (doc.RootElement.TryGetProperty("message", out var msgEl) &&
@@ -301,10 +327,14 @@ public sealed class NaraAssistantService
                 modelContent = cntEl.GetString();
             }
 
-            return ParseOllamaModelJson(modelContent);
+            AppendOllamaLog($"RESOLVE model_json={modelContent}");
+            var parsed = ParseOllamaModelJson(modelContent);
+            AppendOllamaLog($"RESOLVE parsed ok={parsed.Ok} intent={parsed.Intent} target={parsed.Target} secondary={parsed.SecondaryTarget} num={parsed.NumberValue}");
+            return parsed;
         }
-        catch
+        catch (Exception ex)
         {
+            AppendOllamaLog($"RESOLVE exception={ex.GetType().Name}: {ex.Message}");
             return new NaraOllamaIntentResult(false, "unknown", null, null, null, null, "ollama_error");
         }
     }
@@ -429,6 +459,7 @@ public sealed class NaraAssistantService
             if (await IsOllamaReachableAsync(ct)) return true;
 
             var ollamaExe = FindOllamaExecutable();
+            AppendOllamaLog($"START_ONDEMAND exe={ollamaExe ?? "(null)"}");
             if (ollamaExe is null) return false;
 
             try
@@ -437,21 +468,29 @@ public sealed class NaraAssistantService
                 {
                     FileName = ollamaExe,
                     Arguments = "serve",
+                    WorkingDirectory = Path.GetDirectoryName(ollamaExe) ?? string.Empty,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WindowStyle = ProcessWindowStyle.Hidden
                 });
             }
-            catch
+            catch (Exception ex)
             {
+                AppendOllamaLog($"START_ONDEMAND failed={ex.Message}");
                 return false;
             }
 
-            for (int i = 0; i < 8; i++)
+            // Wait up to 10s (25 x 400ms) for cold-start ollama serve to bind 127.0.0.1:11434
+            for (int i = 0; i < 25; i++)
             {
-                await Task.Delay(350, ct);
-                if (await IsOllamaReachableAsync(ct)) return true;
+                await Task.Delay(400, ct);
+                if (await IsOllamaReachableAsync(ct))
+                {
+                    AppendOllamaLog($"START_ONDEMAND ready_after_ms={(i + 1) * 400}");
+                    return true;
+                }
             }
+            AppendOllamaLog("START_ONDEMAND timeout_waiting_for_port_11434");
             return false;
         }
         finally
@@ -475,18 +514,23 @@ public sealed class NaraAssistantService
 
     private static string? FindOllamaExecutable()
     {
-        var local = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Programs",
-            "Ollama",
-            "ollama.exe");
-        if (File.Exists(local)) return local;
+        var candidates = new List<string>
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Ollama", "ollama.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local", "Programs", "Ollama", "ollama.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Ollama", "ollama.exe")
+        };
 
-        var prog = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            "Ollama",
-            "ollama.exe");
-        if (File.Exists(prog)) return prog;
+        var localAppEnv = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (!string.IsNullOrWhiteSpace(localAppEnv))
+        {
+            candidates.Insert(0, Path.Combine(localAppEnv, "Programs", "Ollama", "ollama.exe"));
+        }
+
+        foreach (var c in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
+        }
 
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))

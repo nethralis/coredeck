@@ -22,7 +22,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.10.0";
+    public const string AgentVersion = "0.10.1";
 
     private readonly DpapiSecretStore _secretStore;
     private readonly PairingService _pairingService;
