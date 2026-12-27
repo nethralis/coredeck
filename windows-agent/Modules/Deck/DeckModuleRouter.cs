@@ -15,6 +15,10 @@ public sealed record KeyComboRequest(List<string>? Keys);
 public sealed record TypeTextRequest(string? Text);
 public sealed record WindowActionRequest(long Hwnd, string? Action);
 public sealed record CloseBatchRequest(List<long>? Hwnds);
+public sealed record AppActionRequest(string? App, string? Action);
+public sealed record WebSearchRequest(string? Engine, string? Query);
+public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
+public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
 
 public sealed class DeckModuleRouter : IDisposable
 {
@@ -23,6 +27,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly InputService _input;
     private readonly WindowManagerService _windows;
     private readonly AppDbStore _dbStore;
+    private readonly DiscordIpcService _discord;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -32,13 +37,15 @@ public sealed class DeckModuleRouter : IDisposable
         AudioMixerService audio,
         InputService input,
         WindowManagerService windows,
-        AppDbStore dbStore)
+        AppDbStore dbStore,
+        DiscordIpcService? discord = null)
     {
         _power = power;
         _audio = audio;
         _input = input;
         _windows = windows;
         _dbStore = dbStore;
+        _discord = discord ?? new DiscordIpcService();
     }
 
     public void MapEndpoints(WebApplication app)
@@ -206,6 +213,73 @@ public sealed class DeckModuleRouter : IDisposable
             var res = await SunshineService.StopAsync(ct);
             return Results.Ok(res);
         });
+
+        // --- Safe App Launcher & HTTPS Web Search (Jarvis + Deck) ---
+        app.MapGet("/api/v1/deck/apps", () => Results.Ok(new
+        {
+            apps = AppLauncherService.Whitelist.Select(a => new
+            {
+                id = a.Id,
+                displayName = a.DisplayName,
+                aliases = a.Aliases
+            })
+        }));
+
+        app.MapPost("/api/v1/deck/apps/action", (AppActionRequest req) =>
+        {
+            var res = AppLauncherService.ExecuteAppAction(req.App, req.Action, _windows);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/v1/deck/search", (WebSearchRequest req) =>
+        {
+            var res = AppLauncherService.OpenSearchUrl(req.Engine, req.Query);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        // --- Discord Local IPC / RPC Integration (Named Pipe + DPAPI OAuth2) ---
+        app.MapGet("/api/v1/deck/discord/status", () => Results.Ok(_discord.GetStatus()));
+
+        app.MapPost("/api/v1/deck/discord/config", (DiscordConfigRequest req) =>
+        {
+            var status = _discord.SaveConfig(req.ClientId, req.ClientSecret, req.AccessToken, req.RedirectUri);
+            return Results.Ok(status);
+        });
+
+        app.MapDelete("/api/v1/deck/discord/config", () => Results.Ok(_discord.ClearConfig()));
+
+        app.MapPost("/api/v1/deck/discord/authorize", async (CancellationToken ct) =>
+        {
+            var status = await _discord.AuthorizeAsync(ct);
+            return Results.Ok(status);
+        });
+
+        app.MapGet("/api/v1/deck/discord/guilds", async (string? q, CancellationToken ct) =>
+        {
+            var (ok, guilds, err) = await _discord.GetGuildsAsync(q, ct);
+            return ok
+                ? Results.Ok(new { ok = true, guilds })
+                : Results.Json(new { ok = false, guilds = Array.Empty<DiscordGuildInfo>(), error = err }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+
+        app.MapGet("/api/v1/deck/discord/guilds/{guildId}/channels", async (string guildId, CancellationToken ct) =>
+        {
+            var (ok, channels, err) = await _discord.GetChannelsAsync(guildId, ct);
+            return ok
+                ? Results.Ok(new { ok = true, channels })
+                : Results.Json(new { ok = false, channels = Array.Empty<DiscordChannelInfo>(), error = err }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+
+        app.MapPost("/api/v1/deck/discord/voice", async (DiscordVoiceRequest req, CancellationToken ct) =>
+        {
+            var res = await _discord.SelectVoiceChannelAsync(
+                req.ChannelId,
+                req.GuildQuery,
+                req.ChannelQuery,
+                req.Disconnect,
+                ct);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
     }
 
     private IResult HandleSingleClose(long hwnd)
@@ -348,6 +422,7 @@ public sealed class DeckModuleRouter : IDisposable
     public void Dispose()
     {
         ReleaseAllHeldModifiers();
+        _discord.Dispose();
         _audio.Dispose();
     }
 }

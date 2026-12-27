@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../core/connection_manager.dart';
+import '../core/jarvis_controller.dart';
 import '../core/quick_access_prefs.dart';
 
 class SettingsScreen extends StatelessWidget {
   final ConnectionManager connectionManager;
   final QuickAccessController quickAccessController;
+  final JarvisController? jarvisController;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final VoidCallback onScanQr;
@@ -14,6 +16,7 @@ class SettingsScreen extends StatelessWidget {
     super.key,
     required this.connectionManager,
     required this.quickAccessController,
+    this.jarvisController,
     required this.themeMode,
     required this.onThemeModeChanged,
     required this.onScanQr,
@@ -164,6 +167,71 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
           ),
+          if (jarvisController != null) ...[
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Jarvis Voice Assistant',
+                                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Floating Orb asisten suara lokal (STT + TTS) aktif di semua tab & 2nd Monitor.',
+                                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: jarvisController!.enabled,
+                          onChanged: (v) => jarvisController!.setEnabled(v),
+                        ),
+                      ],
+                    ),
+                    if (jarvisController!.enabled) ...[
+                      const SizedBox(height: 12),
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'id_ID', label: Text('Indonesia')),
+                          ButtonSegment(value: 'en_US', label: Text('English')),
+                        ],
+                        selected: {jarvisController!.isEnglish ? 'en_US' : 'id_ID'},
+                        onSelectionChanged: (set) => jarvisController!.setLocale(set.first),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            jarvisController!.resetPosition();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Posisi Jarvis Orb di-reset ke kiri bawah.'),
+                                duration: Duration(milliseconds: 1400),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.my_location_rounded, size: 16),
+                          label: const Text('Reset Posisi Orb'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           Card(
             child: Padding(
@@ -182,14 +250,14 @@ class SettingsScreen extends StatelessWidget {
                       style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.8.0 (build 13)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.9.0 (build 14)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(label: 'LAN IP', value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', ')),
                     _InfoRow(label: 'Port', value: '${creds.port}'),
                     _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.8.0 (build 13)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.9.0 (build 14)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: connectionManager.status.agentVersion != null &&

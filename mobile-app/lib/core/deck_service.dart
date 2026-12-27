@@ -266,4 +266,227 @@ class DeckService {
       message: (json['message'] ?? 'Mematikan Sunshine...').toString(),
     );
   }
+
+  // --- Safe App Launcher & Web Search (Jarvis + Deck) ---
+  Future<({bool ok, String action, String displayName, String message})> executeAppAction(
+    String app, {
+    String action = 'open',
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/apps/action',
+      creds: creds,
+      payload: {'app': app, 'action': action},
+    );
+    return (
+      ok: json['ok'] == true,
+      action: (json['action'] ?? action).toString(),
+      displayName: (json['displayName'] ?? app).toString(),
+      message: (json['message'] ?? 'Perintah aplikasi dikirim.').toString(),
+    );
+  }
+
+  Future<({bool ok, String engine, String message})> openWebSearch(
+    String query, {
+    String engine = 'google',
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/search',
+      creds: creds,
+      payload: {'engine': engine, 'query': query},
+    );
+    return (
+      ok: json['ok'] == true,
+      engine: (json['engine'] ?? engine).toString(),
+      message: (json['message'] ?? 'Pencarian dibuka di PC.').toString(),
+    );
+  }
+
+  // --- Discord Local IPC / RPC Integration ---
+  Future<DiscordStatusModel> getDiscordStatus() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/status',
+      creds: creds,
+    );
+    return DiscordStatusModel.fromJson(json);
+  }
+
+  Future<DiscordStatusModel> saveDiscordConfig({
+    required String clientId,
+    String? clientSecret,
+    String? accessToken,
+    String? redirectUri,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/config',
+      creds: creds,
+      payload: {
+        'clientId': clientId,
+        if (clientSecret != null && clientSecret.isNotEmpty) 'clientSecret': clientSecret,
+        if (accessToken != null && accessToken.isNotEmpty) 'accessToken': accessToken,
+        if (redirectUri != null && redirectUri.isNotEmpty) 'redirectUri': redirectUri,
+      },
+    );
+    return DiscordStatusModel.fromJson(json);
+  }
+
+  Future<DiscordStatusModel> authorizeDiscord() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/authorize',
+      creds: creds,
+      payload: const {},
+    );
+    return DiscordStatusModel.fromJson(json);
+  }
+
+  Future<DiscordStatusModel> clearDiscordConfig() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedDelete(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/config',
+      creds: creds,
+    );
+    return DiscordStatusModel.fromJson(json);
+  }
+
+  Future<List<DiscordGuildModel>> listDiscordGuilds({String? query}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final qParam = (query != null && query.trim().isNotEmpty)
+        ? '?q=${Uri.encodeQueryComponent(query.trim())}'
+        : '';
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/guilds$qParam',
+      creds: creds,
+    );
+    final raw = json['guilds'] is List ? json['guilds'] as List : const [];
+    return raw.whereType<Map<String, dynamic>>().map(DiscordGuildModel.fromJson).toList();
+  }
+
+  Future<List<DiscordChannelModel>> listDiscordChannels(String guildId) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/guilds/${Uri.encodeComponent(guildId)}/channels',
+      creds: creds,
+    );
+    final raw = json['channels'] is List ? json['channels'] as List : const [];
+    return raw.whereType<Map<String, dynamic>>().map(DiscordChannelModel.fromJson).toList();
+  }
+
+  Future<({bool ok, String message, String? channelName, String? guildName})> selectDiscordVoice({
+    String? channelId,
+    String? guildQuery,
+    String? channelQuery,
+    bool disconnect = false,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/discord/voice',
+      creds: creds,
+      payload: {
+        if (channelId != null) 'channelId': channelId,
+        if (guildQuery != null) 'guildQuery': guildQuery,
+        if (channelQuery != null) 'channelQuery': channelQuery,
+        'disconnect': disconnect,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Perintah Discord selesai.').toString(),
+      channelName: json['channelName']?.toString(),
+      guildName: json['guildName']?.toString(),
+    );
+  }
+}
+
+class DiscordStatusModel {
+  final bool configured;
+  final bool pipeAvailable;
+  final bool connected;
+  final bool authenticated;
+  final bool hasAccessToken;
+  final String? clientIdMasked;
+  final String? currentVoiceChannelId;
+  final String? currentVoiceChannelName;
+  final String? lastError;
+
+  const DiscordStatusModel({
+    required this.configured,
+    required this.pipeAvailable,
+    required this.connected,
+    required this.authenticated,
+    required this.hasAccessToken,
+    this.clientIdMasked,
+    this.currentVoiceChannelId,
+    this.currentVoiceChannelName,
+    this.lastError,
+  });
+
+  factory DiscordStatusModel.fromJson(Map<String, dynamic> json) {
+    return DiscordStatusModel(
+      configured: json['configured'] == true,
+      pipeAvailable: json['pipeAvailable'] == true,
+      connected: json['connected'] == true,
+      authenticated: json['authenticated'] == true,
+      hasAccessToken: json['hasAccessToken'] == true,
+      clientIdMasked: json['clientIdMasked']?.toString(),
+      currentVoiceChannelId: json['currentVoiceChannelId']?.toString(),
+      currentVoiceChannelName: json['currentVoiceChannelName']?.toString(),
+      lastError: json['lastError']?.toString(),
+    );
+  }
+}
+
+class DiscordGuildModel {
+  final String id;
+  final String name;
+  final String? iconUrl;
+
+  const DiscordGuildModel({
+    required this.id,
+    required this.name,
+    this.iconUrl,
+  });
+
+  factory DiscordGuildModel.fromJson(Map<String, dynamic> json) {
+    return DiscordGuildModel(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      iconUrl: json['iconUrl']?.toString(),
+    );
+  }
+}
+
+class DiscordChannelModel {
+  final String id;
+  final String name;
+  final int type;
+  final bool isVoice;
+
+  const DiscordChannelModel({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.isVoice,
+  });
+
+  factory DiscordChannelModel.fromJson(Map<String, dynamic> json) {
+    return DiscordChannelModel(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      type: (json['type'] is int) ? json['type'] as int : 0,
+      isVoice: json['isVoice'] == true,
+    );
+  }
 }
