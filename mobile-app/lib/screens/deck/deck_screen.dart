@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/native_media_bridge.dart';
 import '../../core/quick_profiles.dart';
 import '../../models/deck_feature_models.dart';
 import 'audio_mixer_sheet.dart';
@@ -40,6 +41,7 @@ class _DeckScreenState extends State<DeckScreen> {
   List<DeckQuickProfile> _profiles = QuickProfilesStore.defaults;
   String? _activeProfileId;
   String? _applyingProfileId;
+  bool _launchingGameStream = false;
 
   @override
   void initState() {
@@ -118,6 +120,54 @@ class _DeckScreenState extends State<DeckScreen> {
       if (!mounted) return;
       setState(() => _applyingProfileId = null);
       _showSnack('Gagal terapkan ${profile.name}: $e');
+    }
+  }
+
+  Future<void> _launchGameStream() async {
+    if (_launchingGameStream) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _launchingGameStream = true);
+
+    try {
+      String pcMsg = 'Membuka Moonlight...';
+      if (widget.connectionManager.status.isOnline) {
+        try {
+          final res = await _deckService.ensureSunshineRunning();
+          pcMsg = res.message;
+        } catch (e) {
+          pcMsg = 'Cek Sunshine di PC dilewati ($e)';
+        }
+      }
+
+      final launched = await NativeMediaBridge.launchAndroidApp('com.limelight');
+      if (!mounted) return;
+      setState(() {
+        _launchingGameStream = false;
+        _activeProfileId = 'gaming';
+      });
+
+      if (launched) {
+        _showSnack('$pcMsg · Moonlight dibuka');
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$pcMsg — Moonlight (com.limelight) belum terpasang di HP.'),
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: 'Play Store',
+              onPressed: () {
+                NativeMediaBridge.openExternalUrl(
+                  'https://play.google.com/store/apps/details?id=com.limelight',
+                );
+              },
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _launchingGameStream = false);
+      _showSnack('Gagal mulai Game Stream: $e');
     }
   }
 
@@ -1050,6 +1100,72 @@ class _DeckScreenState extends State<DeckScreen> {
                 ),
               ],
             ],
+          ),
+          const SizedBox(height: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _launchingGameStream ? null : _launchGameStream,
+            child: Card(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: accent.withValues(alpha: 0.45), width: 1),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: _launchingGameStream
+                          ? Padding(
+                              padding: const EdgeInsets.all(7),
+                              child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                            )
+                          : Icon(Icons.videogame_asset_rounded, size: 18, color: accent),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Game Stream',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            'Cek/jalankan Sunshine di PC & buka Moonlight',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: accent.withValues(alpha: 0.4)),
+                      ),
+                      child: Text(
+                        '1-Tap',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
 
           const SizedBox(height: 16),

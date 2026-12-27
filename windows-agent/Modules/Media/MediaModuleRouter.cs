@@ -222,6 +222,8 @@ public sealed class MediaModuleRouter
             ? Math.Clamp(br, 1500, 20000)
             : (fps >= 45 ? 12000 : 5500);
         var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
+        var requestedGpuMode = (ctx.Request.Query["gpuMode"].FirstOrDefault() ?? "eco").Trim().ToLowerInvariant();
+        bool wantTurboNvenc = requestedGpuMode == "turbo";
         bool wantH264 = requestedCodec == "h264";
         bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
         bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
@@ -305,14 +307,17 @@ public sealed class MediaModuleRouter
                     ? IntelQsvStreamRunner.DiscoverIntelAdapter(bounds)
                     : new IntelQsvStreamRunner.IntelDxgiDiscovery(null, null);
 
-                if (h264Allowed && intelDiscovery.IntelAdapterIndex.HasValue)
+                if (h264Allowed && (intelDiscovery.IntelAdapterIndex.HasValue || (wantTurboNvenc && intelDiscovery.HasNvidiaGpu)))
                 {
                     var outW = Math.Min(targetDisplay.Width, Math.Clamp(currentWidth, 640, 1920));
                     if (outW % 2 != 0) outW--;
                     var outH = (int)Math.Round(targetDisplay.Height * ((double)outW / Math.Max(1, targetDisplay.Width)));
                     if (outH % 2 != 0) outH--;
 
-                    var engineName = intelDiscovery.IntelDdaOutputIndex.HasValue ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv";
+                    var hasDdaOut = (intelDiscovery.IntelDdaOutputIndex ?? intelDiscovery.MatchedOutputIndex).HasValue;
+                    var engineName = (wantTurboNvenc && intelDiscovery.HasNvidiaGpu && hasDdaOut)
+                        ? "ddagrab_h264_nvenc"
+                        : (hasDdaOut ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv");
                     perfTracker.SetEngine(engineName);
 
                     await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
@@ -325,6 +330,7 @@ public sealed class MediaModuleRouter
                         streamHeight = outH,
                         fps,
                         bitrateKbps,
+                        gpuMode = wantTurboNvenc ? "turbo" : "eco",
                         codec = "h264",
                         engine = engineName
                     }), linkedCts.Token);
@@ -340,7 +346,8 @@ public sealed class MediaModuleRouter
                         intelDiscovery,
                         h264Queue,
                         perfTracker,
-                        runCts.Token);
+                        runCts.Token,
+                        turboNvenc: wantTurboNvenc);
 
                     runCts.Cancel();
                     if (gameWatcher is not null) { try { await gameWatcher; } catch { } }
