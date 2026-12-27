@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/connection_manager.dart';
 import '../../core/guard_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../widgets/tactile_press.dart';
 import '../image_preview_screen.dart';
 
 class GuardScreen extends StatefulWidget {
@@ -271,10 +272,11 @@ class _GuardScreenState extends State<GuardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _config.enabled ? 'GUARD MODE: ON' : 'GUARD MODE: OFF',
+                          _config.enabled ? 'Guard Mode Aktif' : 'Guard Mode Nonaktif',
                           style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.2,
                             color: _config.enabled ? accent : null,
                           ),
                         ),
@@ -297,40 +299,56 @@ class _GuardScreenState extends State<GuardScreen> {
             ),
           ),
 
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           // 2. Quick Response Actions
           Row(
             children: [
               Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: online ? _quickLock : null,
-                  icon: const Icon(Icons.lock_rounded, size: 18),
-                  label: const Text('Lock PC'),
+                child: TactilePress(
+                  enabled: online,
+                  onTap: _quickLock,
+                  pressedScale: 0.96,
+                  haptic: TactileHaptic.light,
+                  child: IgnorePointer(
+                    child: FilledButton.tonalIcon(
+                      onPressed: online ? () {} : null,
+                      icon: const Icon(Icons.lock_rounded, size: 18),
+                      label: const Text('Lock PC'),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _alarmRinging ? const Color(0xFFDC2626) : null,
-                    foregroundColor: _alarmRinging ? Colors.white : null,
+                child: TactilePress(
+                  enabled: online,
+                  onTap: _toggleAlarm,
+                  pressedScale: 0.96,
+                  haptic: TactileHaptic.medium,
+                  child: IgnorePointer(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _alarmRinging ? const Color(0xFFDC2626) : null,
+                        foregroundColor: _alarmRinging ? Colors.white : null,
+                      ),
+                      onPressed: online ? () {} : null,
+                      icon: Icon(_alarmRinging ? Icons.volume_off_rounded : Icons.campaign_rounded, size: 18),
+                      label: Text(_alarmRinging ? 'Stop Alarm' : 'Alarm'),
+                    ),
                   ),
-                  onPressed: online ? _toggleAlarm : null,
-                  icon: Icon(_alarmRinging ? Icons.volume_off_rounded : Icons.campaign_rounded, size: 18),
-                  label: Text(_alarmRinging ? 'Stop Alarm' : 'Alarm'),
                 ),
               ),
             ],
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
           // 3. Trigger Settings
           Text(
-            'PEMICU ALERT (EVENT-DRIVEN)',
+            'Pemicu Alert',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
+              letterSpacing: -0.1,
               color: theme.colorScheme.secondary,
             ),
           ),
@@ -373,14 +391,14 @@ class _GuardScreenState extends State<GuardScreen> {
             ),
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 20),
           // 4. On-Demand Webcam Snapshot
           Text(
-            'WEBCAM ON-DEMAND',
+            'Webcam On-Demand',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
+              letterSpacing: -0.1,
               color: theme.colorScheme.secondary,
             ),
           ),

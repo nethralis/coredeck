@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../widgets/tactile_press.dart';
 
 class MonitorScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -332,25 +333,36 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   ],
                 ),
                 const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: online ? accent : muted,
-                      backgroundColor: online ? accent.withValues(alpha: 0.08) : Colors.transparent,
-                      side: BorderSide(
-                        color: online ? accent.withValues(alpha: 0.4) : theme.dividerColor,
+                TactilePress(
+                  enabled: online,
+                  onTap: _openLandscapeDashboard,
+                  pressedScale: 0.97,
+                  haptic: TactileHaptic.selection,
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: IgnorePointer(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: online ? accent : muted,
+                          backgroundColor: online ? accent.withValues(alpha: 0.08) : Colors.transparent,
+                          side: BorderSide(
+                            color: online
+                                ? accent.withValues(alpha: 0.35)
+                                : theme.dividerColor.withValues(alpha: 0.72),
+                            width: 0.9,
+                          ),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        ),
+                        onPressed: online ? () {} : null,
+                        icon: const Icon(Icons.screen_rotation_rounded, size: 17),
+                        label: const Text(
+                          'Landscape Dashboard',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
                       ),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    ),
-                    onPressed: online ? _openLandscapeDashboard : null,
-                    icon: const Icon(Icons.screen_rotation_rounded, size: 17),
-                    label: const Text(
-                      'Tampilan Layar Mendatar',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ),
@@ -370,7 +382,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           childAspectRatio: 1.42,
           children: [
             _MetricCard(
-              label: 'PROSESOR (CPU)',
+              label: 'Prosesor (CPU)',
               primaryValue: snap != null ? '${snap.cpuLoadPercent.toStringAsFixed(0)}%' : '--',
               secondaryValue: snap?.cpuTempC != null
                   ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
@@ -379,7 +391,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               icon: Icons.memory_rounded,
             ),
             _MetricCard(
-              label: 'KARTU GRAFIS',
+              label: 'Kartu Grafis',
               primaryValue: (snap != null && snap.gpuPolled && snap.gpuLoadPercent != null)
                   ? '${snap.gpuLoadPercent!.toStringAsFixed(0)}%'
                   : (_includeGpu ? '--' : 'Istirahat'),
@@ -390,7 +402,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               icon: Icons.developer_board_rounded,
             ),
             _MetricCard(
-              label: 'MEMORI (RAM)',
+              label: 'Memori (RAM)',
               primaryValue: snap != null ? '${snap.ramUsedPercent.toStringAsFixed(0)}%' : '--',
               secondaryValue: snap != null
                   ? '${snap.ramUsedGb.toStringAsFixed(1)} / ${snap.ramTotalGb.toStringAsFixed(1)} GB'
@@ -399,7 +411,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               icon: Icons.storage_rounded,
             ),
             _MetricCard(
-              label: 'BATERAI',
+              label: 'Baterai',
               primaryValue: snap != null ? '${snap.batteryPercent}%' : '--',
               secondaryValue: snap == null
                   ? '--'
@@ -414,14 +426,14 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           ],
         ),
 
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
         // Process / Download Watcher
         Text(
-          'PANTAU PROSES & DOWNLOAD',
+          'Pantau Proses & Download',
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 13,
             fontWeight: FontWeight.w600,
-            letterSpacing: 0.7,
+            letterSpacing: -0.1,
             color: muted,
           ),
         ),

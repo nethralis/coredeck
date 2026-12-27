@@ -5,6 +5,7 @@ import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/phone_mic_controller.dart';
+import '../../widgets/tactile_press.dart';
 import '../deck/discord_sheet.dart';
 import 'browser_apps_sheet.dart';
 import 'obs_sheet.dart';
@@ -96,21 +97,20 @@ class _AppsScreenState extends State<AppsScreen> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
           Text(
-            'INTEGRASI APLIKASI PC',
+            'Integrasi Aplikasi PC',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
+              letterSpacing: -0.1,
               color: muted,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
           _AppIntegrationTile(
             icon: Icons.headset_mic_rounded,
             title: 'Discord',
-            subtitle: 'Server favorit, cari channel, join/leave voice, mute & deafen',
-            badge: 'Local IPC',
+            subtitle: 'Server favorit, channel voice, mute & deafen',
             accent: accent,
             enabled: online,
             onTap: () => showDiscordControlSheet(context, _deckService),
@@ -122,8 +122,8 @@ class _AppsScreenState extends State<AppsScreen> {
             title: 'Refryt',
             subtitle: _refrytNowPlaying != null
                 ? 'Now Playing: $_refrytNowPlaying'
-                : 'Now Playing, Queue tap-to-jump, Liked Songs & kontrol media',
-            badge: _refrytNowPlaying != null ? 'Live' : 'Music',
+                : 'Now Playing, Queue, Liked Songs & kontrol media',
+            liveBadge: _refrytNowPlaying != null ? 'Playing' : null,
             accent: accent,
             enabled: online,
             onTap: () => showRefrytSheet(context, widget.connectionManager),
@@ -133,8 +133,8 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.public_rounded,
             title: 'Helium / Browser',
-            subtitle: 'Kontrol tab, klik DOM, Like/Next, rangkum halaman (0 kuota Vision)',
-            badge: _browserExtConnected ? 'Connected' : 'Extension',
+            subtitle: 'Kontrol tab, klik elemen, Like/Next & rangkum halaman',
+            liveBadge: _browserExtConnected ? 'Terhubung' : null,
             accent: accent,
             enabled: online,
             onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 0),
@@ -144,8 +144,8 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.chat_bubble_outline_rounded,
             title: 'WhatsApp Web',
-            subtitle: 'Baca pesan terbaru & balas chat dengan konfirmasi Kirim / Batal',
-            badge: _browserExtConnected ? 'Ready' : 'Extension',
+            subtitle: 'Baca pesan terbaru & balas dengan konfirmasi Kirim',
+            liveBadge: _browserExtConnected ? 'Siap' : null,
             accent: accent,
             enabled: online,
             onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 1),
@@ -155,8 +155,7 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.memory_rounded,
             title: 'Task Manager',
-            subtitle: 'Proses terberat & Not Responding + Force Close aman (whitelist)',
-            badge: 'Safe Kill',
+            subtitle: 'Proses terberat, Not Responding & Force Close aman',
             accent: accent,
             enabled: online,
             onTap: () => showTaskManagerSheet(context, widget.connectionManager),
@@ -166,24 +165,23 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.videocam_rounded,
             title: 'OBS Studio',
-            subtitle: 'Status Virtual Cam, 1-tap copy URL webcam, Start/Stop Stream',
-            badge: 'Studio',
+            subtitle: 'Virtual Cam, copy URL webcam & Start/Stop Stream',
             accent: accent,
             enabled: online,
             onTap: () => showObsControlSheet(context, widget.connectionManager),
           ),
 
-          const SizedBox(height: 18),
+          const SizedBox(height: 20),
           Text(
-            'PERANGKAT AUDIO HP -> PC',
+            'Perangkat Audio',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
+              letterSpacing: -0.1,
               color: muted,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
           AnimatedBuilder(
             animation: widget.phoneMicController,
@@ -283,7 +281,7 @@ class _AppIntegrationTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final String badge;
+  final String? liveBadge;
   final Color accent;
   final bool enabled;
   final VoidCallback onTap;
@@ -292,7 +290,7 @@ class _AppIntegrationTile extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
-    required this.badge,
+    this.liveBadge,
     required this.accent,
     required this.enabled,
     required this.onTap,
@@ -304,22 +302,24 @@ class _AppIntegrationTile extends StatelessWidget {
     final muted = theme.colorScheme.secondary;
     return Opacity(
       opacity: enabled ? 1.0 : 0.55,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: enabled ? onTap : null,
+      child: TactilePress(
+        enabled: enabled,
+        onTap: onTap,
+        pressedScale: 0.97,
+        haptic: TactileHaptic.selection,
         child: Card(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
               children: [
                 Container(
-                  width: 38,
-                  height: 38,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.13),
+                    color: accent.withValues(alpha: 0.11),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(icon, size: 20, color: accent),
+                  child: Icon(icon, size: 19, color: accent),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -330,21 +330,26 @@ class _AppIntegrationTile extends StatelessWidget {
                         children: [
                           Text(
                             title,
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                           ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(99),
-                              border: Border.all(color: accent.withValues(alpha: 0.35)),
+                          if (liveBadge != null) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.13),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                liveBadge!,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: accent,
+                                ),
+                              ),
                             ),
-                            child: Text(
-                              badge,
-                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: accent),
-                            ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 3),

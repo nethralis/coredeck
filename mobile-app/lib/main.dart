@@ -24,6 +24,7 @@ import 'theme/coredeck_theme.dart';
 import 'widgets/floating_quick_access.dart';
 import 'widgets/jarvis_overlay.dart';
 import 'widgets/status_badge.dart';
+import 'widgets/tactile_press.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -434,10 +435,13 @@ class _FloatingPillNavBar extends StatelessWidget {
             decoration: BoxDecoration(
               color: theme.colorScheme.surface,
               borderRadius: BorderRadius.circular(30),
-              border: Border.all(color: theme.dividerColor, width: 1),
+              border: Border.all(
+                color: theme.dividerColor.withValues(alpha: isDark ? 0.72 : 0.85),
+                width: 0.9,
+              ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.08),
+                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.07),
                   blurRadius: 16,
                   offset: const Offset(0, 6),
                 ),
@@ -449,18 +453,18 @@ class _FloatingPillNavBar extends StatelessWidget {
                 return Stack(
                   children: [
                     AnimatedAlign(
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutCubic,
+                      duration: const Duration(milliseconds: 220),
+                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                       alignment: Alignment(alignmentX, 0),
                       child: Container(
                         width: pillWidth,
                         height: double.infinity,
                         decoration: BoxDecoration(
-                          color: accent.withValues(alpha: isDark ? 0.16 : 0.14),
+                          color: accent.withValues(alpha: isDark ? 0.16 : 0.13),
                           borderRadius: BorderRadius.circular(25),
                           border: Border.all(
-                            color: accent.withValues(alpha: isDark ? 0.36 : 0.28),
-                            width: 1,
+                            color: accent.withValues(alpha: isDark ? 0.32 : 0.24),
+                            width: 0.9,
                           ),
                         ),
                       ),
@@ -469,8 +473,9 @@ class _FloatingPillNavBar extends StatelessWidget {
                       children: [
                         for (int i = 0; i < items.length; i++)
                           Expanded(
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
+                            child: TactilePress(
+                              pressedScale: 0.92,
+                              haptic: TactileHaptic.selection,
                               onTap: () => onSelected(i),
                               child: Center(
                                 child: Column(
@@ -484,6 +489,8 @@ class _FloatingPillNavBar extends StatelessWidget {
                                     const SizedBox(height: 2),
                                     Text(
                                       items[i].$3,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: selectedIndex == i
