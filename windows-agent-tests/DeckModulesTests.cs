@@ -177,8 +177,8 @@ public sealed class DeckModulesTests : IDisposable
     [Fact]
     public void NaraAssistantService_ResolvesNeuralVoicesAndParsesSafeOllamaJson()
     {
-        Assert.Equal("id-ID-GadisNeural", NaraAssistantService.ResolveVoiceForLocale("id_ID"));
-        Assert.Equal("en-GB-SoniaNeural", NaraAssistantService.ResolveVoiceForLocale("en_US"));
+        Assert.Equal("en-US-AvaMultilingualNeural", NaraAssistantService.ResolveVoiceForLocale("id_ID"));
+        Assert.Equal("en-US-AvaMultilingualNeural", NaraAssistantService.ResolveVoiceForLocale("en_US"));
 
         var parsedOpen = NaraAssistantService.ParseOllamaModelJson(
             "```json\n{\"intent\":\"openApp\",\"target\":\"VS Code\",\"secondaryTarget\":null,\"numberValue\":null,\"reply\":null}\n```");
@@ -192,10 +192,15 @@ public sealed class DeckModulesTests : IDisposable
         Assert.False(unsafeApp.Ok);
         Assert.Equal("unknown", unsafeApp.Intent);
 
-        var chatRes = NaraAssistantService.ParseOllamaModelJson(
-            "{\"intent\":\"chat\",\"reply\":\"Halo, Nara siap membantu.\"}");
-        Assert.True(chatRes.Ok);
-        Assert.Equal("chat", chatRes.Intent);
-        Assert.Equal("Halo, Nara siap membantu.", chatRes.Reply);
+        var replyRes = NaraAssistantService.ParseOllamaModelJson(
+            "{\"intent\":\"reply\",\"reply\":\"Halo, Nara siap membantu.\"}");
+        Assert.True(replyRes.Ok);
+        Assert.Equal("reply", replyRes.Intent);
+        Assert.Equal("Halo, Nara siap membantu.", replyRes.Reply);
+
+        var ssAllRes = NaraAssistantService.ParseOllamaModelJson(
+            "{\"intent\":\"screenshotAll\",\"target\":null,\"secondaryTarget\":null,\"numberValue\":null,\"reply\":null}");
+        Assert.True(ssAllRes.Ok);
+        Assert.Equal("screenshotAll", ssAllRes.Intent);
     }
 }

@@ -13,6 +13,7 @@ enum JarvisIntentType {
   shutdownPc,
   restartPc,
   screenshot,
+  screenshotAll,
   applyProfile,
   mediaPlayPause,
   mediaNext,
@@ -282,9 +283,16 @@ class JarvisIntentParser {
       }
     }
 
-    // 6. Screenshot
+    // 6. Screenshot (all screens first, then single primary screen)
     if (RegExp(r'\b(screenshot|screen shot|tangkap layar|ss|foto layar)\b').hasMatch(text)) {
+      if (RegExp(r'\b(semua|all|seluruh|kedua|multi|dua monitor|2 monitor|all screens|both)\b').hasMatch(text)) {
+        return JarvisIntent(type: JarvisIntentType.screenshotAll, rawTranscript: original);
+      }
       return JarvisIntent(type: JarvisIntentType.screenshot, rawTranscript: original);
+    }
+    if (RegExp(r'\b(semua|all)\s+(layar|monitor|screen)\b').hasMatch(text) &&
+        RegExp(r'\b(ss|screenshot|foto|tangkap|capture)\b').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.screenshotAll, rawTranscript: original);
     }
 
     // 7. Quick Profiles (Mode Gaming / Kerja / Nonton)
@@ -377,6 +385,7 @@ class JarvisIntentParser {
       'shutdownPc' => JarvisIntentType.shutdownPc,
       'restartPc' => JarvisIntentType.restartPc,
       'screenshot' => JarvisIntentType.screenshot,
+      'screenshotAll' => JarvisIntentType.screenshotAll,
       'applyProfile' => JarvisIntentType.applyProfile,
       'mediaPlayPause' => JarvisIntentType.mediaPlayPause,
       'mediaNext' => JarvisIntentType.mediaNext,
@@ -389,7 +398,7 @@ class JarvisIntentParser {
       'discordSearchGuild' => JarvisIntentType.discordSearchGuild,
       'discordJoinVoice' => JarvisIntentType.discordJoinVoice,
       'discordLeaveVoice' => JarvisIntentType.discordLeaveVoice,
-      'chat' => JarvisIntentType.chat,
+      'reply' || 'chat' => JarvisIntentType.chat,
       _ => JarvisIntentType.unknown,
     };
 

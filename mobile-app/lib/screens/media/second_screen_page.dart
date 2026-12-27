@@ -401,6 +401,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Offset _toolbarPos = const Offset(12, 10);
   bool _toolbarPosInitialized = false;
   Rect _lastSafeVideoBounds = Rect.zero;
+  EdgeInsets _lastMediaPadding = EdgeInsets.zero;
+  Size _lastMediaSize = Size.zero;
 
   // Codec / H.264 MediaCodec state
   bool _preferH264 = true;
@@ -499,6 +501,80 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _enforceSensorLandscape();
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // Handles 180° landscapeLeft <-> landscapeRight flips where screen size stays identical
+    // but punch-hole MediaQuery.padding flips left <-> right and RenderBox viewport shifts.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _syncAfterOrientationOrMetricsChange();
+    });
+  }
+
+  void _syncAfterOrientationOrMetricsChange() {
+    final mq = MediaQuery.maybeOf(context);
+    if (mq == null || mq.size.width <= 0 || mq.size.height <= 0) return;
+
+    final newSize = mq.size;
+    final newPad = mq.padding;
+    final sizeChanged = newSize != _lastMediaSize;
+    final padChanged = newPad != _lastMediaPadding;
+    if (!sizeChanged && !padChanged) return;
+
+    _lastMediaSize = newSize;
+    _lastMediaPadding = newPad;
+
+    // Cancel any stale touch/cursor drag across 180° rotation so coordinates stay accurate
+    _holdTimer?.cancel();
+    _singleTapTimer?.cancel();
+    _activePointersGlobal.clear();
+    _primaryPointer = null;
+    _gestureState = _SingleGestureState.idle;
+    _holdRingNotifier.value = null;
+
+    final safeVideo = _computeSafeVideoBounds(newSize, newPad);
+    final oldBounds = _lastSafeVideoBounds;
+    _lastSafeVideoBounds = safeVideo;
+
+    // Reclamp floating toolbar inside the new punch-hole-safe video bounds
+    final maxW = _draggingToolbar ? 44.0 : (_showOverlay ? 44.0 : 38.0);
+    final minX = safeVideo.left;
+    final maxX = (safeVideo.right - maxW).clamp(minX, newSize.width);
+    final minY = safeVideo.top;
+    final maxY = (safeVideo.bottom - maxW).clamp(minY, newSize.height);
+
+    if (!_toolbarPosInitialized) {
+      _toolbarPosInitialized = true;
+      _toolbarPos = Offset(minX, minY);
+    } else if (!_showOverlay && oldBounds != Rect.zero) {
+      final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
+      _toolbarPos = Offset(wasLeft ? minX : maxX, _toolbarPos.dy.clamp(minY, maxY));
+    } else {
+      _toolbarPos = Offset(
+        _toolbarPos.dx.clamp(minX, maxX),
+        _toolbarPos.dy.clamp(minY, maxY),
+      );
+    }
+
+    // Push updated punch-hole-safe video bounds to Nara Orb immediately
+    widget.jarvisController?.activeVideoBounds.value = safeVideo;
+
+    // Refresh RenderBox viewport & transform matrix so Touch and Cursor modes stay 100% aligned
+    final box = _getVideoRenderBox();
+    final vpSize = (box != null && box.size.width > 0 && box.size.height > 0) ? box.size : newSize;
+    _lastViewportSize = vpSize;
+    if (sizeChanged || _zoomScale <= 1.0001) {
+      _applyZoomPan(1.0, Offset.zero);
+    } else {
+      _applyZoomPan(_zoomScale, _clampPan(_panOffset, _zoomScale, vpSize));
+    }
+
+    if (mounted) {
+      setState(() {});
     }
   }
 
@@ -2047,8 +2123,29 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
                 final pad = MediaQuery.of(ctx).padding;
                 final safeVideo = _computeSafeVideoBounds(boxSize, pad);
-                if (_lastSafeVideoBounds != safeVideo) {
+                if (_lastSafeVideoBounds != safeVideo ||
+                    _lastMediaPadding != pad ||
+                    _lastMediaSize != boxSize) {
+                  final oldBounds = _lastSafeVideoBounds;
                   _lastSafeVideoBounds = safeVideo;
+                  _lastMediaPadding = pad;
+                  _lastMediaSize = boxSize;
+                  if (_toolbarPosInitialized) {
+                    const edgeW = 38.0;
+                    final bMinX = safeVideo.left;
+                    final bMaxX = (safeVideo.right - edgeW).clamp(bMinX, boxSize.width);
+                    final bMinY = safeVideo.top;
+                    final bMaxY = (safeVideo.bottom - edgeW).clamp(bMinY, boxSize.height);
+                    if (!_showOverlay && oldBounds != Rect.zero) {
+                      final wasLeft = (_toolbarPos.dx - oldBounds.left) < (oldBounds.right - _toolbarPos.dx);
+                      _toolbarPos = Offset(wasLeft ? bMinX : bMaxX, _toolbarPos.dy.clamp(bMinY, bMaxY));
+                    } else {
+                      _toolbarPos = Offset(
+                        _toolbarPos.dx.clamp(bMinX, bMaxX),
+                        _toolbarPos.dy.clamp(bMinY, bMaxY),
+                      );
+                    }
+                  }
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (mounted) {
                       widget.jarvisController?.activeVideoBounds.value = safeVideo;

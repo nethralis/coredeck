@@ -35,6 +35,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   bool _idleDimmed = false;
   Timer? _idleDimTimer;
   Size _lastViewport = Size.zero;
+  EdgeInsets _lastSafePadding = EdgeInsets.zero;
 
   // Continuous phase accumulator matching preview's `t += speed` while active (frozen at 0% CPU when idle!)
   double _phaseT = 0.0;
@@ -187,7 +188,11 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         if (viewport.width <= 0 || viewport.height <= 0) {
           return const SizedBox.shrink();
         }
+        if ((viewport != _lastViewport || mq.padding != _lastSafePadding) && !_isDragging) {
+          _liveDragPos.value = null;
+        }
         _lastViewport = viewport;
+        _lastSafePadding = mq.padding;
 
         final keyboardOpen = mq.viewInsets.bottom > 0;
         final bounds = _dragBounds(viewport, mq.padding);

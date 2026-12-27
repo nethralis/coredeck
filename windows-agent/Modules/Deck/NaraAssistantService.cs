@@ -20,15 +20,15 @@ public sealed record NaraOllamaIntentResult(
 
 /// <summary>
 /// Free, on-demand backend for Nara Voice Assistant:
-/// 1. Microsoft Edge Neural TTS (`edge-tts` CLI: id-ID-GadisNeural / en-GB-SoniaNeural, zero API key)
+/// 1. Microsoft Edge Neural TTS (`en-US-AvaMultilingualNeural`, natural ID + EN, zero API key)
 ///    with lightweight in-memory phrase cache.
 /// 2. Silent on-demand Ollama local LLM fallback (`qwen2.5:3b` on http://127.0.0.1:11434) with
 ///    short `keep_alive` so RAM/GPU stay completely clean when idle.
 /// </summary>
 public sealed class NaraAssistantService
 {
-    public const string DefaultIndonesianVoice = "id-ID-GadisNeural";
-    public const string DefaultEnglishVoice = "en-GB-SoniaNeural";
+    public const string DefaultIndonesianVoice = "en-US-AvaMultilingualNeural";
+    public const string DefaultEnglishVoice = "en-US-AvaMultilingualNeural";
     public const string DefaultOllamaModel = "qwen2.5:3b";
     public const string OllamaBaseUrl = "http://127.0.0.1:11434";
 
@@ -62,13 +62,13 @@ public sealed class NaraAssistantService
         "muteMic", "unmuteMic", "toggleMic",
         "setVolume", "volumeUp", "volumeDown",
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
-        "screenshot", "applyProfile",
+        "screenshot", "screenshotAll", "applyProfile",
         "mediaPlayPause", "mediaNext", "mediaPrev",
         "switchMonitor",
         "openApp", "focusApp", "closeApp",
         "webSearch",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
-        "chat", "unknown"
+        "reply", "chat", "unknown"
     };
 
     private readonly ConcurrentDictionary<string, byte[]> _ttsCache = new(StringComparer.Ordinal);
@@ -198,7 +198,9 @@ public sealed class NaraAssistantService
         await ws.SendAsync(Encoding.UTF8.GetBytes(configMsg), WebSocketMessageType.Text, true, token);
 
         var escapedText = SecurityElement.Escape(text) ?? text;
-        var lang = voice.StartsWith("en-", StringComparison.OrdinalIgnoreCase) ? "en-GB" : "id-ID";
+        var lang = voice.StartsWith("en-US", StringComparison.OrdinalIgnoreCase)
+            ? "en-US"
+            : (voice.StartsWith("en-GB", StringComparison.OrdinalIgnoreCase) ? "en-GB" : "id-ID");
         var ssml =
             $"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{lang}'>" +
             $"<voice name='{voice}'><prosody pitch='+0Hz' rate='+4%' volume='+0%'>{escapedText}</prosody></voice></speak>";
@@ -299,8 +301,8 @@ public sealed class NaraAssistantService
                 keep_alive = "2m",
                 options = new
                 {
-                    temperature = 0.1,
-                    num_predict = 120
+                    temperature = 0.25,
+                    num_predict = 180
                 },
                 messages = new object[]
                 {
@@ -329,7 +331,7 @@ public sealed class NaraAssistantService
 
             AppendOllamaLog($"RESOLVE model_json={modelContent}");
             var parsed = ParseOllamaModelJson(modelContent);
-            AppendOllamaLog($"RESOLVE parsed ok={parsed.Ok} intent={parsed.Intent} target={parsed.Target} secondary={parsed.SecondaryTarget} num={parsed.NumberValue}");
+            AppendOllamaLog($"RESOLVE parsed ok={parsed.Ok} intent={parsed.Intent} target={parsed.Target} secondary={parsed.SecondaryTarget} num={parsed.NumberValue} reply={parsed.Reply}");
             return parsed;
         }
         catch (Exception ex)
@@ -382,7 +384,17 @@ public sealed class NaraAssistantService
             string? reply = root.TryGetProperty("reply", out var rEl) && rEl.ValueKind == JsonValueKind.String
                 ? rEl.GetString()?.Trim()
                 : null;
-            if (reply is not null && reply.Length > 180) reply = reply[..180];
+            if (reply is not null && reply.Length > 320) reply = reply[..320];
+
+            if (string.Equals(matchedIntent, "chat", StringComparison.OrdinalIgnoreCase))
+            {
+                matchedIntent = "reply";
+            }
+            else if (string.Equals(matchedIntent, "unknown", StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrWhiteSpace(reply))
+            {
+                matchedIntent = "reply";
+            }
 
             // Extra safety: validate whitelisted apps & profiles
             if (matchedIntent is "openApp" or "focusApp" or "closeApp")
@@ -423,9 +435,9 @@ public sealed class NaraAssistantService
 
     private static string BuildIntentSystemPrompt(bool isEnglish)
     {
-        var lang = isEnglish ? "English" : "casual polite Indonesian";
+        var defaultLang = isEnglish ? "English" : "casual polite Indonesian";
         return $$"""
-            You are Nara, a concise, calm AI voice assistant inside CoreDeck for Windows.
+            You are Nara, a friendly, concise, natural AI voice assistant inside CoreDeck for Windows.
             Map the user's utterance strictly into ONE JSON object with keys:
             {"intent": string, "target": string|null, "secondaryTarget": string|null, "numberValue": int|null, "reply": string|null}
 
@@ -433,7 +445,8 @@ public sealed class NaraAssistantService
             - muteMic, unmuteMic, toggleMic
             - setVolume (numberValue: 0..100), volumeUp, volumeDown
             - lockPc, sleepPc, shutdownPc, restartPc
-            - screenshot
+            - screenshot (primary screen only)
+            - screenshotAll (capture all monitors / virtual desktop, e.g. "screenshot semua", "ss semua", "screenshot all screens")
             - applyProfile (target: "gaming"|"work"|"watch")
             - mediaPlayPause, mediaNext, mediaPrev
             - switchMonitor (numberValue: 0 for Mon 1, 1 for Mon 2)
@@ -442,9 +455,10 @@ public sealed class NaraAssistantService
             - discordSearchGuild (target: server name)
             - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
             - discordLeaveVoice
-            - chat (for short general question/greeting; put a concise 1-sentence answer in "reply" in {{lang}})
-            - unknown (if completely unclear)
+            - reply (for ANY general question, greeting, chat, or capability question like "apa aja yang bisa kamu lakuin?" / "what can you do?". Write a natural, concise 1-2 sentence answer in "reply" matching the user's language, defaulting to {{defaultLang}}. CoreDeck capabilities you can mention: kontrol audio/mic, lock/sleep/shutdown PC, buka/tutup app, screenshot 1 atau semua layar, kontrol media, pindah monitor, cari web, dan Discord voice.)
+            - unknown (ONLY if the transcript is empty gibberish)
 
+            Prefer "reply" over "unknown" whenever the user asks a normal question or chats with Nara.
             Output ONLY valid JSON. Never include shell commands or unsafe paths.
             """;
     }

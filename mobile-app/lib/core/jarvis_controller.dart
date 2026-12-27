@@ -71,8 +71,16 @@ class JarvisController extends ChangeNotifier {
   /// (never stuck in letterbox black bars) while still respecting SafeArea/punch-hole.
   final ValueNotifier<Rect?> activeVideoBounds = ValueNotifier<Rect?>(null);
 
+  /// Fires whenever Nara captures a screenshot so ClipDrop updates its card & file list.
+  final ValueNotifier<({Uint8List bytes, String title, int seq})?> latestClipDropScreenshot =
+      ValueNotifier<({Uint8List bytes, String title, int seq})?>(null);
+  int _screenshotSeq = 0;
+
   /// Optional callback wired from MaterialApp to open Discord sheet with fuzzy search.
   void Function(String? guildQuery)? onOpenDiscordSheet;
+
+  /// Optional callback wired from MaterialApp to open fullscreen screenshot preview immediately.
+  void Function(Uint8List bytes, String title)? onShowScreenshotPreview;
 
   bool _enabled = true;
   bool _wakeWordEnabled = false; // Opt-in, foreground-only!
@@ -740,6 +748,35 @@ class JarvisController extends ChangeNotifier {
           _showResult(JarvisVisualState.success, 'Screenshot disimpan ke galeri.', gen: gen);
           break;
 
+        case JarvisIntentType.screenshotAll:
+          final clip = ClipDropService(connectionManager);
+          final bytes = await clip.captureScreenshot(
+            maxWidth: 3840,
+            quality: 84,
+            allScreens: true,
+            saveToClipDrop: true,
+          );
+          try {
+            await NativeMediaBridge.saveJpegToGallery(
+              bytes: bytes,
+              fileName: 'CoreDeck_AllScreens_${DateTime.now().millisecondsSinceEpoch}.jpg',
+            );
+          } catch (_) {}
+          latestClipDropScreenshot.value = (
+            bytes: bytes,
+            title: 'Semua Layar PC',
+            seq: ++_screenshotSeq,
+          );
+          onShowScreenshotPreview?.call(bytes, 'Semua Layar PC');
+          _showResult(
+            JarvisVisualState.success,
+            isEnglish
+                ? 'All screens captured and saved to ClipDrop.'
+                : 'Screenshot semua layar disimpan ke ClipDrop.',
+            gen: gen,
+          );
+          break;
+
         case JarvisIntentType.applyProfile:
           final id = intent.target ?? 'work';
           final profiles = await QuickProfilesStore.loadProfiles();
@@ -905,6 +942,7 @@ class JarvisController extends ChangeNotifier {
     _wakeRestartTimer?.cancel();
     monitorSwitchRequest.dispose();
     activeVideoBounds.dispose();
+    latestClipDropScreenshot.dispose();
     try {
       _stt.cancel();
       _tts.stop();
