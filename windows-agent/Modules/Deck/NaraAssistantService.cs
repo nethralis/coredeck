@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Security;
 using System.Security.Cryptography;
@@ -10,6 +12,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Modules.ClipDrop;
+using CoreDeck.Agent.Modules.Media;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -73,7 +76,25 @@ public sealed record NaraPublicConfig(
     string? GeminiKeyHint,
     bool GroqConfigured,
     string? GroqKeyHint,
-    string TtsVoice);
+    string TtsVoice,
+    bool OpenRouterConfigured = false,
+    string? OpenRouterKeyHint = null);
+
+public sealed record NaraProviderUsage(
+    string Provider,
+    bool Configured,
+    double? UsedPercent,
+    long TokensUsed,
+    long RequestsUsed,
+    string? LimitLabel,
+    string? RemainingLabel,
+    string? ResetAtUtc,
+    int? ResetInSeconds,
+    string? Detail);
+
+public sealed record NaraUsageSnapshot(
+    bool Ok,
+    IReadOnlyList<NaraProviderUsage> Providers);
 
 /// <summary>
 /// Cloud-powered, zero-local-VRAM backend for Nara Assistant:
@@ -90,14 +111,24 @@ public sealed class NaraAssistantService
     public const string GeminiPrimaryModel = "gemini-3.8-flash";
     public const string GeminiFallbackModel = "gemini-3.5-flash-lite";
     public const string GeminiLatestFallbackModel = "gemini-flash-latest";
+    public const string OpenRouterPrimaryModel = "google/gemini-2.0-flash-exp:free";
+    public const string OpenRouterFallbackModel = "meta-llama/llama-3.3-70b-instruct:free";
     public const string GroqDefaultModel = "llama-3.3-70b-versatile";
 
     public const string GeminiSecretKey = "nara.gemini_api_key";
+    public const string OpenRouterSecretKey = "nara.openrouter_api_key";
     public const string GroqSecretKey = "nara.groq_api_key";
     public const string ProviderSecretKey = "nara.provider";
 
     private const string GeminiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/models";
+    private const string OpenRouterChatCompletionsUrl = "https://openrouter.ai/api/v1/chat/completions";
+    private const string OpenRouterAuthKeyUrl = "https://openrouter.ai/api/v1/auth/key";
     private const string GroqChatCompletionsUrl = "https://api.groq.com/openai/v1/chat/completions";
+
+    private const int GeminiEstimatedRpmLimit = 15;
+    private const int GeminiEstimatedRpdLimit = 1500;
+    private const int OpenRouterEstimatedFreeRpd = 50;
+    private static readonly TimeSpan OpenRouterUsageCacheTtl = TimeSpan.FromSeconds(25);
 
     private const string EdgeTrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
     private const string EdgeSecMsGecVersion = "1-130.0.2849.68";
@@ -110,7 +141,11 @@ public sealed class NaraAssistantService
     };
 
     private static readonly Regex SecretRedactionRegex = new(
-        @"(AQ\.[A-Za-z0-9._\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|gsk_[0-9A-Za-z_\-]{12,}|Bearer\s+[A-Za-z0-9._\-]+|key=[^&\s""']+)",
+        @"(AQ\.[A-Za-z0-9._\-]{8,}|AIza[0-9A-Za-z_\-]{12,}|gsk_[0-9A-Za-z_\-]{12,}|sk-or-[0-9A-Za-z_\-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|key=[^&\s""']+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex RateLimitDurationRegex = new(
+        @"(?<val>\d+(?:\.\d+)?)(?<unit>ms|h|m|s)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex MarkdownInlineRegex = new(
@@ -151,6 +186,29 @@ public sealed class NaraAssistantService
     private readonly object _scanCacheGate = new();
     private NaraScreenScanCache? _scanCache;
     private int _accumulatedScrollSinceScan;
+
+    // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
+    private readonly object _usageGate = new();
+    private DateOnly _geminiPacificDay = GetCurrentPacificDate(DateTimeOffset.UtcNow);
+    private long _geminiDailyRequests;
+    private long _geminiDailyTokens;
+    private long _geminiPromptTokens;
+    private long _geminiOutputTokens;
+    private readonly Queue<DateTimeOffset> _geminiRpmWindow = new();
+
+    private long _openRouterLocalRequests;
+    private long _openRouterLocalTokens;
+    private DateTimeOffset _openRouterCacheFetchedAt = DateTimeOffset.MinValue;
+    private NaraProviderUsage? _openRouterCachedUsage;
+
+    private long _groqLocalRequests;
+    private long _groqLocalTokens;
+    private int? _groqLimitRequests;
+    private int? _groqRemainingRequests;
+    private DateTimeOffset? _groqResetRequestsAtUtc;
+    private int? _groqLimitTokens;
+    private int? _groqRemainingTokens;
+    private DateTimeOffset? _groqResetTokensAtUtc;
 
     public NaraAssistantService(DpapiSecretStore? secretStore = null, HttpClient? httpClient = null)
     {
@@ -198,6 +256,7 @@ public sealed class NaraAssistantService
         return (provider ?? "auto").Trim().ToLowerInvariant() switch
         {
             "gemini" => "gemini",
+            "openrouter" => "openrouter",
             "groq" => "groq",
             _ => "auto"
         };
@@ -218,6 +277,18 @@ public sealed class NaraAssistantService
     }
 
     /// <summary>
+    /// Validates OpenRouter API keys (`sk-or-...`).
+    /// </summary>
+    public static bool IsValidOpenRouterApiKey(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return false;
+        var key = rawKey.Trim();
+        if (key.Length is < 16 or > 256) return false;
+        if (key.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
+        return key.StartsWith("sk-or-", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Validates Groq API keys (`gsk_...`).
     /// </summary>
     public static bool IsValidGroqApiKey(string? rawKey)
@@ -233,6 +304,7 @@ public sealed class NaraAssistantService
     {
         var provider = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
         var groqKey = _secretStore.GetSecret(GroqSecretKey);
 
         return new NaraPublicConfig(
@@ -241,18 +313,26 @@ public sealed class NaraAssistantService
             GeminiKeyHint: DpapiSecretStore.MaskApiKeyHint(geminiKey),
             GroqConfigured: !string.IsNullOrWhiteSpace(groqKey),
             GroqKeyHint: DpapiSecretStore.MaskApiKeyHint(groqKey),
-            TtsVoice: DefaultIndonesianVoice);
+            TtsVoice: DefaultIndonesianVoice,
+            OpenRouterConfigured: !string.IsNullOrWhiteSpace(openRouterKey),
+            OpenRouterKeyHint: DpapiSecretStore.MaskApiKeyHint(openRouterKey));
     }
 
     public (bool Ok, NaraPublicConfig Config, string? Error) UpdateConfig(
         string? provider,
         string? geminiApiKey,
-        string? groqApiKey)
+        string? groqApiKey,
+        string? openRouterApiKey = null)
     {
         // Validate any newly supplied non-empty keys before persisting anything.
         if (geminiApiKey is not null && geminiApiKey.Length > 0 && !IsValidGeminiApiKey(geminiApiKey))
         {
             return (false, GetPublicConfig(), "Format Gemini API key tidak valid (harus diawali AQ... atau AIza...).");
+        }
+
+        if (openRouterApiKey is not null && openRouterApiKey.Length > 0 && !IsValidOpenRouterApiKey(openRouterApiKey))
+        {
+            return (false, GetPublicConfig(), "Format OpenRouter API key tidak valid (harus diawali sk-or-...).");
         }
 
         if (groqApiKey is not null && groqApiKey.Length > 0 && !IsValidGroqApiKey(groqApiKey))
@@ -270,13 +350,23 @@ public sealed class NaraAssistantService
             _secretStore.SetSecret(GeminiSecretKey, geminiApiKey.Length == 0 ? null : geminiApiKey.Trim());
         }
 
+        if (openRouterApiKey is not null)
+        {
+            _secretStore.SetSecret(OpenRouterSecretKey, openRouterApiKey.Length == 0 ? null : openRouterApiKey.Trim());
+            lock (_usageGate)
+            {
+                _openRouterCachedUsage = null;
+                _openRouterCacheFetchedAt = DateTimeOffset.MinValue;
+            }
+        }
+
         if (groqApiKey is not null)
         {
             _secretStore.SetSecret(GroqSecretKey, groqApiKey.Length == 0 ? null : groqApiKey.Trim());
         }
 
         var updated = GetPublicConfig();
-        AppendAiLog($"CONFIG updated provider={updated.Provider} gemini={updated.GeminiConfigured} groq={updated.GroqConfigured}");
+        AppendAiLog($"CONFIG updated provider={updated.Provider} gemini={updated.GeminiConfigured} openrouter={updated.OpenRouterConfigured} groq={updated.GroqConfigured}");
         return (true, updated, null);
     }
 
@@ -540,11 +630,13 @@ public sealed class NaraAssistantService
         var isEn = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en");
         var providerPref = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
         var groqKey = _secretStore.GetSecret(GroqSecretKey);
         var hasGemini = !string.IsNullOrWhiteSpace(geminiKey);
+        var hasOpenRouter = !string.IsNullOrWhiteSpace(openRouterKey);
         var hasGroq = !string.IsNullOrWhiteSpace(groqKey);
 
-        if (!hasGemini && !hasGroq)
+        if (!hasGemini && !hasOpenRouter && !hasGroq)
         {
             AppendAiLog($"RESOLVE unconfigured locale={locale} len={transcript.Length}");
             return new NaraResolveResult(false, "unknown", null, null, null, null, "unconfigured", Array.Empty<NaraActionStep>());
@@ -553,17 +645,25 @@ public sealed class NaraAssistantService
         var cleanHistory = NormalizeHistory(history);
         var systemPrompt = BuildIntentSystemPrompt(isEn);
 
-        AppendAiLog($"RESOLVE start pref={providerPref} hasGemini={hasGemini} hasGroq={hasGroq} hist={cleanHistory.Count} locale={locale}");
+        AppendAiLog($"RESOLVE start pref={providerPref} hasGemini={hasGemini} hasOpenRouter={hasOpenRouter} hasGroq={hasGroq} hist={cleanHistory.Count} locale={locale}");
 
         // Decide ordered provider attempts:
-        // - "groq": Groq first (fallback to Gemini only if Groq not configured)
+        // - "groq": Groq first (fallback to OpenRouter/Gemini only if Groq not configured)
+        // - "openrouter": OpenRouter first (fallback only if OpenRouter not configured)
         // - "gemini": Gemini only
-        // - "auto": Gemini primary, automatic fallback to Groq if Gemini fails & Groq configured
-        var attempts = new List<string>(2);
+        // - "auto": Gemini primary -> OpenRouter free-tier fallback -> Groq fallback
+        var attempts = new List<string>(3);
         if (providerPref == "groq")
         {
             if (hasGroq) attempts.Add("groq");
+            else if (hasOpenRouter) attempts.Add("openrouter");
             else if (hasGemini) attempts.Add("gemini");
+        }
+        else if (providerPref == "openrouter")
+        {
+            if (hasOpenRouter) attempts.Add("openrouter");
+            else if (hasGemini) attempts.Add("gemini");
+            else if (hasGroq) attempts.Add("groq");
         }
         else if (providerPref == "gemini")
         {
@@ -572,15 +672,19 @@ public sealed class NaraAssistantService
         else
         {
             if (hasGemini) attempts.Add("gemini");
+            if (hasOpenRouter) attempts.Add("openrouter");
             if (hasGroq) attempts.Add("groq");
         }
 
         NaraResolveResult? lastFailure = null;
         foreach (var provider in attempts)
         {
-            NaraResolveResult res = provider == "gemini"
-                ? await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, isEn, ct)
-                : await CallGroqAsync(groqKey!, systemPrompt, cleanHistory, transcript, ct);
+            NaraResolveResult res = provider switch
+            {
+                "gemini" => await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, isEn, ct),
+                "openrouter" => await CallOpenRouterWithFallbackAsync(openRouterKey!, systemPrompt, cleanHistory, transcript, ct),
+                _ => await CallGroqAsync(groqKey!, systemPrompt, cleanHistory, transcript, ct)
+            };
 
             if (res.Ok)
             {
@@ -766,6 +870,7 @@ public sealed class NaraAssistantService
                     status);
             }
 
+            RecordGeminiUsageFromJson(rawJson);
             var modelText = ExtractGeminiText(rawJson);
             var parsed = ParseAiModelJson(modelText, providerTag);
             return (parsed, false, status);
@@ -785,6 +890,120 @@ public sealed class NaraAssistantService
                 new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>()),
                 false,
                 0);
+        }
+    }
+
+    private async Task<NaraResolveResult> CallOpenRouterWithFallbackAsync(
+        string apiKey,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        CancellationToken ct)
+    {
+        var models = new[] { OpenRouterPrimaryModel, OpenRouterFallbackModel };
+        NaraResolveResult? lastFailure = null;
+        foreach (var model in models)
+        {
+            var (res, shouldFallback) = await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: true, ct);
+            if (res.Ok) return res;
+            lastFailure = res;
+            if (!shouldFallback) break;
+        }
+        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "openrouter:error", Array.Empty<NaraActionStep>());
+    }
+
+    private async Task<(NaraResolveResult Result, bool ShouldFallback)> CallOpenRouterModelAsync(
+        string model,
+        string apiKey,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        bool useJsonFormat,
+        CancellationToken ct)
+    {
+        var providerTag = $"openrouter:{model}";
+        try
+        {
+            var messages = new List<object>(history.Count + 2)
+            {
+                new { role = "system", content = systemPrompt }
+            };
+            foreach (var h in history)
+            {
+                var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
+                    ? "assistant"
+                    : "user";
+                messages.Add(new { role, content = h.Text });
+            }
+            messages.Add(new { role = "user", content = transcript });
+
+            object payload = useJsonFormat
+                ? new
+                {
+                    model,
+                    temperature = 0.2,
+                    max_tokens = 512,
+                    response_format = new { type = "json_object" },
+                    messages
+                }
+                : new
+                {
+                    model,
+                    temperature = 0.2,
+                    max_tokens = 512,
+                    messages
+                };
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, OpenRouterChatCompletionsUrl)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            req.Headers.Add("Authorization", $"Bearer {apiKey}");
+            req.Headers.Add("HTTP-Referer", "https://coredeck.local");
+            req.Headers.Add("X-Title", "CoreDeck Agent");
+
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attemptCts.CancelAfter(TimeSpan.FromSeconds(14));
+            using var resp = await _http.SendAsync(req, attemptCts.Token);
+            var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
+            var status = (int)resp.StatusCode;
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
+                AppendAiLog($"OPENROUTER http_error model={model} status={status} body={snippet}");
+                if (useJsonFormat && resp.StatusCode == HttpStatusCode.BadRequest)
+                {
+                    return await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: false, ct);
+                }
+                bool canFallback = resp.StatusCode is HttpStatusCode.NotFound
+                    or HttpStatusCode.TooManyRequests
+                    or HttpStatusCode.ServiceUnavailable
+                    or HttpStatusCode.InternalServerError
+                    or HttpStatusCode.BadGateway;
+                return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>()), canFallback);
+            }
+
+            var tokens = ExtractOpenAiTotalTokens(rawJson);
+            lock (_usageGate)
+            {
+                _openRouterLocalRequests++;
+                _openRouterLocalTokens += tokens;
+            }
+
+            var modelText = ExtractGroqText(rawJson);
+            return (ParseAiModelJson(modelText, providerTag), false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            AppendAiLog($"OPENROUTER timeout model={model}");
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:timeout", Array.Empty<NaraActionStep>()), true);
+        }
+        catch (Exception ex)
+        {
+            AppendAiLog($"OPENROUTER exception model={model} type={ex.GetType().Name} msg={ex.Message}");
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>()), false);
         }
     }
 
@@ -830,6 +1049,9 @@ public sealed class NaraAssistantService
             using var resp = await _http.SendAsync(req, ct);
             var rawJson = await resp.Content.ReadAsStringAsync(ct);
             var status = (int)resp.StatusCode;
+
+            var tokensUsed = resp.IsSuccessStatusCode ? ExtractOpenAiTotalTokens(rawJson) : 0;
+            RecordGroqRateLimitHeaders(resp.Headers, tokensUsed);
 
             if (!resp.IsSuccessStatusCode)
             {
@@ -1165,7 +1387,9 @@ public sealed class NaraAssistantService
         var defaultLang = isEnglish ? "concise, natural English" : "natural casual Indonesian (friendly, relaxed, mixed ID/EN ok)";
         return $$"""
             You are Nara, a friendly, concise AI assistant inside CoreDeck for Windows.
-            You understand natural mixed Indonesian and English (including casual Indonesian/Jaksel phrasing) and multi-step requests.
+            STRICT LANGUAGE RULE: You MUST ONLY understand, transcribe, and respond in Bahasa Indonesia or English.
+            NEVER output Hindi, Devanagari, Arabic, CJK, Cyrillic, or any other language/script under any circumstance.
+            LANGUAGE CONSISTENCY: If the user speaks English, reply strictly in English. If the user speaks Bahasa Indonesia (including casual Indonesian/Jaksel), reply strictly in Bahasa Indonesia.
 
             Respond with STRICTLY ONE valid JSON object:
             {
@@ -1451,6 +1675,7 @@ public sealed class NaraAssistantService
             "- x = element_center_pixel_x / image_width, y = element_center_pixel_y / image_height.\n" +
             "- Target the exact visual center of each icon/button/thumbnail (including small icons like Heart/Like, Comment, Share, Down Arrow).\n" +
             "- Put useful short English & Indonesian aliases in \"aliases\" (e.g. name \"Like\", aliases [\"heart\", \"love\", \"suka\", \"hati\"]).\n" +
+            "- STRICT LANGUAGE RULE: All names and aliases MUST be strictly in English or Bahasa Indonesia only (NEVER Hindi/Devanagari or other scripts).\n" +
             "- Output ONLY raw JSON.";
 
         var ordered = BuildVisionModelOrder();
@@ -1521,6 +1746,7 @@ public sealed class NaraAssistantService
                     break;
                 }
 
+                RecordGeminiUsageFromJson(rawJson);
                 var modelText = ExtractGeminiText(rawJson);
                 var elements = ParseScanElementsJson(modelText);
                 if (elements.Count == 0)
@@ -1672,6 +1898,7 @@ public sealed class NaraAssistantService
             "- Inspect small icons carefully (Heart/Like, Comment bubble, Share arrow, Bookmark, Up/Down scroll arrows, Play/Pause, Subscribe, Close, Menu).\n" +
             "- For videos/thumbnails (e.g. 'first video', 'second video'), count left-to-right then top-to-bottom in the main content area and return the center of that thumbnail.\n" +
             "- Only return found=false if the requested element is genuinely absent from the screen, with a short explanation in \"reason\".\n" +
+            "- STRICT LANGUAGE RULE: All labels and reasons MUST be strictly in English or Bahasa Indonesia only (NEVER Hindi/Devanagari or other scripts).\n" +
             "- Output ONLY raw JSON.";
 
         var ordered = BuildVisionModelOrder();
@@ -1739,6 +1966,7 @@ public sealed class NaraAssistantService
                     break;
                 }
 
+                RecordGeminiUsageFromJson(rawJson);
                 var modelText = ExtractGeminiText(rawJson);
                 var parsed = ParseVisionClickJson(modelText, providerTag);
                 if (!parsed.Found)
@@ -1901,5 +2129,504 @@ public sealed class NaraAssistantService
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Shared Vision click helper: checks universal scan cache first (0 Gemini quota),
+    /// falls back to Gemini Vision, and injects a single Win32 touch tap at the detected center.
+    /// </summary>
+    public async Task<NaraVisionClickResult> ClickOnScreenAsync(
+        string? target,
+        int displayIndex,
+        ScreenshotService screenshotService,
+        ForegroundWindowMeta activeWindow,
+        TouchInputService touchInput,
+        CancellationToken ct = default)
+    {
+        var dispIdx = Math.Clamp(displayIndex, 0, 3);
+        var vision = TryMatchCachedScanElement(target, dispIdx, activeWindow);
+        if (vision is null)
+        {
+            vision = await FindElementOnScreenAsync(target, dispIdx, screenshotService, ct);
+        }
+
+        if (!vision.Ok || !vision.Found)
+        {
+            return vision;
+        }
+
+        touchInput.InjectTouch(dispIdx, "tap", vision.X, vision.Y);
+        return vision;
+    }
+
+    public void RecordGeminiUsage(long promptTokens, long outputTokens, long totalTokens, bool countRequest = true)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var resolvedTotal = totalTokens > 0 ? totalTokens : Math.Max(0, promptTokens + outputTokens);
+        lock (_usageGate)
+        {
+            var pacificDay = GetCurrentPacificDate(now);
+            if (pacificDay != _geminiPacificDay)
+            {
+                _geminiPacificDay = pacificDay;
+                _geminiDailyRequests = 0;
+                _geminiDailyTokens = 0;
+                _geminiPromptTokens = 0;
+                _geminiOutputTokens = 0;
+            }
+
+            if (countRequest)
+            {
+                _geminiDailyRequests++;
+                _geminiRpmWindow.Enqueue(now);
+            }
+            _geminiPromptTokens += Math.Max(0, promptTokens);
+            _geminiOutputTokens += Math.Max(0, outputTokens);
+            _geminiDailyTokens += Math.Max(0, resolvedTotal);
+            PruneGeminiRpmWindowLocked(now);
+        }
+    }
+
+    private void RecordGeminiUsageFromJson(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.TryGetProperty("usageMetadata", out var meta) && meta.ValueKind == JsonValueKind.Object)
+            {
+                long prompt = meta.TryGetProperty("promptTokenCount", out var pEl) && pEl.TryGetInt64(out var p) ? p : 0;
+                long output = 0;
+                if (meta.TryGetProperty("candidatesTokenCount", out var cEl) && cEl.TryGetInt64(out var c)) output = c;
+                else if (meta.TryGetProperty("responseTokenCount", out var rEl) && rEl.TryGetInt64(out var r)) output = r;
+                long total = meta.TryGetProperty("totalTokenCount", out var tEl) && tEl.TryGetInt64(out var t) ? t : (prompt + output);
+                RecordGeminiUsage(prompt, output, total, countRequest: true);
+                return;
+            }
+        }
+        catch { }
+
+        // Still count the request even if response omitted usageMetadata
+        RecordGeminiUsage(0, 0, 0, countRequest: true);
+    }
+
+    private static long ExtractOpenAiTotalTokens(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
+            {
+                if (u.TryGetProperty("total_tokens", out var tt) && tt.TryGetInt64(out var t)) return Math.Max(0, t);
+                long p = u.TryGetProperty("prompt_tokens", out var pt) && pt.TryGetInt64(out var pv) ? pv : 0;
+                long c = u.TryGetProperty("completion_tokens", out var ctEl) && ctEl.TryGetInt64(out var cv) ? cv : 0;
+                return Math.Max(0, p + c);
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    public static int? ParseRateLimitDurationSeconds(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var plainSec))
+        {
+            return Math.Max(0, (int)Math.Ceiling(plainSec));
+        }
+
+        double totalSeconds = 0;
+        bool matchedAny = false;
+        foreach (Match m in RateLimitDurationRegex.Matches(s))
+        {
+            if (!double.TryParse(m.Groups["val"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+                continue;
+            matchedAny = true;
+            var unit = m.Groups["unit"].Value.ToLowerInvariant();
+            totalSeconds += unit switch
+            {
+                "h" => val * 3600.0,
+                "m" => val * 60.0,
+                "s" => val,
+                "ms" => val / 1000.0,
+                _ => 0
+            };
+        }
+
+        return matchedAny ? Math.Max(0, (int)Math.Ceiling(totalSeconds)) : null;
+    }
+
+    public void RecordGroqRateLimitHeaders(HttpResponseHeaders headers, long tokensInCall = 0)
+    {
+        var now = DateTimeOffset.UtcNow;
+        int? limitReq = TryReadHeaderInt(headers, "x-ratelimit-limit-requests");
+        int? remReq = TryReadHeaderInt(headers, "x-ratelimit-remaining-requests");
+        int? resetReqSec = ParseRateLimitDurationSeconds(TryReadHeaderString(headers, "x-ratelimit-reset-requests"));
+
+        int? limitTok = TryReadHeaderInt(headers, "x-ratelimit-limit-tokens");
+        int? remTok = TryReadHeaderInt(headers, "x-ratelimit-remaining-tokens");
+        int? resetTokSec = ParseRateLimitDurationSeconds(TryReadHeaderString(headers, "x-ratelimit-reset-tokens"));
+
+        lock (_usageGate)
+        {
+            _groqLocalRequests++;
+            _groqLocalTokens += Math.Max(0, tokensInCall);
+            if (limitReq.HasValue) _groqLimitRequests = limitReq;
+            if (remReq.HasValue) _groqRemainingRequests = remReq;
+            if (resetReqSec.HasValue) _groqResetRequestsAtUtc = now.AddSeconds(resetReqSec.Value);
+            if (limitTok.HasValue) _groqLimitTokens = limitTok;
+            if (remTok.HasValue) _groqRemainingTokens = remTok;
+            if (resetTokSec.HasValue) _groqResetTokensAtUtc = now.AddSeconds(resetTokSec.Value);
+        }
+    }
+
+    private static string? TryReadHeaderString(HttpResponseHeaders headers, string name)
+        => headers.TryGetValues(name, out var vals) ? vals.FirstOrDefault()?.Trim() : null;
+
+    private static int? TryReadHeaderInt(HttpResponseHeaders headers, string name)
+    {
+        var raw = TryReadHeaderString(headers, name);
+        return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+    }
+
+    public async Task<NaraUsageSnapshot> GetUsageSnapshotAsync(CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
+        var groqKey = _secretStore.GetSecret(GroqSecretKey);
+
+        var geminiUsage = BuildGeminiUsage(now, !string.IsNullOrWhiteSpace(geminiKey));
+        var openRouterUsage = await GetOpenRouterUsageAsync(now, openRouterKey, ct);
+        var groqUsage = BuildGroqUsage(now, !string.IsNullOrWhiteSpace(groqKey));
+
+        return new NaraUsageSnapshot(
+            Ok: true,
+            Providers: new[] { geminiUsage, openRouterUsage, groqUsage });
+    }
+
+    private NaraProviderUsage BuildGeminiUsage(DateTimeOffset now, bool configured)
+    {
+        long dailyReqs, dailyTokens, promptTok, outputTok;
+        int rpmCount;
+        int rpmResetSec = 0;
+
+        lock (_usageGate)
+        {
+            var pacificDay = GetCurrentPacificDate(now);
+            if (pacificDay != _geminiPacificDay)
+            {
+                _geminiPacificDay = pacificDay;
+                _geminiDailyRequests = 0;
+                _geminiDailyTokens = 0;
+                _geminiPromptTokens = 0;
+                _geminiOutputTokens = 0;
+            }
+            PruneGeminiRpmWindowLocked(now);
+            dailyReqs = _geminiDailyRequests;
+            dailyTokens = _geminiDailyTokens;
+            promptTok = _geminiPromptTokens;
+            outputTok = _geminiOutputTokens;
+            rpmCount = _geminiRpmWindow.Count;
+            if (rpmCount > 0)
+            {
+                var oldest = _geminiRpmWindow.Peek();
+                rpmResetSec = Math.Max(0, (int)Math.Ceiling((oldest.AddMinutes(1) - now).TotalSeconds));
+            }
+        }
+
+        var nextMidnightPacificUtc = GetNextPacificMidnightUtc(now);
+        var dailyResetSec = Math.Max(0, (int)Math.Ceiling((nextMidnightPacificUtc - now).TotalSeconds));
+
+        if (!configured)
+        {
+            return new NaraProviderUsage(
+                Provider: "gemini",
+                Configured: false,
+                UsedPercent: null,
+                TokensUsed: 0,
+                RequestsUsed: 0,
+                LimitLabel: null,
+                RemainingLabel: null,
+                ResetAtUtc: null,
+                ResetInSeconds: null,
+                Detail: "Gemini API key belum diatur");
+        }
+
+        double rpdPct = (double)dailyReqs / GeminiEstimatedRpdLimit * 100.0;
+        double rpmPct = (double)rpmCount / GeminiEstimatedRpmLimit * 100.0;
+        double usedPct = Math.Round(Math.Clamp(Math.Max(rpdPct, rpmPct), 0.0, 100.0), 1);
+
+        var remainingDaily = Math.Max(0, GeminiEstimatedRpdLimit - dailyReqs);
+        var resetAt = rpmCount >= GeminiEstimatedRpmLimit ? now.AddSeconds(rpmResetSec) : nextMidnightPacificUtc;
+        var resetIn = rpmCount >= GeminiEstimatedRpmLimit ? rpmResetSec : dailyResetSec;
+
+        var detail = $"RPM: {rpmCount}/{GeminiEstimatedRpmLimit} (1m reset {rpmResetSec}s) · RPD: {dailyReqs}/{GeminiEstimatedRpdLimit} · In/Out: {promptTok}/{outputTok} tok";
+        return new NaraProviderUsage(
+            Provider: "gemini",
+            Configured: true,
+            UsedPercent: usedPct,
+            TokensUsed: dailyTokens,
+            RequestsUsed: dailyReqs,
+            LimitLabel: $"{GeminiEstimatedRpmLimit} RPM · {GeminiEstimatedRpdLimit} RPD (est.)",
+            RemainingLabel: $"{remainingDaily} req tersisa hari ini",
+            ResetAtUtc: resetAt.ToString("O"),
+            ResetInSeconds: resetIn,
+            Detail: detail);
+    }
+
+    private async Task<NaraProviderUsage> GetOpenRouterUsageAsync(DateTimeOffset now, string? apiKey, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new NaraProviderUsage(
+                Provider: "openrouter",
+                Configured: false,
+                UsedPercent: null,
+                TokensUsed: 0,
+                RequestsUsed: 0,
+                LimitLabel: null,
+                RemainingLabel: null,
+                ResetAtUtc: null,
+                ResetInSeconds: null,
+                Detail: "OpenRouter API key belum diatur");
+        }
+
+        long localReqs, localTokens;
+        lock (_usageGate)
+        {
+            localReqs = _openRouterLocalRequests;
+            localTokens = _openRouterLocalTokens;
+            if (_openRouterCachedUsage is not null && now - _openRouterCacheFetchedAt < OpenRouterUsageCacheTtl)
+            {
+                return _openRouterCachedUsage with
+                {
+                    TokensUsed = localTokens,
+                    RequestsUsed = localReqs
+                };
+            }
+        }
+
+        var nextUtcMidnight = new DateTimeOffset(now.UtcDateTime.Date.AddDays(1), TimeSpan.Zero);
+        var midnightResetSec = Math.Max(0, (int)Math.Ceiling((nextUtcMidnight - now).TotalSeconds));
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, OpenRouterAuthKeyUrl);
+            req.Headers.Add("Authorization", $"Bearer {apiKey.Trim()}");
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(6));
+            using var resp = await _http.SendAsync(req, timeoutCts.Token);
+            var rawJson = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+
+            if (resp.IsSuccessStatusCode)
+            {
+                using var doc = JsonDocument.Parse(rawJson);
+                var data = doc.RootElement.TryGetProperty("data", out var dEl) && dEl.ValueKind == JsonValueKind.Object
+                    ? dEl
+                    : doc.RootElement;
+
+                double? usage = data.TryGetProperty("usage", out var uEl) && uEl.ValueKind == JsonValueKind.Number && uEl.TryGetDouble(out var uv) ? uv : null;
+                double? limit = data.TryGetProperty("limit", out var lEl) && lEl.ValueKind == JsonValueKind.Number && lEl.TryGetDouble(out var lv) ? lv : null;
+                double? limitRem = data.TryGetProperty("limit_remaining", out var lrEl) && lrEl.ValueKind == JsonValueKind.Number && lrEl.TryGetDouble(out var lrv) ? lrv : null;
+                bool isFreeTier = data.TryGetProperty("is_free_tier", out var fEl) && fEl.ValueKind == JsonValueKind.True;
+
+                double usedPct;
+                string limitLabel;
+                string remainingLabel;
+                string detail;
+
+                if (limit.HasValue && limit.Value > 0)
+                {
+                    var rem = limitRem ?? Math.Max(0, limit.Value - (usage ?? 0));
+                    var spent = usage ?? Math.Max(0, limit.Value - rem);
+                    usedPct = Math.Round(Math.Clamp(spent / limit.Value * 100.0, 0.0, 100.0), 1);
+                    limitLabel = $"${limit.Value:0.####}";
+                    remainingLabel = $"${rem:0.####} tersisa";
+                    detail = $"OpenRouter credit: ${spent:0.####} / ${limit.Value:0.####}{(isFreeTier ? " (Free Tier)" : "")}";
+                }
+                else
+                {
+                    usedPct = Math.Round(Math.Clamp((double)localReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
+                    var remReqs = Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs);
+                    limitLabel = isFreeTier ? $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)" : "No hard credit limit";
+                    remainingLabel = isFreeTier ? $"{remReqs} req tersisa hari ini" : $"Usage ${(usage ?? 0):0.####}";
+                    detail = isFreeTier
+                        ? $"Free tier (:free models) · {localReqs}/{OpenRouterEstimatedFreeRpd} req lokal · Reset 00:00 UTC"
+                        : $"OpenRouter usage ${(usage ?? 0):0.####} · {localReqs} req lokal";
+                }
+
+                var result = new NaraProviderUsage(
+                    Provider: "openrouter",
+                    Configured: true,
+                    UsedPercent: usedPct,
+                    TokensUsed: localTokens,
+                    RequestsUsed: localReqs,
+                    LimitLabel: limitLabel,
+                    RemainingLabel: remainingLabel,
+                    ResetAtUtc: nextUtcMidnight.ToString("O"),
+                    ResetInSeconds: midnightResetSec,
+                    Detail: detail);
+
+                lock (_usageGate)
+                {
+                    _openRouterCachedUsage = result;
+                    _openRouterCacheFetchedAt = now;
+                }
+                return result;
+            }
+            else
+            {
+                AppendAiLog($"OPENROUTER auth_key http_{(int)resp.StatusCode}");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendAiLog($"OPENROUTER auth_key err={ex.GetType().Name}");
+        }
+
+        var fallbackPct = Math.Round(Math.Clamp((double)localReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
+        return new NaraProviderUsage(
+            Provider: "openrouter",
+            Configured: true,
+            UsedPercent: fallbackPct,
+            TokensUsed: localTokens,
+            RequestsUsed: localReqs,
+            LimitLabel: $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)",
+            RemainingLabel: $"{Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs)} req lokal tersisa",
+            ResetAtUtc: nextUtcMidnight.ToString("O"),
+            ResetInSeconds: midnightResetSec,
+            Detail: $"Tracking lokal ({localReqs} req, {localTokens} tok)");
+    }
+
+    private NaraProviderUsage BuildGroqUsage(DateTimeOffset now, bool configured)
+    {
+        if (!configured)
+        {
+            return new NaraProviderUsage(
+                Provider: "groq",
+                Configured: false,
+                UsedPercent: null,
+                TokensUsed: 0,
+                RequestsUsed: 0,
+                LimitLabel: null,
+                RemainingLabel: null,
+                ResetAtUtc: null,
+                ResetInSeconds: null,
+                Detail: "Groq API key belum diatur");
+        }
+
+        long localReqs, localTokens;
+        int? limitReq, remReq, limitTok, remTok;
+        DateTimeOffset? resetReqAt, resetTokAt;
+
+        lock (_usageGate)
+        {
+            localReqs = _groqLocalRequests;
+            localTokens = _groqLocalTokens;
+            limitReq = _groqLimitRequests;
+            remReq = _groqRemainingRequests;
+            resetReqAt = _groqResetRequestsAtUtc;
+            limitTok = _groqLimitTokens;
+            remTok = _groqRemainingTokens;
+            resetTokAt = _groqResetTokensAtUtc;
+        }
+
+        double? reqPct = (limitReq.HasValue && limitReq.Value > 0 && remReq.HasValue)
+            ? Math.Clamp((double)(limitReq.Value - remReq.Value) / limitReq.Value * 100.0, 0.0, 100.0)
+            : null;
+        double? tokPct = (limitTok.HasValue && limitTok.Value > 0 && remTok.HasValue)
+            ? Math.Clamp((double)(limitTok.Value - remTok.Value) / limitTok.Value * 100.0, 0.0, 100.0)
+            : null;
+
+        double? usedPct = (reqPct, tokPct) switch
+        {
+            (double r, double t) => Math.Round(Math.Max(r, t), 1),
+            (double r, null) => Math.Round(r, 1),
+            (null, double t) => Math.Round(t, 1),
+            _ => 0.0
+        };
+
+        // Pick whichever reset timestamp is soonest (and still in the future), or whichever was captured
+        DateTimeOffset? chosenReset = null;
+        if (resetTokAt.HasValue && resetReqAt.HasValue)
+        {
+            chosenReset = (tokPct ?? 0) >= (reqPct ?? 0) ? resetTokAt : resetReqAt;
+        }
+        else
+        {
+            chosenReset = resetReqAt ?? resetTokAt;
+        }
+
+        int? resetInSec = chosenReset.HasValue
+            ? Math.Max(0, (int)Math.Ceiling((chosenReset.Value - now).TotalSeconds))
+            : null;
+
+        string? limitLabel = (limitReq, limitTok) switch
+        {
+            (int lr, int lt) => $"{lr} req · {lt} tok",
+            (int lr, null) => $"{lr} req",
+            (null, int lt) => $"{lt} tok",
+            _ => "Menunggu header rate-limit Groq"
+        };
+
+        string? remainingLabel = (remReq, remTok) switch
+        {
+            (int rr, int rt) => $"{rr} req · {rt} tok tersisa",
+            (int rr, null) => $"{rr} req tersisa",
+            (null, int rt) => $"{rt} tok tersisa",
+            _ => $"{localReqs} req lokal"
+        };
+
+        string detail = limitReq.HasValue || limitTok.HasValue
+            ? $"Groq headers: Req {remReq}/{limitReq}, Tok {remTok}/{limitTok}"
+            : "Belum ada request Groq di sesi ini";
+
+        return new NaraProviderUsage(
+            Provider: "groq",
+            Configured: true,
+            UsedPercent: usedPct,
+            TokensUsed: localTokens,
+            RequestsUsed: localReqs,
+            LimitLabel: limitLabel,
+            RemainingLabel: remainingLabel,
+            ResetAtUtc: chosenReset?.ToString("O"),
+            ResetInSeconds: resetInSec,
+            Detail: detail);
+    }
+
+    private void PruneGeminiRpmWindowLocked(DateTimeOffset now)
+    {
+        var cutoff = now.AddMinutes(-1);
+        while (_geminiRpmWindow.Count > 0 && _geminiRpmWindow.Peek() < cutoff)
+        {
+            _geminiRpmWindow.Dequeue();
+        }
+    }
+
+    private static TimeZoneInfo GetPacificTimeZone()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time"); }
+        catch
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles"); }
+            catch { return TimeZoneInfo.CreateCustomTimeZone("PT", TimeSpan.FromHours(-8), "Pacific Time", "Pacific Time"); }
+        }
+    }
+
+    private static DateOnly GetCurrentPacificDate(DateTimeOffset utcNow)
+    {
+        var tz = GetPacificTimeZone();
+        var local = TimeZoneInfo.ConvertTime(utcNow, tz);
+        return DateOnly.FromDateTime(local.Date);
+    }
+
+    private static DateTimeOffset GetNextPacificMidnightUtc(DateTimeOffset utcNow)
+    {
+        var tz = GetPacificTimeZone();
+        var local = TimeZoneInfo.ConvertTime(utcNow, tz);
+        var nextMidnightLocal = local.Date.AddDays(1);
+        var offset = tz.GetUtcOffset(nextMidnightLocal);
+        return new DateTimeOffset(nextMidnightLocal, offset).ToUniversalTime();
     }
 }

@@ -8,11 +8,12 @@ import '../core/auto_hide_tab_prefs.dart';
 import '../core/jarvis_controller.dart';
 import '../screens/nara/nara_chat_sheet.dart';
 
-/// Global Nara Floating Orb Overlay — 100% matched to `nara_orb_preview.html`:
-/// - `drawEdgeWaveRing`: 3 organic multi-lobe perimeter wave rings (#10B981, #22D3EE, #A7F3D0)
-///   with soft glow + dark glass radial core (#1B2430 -> #0C0F14) + 2 breathing aurora blobs.
-/// - Idle: stops AnimationController completely (0% CPU/GPU), shrinks/dims neatly to edge.
-/// - Stays strictly inside active 2nd Monitor video display area (never in black bars) and respects punch-hole SafeArea.
+/// Global Nara Floating Orb Overlay:
+/// - `NaraOrbPainter`: 3 organic multi-lobe perimeter wave rings with soft glow + dark glass radial core + 2 breathing aurora blobs.
+/// - Idle: stops AnimationController completely (0% CPU/GPU), respects `AutoHideTabController.instance.orbOpacity`, `orbSize`, and `customOrbNormPos`.
+/// - Stays strictly inside active 16:9 2nd Monitor `activeVideoBounds` (BOTH active orb AND collapsed edge tab never leak into black bars) and respects punch-hole SafeArea.
+/// - Suppresses BOTH floating live text pill AND floating overlay orb whenever `controller.isChatSheetOpen == true` (ZERO duplicate orb!).
+/// - Renders ONE sleek live status pill (e.g. `auto_scroll`) with tiny spinner + label + Stop button right above the floating Nara pill (or bottom-center when orb is idle).
 /// - Auto-hides smoothly (`viewInsets.bottom > 0`) whenever soft keyboard is open.
 class JarvisOverlay extends StatefulWidget {
   final JarvisController controller;
@@ -29,8 +30,7 @@ class JarvisOverlay extends StatefulWidget {
 }
 
 class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateMixin {
-  static const double _orbCanvasSize = 104.0; // Base canvas size (scales 0.56 idle -> 1.0 listening -> 0.92 speaking)
-  static const double _idleVisualSize = 54.0;
+  static const double _orbCanvasSize = 104.0;
   static const double _edgeMargin = 0.0;
   static const double _navClearance = 82.0;
 
@@ -45,7 +45,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   Size _lastViewport = Size.zero;
   EdgeInsets _lastSafePadding = EdgeInsets.zero;
 
-  // Unified pointer state machine for Hold-to-Talk vs Drag vs Tap (zero gesture conflict!)
+  // Unified pointer state machine for Hold-to-Talk vs Drag vs Tap (zero gesture conflict)
   int? _orbPointerId;
   Offset _orbDownGlobal = Offset.zero;
   Offset _orbLastGlobal = Offset.zero;
@@ -55,7 +55,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   bool _orbWasActiveOnDown = false;
   Timer? _orbHoldTimer;
 
-  // Continuous phase accumulator matching preview's `t += speed` while active (frozen at 0% CPU when idle!)
+  // Continuous phase accumulator while active (frozen at 0% CPU when idle)
   double _phaseT = 0.0;
   Duration _lastTick = Duration.zero;
 
@@ -64,14 +64,14 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     super.initState();
     _snapCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 320),
+      duration: const Duration(milliseconds: 300),
     )..addListener(() {
         if (_snapAnim != null) {
           _liveDragPos.value = _snapAnim!.value;
         }
       });
 
-    // Stopped completely when idle so GPU/CPU usage is strictly 0%!
+    // Stopped completely when idle so GPU/CPU usage is strictly 0%
     _auraCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 60),
@@ -80,7 +80,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         final dtSec = ((now - _lastTick).inMicroseconds / 1e6).clamp(0.0, 0.05);
         _lastTick = now;
         final state = widget.controller.visualState;
-        // Match preview speeds: listen = 0.085/frame (~5.1 rad/s), active/speaking = 0.05/frame (~3.0 rad/s)
         final radPerSec = state == JarvisVisualState.listening ? 5.1 : 3.0;
         _phaseT += radPerSec * dtSec;
       });
@@ -103,11 +102,20 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     super.dispose();
   }
 
+  static double _safeClamp(double value, double minVal, double maxVal) {
+    if (maxVal <= minVal) return minVal;
+    return value.clamp(minVal, maxVal);
+  }
+
   void _onBoundsChanged() {
-    if (mounted && !_isDragging) {
-      _liveDragPos.value = null;
-      setState(() {});
+    if (!mounted) return;
+    if (_snapCtrl.isAnimating) {
+      _snapCtrl.stop();
     }
+    if (!_isDragging) {
+      _liveDragPos.value = null;
+    }
+    setState(() {});
   }
 
   void _armIdleDimTimer() {
@@ -123,7 +131,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   }
 
   void _syncAuraAnimation() {
-    final active = widget.controller.isActive;
+    final active = widget.controller.isActive && !widget.controller.isChatSheetOpen;
     if (active) {
       _idleDimTimer?.cancel();
       if (_idleDimmed && mounted) setState(() => _idleDimmed = false);
@@ -135,7 +143,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       if (_auraCtrl.isAnimating) {
         _auraCtrl.stop();
       }
-      _armIdleDimTimer();
+      if (!widget.controller.isChatSheetOpen) {
+        _armIdleDimTimer();
+      }
     }
   }
 
@@ -159,6 +169,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       return;
     }
     if (mounted && !_inlineChatOpen) {
+      ctrl.setChatSheetOpen(true);
       setState(() => _inlineChatOpen = true);
     }
   }
@@ -172,53 +183,168 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     );
   }
 
-  Rect _dragBounds(Size viewport, EdgeInsets safePadding) {
+  /// Intersects [activeVideoBounds] with the physical safe viewport so display switches
+  /// or transient layout frames NEVER produce inverted bounds or leak into black bars.
+  Rect? _effectiveVideoRect(Size viewport, EdgeInsets safePadding, double minDim) {
+    final raw = widget.controller.activeVideoBounds.value;
+    if (raw == null || !raw.isFinite || raw.isEmpty) return null;
+
+    final left = _safeClamp(math.max(raw.left, safePadding.left), 0.0, viewport.width);
+    final right = _safeClamp(
+      math.min(raw.right, viewport.width - safePadding.right),
+      left,
+      viewport.width,
+    );
+    final top = _safeClamp(math.max(raw.top, safePadding.top), 0.0, viewport.height);
+    final bottom = _safeClamp(
+      math.min(raw.bottom, viewport.height - safePadding.bottom),
+      top,
+      viewport.height,
+    );
+    final rect = Rect.fromLTRB(left, top, right, bottom);
+    if (rect.width < minDim || rect.height < minDim) return null;
+    return rect;
+  }
+
+  Rect _dragBounds(Size viewport, EdgeInsets safePadding, double orbSize, Rect? videoRect) {
     final isLandscape = viewport.width > viewport.height;
     final bottomClear = isLandscape ? 6.0 : _navClearance;
 
     double minX = safePadding.left + _edgeMargin;
-    double maxX = (viewport.width - safePadding.right - _idleVisualSize - _edgeMargin)
-        .clamp(minX, viewport.width);
+    double maxX = math.max(minX, viewport.width - safePadding.right - orbSize - _edgeMargin);
     double minY = safePadding.top + 8.0;
-    double maxY = (viewport.height - safePadding.bottom - bottomClear - _idleVisualSize)
-        .clamp(minY, viewport.height);
+    double maxY = math.max(minY, viewport.height - safePadding.bottom - bottomClear - orbSize);
 
-    // Stay strictly inside the active 2nd Monitor video display area (never in black bars),
-    // docked FLUSH right against the video edges (respecting punch-hole safePadding).
-    final videoRect = widget.controller.activeVideoBounds.value;
-    if (videoRect != null && videoRect.width > _idleVisualSize + 12 && videoRect.height > _idleVisualSize + 12) {
-      minX = math.max(minX, videoRect.left);
-      maxX = math.min(maxX, videoRect.right - _idleVisualSize).clamp(minX, viewport.width);
-      minY = math.max(minY, videoRect.top);
-      maxY = math.min(maxY, videoRect.bottom - _idleVisualSize).clamp(minY, viewport.height);
+    // Stay strictly inside the active 16:9 2nd Monitor video display area (never in black bars)
+    if (videoRect != null) {
+      minX = videoRect.left;
+      maxX = math.max(minX, videoRect.right - orbSize);
+      minY = videoRect.top;
+      maxY = math.max(minY, videoRect.bottom - orbSize);
     }
 
     return Rect.fromLTRB(minX, minY, maxX, maxY);
   }
 
-  Offset _savedIdleOffset(Rect bounds) {
+  Offset _savedIdleOffset(Rect bounds, AutoHideTabController tabPrefs) {
+    final customNorm = tabPrefs.customOrbNormPos;
+    final nx = (customNorm?.dx ?? widget.controller.normX).clamp(0.0, 1.0);
+    final ny = (customNorm?.dy ?? widget.controller.normY).clamp(0.0, 1.0);
     return Offset(
-      bounds.left + widget.controller.normX * bounds.width,
-      bounds.top + widget.controller.normY * bounds.height,
+      bounds.left + nx * bounds.width,
+      bounds.top + ny * bounds.height,
     );
   }
 
-  void _snapToEdge(Offset current, Rect bounds) {
-    final centerX = current.dx + _idleVisualSize / 2;
-    final snapLeft = centerX < (bounds.left + bounds.right + _idleVisualSize) / 2;
+  void _snapToEdge(Offset current, Rect bounds, double orbSize) {
+    final centerX = current.dx + orbSize / 2.0;
+    final snapLeft = centerX < (bounds.left + bounds.right + orbSize) / 2.0;
     final targetX = snapLeft ? bounds.left : bounds.right;
-    final targetY = current.dy.clamp(bounds.top, bounds.bottom);
+    final targetY = _safeClamp(current.dy, bounds.top, bounds.bottom);
     final target = Offset(targetX, targetY);
 
     _snapAnim = Tween<Offset>(begin: current, end: target).animate(
-      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutBack),
+      CurvedAnimation(parent: _snapCtrl, curve: const Cubic(0.23, 1.0, 0.32, 1.0)),
     );
     _snapCtrl.forward(from: 0);
 
     final normX = bounds.width > 0 ? ((target.dx - bounds.left) / bounds.width).clamp(0.0, 1.0) : 0.0;
     final normY = bounds.height > 0 ? ((target.dy - bounds.top) / bounds.height).clamp(0.0, 1.0) : 0.84;
     widget.controller.savePosition(normX, normY);
+    if (AutoHideTabController.instance.customOrbNormPos != null) {
+      AutoHideTabController.instance.setCustomOrbNormPos(Offset(normX, normY));
+    }
     _armIdleDimTimer();
+  }
+
+  Widget _buildLiveActivityPill(
+    BuildContext context,
+    JarvisController ctrl,
+    ({String id, String label, bool canStop}) activity,
+    Color accent,
+  ) {
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
+        decoration: BoxDecoration(
+          color: const Color(0xF214161B),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: accent.withValues(alpha: 0.48),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.42),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.9,
+                valueColor: AlwaysStoppedAnimation<Color>(accent),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                activity.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (activity.canStop) ...[
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  ctrl.stopLiveActivity();
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEF4444).withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                      SizedBox(width: 3),
+                      Text(
+                        'Stop',
+                        style: TextStyle(
+                          color: Color(0xFFFCA5A5),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -249,12 +375,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
             children: [
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _inlineChatOpen = false),
+                onTap: () {
+                  ctrl.setChatSheetOpen(false);
+                  setState(() => _inlineChatOpen = false);
+                },
                 child: ColoredBox(color: Colors.black.withValues(alpha: 0.52)),
               ),
               NaraChatSheet(
                 controller: ctrl,
                 onClose: () {
+                  ctrl.setChatSheetOpen(false);
                   if (mounted) setState(() => _inlineChatOpen = false);
                 },
               ),
@@ -262,11 +392,27 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
           );
         }
 
+        // Strictly hide BOTH floating live text pill AND floating overlay orb while NaraChatSheet is open!
+        if (ctrl.isChatSheetOpen) {
+          return const SizedBox.shrink();
+        }
+
         final keyboardOpen = mq.viewInsets.bottom > 0;
-        final bounds = _dragBounds(viewport, safePad);
+        final double orbSize = tabPrefs.orbSize.clamp(
+          AutoHideTabController.minOrbSize,
+          AutoHideTabController.maxOrbSize,
+        );
+        final double orbOpacity = tabPrefs.orbOpacity.clamp(
+          AutoHideTabController.minOrbOpacity,
+          AutoHideTabController.maxOrbOpacity,
+        );
+
+        final videoRect = _effectiveVideoRect(viewport, safePad, orbSize + 4.0);
+        final bounds = _dragBounds(viewport, safePad, orbSize, videoRect);
         final isLandscape = viewport.width > viewport.height;
         final isActive = ctrl.isActive;
         final state = ctrl.visualState;
+        final liveActivity = ctrl.activeLiveActivity;
 
         final isAmber = state == JarvisVisualState.warning || state == JarvisVisualState.confirming;
         final accent = isAmber
@@ -275,20 +421,27 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 ? const Color(0xFF22D3EE)
                 : themePrimary);
 
-        // Center active orb horizontally within video display rect (or screen)
-        final videoRect = ctrl.activeVideoBounds.value;
-        final activeCenterX = (videoRect != null && videoRect.width > _orbCanvasSize)
-            ? videoRect.center.dx
-            : viewport.width / 2.0;
-        final activeBottomEdge = (videoRect != null && videoRect.height > _orbCanvasSize)
-            ? math.min(videoRect.bottom - 10.0, viewport.height - safePad.bottom - 10.0)
-            : viewport.height - safePad.bottom - (isLandscape ? 14.0 : 80.0);
+        // Strictly clamp active orb INSIDE 16:9 videoRect (when present) and SafeArea
+        final double activeSize = state == JarvisVisualState.listening
+            ? _orbCanvasSize
+            : _orbCanvasSize * 0.90;
+        final double activeMinLeft = videoRect != null ? videoRect.left : (safePad.left + 8.0);
+        final double activeMaxLeft = videoRect != null
+            ? math.max(activeMinLeft, videoRect.right - activeSize)
+            : math.max(activeMinLeft, viewport.width - activeSize - safePad.right - 8.0);
+        final double activeCenterX = videoRect != null ? videoRect.center.dx : (viewport.width / 2.0);
+        final double activeLeft = _safeClamp(
+          activeCenterX - activeSize / 2.0,
+          activeMinLeft,
+          activeMaxLeft,
+        );
 
-        final activeSize = state == JarvisVisualState.listening ? _orbCanvasSize : _orbCanvasSize * 0.90;
-        final activeLeft = (activeCenterX - activeSize / 2.0)
-            .clamp(safePad.left + 8.0, viewport.width - activeSize - safePad.right - 8.0);
-        final activeTop = (activeBottomEdge - activeSize)
-            .clamp(safePad.top + 56.0, viewport.height - activeSize - 8.0);
+        final double activeMinTop = videoRect != null ? videoRect.top : (safePad.top + 48.0);
+        final double activeBottomLimit = videoRect != null
+            ? math.min(videoRect.bottom - 6.0, viewport.height - safePad.bottom - 6.0)
+            : viewport.height - safePad.bottom - (isLandscape ? 14.0 : 80.0);
+        final double activeMaxTop = math.max(activeMinTop, activeBottomLimit - activeSize);
+        final double activeTop = _safeClamp(activeBottomLimit - activeSize, activeMinTop, activeMaxTop);
 
         final double hiddenTabW = tabPrefs.width;
         final double hiddenTabH = tabPrefs.height;
@@ -302,26 +455,43 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
             child: ValueListenableBuilder<Offset?>(
               valueListenable: _liveDragPos,
               builder: (_, dragPos, __) {
-                final idlePos = dragPos ?? _savedIdleOffset(bounds);
+                final idlePos = dragPos ?? _savedIdleOffset(bounds, tabPrefs);
                 final clampedIdle = Offset(
-                  idlePos.dx.clamp(bounds.left, bounds.right),
-                  idlePos.dy.clamp(bounds.top, bounds.bottom),
+                  _safeClamp(idlePos.dx, bounds.left, bounds.right),
+                  _safeClamp(idlePos.dy, bounds.top, bounds.bottom),
                 );
 
                 final bool hiddenToEdgeStrip = !isActive && _idleDimmed && !_isDragging;
-                final bool snappedLeft = ctrl.normX < 0.5;
+                final double effectiveNormX = tabPrefs.customOrbNormPos?.dx ?? ctrl.normX;
+                final bool snappedLeft = effectiveNormX < 0.5;
+
                 double hiddenStripLeft = snappedLeft
                     ? bounds.left
-                    : (bounds.right + _idleVisualSize - hiddenTabW);
-                // Strictly lock Nara edge tab INSIDE the 16:9 video frame (NEVER spill into black bars!)
-                if (videoRect != null && videoRect.width > hiddenTabW + 8) {
-                  hiddenStripLeft = hiddenStripLeft.clamp(
+                    : (bounds.right + orbSize - hiddenTabW);
+                // Strictly lock collapsed Nara edge tab INSIDE the 16:9 video frame (NEVER spill into black bars!)
+                if (videoRect != null) {
+                  hiddenStripLeft = _safeClamp(
+                    hiddenStripLeft,
                     videoRect.left,
-                    (videoRect.right - hiddenTabW).clamp(videoRect.left, viewport.width),
+                    math.max(videoRect.left, videoRect.right - hiddenTabW),
+                  );
+                } else {
+                  hiddenStripLeft = _safeClamp(
+                    hiddenStripLeft,
+                    safePad.left,
+                    math.max(safePad.left, viewport.width - safePad.right - hiddenTabW),
                   );
                 }
-                final double hiddenStripTop = (clampedIdle.dy + (_idleVisualSize - hiddenTabH) / 2.0)
-                    .clamp(bounds.top, (bounds.bottom + _idleVisualSize - hiddenTabH).clamp(bounds.top, viewport.height));
+
+                final double hiddenMinTop = videoRect != null ? videoRect.top : bounds.top;
+                final double hiddenMaxTop = videoRect != null
+                    ? math.max(hiddenMinTop, videoRect.bottom - hiddenTabH)
+                    : math.max(bounds.top, bounds.bottom + orbSize - hiddenTabH);
+                final double hiddenStripTop = _safeClamp(
+                  clampedIdle.dy + (orbSize - hiddenTabH) / 2.0,
+                  hiddenMinTop,
+                  hiddenMaxTop,
+                );
 
                 final double targetLeft = isActive
                     ? activeLeft
@@ -331,10 +501,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     : (hiddenToEdgeStrip ? hiddenStripTop : clampedIdle.dy);
                 final double targetWidth = isActive
                     ? activeSize
-                    : (hiddenToEdgeStrip ? hiddenTabW : _idleVisualSize);
+                    : (hiddenToEdgeStrip ? hiddenTabW : orbSize);
                 final double targetHeight = isActive
                     ? activeSize
-                    : (hiddenToEdgeStrip ? hiddenTabH : _idleVisualSize);
+                    : (hiddenToEdgeStrip ? hiddenTabH : orbSize);
 
                 // Live transcript & response text for pill
                 final String pillPrimaryText = switch (state) {
@@ -376,241 +546,273 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   _ => null,
                 };
 
+                final double pillRegionLeft = videoRect != null
+                    ? videoRect.left + 10.0
+                    : safePad.left + 14.0;
+                final double pillRegionRight = videoRect != null
+                    ? (viewport.width - videoRect.right + 10.0).clamp(0.0, viewport.width)
+                    : safePad.right + 14.0;
+
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Sleek floating response, live transcript & confirmation pill above the Nara Orb
+                    // Standalone sleek live status pill (when orb is idle but e.g. auto_scroll is active)
+                    if (!isActive && liveActivity != null)
+                      Positioned(
+                        left: pillRegionLeft,
+                        right: pillRegionRight,
+                        bottom: isLandscape
+                            ? (safePad.bottom + 14.0)
+                            : (safePad.bottom + _navClearance + 10.0),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 340),
+                            child: _buildLiveActivityPill(context, ctrl, liveActivity, themePrimary),
+                          ),
+                        ),
+                      ),
+
+                    // Floating live activity pill (directly above) + Nara response/transcript pill above active orb
                     if (isActive)
                       Positioned(
-                        left: safePad.left + 14,
-                        right: safePad.right + 14,
-                        bottom: viewport.height - targetTop + 8,
+                        left: pillRegionLeft,
+                        right: pillRegionRight,
+                        bottom: (viewport.height - targetTop + 8.0).clamp(8.0, viewport.height),
                         child: Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 380),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                curve: Curves.easeOutCubic,
-                                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xF414161B),
-                                  borderRadius: BorderRadius.circular(
-                                    state == JarvisVisualState.confirming ? 16 : 22,
-                                  ),
-                                  border: Border.all(
-                                    color: isAmber
-                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.6)
-                                        : accent.withValues(alpha: 0.35),
-                                    width: 1.1,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.50),
-                                      blurRadius: 18,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: InkWell(
-                                            borderRadius: BorderRadius.circular(14),
-                                            onTap: state == JarvisVisualState.confirming
-                                                ? null
-                                                : () => _openNaraChat(context, ctrl),
-                                            child: Padding(
-                                              padding: const EdgeInsets.symmetric(vertical: 6),
-                                              child: Row(
-                                                children: [
-                                                  if (state == JarvisVisualState.scanning ||
-                                                      state == JarvisVisualState.thinking)
-                                                    SizedBox(
-                                                      width: 15,
-                                                      height: 15,
-                                                      child: CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                        valueColor: AlwaysStoppedAnimation<Color>(accent),
-                                                      ),
-                                                    )
-                                                  else
-                                                    Icon(
-                                                      switch (state) {
-                                                        JarvisVisualState.listening => Icons.graphic_eq_rounded,
-                                                        JarvisVisualState.ready => Icons.mic_none_rounded,
-                                                        JarvisVisualState.confirming ||
-                                                        JarvisVisualState.warning =>
-                                                          Icons.warning_amber_rounded,
-                                                        JarvisVisualState.speaking => Icons.volume_up_rounded,
-                                                        JarvisVisualState.success => Icons.check_circle_rounded,
-                                                        JarvisVisualState.thinking ||
-                                                        JarvisVisualState.scanning ||
-                                                        JarvisVisualState.idle =>
-                                                          Icons.auto_awesome_rounded,
-                                                      },
-                                                      size: 16,
-                                                      color: accent,
-                                                    ),
-                                                  const SizedBox(width: 8),
-                                                  Expanded(
-                                                    child: Column(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                                      children: [
-                                                        if (pillSubHint != null &&
-                                                            state == JarvisVisualState.speaking) ...[
-                                                          Text(
-                                                            pillSubHint,
-                                                            maxLines: 1,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            style: const TextStyle(
-                                                              color: Color(0xFF94A3B8),
-                                                              fontSize: 10.5,
-                                                              fontWeight: FontWeight.w500,
-                                                            ),
-                                                          ),
-                                                          const SizedBox(height: 1),
-                                                        ],
-                                                        Text(
-                                                          pillPrimaryText,
-                                                          maxLines: 3,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: const TextStyle(
-                                                            color: Colors.white,
-                                                            fontSize: 12.5,
-                                                            fontWeight: FontWeight.w500,
-                                                            height: 1.35,
-                                                          ),
-                                                        ),
-                                                        if (pillSubHint != null &&
-                                                            state != JarvisVisualState.speaking) ...[
-                                                          const SizedBox(height: 2),
-                                                          Text(
-                                                            pillSubHint,
-                                                            maxLines: 1,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            style: TextStyle(
-                                                              color: accent.withValues(alpha: 0.85),
-                                                              fontSize: 10.5,
-                                                              fontWeight: FontWeight.w600,
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        // Chat button (generous 40x44 hitbox)
-                                        Tooltip(
-                                          message: 'Buka Nara Chat',
-                                          child: InkWell(
-                                            borderRadius: BorderRadius.circular(22),
-                                            onTap: () => _openNaraChat(context, ctrl),
-                                            child: const SizedBox(
-                                              width: 40,
-                                              height: 44,
-                                              child: Center(
-                                                child: Icon(
-                                                  Icons.chat_bubble_outline_rounded,
-                                                  size: 17,
-                                                  color: Color(0xFF94A3B8),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        // Close button: strictly >= 44x44 dp hitbox for effortless 1-tap dismiss!
-                                        Tooltip(
-                                          message: 'Tutup Nara',
-                                          child: InkWell(
-                                            borderRadius: BorderRadius.circular(22),
-                                            onTap: () {
-                                              HapticFeedback.selectionClick();
-                                              ctrl.cancel();
-                                            },
-                                            child: const SizedBox(
-                                              width: 44,
-                                              height: 44,
-                                              child: Center(
-                                                child: Icon(
-                                                  Icons.close_rounded,
-                                                  size: 19,
-                                                  color: Color(0xFFCBD5E1),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (liveActivity != null) ...[
+                                  _buildLiveActivityPill(context, ctrl, liveActivity, themePrimary),
+                                  const SizedBox(height: 6),
+                                ],
+                                Material(
+                                  color: Colors.transparent,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    curve: Curves.easeOutCubic,
+                                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xF414161B),
+                                      borderRadius: BorderRadius.circular(
+                                        state == JarvisVisualState.confirming ? 16 : 22,
+                                      ),
+                                      border: Border.all(
+                                        color: isAmber
+                                            ? const Color(0xFFF59E0B).withValues(alpha: 0.6)
+                                            : accent.withValues(alpha: 0.35),
+                                        width: 1.1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.50),
+                                          blurRadius: 18,
+                                          offset: const Offset(0, 6),
                                         ),
                                       ],
                                     ),
-                                    if (state == JarvisVisualState.confirming) ...[
-                                      Padding(
-                                        padding: const EdgeInsets.fromLTRB(0, 6, 8, 6),
-                                        child: Row(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
                                           children: [
                                             Expanded(
-                                              child: OutlinedButton(
-                                                style: OutlinedButton.styleFrom(
-                                                  foregroundColor: Colors.white70,
-                                                  side: const BorderSide(color: Color(0xFF23262F)),
-                                                  padding: const EdgeInsets.symmetric(vertical: 8),
-                                                  shape: RoundedRectangleBorder(
-                                                    borderRadius: BorderRadius.circular(10),
+                                              child: InkWell(
+                                                borderRadius: BorderRadius.circular(14),
+                                                onTap: state == JarvisVisualState.confirming
+                                                    ? null
+                                                    : () => _openNaraChat(context, ctrl),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.symmetric(vertical: 6),
+                                                  child: Row(
+                                                    children: [
+                                                      if (state == JarvisVisualState.scanning ||
+                                                          state == JarvisVisualState.thinking)
+                                                        SizedBox(
+                                                          width: 15,
+                                                          height: 15,
+                                                          child: CircularProgressIndicator(
+                                                            strokeWidth: 2,
+                                                            valueColor: AlwaysStoppedAnimation<Color>(accent),
+                                                          ),
+                                                        )
+                                                      else
+                                                        Icon(
+                                                          switch (state) {
+                                                            JarvisVisualState.listening => Icons.graphic_eq_rounded,
+                                                            JarvisVisualState.ready => Icons.mic_none_rounded,
+                                                            JarvisVisualState.confirming ||
+                                                            JarvisVisualState.warning =>
+                                                              Icons.warning_amber_rounded,
+                                                            JarvisVisualState.speaking => Icons.volume_up_rounded,
+                                                            JarvisVisualState.success => Icons.check_circle_rounded,
+                                                            JarvisVisualState.thinking ||
+                                                            JarvisVisualState.scanning ||
+                                                            JarvisVisualState.idle =>
+                                                              Icons.auto_awesome_rounded,
+                                                          },
+                                                          size: 16,
+                                                          color: accent,
+                                                        ),
+                                                      const SizedBox(width: 8),
+                                                      Expanded(
+                                                        child: Column(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            if (pillSubHint != null &&
+                                                                state == JarvisVisualState.speaking) ...[
+                                                              Text(
+                                                                pillSubHint,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: const TextStyle(
+                                                                  color: Color(0xFF94A3B8),
+                                                                  fontSize: 10.5,
+                                                                  fontWeight: FontWeight.w500,
+                                                                ),
+                                                              ),
+                                                              const SizedBox(height: 1),
+                                                            ],
+                                                            Text(
+                                                              pillPrimaryText,
+                                                              maxLines: 3,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: const TextStyle(
+                                                                color: Colors.white,
+                                                                fontSize: 12.5,
+                                                                fontWeight: FontWeight.w500,
+                                                                height: 1.35,
+                                                              ),
+                                                            ),
+                                                            if (pillSubHint != null &&
+                                                                state != JarvisVisualState.speaking) ...[
+                                                              const SizedBox(height: 2),
+                                                              Text(
+                                                                pillSubHint,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  color: accent.withValues(alpha: 0.85),
+                                                                  fontSize: 10.5,
+                                                                  fontWeight: FontWeight.w600,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
                                                 ),
-                                                onPressed: ctrl.cancelPendingCommand,
-                                                child: const Text('Batal', style: TextStyle(fontSize: 12.5)),
                                               ),
                                             ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: FilledButton(
-                                                style: FilledButton.styleFrom(
-                                                  backgroundColor: const Color(0xFFF59E0B),
-                                                  foregroundColor: Colors.black,
-                                                  padding: const EdgeInsets.symmetric(vertical: 8),
-                                                  shape: RoundedRectangleBorder(
-                                                    borderRadius: BorderRadius.circular(10),
+                                            // Chat button (40x44 hitbox)
+                                            Tooltip(
+                                              message: 'Buka Nara Chat',
+                                              child: InkWell(
+                                                borderRadius: BorderRadius.circular(22),
+                                                onTap: () => _openNaraChat(context, ctrl),
+                                                child: const SizedBox(
+                                                  width: 40,
+                                                  height: 44,
+                                                  child: Center(
+                                                    child: Icon(
+                                                      Icons.chat_bubble_outline_rounded,
+                                                      size: 17,
+                                                      color: Color(0xFF94A3B8),
+                                                    ),
                                                   ),
                                                 ),
-                                                onPressed: ctrl.confirmPendingCommand,
-                                                child: Text(
-                                                  'Ya (${ctrl.confirmCountdownSec}s)',
-                                                  style: const TextStyle(
-                                                    fontSize: 12.5,
-                                                    fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            // Close button (44x44 dp hitbox)
+                                            Tooltip(
+                                              message: 'Tutup Nara',
+                                              child: InkWell(
+                                                borderRadius: BorderRadius.circular(22),
+                                                onTap: () {
+                                                  HapticFeedback.selectionClick();
+                                                  ctrl.cancel();
+                                                },
+                                                child: const SizedBox(
+                                                  width: 44,
+                                                  height: 44,
+                                                  child: Center(
+                                                    child: Icon(
+                                                      Icons.close_rounded,
+                                                      size: 19,
+                                                      color: Color(0xFFCBD5E1),
+                                                    ),
                                                   ),
                                                 ),
                                               ),
                                             ),
                                           ],
                                         ),
-                                      ),
-                                    ],
-                                  ],
+                                        if (state == JarvisVisualState.confirming) ...[
+                                          Padding(
+                                            padding: const EdgeInsets.fromLTRB(0, 6, 8, 6),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: OutlinedButton(
+                                                    style: OutlinedButton.styleFrom(
+                                                      foregroundColor: Colors.white70,
+                                                      side: const BorderSide(color: Color(0xFF23262F)),
+                                                      padding: const EdgeInsets.symmetric(vertical: 8),
+                                                      shape: RoundedRectangleBorder(
+                                                        borderRadius: BorderRadius.circular(10),
+                                                      ),
+                                                    ),
+                                                    onPressed: ctrl.cancelPendingCommand,
+                                                    child: const Text('Batal', style: TextStyle(fontSize: 12.5)),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: FilledButton(
+                                                    style: FilledButton.styleFrom(
+                                                      backgroundColor: const Color(0xFFF59E0B),
+                                                      foregroundColor: Colors.black,
+                                                      padding: const EdgeInsets.symmetric(vertical: 8),
+                                                      shape: RoundedRectangleBorder(
+                                                        borderRadius: BorderRadius.circular(10),
+                                                      ),
+                                                    ),
+                                                    onPressed: ctrl.confirmPendingCommand,
+                                                    child: Text(
+                                                      'Ya (${ctrl.confirmCountdownSec}s)',
+                                                      style: const TextStyle(
+                                                        fontSize: 12.5,
+                                                        fontWeight: FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
                         ),
                       ),
 
-                    // Exact Preview-Matched Nara Floating Orb (Auto-Hides to Customizable Flush Edge Tab!)
+                    // Nara Floating Orb (strictly inside 16:9 video bounds; customizable size, opacity & edge tab)
                     AnimatedPositioned(
                       duration: _isDragging
                           ? Duration.zero
-                          : const Duration(milliseconds: 240),
-                      curve: Curves.easeOutCubic,
+                          : const Duration(milliseconds: 220),
+                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                       left: targetLeft,
                       top: targetTop,
                       width: targetWidth,
@@ -633,14 +835,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                             if (isActive) {
                               if (ctrl.isHoldToTalk && state != JarvisVisualState.confirming) {
-                                // Instant 0ms Hold-to-Talk when bottom-center orb is already open!
                                 _orbHoldStarted = true;
                                 ctrl.startHoldToTalk();
                               }
                               return;
                             }
 
-                            // Idle orb or collapsed edge tab:
                             if (ctrl.isHoldToTalk) {
                               _orbHoldTimer = Timer(const Duration(milliseconds: 145), () {
                                 if (!mounted || _orbPointerId != e.pointer || _isDragging) return;
@@ -650,7 +850,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 ctrl.startHoldToTalk();
                               });
                             } else {
-                              // Tap-to-Toggle mode: long press opens Nara Chat
                               _orbHoldTimer = Timer(const Duration(milliseconds: 480), () {
                                 if (!mounted || _orbPointerId != e.pointer || _isDragging) return;
                                 _orbLongPressChatFired = true;
@@ -683,8 +882,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (_isDragging) {
                               final prev = _liveDragPos.value ?? clampedIdle;
                               final next = Offset(
-                                (prev.dx + delta.dx).clamp(bounds.left, bounds.right),
-                                (prev.dy + delta.dy).clamp(bounds.top, bounds.bottom),
+                                _safeClamp(prev.dx + delta.dx, bounds.left, bounds.right),
+                                _safeClamp(prev.dy + delta.dy, bounds.top, bounds.bottom),
                               );
                               _liveDragPos.value = next;
                             }
@@ -706,15 +905,13 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (_isDragging) {
                               final cur = _liveDragPos.value ?? clampedIdle;
                               setState(() => _isDragging = false);
-                              _snapToEdge(cur, bounds);
+                              _snapToEdge(cur, bounds, orbSize);
                               return;
                             }
 
-                            // Clean quick tap:
                             _armIdleDimTimer();
                             if (!_orbWasActiveOnDown) {
                               if (_orbWasHiddenOnDown) {
-                                // Wake flat edge tab back to visible orb
                                 HapticFeedback.selectionClick();
                                 if (_idleDimmed && mounted) setState(() => _idleDimmed = false);
                               } else if (ctrl.isHoldToTalk) {
@@ -745,12 +942,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (_isDragging) {
                               final cur = _liveDragPos.value ?? clampedIdle;
                               setState(() => _isDragging = false);
-                              _snapToEdge(cur, bounds);
+                              _snapToEdge(cur, bounds, orbSize);
                             }
                           },
                           child: hiddenToEdgeStrip
                               ? AnimatedOpacity(
-                                  duration: const Duration(milliseconds: 260),
+                                  duration: const Duration(milliseconds: 220),
                                   opacity: hiddenTabOpacity,
                                   child: Align(
                                     alignment: snappedLeft ? Alignment.centerLeft : Alignment.centerRight,
@@ -786,34 +983,38 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                     ),
                                   ),
                                 )
-                              : AnimatedScale(
-                                  scale: _isDragging ? 1.12 : (ctrl.isHoldRecording ? 1.06 : 1.0),
+                              : AnimatedOpacity(
                                   duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeOutCubic,
-                                  child: Stack(
-                                    alignment: Alignment.center,
-                                    children: [
-                                      Positioned.fill(
-                                        child: isActive
-                                            ? AnimatedBuilder(
-                                                animation: _auraCtrl,
-                                                builder: (_, __) => _buildOrbCanvas(
-                                                  t: _phaseT,
-                                                  state: state,
-                                                  soundLevel: ctrl.soundLevel,
-                                                  isAmber: isAmber,
+                                  opacity: isActive || _isDragging ? 1.0 : orbOpacity,
+                                  child: AnimatedScale(
+                                    scale: _isDragging ? 1.12 : (ctrl.isHoldRecording ? 1.06 : 1.0),
+                                    duration: const Duration(milliseconds: 160),
+                                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        Positioned.fill(
+                                          child: isActive
+                                              ? AnimatedBuilder(
+                                                  animation: _auraCtrl,
+                                                  builder: (_, __) => _buildOrbCanvas(
+                                                    t: _phaseT,
+                                                    state: state,
+                                                    soundLevel: ctrl.soundLevel,
+                                                    isAmber: isAmber,
+                                                    primaryColor: themePrimary,
+                                                  ),
+                                                )
+                                              : _buildOrbCanvas(
+                                                  t: 0.4,
+                                                  state: JarvisVisualState.idle,
+                                                  soundLevel: 0.0,
+                                                  isAmber: false,
                                                   primaryColor: themePrimary,
                                                 ),
-                                              )
-                                            : _buildOrbCanvas(
-                                                t: 0.4,
-                                                state: JarvisVisualState.idle,
-                                                soundLevel: 0.0,
-                                                isAmber: false,
-                                                primaryColor: themePrimary,
-                                              ),
-                                      ),
-                                    ],
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                         ),
@@ -848,7 +1049,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     return Transform.scale(
       scale: speakPulse,
       child: CustomPaint(
-        painter: _NaraPreviewOrbPainter(
+        painter: NaraOrbPainter(
           t: t,
           ampScale: ampScale,
           isIdle: isIdle,
@@ -860,19 +1061,19 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   }
 }
 
-/// 1:1 Flutter translation of `nara_orb_preview.html`:
-/// - Soft radial outer halo driven by theme primary (#10B981 on Dark)
+/// Signature Nara Orb painter (shared by `JarvisOverlay` and `NaraChatSheet`):
+/// - Soft radial outer halo driven by theme primary
 /// - Dark glass center core (#1B2430 -> #0C0F14)
 /// - 2 breathing aurora blobs clipped inside the glass core
 /// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (96 steps, glow + crisp stroke)
-class _NaraPreviewOrbPainter extends CustomPainter {
+class NaraOrbPainter extends CustomPainter {
   final double t;
   final double ampScale;
   final bool isIdle;
   final bool isAmber;
   final Color primaryColor;
 
-  const _NaraPreviewOrbPainter({
+  const NaraOrbPainter({
     required this.t,
     required this.ampScale,
     required this.isIdle,
@@ -886,14 +1087,14 @@ class _NaraPreviewOrbPainter extends CustomPainter {
     final h = size.height;
     final cx = w / 2.0;
     final cy = h / 2.0;
-    final s = math.min(w, h) / 128.0; // Exact 128px preview coordinate scale
+    final s = math.min(w, h) / 128.0;
     final r = 42.0 * s;
 
     final c1 = isAmber ? const Color(0xFFF59E0B) : primaryColor;
     final c2 = isAmber ? const Color(0xFFFBBF24) : Color.lerp(primaryColor, const Color(0xFF22D3EE), 0.35)!;
     final c3 = isAmber ? const Color(0xFFFDE68A) : Color.lerp(primaryColor, Colors.white, 0.55)!;
 
-    // 1. Outer ambient radial glow (matches #orb-glow)
+    // 1. Outer ambient radial glow
     final glowOpacity = isIdle ? 0.35 : 1.0;
     final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: (isIdle ? 52.0 : 68.0) * s);
     final glowPaint = Paint()
@@ -919,7 +1120,7 @@ class _NaraPreviewOrbPainter extends CustomPainter {
     ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r));
     canvas.drawCircle(Offset(cx, cy), r, Paint()..shader = bgShader);
 
-    // Aurora blob 1 (emerald)
+    // Aurora blob 1
     final b1 = Offset(cx + math.cos(t * 0.7) * 12.0 * s, cy + math.sin(t * 0.9) * 10.0 * s);
     final b1Alpha = (0.38 * ampScale + 0.08).clamp(0.0, 0.85);
     canvas.drawCircle(
@@ -931,7 +1132,7 @@ class _NaraPreviewOrbPainter extends CustomPainter {
         ).createShader(Rect.fromCircle(center: b1, radius: 34.0 * s)),
     );
 
-    // Aurora blob 2 (cyan)
+    // Aurora blob 2
     final b2 = Offset(cx + math.cos(-t * 0.6 + 2.2) * 14.0 * s, cy + math.sin(-t * 0.8 + 1.1) * 10.0 * s);
     final b2Alpha = (0.32 * ampScale + 0.05).clamp(0.0, 0.80);
     canvas.drawCircle(
@@ -944,7 +1145,7 @@ class _NaraPreviewOrbPainter extends CustomPainter {
     );
     canvas.restore();
 
-    // 3. Exact `drawEdgeWaveRing` x 3 layers around the perimeter
+    // 3. 3 organic perimeter wave rings
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
@@ -1016,7 +1217,6 @@ class _NaraPreviewOrbPainter extends CustomPainter {
     }
     path.close();
 
-    // Soft glow pass (matches canvas shadowColor + shadowBlur: 12)
     final glowPaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = lineWidth + 1.2
@@ -1024,7 +1224,6 @@ class _NaraPreviewOrbPainter extends CustomPainter {
       ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma);
     canvas.drawPath(path, glowPaint);
 
-    // Crisp organic perimeter wave stroke
     final strokePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = lineWidth
@@ -1033,10 +1232,11 @@ class _NaraPreviewOrbPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _NaraPreviewOrbPainter oldDelegate) {
+  bool shouldRepaint(covariant NaraOrbPainter oldDelegate) {
     return oldDelegate.t != t ||
         oldDelegate.ampScale != ampScale ||
         oldDelegate.isIdle != isIdle ||
-        oldDelegate.isAmber != isAmber;
+        oldDelegate.isAmber != isAmber ||
+        oldDelegate.primaryColor != primaryColor;
   }
 }

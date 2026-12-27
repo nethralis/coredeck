@@ -128,14 +128,106 @@ public sealed class AppsModulesTests
     public void NaraLiveProxyService_SetupPayloadIncludesAudioAndAllTools()
     {
         var json = CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
-            "models/gemini-2.5-flash-native-audio-preview",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
             isEn: false);
         Assert.Contains("\"AUDIO\"", json);
         Assert.Contains("open_app", json);
         Assert.Contains("close_tab", json);
+        Assert.Contains("close_tabs", json);
         Assert.Contains("browser_dom_action", json);
+        Assert.Contains("bookmark_video", json);
+        Assert.Contains("click_on_screen", json);
+        Assert.Contains("scan_screen", json);
+        Assert.Contains("type_text", json);
+        Assert.Contains("auto_scroll", json);
+        Assert.Contains("save_memory", json);
+        Assert.Contains("list_memories", json);
+        Assert.Contains("get_capabilities", json);
         Assert.Contains("refryt_control", json);
         Assert.Contains("discord_voice", json);
         Assert.Contains("take_screenshot", json);
+        // Strict ID & EN language constraint
+        Assert.Contains("Devanagari", json);
+        Assert.Contains("Bahasa Indonesia", json);
+    }
+
+    [Fact]
+    public async Task NaraLiveProxyService_Tools_MemoryCapabilitiesRoutingAndAutoScroll_WorkAccurately()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-live-v161-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new DpapiSecretStore(Path.Combine(tempDir, "secrets.dpapi"));
+            var db = new CoreDeck.Agent.Core.Storage.AppDbStore(Path.Combine(tempDir, "app.db"));
+            using var switcher = new CoreDeck.Agent.Modules.Deck.AudioOutputSwitcher();
+            using var mixer = new CoreDeck.Agent.Modules.Deck.AudioMixerService(switcher);
+            var input = new CoreDeck.Agent.Modules.Deck.InputService();
+            var windows = new CoreDeck.Agent.Modules.Deck.WindowManagerService();
+            using var discord = new CoreDeck.Agent.Modules.Deck.DiscordIpcService(Path.Combine(tempDir, "discord.dpapi"));
+            var screenshot = new CoreDeck.Agent.Modules.ClipDrop.ScreenshotService();
+            var files = new CoreDeck.Agent.Modules.ClipDrop.FileTransferService(tempDir);
+            var bridge = new BrowserBridgeService(store);
+            var nara = new CoreDeck.Agent.Modules.Deck.NaraAssistantService(store);
+            var touch = new TouchInputService();
+
+            var proxy = new CoreDeck.Agent.Modules.Deck.NaraLiveProxyService(
+                store, mixer, input, windows, discord, screenshot, files,
+                bridge, null, null, db, nara, touch);
+
+            // 1. Browser vs desktop window classification
+            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(1, "chrome", "Helium", "YouTube - Helium")));
+            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(2, "msedge", "Edge", "Docs - Microsoft Edge")));
+            Assert.False(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(3, "Code", "VS Code", "Program.cs - VS Code")));
+            Assert.False(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(4, "Antigravity", "Antigravity", "Antigravity")));
+
+            // 2. Real save_memory + list_memories SQLite persistence
+            using var saveArgs = JsonDocument.Parse("""{"trigger":"mode fokus","actionType":"hotkey","actionPayload":"F11","description":"Fullscreen"}""");
+            var (saveOk, saveMsg) = await proxy.ExecuteLiveToolAsync("save_memory", saveArgs.RootElement, CancellationToken.None);
+            Assert.True(saveOk);
+            Assert.Contains("mode fokus", saveMsg);
+
+            var (listOk, listJson) = await proxy.ExecuteLiveToolAsync("list_memories", null, CancellationToken.None);
+            Assert.True(listOk);
+            Assert.Contains("mode fokus", listJson);
+            Assert.Contains("F11", listJson);
+
+            // 3. get_capabilities returns concise JSON manifest with 0.16.1 version and zero source code
+            var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None);
+            Assert.True(capOk);
+            Assert.Contains("0.16.1", capJson);
+            Assert.Contains("bookmark_video", capJson);
+            Assert.Contains("type_text", capJson);
+            Assert.DoesNotContain("using System", capJson);
+
+            // 4. press_key rejects sentences with clear guidance to use type_text
+            using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
+            var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None);
+            Assert.False(badKeyOk);
+            Assert.Contains("type_text", badKeyMsg);
+
+            // 5. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W
+            using var closeIdxArgs = JsonDocument.Parse("""{"indices":[1,3]}""");
+            var (closeOk, closeMsg) = await proxy.ExecuteLiveToolAsync("close_tabs", closeIdxArgs.RootElement, CancellationToken.None);
+            Assert.False(closeOk);
+            Assert.Contains("offline", closeMsg, StringComparison.OrdinalIgnoreCase);
+
+            // 6. Smooth auto_scroll start & stop toggles cleanly
+            using var stopArgs = JsonDocument.Parse("""{"direction":"stop"}""");
+            var (stopOk, _) = await proxy.ExecuteLiveToolAsync("auto_scroll", stopArgs.RootElement, CancellationToken.None);
+            Assert.True(stopOk);
+            Assert.False(proxy.IsAutoScrollActive);
+
+            // 7. Agent version bumped to 0.16.1
+            Assert.Equal("0.16.1", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }

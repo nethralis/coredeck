@@ -869,7 +869,7 @@ class DeckService {
     );
   }
 
-  // --- Nara Voice & AI Assistant: Edge Neural TTS, Config & Multi-Step Intent Resolve ---
+  // --- Nara Voice & AI Assistant: Edge Neural TTS, Config, Usage & Multi-Step Intent Resolve ---
   Future<NaraConfigModel> getNaraConfig() async {
     final (baseUrl, creds) = _requireOnline();
     final json = await connectionManager.apiClient.signedGet(
@@ -884,12 +884,14 @@ class DeckService {
     String? provider,
     String? geminiApiKey,
     String? groqApiKey,
+    String? openRouterApiKey,
   }) async {
     final (baseUrl, creds) = _requireOnline();
     final payload = <String, dynamic>{};
     if (provider != null) payload['provider'] = provider;
     if (geminiApiKey != null) payload['geminiApiKey'] = geminiApiKey;
     if (groqApiKey != null) payload['groqApiKey'] = groqApiKey;
+    if (openRouterApiKey != null) payload['openRouterApiKey'] = openRouterApiKey;
     final json = await connectionManager.apiClient.signedPost(
       baseUrl: baseUrl,
       pathAndQuery: '/api/v1/nara/config',
@@ -897,6 +899,30 @@ class DeckService {
       payload: payload,
     );
     return NaraConfigModel.fromJson(json);
+  }
+
+  Future<List<NaraProviderUsageModel>> getNaraUsage() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/usage',
+      creds: creds,
+    );
+    final raw = json['providers'] is List ? json['providers'] as List : const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(NaraProviderUsageModel.fromJson)
+        .toList();
+  }
+
+  Future<void> stopAutoScroll() async {
+    final (baseUrl, creds) = _requireOnline();
+    await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/auto-scroll',
+      creds: creds,
+      payload: const {'direction': 'stop'},
+    );
   }
 
   Future<Uint8List?> synthesizeNaraTts(String text, {String locale = 'id_ID'}) async {
@@ -957,6 +983,8 @@ class NaraConfigModel {
   final String? geminiKeyHint;
   final bool groqConfigured;
   final String? groqKeyHint;
+  final bool openRouterConfigured;
+  final String? openRouterKeyHint;
   final String ttsVoice;
 
   const NaraConfigModel({
@@ -965,6 +993,8 @@ class NaraConfigModel {
     this.geminiKeyHint,
     required this.groqConfigured,
     this.groqKeyHint,
+    this.openRouterConfigured = false,
+    this.openRouterKeyHint,
     required this.ttsVoice,
   });
 
@@ -975,7 +1005,55 @@ class NaraConfigModel {
       geminiKeyHint: json['geminiKeyHint']?.toString(),
       groqConfigured: json['groqConfigured'] == true,
       groqKeyHint: json['groqKeyHint']?.toString(),
+      openRouterConfigured: json['openRouterConfigured'] == true,
+      openRouterKeyHint: json['openRouterKeyHint']?.toString(),
       ttsVoice: (json['ttsVoice'] ?? 'en-US-AvaMultilingualNeural').toString(),
+    );
+  }
+}
+
+class NaraProviderUsageModel {
+  final String provider;
+  final bool configured;
+  final double usedPercent;
+  final int tokensUsed;
+  final int requestsUsed;
+  final String limitLabel;
+  final String remainingLabel;
+  final String? resetAtUtc;
+  final int? resetInSeconds;
+  final String? detail;
+
+  const NaraProviderUsageModel({
+    required this.provider,
+    required this.configured,
+    required this.usedPercent,
+    required this.tokensUsed,
+    required this.requestsUsed,
+    required this.limitLabel,
+    required this.remainingLabel,
+    this.resetAtUtc,
+    this.resetInSeconds,
+    this.detail,
+  });
+
+  factory NaraProviderUsageModel.fromJson(Map<String, dynamic> json) {
+    final rawPct = json['usedPercent'];
+    final pct = rawPct is num ? rawPct.toDouble().clamp(0.0, 100.0) : 0.0;
+    final rawTokens = json['tokensUsed'];
+    final rawReqs = json['requestsUsed'];
+    final rawResetSec = json['resetInSeconds'];
+    return NaraProviderUsageModel(
+      provider: (json['provider'] ?? '').toString(),
+      configured: json['configured'] == true,
+      usedPercent: pct,
+      tokensUsed: rawTokens is num ? rawTokens.toInt() : 0,
+      requestsUsed: rawReqs is num ? rawReqs.toInt() : 0,
+      limitLabel: (json['limitLabel'] ?? '').toString(),
+      remainingLabel: (json['remainingLabel'] ?? '').toString(),
+      resetAtUtc: json['resetAtUtc']?.toString(),
+      resetInSeconds: rawResetSec is num ? rawResetSec.toInt() : null,
+      detail: json['detail']?.toString(),
     );
   }
 }

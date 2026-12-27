@@ -496,6 +496,141 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal("600", db.GetPref(DeckModuleRouter.ScrollStepPrefKey));
     }
 
+    [Fact]
+    public async Task NaraAssistantService_OpenRouterConfigRoutingAndUsageTracking_WorkWithGroqAndGemini()
+    {
+        Assert.True(NaraAssistantService.IsValidOpenRouterApiKey("sk-or-v1-1234567890abcdef1234567890"));
+        Assert.False(NaraAssistantService.IsValidOpenRouterApiKey("bad-or-key-1234567890"));
+        Assert.Equal("openrouter", NaraAssistantService.NormalizeProvider("OpenRouter"));
+
+        // Rate limit duration parser handles Groq header formats
+        Assert.Equal(180, NaraAssistantService.ParseRateLimitDurationSeconds("2m59.56s"));
+        Assert.Equal(3723, NaraAssistantService.ParseRateLimitDurationSeconds("1h2m3s"));
+        Assert.Equal(45, NaraAssistantService.ParseRateLimitDurationSeconds("45s"));
+        Assert.Equal(1, NaraAssistantService.ParseRateLimitDurationSeconds("500ms"));
+
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v161_usage.dpapi"));
+        var geminiKey = "AQ.Ab8RN6MockTestGeminiKeyValue7x9K";
+        var openRouterKey = "sk-or-v1-MockOpenRouterKeySecret987654";
+        var groqKey = "gsk_MockTestGroqSecretKey123451a2b";
+
+        var authKeyHits = 0;
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+
+            if (url.Contains("openrouter.ai/api/v1/auth/key"))
+            {
+                authKeyHits++;
+                var body = """{"data":{"usage":0.25,"limit":1.0,"limit_remaining":0.75,"is_free_tier":false}}""";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.Contains("openrouter.ai/api/v1/chat/completions"))
+            {
+                var reqBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+                if (reqBody.Contains(NaraAssistantService.OpenRouterPrimaryModel))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                    {
+                        Content = new StringContent("{\"error\":\"rate_limited\"}", Encoding.UTF8, "application/json")
+                    };
+                }
+                var body = """
+                {
+                  "choices":[{"message":{"content":"{\"intent\":\"reply\",\"reply\":\"Halo dari OpenRouter.\"}"}}],
+                  "usage":{"prompt_tokens":40,"completion_tokens":20,"total_tokens":60}
+                }
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (url.Contains("api.groq.com"))
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"choices":[{"message":{"content":"{\"intent\":\"reply\",\"reply\":\"Halo dari Groq.\"}"}}],"usage":{"total_tokens":150}}""",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+                resp.Headers.Add("x-ratelimit-limit-requests", "100");
+                resp.Headers.Add("x-ratelimit-remaining-requests", "75");
+                resp.Headers.Add("x-ratelimit-reset-requests", "2m30s");
+                resp.Headers.Add("x-ratelimit-limit-tokens", "6000");
+                resp.Headers.Add("x-ratelimit-remaining-tokens", "5400");
+                resp.Headers.Add("x-ratelimit-reset-tokens", "45s");
+                return resp;
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        var (ok, cfg, err) = svc.UpdateConfig("openrouter", geminiKey, groqKey, openRouterKey);
+        Assert.True(ok);
+        Assert.Null(err);
+        Assert.True(cfg.OpenRouterConfigured);
+        Assert.NotNull(cfg.OpenRouterKeyHint);
+        Assert.DoesNotContain(openRouterKey, System.Text.Json.JsonSerializer.Serialize(cfg), StringComparison.Ordinal);
+
+        // Log sanitizer scrubs sk-or- keys too
+        var scrubbed = NaraAssistantService.SanitizeLogText($"leak {openRouterKey}");
+        Assert.DoesNotContain("MockOpenRouterKeySecret", scrubbed);
+
+        // OpenRouter primary 429 falls back to Llama 3.3 free model cleanly
+        var orRes = await svc.ResolveIntentAsync("halo", "id_ID");
+        Assert.True(orRes.Ok);
+        Assert.Equal($"openrouter:{NaraAssistantService.OpenRouterFallbackModel}", orRes.Provider);
+
+        // Groq call captures x-ratelimit-* headers
+        svc.UpdateConfig("groq", null, null, null);
+        var groqRes = await svc.ResolveIntentAsync("halo", "id_ID");
+        Assert.True(groqRes.Ok);
+
+        // Simulate Gemini Live usageMetadata recording
+        svc.RecordGeminiUsage(120, 80, 200, countRequest: true);
+
+        // Usage snapshot returns all 3 providers with percentages & reset countdowns
+        var usage1 = await svc.GetUsageSnapshotAsync();
+        Assert.True(usage1.Ok);
+        Assert.Equal(3, usage1.Providers.Count);
+
+        var gem = usage1.Providers.Single(p => p.Provider == "gemini");
+        Assert.True(gem.Configured);
+        Assert.Equal(200, gem.TokensUsed);
+        Assert.Equal(1, gem.RequestsUsed);
+        Assert.NotNull(gem.UsedPercent);
+        Assert.NotNull(gem.ResetAtUtc);
+        Assert.True(gem.ResetInSeconds >= 0);
+
+        var orU = usage1.Providers.Single(p => p.Provider == "openrouter");
+        Assert.True(orU.Configured);
+        Assert.Equal(25.0, orU.UsedPercent);
+        Assert.Equal(60, orU.TokensUsed);
+        Assert.Equal(1, orU.RequestsUsed);
+        Assert.Equal(1, authKeyHits);
+
+        // Second call within 25s uses cached OpenRouter /auth/key response
+        var usage2 = await svc.GetUsageSnapshotAsync();
+        Assert.Equal(1, authKeyHits);
+
+        var grq = usage1.Providers.Single(p => p.Provider == "groq");
+        Assert.True(grq.Configured);
+        Assert.Equal(25.0, grq.UsedPercent);
+        Assert.Equal(150, grq.TokensUsed);
+        Assert.Equal(1, grq.RequestsUsed);
+        Assert.NotNull(grq.ResetInSeconds);
+        Assert.True(grq.ResetInSeconds > 0);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;

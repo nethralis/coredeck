@@ -11,7 +11,10 @@ import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
 import '../../core/phone_mic_controller.dart';
 import '../../core/quick_profiles.dart';
+import '../../core/ui_style_prefs.dart';
 import '../../models/deck_feature_models.dart';
+import '../../widgets/glass_surface.dart';
+import '../../widgets/liquid_hold_button.dart';
 import '../../widgets/tactile_press.dart';
 import '../../widgets/undo_toast.dart';
 import '../media/phone_webcam_screen.dart';
@@ -61,6 +64,7 @@ class _DeckScreenState extends State<DeckScreen> {
   bool _micMuted = false;
   bool _deckEditMode = false;
   bool _loadedForOnline = false;
+  bool _isRefreshing = false;
   List<DeckQuickProfile> _profiles = QuickProfilesStore.defaults;
   String? _activeProfileId;
   String? _applyingProfileId;
@@ -284,11 +288,11 @@ class _DeckScreenState extends State<DeckScreen> {
       });
 
       if (launched) {
-        _showSnack('$pcMsg · Moonlight dibuka');
+        _showSnack('$pcMsg, Moonlight dibuka');
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('$pcMsg — Moonlight (com.limelight) belum terpasang di HP.'),
+            content: Text('$pcMsg. Moonlight (com.limelight) belum terpasang di HP.'),
             duration: const Duration(seconds: 4),
             action: SnackBarAction(
               label: 'Play Store',
@@ -325,24 +329,27 @@ class _DeckScreenState extends State<DeckScreen> {
   }
 
   Future<void> _openManageQuickProfilesSheet() async {
-    await showModalBottomSheet<void>(
+    await showSpringModalSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final theme = Theme.of(ctx);
           final accent = theme.colorScheme.primary;
           final muted = theme.colorScheme.secondary;
           final errorColor = theme.colorScheme.error;
+          final isGlass = UiStyleController.instance.isGlass;
 
           return FractionallySizedBox(
             heightFactor: 0.78,
-            child: Column(
+            child: GlassSurface(
+              enableBlur: isGlass,
+              blurSigma: 20,
+              showShadow: false,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+              tintColor: isGlass
+                  ? theme.scaffoldBackgroundColor.withValues(alpha: 0.84)
+                  : theme.scaffoldBackgroundColor,
+              child: Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
@@ -470,6 +477,7 @@ class _DeckScreenState extends State<DeckScreen> {
                 ),
               ],
             ),
+            ),
           );
         },
       ),
@@ -510,22 +518,25 @@ class _DeckScreenState extends State<DeckScreen> {
     List<String> hotkeyTokens = List<String>.of(baseProfile.parseHotkeyTokens());
     bool showHotkeyPicker = hotkeyTokens.isNotEmpty;
 
-    final saved = await showModalBottomSheet<DeckQuickProfile>(
+    final saved = await showSpringModalSheet<DeckQuickProfile>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final theme = Theme.of(ctx);
           final accent = theme.colorScheme.primary;
           final muted = theme.colorScheme.secondary;
+          final isGlass = UiStyleController.instance.isGlass;
           return FractionallySizedBox(
             heightFactor: 0.88,
-            child: Padding(
+            child: GlassSurface(
+              enableBlur: isGlass,
+              blurSigma: 20,
+              showShadow: false,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+              tintColor: isGlass
+                  ? theme.scaffoldBackgroundColor.withValues(alpha: 0.86)
+                  : theme.scaffoldBackgroundColor,
+              child: Padding(
               padding: EdgeInsets.fromLTRB(
                 16,
                 14,
@@ -565,11 +576,10 @@ class _DeckScreenState extends State<DeckScreen> {
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            'PILIH IKON',
+                            'Pilih ikon',
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
                               color: muted,
                             ),
                           ),
@@ -779,6 +789,7 @@ class _DeckScreenState extends State<DeckScreen> {
                 ],
               ),
             ),
+            ),
           );
         },
       ),
@@ -855,6 +866,7 @@ class _DeckScreenState extends State<DeckScreen> {
 
   Future<void> _refreshDeckData() async {
     _loadedForOnline = true;
+    if (mounted) setState(() => _isRefreshing = true);
     try {
       final results = await Future.wait([
         _deckService.listShortcuts(),
@@ -865,9 +877,11 @@ class _DeckScreenState extends State<DeckScreen> {
       setState(() {
         _shortcuts = _applySavedShortcutOrder(fetched, _savedShortcutOrder);
         _powerStatus = results[1] as PowerTimerStatus;
+        _isRefreshing = false;
       });
     } catch (_) {
       // Keep current cached UI if transient error occurs.
+      if (mounted) setState(() => _isRefreshing = false);
     }
   }
 
@@ -914,39 +928,49 @@ class _DeckScreenState extends State<DeckScreen> {
   }
 
   Future<void> _openShutdownTimerDialog() async {
-    final chosenMinutes = await showModalBottomSheet<int>(
+    final chosenMinutes = await showSpringModalSheet<int>(
       context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Timer Shutdown',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final isGlass = UiStyleController.instance.isGlass;
+        return GlassSurface(
+          enableBlur: isGlass,
+          blurSigma: 20,
+          showShadow: false,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          tintColor: isGlass
+              ? theme.scaffoldBackgroundColor.withValues(alpha: 0.86)
+              : theme.colorScheme.surface,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final mins in const [5, 15, 30, 60, 120])
-                    FilledButton.tonal(
-                      onPressed: () => Navigator.of(ctx).pop(mins),
-                      child: Text('$mins menit'),
-                    ),
+                  const Text(
+                    'Timer Shutdown',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mins in const [5, 15, 30, 60, 120])
+                        FilledButton.tonal(
+                          onPressed: () => Navigator.of(ctx).pop(mins),
+                          child: Text('$mins menit'),
+                        ),
+                    ],
+                  ),
                 ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
     if (chosenMinutes != null) {
@@ -1022,22 +1046,25 @@ class _DeckScreenState extends State<DeckScreen> {
     List<String> comboTokens = [];
     bool saving = false;
 
-    final created = await showModalBottomSheet<bool>(
+    final created = await showSpringModalSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final theme = Theme.of(ctx);
           final accent = theme.colorScheme.primary;
           final muted = theme.colorScheme.secondary;
+          final isGlass = UiStyleController.instance.isGlass;
           return FractionallySizedBox(
             heightFactor: 0.86,
-            child: Padding(
+            child: GlassSurface(
+              enableBlur: isGlass,
+              blurSigma: 20,
+              showShadow: false,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+              tintColor: isGlass
+                  ? theme.scaffoldBackgroundColor.withValues(alpha: 0.86)
+                  : theme.scaffoldBackgroundColor,
+              child: Padding(
               padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
               child: Column(
                 children: [
@@ -1183,11 +1210,10 @@ class _DeckScreenState extends State<DeckScreen> {
                                 ),
                                 const SizedBox(height: 14),
                                 Text(
-                                  'IKON TOMBOL',
+                                  'Ikon tombol',
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.6,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
                                     color: muted,
                                   ),
                                 ),
@@ -1289,6 +1315,7 @@ class _DeckScreenState extends State<DeckScreen> {
                 ],
               ),
             ),
+            ),
           );
         },
       ),
@@ -1368,6 +1395,8 @@ class _DeckScreenState extends State<DeckScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
     final accent = theme.colorScheme.primary;
     final muted = theme.colorScheme.secondary;
     final errorColor = theme.colorScheme.error;
@@ -1377,36 +1406,49 @@ class _DeckScreenState extends State<DeckScreen> {
 
     if (!widget.connectionManager.isPaired) {
       return ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.qr_code_scanner_rounded, color: accent, size: 32),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Hubungkan ke Windows PC',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Scan QR sekali pakai dari CoreDeck Agent di System Tray laptop untuk autentikasi aman (DPAPI + Android Keystore + HMAC-SHA256).',
-                    style: TextStyle(fontSize: 13, color: muted, height: 1.45),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: widget.onScanQr,
-                      icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                      label: const Text('Scan QR Pairing'),
+          GlassSurface(
+            enableBlur: isGlass,
+            blurSigma: 16,
+            borderRadius: BorderRadius.circular(20),
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: isDark ? 0.16 : 0.12),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.30),
+                      width: 0.9,
                     ),
                   ),
-                ],
-              ),
+                  child: Icon(Icons.qr_code_scanner_rounded, color: accent, size: 24),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Hubungkan ke Windows PC',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.25),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Scan QR sekali pakai dari CoreDeck Agent di System Tray laptop untuk autentikasi aman (DPAPI + Android Keystore + HMAC-SHA256).',
+                  style: TextStyle(fontSize: 13, color: muted, height: 1.45),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: widget.onScanQr,
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                    label: const Text('Scan QR Pairing'),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -1421,83 +1463,137 @@ class _DeckScreenState extends State<DeckScreen> {
         }
       },
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
-          // Host Card + Header Edit Toggle
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          status.hostName ?? creds?.hostName ?? 'Windows PC',
-                          style: const TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.2,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          status.message ?? 'Siap terhubung',
-                          style: TextStyle(fontSize: 12, color: muted),
-                        ),
-                      ],
+          // Host Status Capsule + Edit & In-Place Refresh Controls
+          GlassSurface(
+            enableBlur: isGlass,
+            blurSigma: 16,
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: (online ? accent : muted).withValues(alpha: isDark ? 0.16 : 0.11),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (online ? accent : muted).withValues(alpha: isDark ? 0.28 : 0.20),
+                      width: 0.85,
                     ),
                   ),
-                  TactilePress(
-                    onTap: _toggleDeckEditMode,
-                    pressedScale: 0.94,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: _deckEditMode
-                            ? accent
-                            : theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: _deckEditMode
-                              ? accent
-                              : theme.dividerColor.withValues(alpha: 0.8),
-                          width: 0.9,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Icon(
+                        Icons.desktop_windows_rounded,
+                        size: 19,
+                        color: online ? accent : muted,
+                      ),
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: online ? accent : muted.withValues(alpha: 0.65),
+                            border: Border.all(
+                              color: isDark ? const Color(0xFF0E131B) : Colors.white,
+                              width: 1.2,
+                            ),
+                          ),
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
-                            size: 14,
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        status.hostName ?? creds?.hostName ?? 'Windows PC',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.25,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        status.message ?? 'Siap terhubung',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TactilePress(
+                  onTap: _toggleDeckEditMode,
+                  pressedScale: 0.94,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: _deckEditMode
+                          ? accent
+                          : (isGlass
+                              ? Colors.white.withValues(alpha: isDark ? 0.07 : 0.55)
+                              : theme.colorScheme.surfaceContainerHighest),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: _deckEditMode
+                            ? accent
+                            : (isGlass
+                                ? Colors.white.withValues(alpha: isDark ? 0.14 : 0.72)
+                                : theme.dividerColor.withValues(alpha: 0.8)),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
+                          size: 14,
+                          color: _deckEditMode
+                              ? theme.colorScheme.onPrimary
+                              : theme.colorScheme.onSurface,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          _deckEditMode ? 'Selesai' : 'Edit',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                             color: _deckEditMode
                                 ? theme.colorScheme.onPrimary
                                 : theme.colorScheme.onSurface,
                           ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _deckEditMode ? 'Selesai' : 'Edit',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: _deckEditMode
-                                  ? theme.colorScheme.onPrimary
-                                  : theme.colorScheme.onSurface,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
+                ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: IconButton(
                     tooltip: 'Refresh',
+                    padding: EdgeInsets.zero,
                     visualDensity: VisualDensity.compact,
-                    onPressed: widget.connectionManager.isConnecting
+                    onPressed: (widget.connectionManager.isConnecting || _isRefreshing)
                         ? null
                         : () async {
                             await widget.connectionManager.reconnect();
@@ -1505,10 +1601,19 @@ class _DeckScreenState extends State<DeckScreen> {
                               await _refreshDeckData();
                             }
                           },
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                    icon: _isRefreshing
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: accent,
+                            ),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 19),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
 
@@ -1518,13 +1623,14 @@ class _DeckScreenState extends State<DeckScreen> {
             child: _deckEditMode
                 ? Padding(
                     padding: const EdgeInsets.only(top: 10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(11),
-                        border: Border.all(color: accent.withValues(alpha: 0.32), width: 0.9),
-                      ),
+                    child: GlassSurface(
+                      enableBlur: isGlass,
+                      blurSigma: 12,
+                      showShadow: false,
+                      borderRadius: BorderRadius.circular(14),
+                      highlightColor: accent,
+                      tintColor: accent.withValues(alpha: isDark ? 0.12 : 0.09),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       child: Row(
                         children: [
                           Icon(Icons.drag_indicator_rounded, size: 16, color: accent),
@@ -1532,7 +1638,11 @@ class _DeckScreenState extends State<DeckScreen> {
                           Expanded(
                             child: Text(
                               'Sembunyikan section yang tidak dipakai atau seret shortcut untuk mengurutkan.',
-                              style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface, height: 1.3),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: theme.colorScheme.onSurface,
+                                height: 1.35,
+                              ),
                             ),
                           ),
                         ],
@@ -1544,20 +1654,24 @@ class _DeckScreenState extends State<DeckScreen> {
 
           if (_powerStatus.hasActiveTimer) ...[
             const SizedBox(height: 12),
-            Card(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: Color(0xFFF59E0B), width: 1.1),
-              ),
+            GlassSurface(
+              enableBlur: isGlass,
+              blurSigma: 14,
+              borderRadius: BorderRadius.circular(16),
+              highlightColor: const Color(0xFFF59E0B),
               child: ListTile(
                 dense: true,
                 leading: const Icon(Icons.timer_rounded, color: Color(0xFFF59E0B)),
                 title: Text(
                   'Timer ${_powerStatus.action ?? "shutdown"} aktif',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
                 subtitle: Text(
                   '~${(_powerStatus.remainingSeconds / 60).ceil()} menit tersisa',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: muted),
                 ),
                 trailing: TextButton(
@@ -1568,8 +1682,9 @@ class _DeckScreenState extends State<DeckScreen> {
             ),
           ],
 
+          // 1. Remote Power Hero Dock (Unified Frosted Glass Capsule)
           if (_deckEditMode || !_isSectionHidden(_secRemotePower)) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 22),
             _DeckSectionHeader(
               title: 'Remote Power',
               editMode: _deckEditMode,
@@ -1577,51 +1692,58 @@ class _DeckScreenState extends State<DeckScreen> {
               onToggleVisibility: () => _toggleSectionHidden(_secRemotePower),
             ),
             if (!_isSectionHidden(_secRemotePower)) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _PowerTile(
-                    icon: Icons.lock_outline_rounded,
-                    label: 'Lock',
-                    enabled: online,
-                    onTap: () => _handlePowerAction('lock'),
-                  ),
-                  const SizedBox(width: 8),
-                  _PowerTile(
-                    icon: Icons.bedtime_outlined,
-                    label: 'Sleep',
-                    enabled: online,
-                    onTap: () => _handlePowerAction('sleep', confirm: true),
-                  ),
-                  const SizedBox(width: 8),
-                  _PowerTile(
-                    icon: Icons.restart_alt_rounded,
-                    label: 'Restart',
-                    enabled: online,
-                    onTap: () => _handlePowerAction('restart', confirm: true),
-                  ),
-                  const SizedBox(width: 8),
-                  _PowerTile(
-                    icon: Icons.power_settings_new_rounded,
-                    label: 'Off',
-                    danger: true,
-                    enabled: online,
-                    onTap: () => _handlePowerAction('shutdown', confirm: true),
-                  ),
-                  const SizedBox(width: 8),
-                  _PowerTile(
-                    icon: Icons.timer_outlined,
-                    label: 'Timer',
-                    enabled: online,
-                    onTap: _openShutdownTimerDialog,
-                  ),
-                ],
+              const SizedBox(height: 10),
+              GlassSurface(
+                enableBlur: isGlass,
+                blurSigma: 16,
+                borderRadius: BorderRadius.circular(20),
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    _PowerTile(
+                      icon: Icons.lock_outline_rounded,
+                      label: 'Lock',
+                      enabled: online,
+                      onTap: () => _handlePowerAction('lock'),
+                    ),
+                    const SizedBox(width: 6),
+                    _PowerTile(
+                      icon: Icons.bedtime_outlined,
+                      label: 'Sleep',
+                      enabled: online,
+                      onTap: () => _handlePowerAction('sleep', confirm: true),
+                    ),
+                    const SizedBox(width: 6),
+                    _PowerTile(
+                      icon: Icons.restart_alt_rounded,
+                      label: 'Restart',
+                      enabled: online,
+                      onTap: () => _handlePowerAction('restart', confirm: true),
+                    ),
+                    const SizedBox(width: 6),
+                    _PowerTile(
+                      icon: Icons.power_settings_new_rounded,
+                      label: 'Off',
+                      danger: true,
+                      enabled: online,
+                      onTap: () => _handlePowerAction('shutdown', confirm: true),
+                    ),
+                    const SizedBox(width: 6),
+                    _PowerTile(
+                      icon: Icons.timer_outlined,
+                      label: 'Timer',
+                      enabled: online,
+                      onTap: _openShutdownTimerDialog,
+                    ),
+                  ],
+                ),
               ),
             ],
           ],
 
+          // 2. Quick Profiles Glass Strip
           if (_deckEditMode || !_isSectionHidden(_secQuickProfiles)) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             _DeckSectionHeader(
               title: 'Quick Profiles',
               editMode: _deckEditMode,
@@ -1639,12 +1761,12 @@ class _DeckScreenState extends State<DeckScreen> {
                   : null,
             ),
             if (!_isSectionHidden(_secQuickProfiles)) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               if (_profiles.length <= 3)
                 Row(
                   children: [
                     for (int idx = 0; idx < _profiles.length; idx++) ...[
-                      if (idx > 0) const SizedBox(width: 8),
+                      if (idx > 0) const SizedBox(width: 10),
                       Expanded(
                         child: _QuickProfileCard(
                           profile: _profiles[idx],
@@ -1667,9 +1789,9 @@ class _DeckScreenState extends State<DeckScreen> {
                   physics: const NeverScrollableScrollPhysics(),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 1.05,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 0.94,
                   ),
                   itemBuilder: (_, idx) {
                     final p = _profiles[idx];
@@ -1688,9 +1810,10 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
 
+          // 3. Game Stream Frosted Bar
           if (_deckEditMode || !_isSectionHidden(_secGameStream)) ...[
             if (_deckEditMode) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
               _DeckSectionHeader(
                 title: 'Game Stream',
                 editMode: _deckEditMode,
@@ -1699,139 +1822,165 @@ class _DeckScreenState extends State<DeckScreen> {
               ),
             ],
             if (!_isSectionHidden(_secGameStream)) ...[
-              const SizedBox(height: 10),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TactilePress(
-                          enabled: !_launchingGameStream,
-                          onTap: _launchGameStream,
-                          pressedScale: 0.97,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 34,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: accent.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: _launchingGameStream
-                                      ? Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: CircularProgressIndicator(strokeWidth: 2, color: accent),
-                                        )
-                                      : Icon(Icons.videogame_asset_rounded, size: 18, color: accent),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      const Text(
-                                        'Game Stream',
-                                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                      ),
-                                      Text(
-                                        'Sunshine PC & Moonlight',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontSize: 11.5, color: muted),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TactilePress(
+              const SizedBox(height: 12),
+              GlassSurface(
+                enableBlur: isGlass,
+                blurSigma: 14,
+                borderRadius: BorderRadius.circular(18),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TactilePress(
                         enabled: !_launchingGameStream,
                         onTap: _launchGameStream,
-                        pressedScale: 0.94,
-                        haptic: TactileHaptic.light,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(9),
-                          ),
+                        pressedScale: 0.97,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
                           child: Row(
-                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.play_arrow_rounded, size: 14, color: accent),
-                              const SizedBox(width: 3),
-                              Text(
-                                'Start',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: accent,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      TactilePress(
-                        enabled: online && !_stoppingSunshine,
-                        onTap: _stopSunshine,
-                        pressedScale: 0.94,
-                        haptic: TactileHaptic.light,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: errorColor.withValues(alpha: online ? 0.12 : 0.05),
-                            borderRadius: BorderRadius.circular(9),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_stoppingSunshine)
-                                SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.8,
-                                    color: errorColor,
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(alpha: isDark ? 0.16 : 0.12),
+                                  borderRadius: BorderRadius.circular(11),
+                                  border: Border.all(
+                                    color: accent.withValues(alpha: 0.22),
+                                    width: 0.8,
                                   ),
-                                )
-                              else
-                                Icon(
-                                  Icons.stop_rounded,
-                                  size: 14,
-                                  color: online ? errorColor : muted.withValues(alpha: 0.5),
                                 ),
-                              const SizedBox(width: 3),
-                              Text(
-                                'Stop',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: online ? errorColor : muted.withValues(alpha: 0.5),
+                                child: _launchingGameStream
+                                    ? Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: accent,
+                                        ),
+                                      )
+                                    : Icon(
+                                        Icons.videogame_asset_rounded,
+                                        size: 18,
+                                        color: accent,
+                                      ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Game Stream',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Sunshine PC & Moonlight',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11.5, color: muted),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    TactilePress(
+                      enabled: !_launchingGameStream,
+                      onTap: _launchGameStream,
+                      pressedScale: 0.94,
+                      haptic: TactileHaptic.light,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: isDark ? 0.18 : 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.34),
+                            width: 0.85,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.play_arrow_rounded, size: 15, color: accent),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Start',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    TactilePress(
+                      enabled: online && !_stoppingSunshine,
+                      onTap: _stopSunshine,
+                      pressedScale: 0.94,
+                      haptic: TactileHaptic.light,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: errorColor.withValues(alpha: online ? 0.14 : 0.05),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: errorColor.withValues(alpha: online ? 0.30 : 0.10),
+                            width: 0.85,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_stoppingSunshine)
+                              SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: errorColor,
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.stop_rounded,
+                                size: 14,
+                                color: online ? errorColor : muted.withValues(alpha: 0.5),
+                              ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Stop',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: online ? errorColor : muted.withValues(alpha: 0.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ],
 
+          // 4. Kontrol Cepat (Frosted Glass 2-Column Tiles + Phone-as-Mic)
           if (_deckEditMode || !_isSectionHidden(_secQuickControls)) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             _DeckSectionHeader(
               title: 'Kontrol Cepat',
               editMode: _deckEditMode,
@@ -1839,14 +1988,14 @@ class _DeckScreenState extends State<DeckScreen> {
               onToggleVisibility: () => _toggleSectionHidden(_secQuickControls),
             ),
             if (!_isSectionHidden(_secQuickControls)) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               GridView.count(
                 crossAxisCount: 2,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-                childAspectRatio: 2.35,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 2.22,
                 children: [
                   _ToolCard(
                     icon: Icons.graphic_eq_rounded,
@@ -1868,6 +2017,7 @@ class _DeckScreenState extends State<DeckScreen> {
                     title: _micMuted ? 'Mic Muted' : 'Mute Mic',
                     subtitle: _micMuted ? 'Tap untuk nyalakan' : 'Tap untuk bisukan',
                     accent: _micMuted ? errorColor : accent,
+                    highlighted: _micMuted,
                     enabled: online,
                     onTap: _toggleMicQuick,
                   ),
@@ -1897,7 +2047,8 @@ class _DeckScreenState extends State<DeckScreen> {
                     enabled: online,
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) => PhoneWebcamScreen(connectionManager: widget.connectionManager),
+                        builder: (_) =>
+                            PhoneWebcamScreen(connectionManager: widget.connectionManager),
                       ),
                     ),
                   ),
@@ -1920,69 +2071,70 @@ class _DeckScreenState extends State<DeckScreen> {
                 ],
               ),
               if (widget.phoneMicController != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 AnimatedBuilder(
                   animation: widget.phoneMicController!,
                   builder: (ctx, _) {
                     final mic = widget.phoneMicController!;
                     final active = mic.isActive;
-                    return Card(
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(
-                          color: active ? accent : theme.dividerColor.withValues(alpha: 0.72),
-                          width: active ? 1.3 : 0.9,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: active ? 0.18 : 0.11),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                active ? Icons.mic_rounded : Icons.mic_none_rounded,
-                                size: 18,
-                                color: accent,
+                    return GlassSurface(
+                      enableBlur: isGlass,
+                      blurSigma: 14,
+                      borderRadius: BorderRadius.circular(16),
+                      highlightColor: active ? accent : null,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: active ? 0.20 : 0.12),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                color: accent.withValues(alpha: active ? 0.36 : 0.18),
+                                width: 0.8,
                               ),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Phone-as-Mic',
-                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                                  ),
-                                  Text(
-                                    active
-                                        ? 'Aktif di ${mic.deviceName}'
-                                        : 'Mic HP sebagai input laptop',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
-                                  ),
-                                ],
-                              ),
+                            child: Icon(
+                              active ? Icons.mic_rounded : Icons.mic_none_rounded,
+                              size: 18,
+                              color: accent,
                             ),
-                            Switch(
-                              value: active,
-                              onChanged: (!online || mic.isConnecting)
-                                  ? null
-                                  : (_) async {
-                                      HapticFeedback.mediumImpact();
-                                      await mic.toggle();
-                                      if (mic.error != null) _showSnack(mic.error!);
-                                    },
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Phone-as-Mic',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  active
+                                      ? 'Aktif di ${mic.deviceName}'
+                                      : 'Mic HP sebagai input laptop',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                          Switch(
+                            value: active,
+                            onChanged: (!online || mic.isConnecting)
+                                ? null
+                                : (_) async {
+                                    HapticFeedback.mediumImpact();
+                                    await mic.toggle();
+                                    if (mic.error != null) _showSnack(mic.error!);
+                                  },
+                          ),
+                        ],
                       ),
                     );
                   },
@@ -1991,8 +2143,9 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
 
+          // 5. Shortcut Pad (3-Column Frosted Glass Tactile Grid)
           if (_deckEditMode || !_isSectionHidden(_secShortcutPad)) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             _DeckSectionHeader(
               title: 'Shortcut Pad',
               editMode: _deckEditMode,
@@ -2031,17 +2184,18 @@ class _DeckScreenState extends State<DeckScreen> {
               ),
             ),
             if (!_isSectionHidden(_secShortcutPad)) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               if (_shortcuts.isEmpty)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      online
-                          ? 'Belum ada shortcut. Tap Tambah untuk membuat tombol cepat.'
-                          : 'Hubungkan ke PC untuk memuat Shortcut Pad.',
-                      style: TextStyle(fontSize: 12.5, color: muted),
-                    ),
+                GlassSurface(
+                  enableBlur: isGlass,
+                  blurSigma: 14,
+                  borderRadius: BorderRadius.circular(16),
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    online
+                        ? 'Belum ada shortcut. Tap Tambah untuk membuat tombol cepat.'
+                        : 'Hubungkan ke PC untuk memuat Shortcut Pad.',
+                    style: TextStyle(fontSize: 12.5, color: muted),
                   ),
                 )
               else
@@ -2073,23 +2227,25 @@ class _DeckScreenState extends State<DeckScreen> {
               _isSectionHidden(_secQuickControls) &&
               _isSectionHidden(_secShortcutPad)) ...[
             const SizedBox(height: 20),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Semua section Deck disembunyikan.',
-                        style: TextStyle(fontSize: 13, color: muted),
-                      ),
+            GlassSurface(
+              enableBlur: isGlass,
+              blurSigma: 14,
+              borderRadius: BorderRadius.circular(16),
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Semua section Deck disembunyikan.',
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
-                    FilledButton(
-                      onPressed: _toggleDeckEditMode,
-                      child: const Text('Edit Tata Letak'),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    onPressed: _toggleDeckEditMode,
+                    child: const Text('Edit Tata Letak'),
+                  ),
+                ],
               ),
             ),
           ],
@@ -2307,11 +2463,10 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
 
         // 2. Toggleable Modifier Buttons
         Text(
-          'MODIFIER',
+          'Modifier',
           style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.6,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
             color: muted,
           ),
         ),
@@ -2443,33 +2598,59 @@ class _PowerTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = !enabled
-        ? theme.colorScheme.secondary.withValues(alpha: 0.4)
-        : (danger ? theme.colorScheme.error : theme.colorScheme.primary);
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final accentColor = danger ? theme.colorScheme.error : theme.colorScheme.primary;
+    final iconColor = !enabled
+        ? theme.colorScheme.secondary.withValues(alpha: 0.42)
+        : accentColor;
+    final radius = BorderRadius.circular(14);
+
+    final bgColor = danger
+        ? theme.colorScheme.error.withValues(alpha: enabled ? (isDark ? 0.14 : 0.10) : 0.04)
+        : (isGlass
+            ? Colors.white.withValues(alpha: isDark ? 0.055 : 0.58)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65));
+
+    final borderColor = danger
+        ? theme.colorScheme.error.withValues(alpha: enabled ? 0.30 : 0.10)
+        : (isGlass
+            ? Colors.white.withValues(alpha: isDark ? 0.11 : 0.78)
+            : theme.dividerColor.withValues(alpha: 0.65));
 
     return Expanded(
-      child: TactilePress(
+      child: LiquidHoldButton(
         enabled: enabled,
         onTap: onTap,
-        pressedScale: 0.94,
+        liquidColor: accentColor,
+        borderRadius: radius,
+        holdScale: 1.035,
         haptic: danger ? TactileHaptic.medium : TactileHaptic.light,
-        child: Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-            child: Column(
-              children: [
-                Icon(icon, size: 20, color: color),
-                const SizedBox(height: 5),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: enabled ? null : theme.colorScheme.secondary,
-                  ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: radius,
+            border: Border.all(color: borderColor, width: 0.85),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 20, color: iconColor),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: enabled
+                      ? (danger ? theme.colorScheme.error : theme.colorScheme.onSurface)
+                      : theme.colorScheme.secondary,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2483,6 +2664,7 @@ class _ToolCard extends StatelessWidget {
   final String subtitle;
   final Color accent;
   final bool enabled;
+  final bool highlighted;
   final VoidCallback onTap;
 
   const _ToolCard({
@@ -2491,58 +2673,78 @@ class _ToolCard extends StatelessWidget {
     required this.subtitle,
     required this.accent,
     required this.enabled,
+    this.highlighted = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return TactilePress(
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final radius = BorderRadius.circular(16);
+
+    return LiquidHoldButton(
       enabled: enabled,
       onTap: onTap,
-      pressedScale: 0.965,
+      liquidColor: accent,
+      borderRadius: radius,
+      holdScale: 1.035,
       haptic: TactileHaptic.selection,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: (enabled ? accent : theme.colorScheme.secondary).withValues(alpha: 0.11),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  icon,
-                  size: 18,
-                  color: enabled ? accent : theme.colorScheme.secondary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
-                    ),
-                  ],
+      child: GlassSurface(
+        enableBlur: isGlass,
+        blurSigma: 14,
+        borderRadius: radius,
+        highlightColor: highlighted ? accent : null,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: (enabled ? accent : theme.colorScheme.secondary)
+                    .withValues(alpha: highlighted ? 0.20 : (isDark ? 0.14 : 0.11)),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
+                  color: (enabled ? accent : theme.colorScheme.secondary)
+                      .withValues(alpha: highlighted ? 0.36 : 0.18),
+                  width: 0.8,
                 ),
               ),
-            ],
-          ),
+              child: Icon(
+                icon,
+                size: 18,
+                color: enabled ? accent : theme.colorScheme.secondary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: highlighted ? accent : null,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -2573,67 +2775,74 @@ class _QuickProfileCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final activeBorder = isActive ? accent : theme.dividerColor.withValues(alpha: 0.72);
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final radius = BorderRadius.circular(16);
     final subLabel = profile.audioDeviceName != null
         ? profile.audioDeviceName!.split('(').first.trim()
         : (profile.subtitle.isNotEmpty ? profile.subtitle : profile.autoSummarySubtitle());
 
-    return TactilePress(
+    return LiquidHoldButton(
       enabled: enabled,
       onTap: onTap,
       onLongPress: onLongPress,
-      pressedScale: 0.955,
+      liquidColor: accent,
+      borderRadius: radius,
+      holdScale: 1.035,
       haptic: TactileHaptic.light,
-      child: Card(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: activeBorder, width: isActive ? 1.3 : 0.9),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
+      child: GlassSurface(
+        enableBlur: isGlass,
+        blurSigma: 14,
+        borderRadius: radius,
+        highlightColor: isActive ? accent : null,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: (isActive ? accent : (enabled ? accent : theme.colorScheme.secondary))
+                    .withValues(alpha: isActive ? 0.22 : (isDark ? 0.14 : 0.11)),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
                   color: (isActive ? accent : (enabled ? accent : theme.colorScheme.secondary))
-                      .withValues(alpha: isActive ? 0.18 : 0.11),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: isLoading
-                    ? Padding(
-                        padding: const EdgeInsets.all(7),
-                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
-                      )
-                    : Icon(
-                        icon,
-                        size: 17,
-                        color: enabled ? accent : theme.colorScheme.secondary,
-                      ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                profile.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: isActive ? accent : null,
+                      .withValues(alpha: isActive ? 0.42 : 0.18),
+                  width: 0.85,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                subLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.5, color: theme.colorScheme.secondary),
+              child: isLoading
+                  ? Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                    )
+                  : Icon(
+                      icon,
+                      size: 17,
+                      color: enabled ? accent : theme.colorScheme.secondary,
+                    ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              profile.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: isActive ? accent : null,
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10.5, color: theme.colorScheme.secondary),
+            ),
+          ],
         ),
       ),
     );
@@ -2764,8 +2973,8 @@ class _ReorderableShortcutGrid extends StatelessWidget {
   });
 
   static const int _columns = 3;
-  static const double _gap = 8.0;
-  static const double _aspectRatio = 1.15;
+  static const double _gap = 10.0;
+  static const double _aspectRatio = 1.04;
 
   Widget _buildTileVisual(
     BuildContext context,
@@ -2774,44 +2983,61 @@ class _ReorderableShortcutGrid extends StatelessWidget {
     required bool isDraggingFeedback,
   }) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
     final highlightAltTab = online && altTab && !editMode && altTabHoldActive;
+    final radius = BorderRadius.circular(16);
 
-    return Card(
-      elevation: isDraggingFeedback ? 6 : 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: (highlightAltTab || isDraggingFeedback)
-              ? accent
-              : theme.dividerColor.withValues(alpha: editMode ? 0.95 : 0.72),
-          width: (highlightAltTab || isDraggingFeedback) ? 1.4 : 0.9,
-        ),
-      ),
+    return GlassSurface(
+      enableBlur: isGlass && !isDraggingFeedback,
+      blurSigma: 14,
+      borderRadius: radius,
+      highlightColor: (highlightAltTab || isDraggingFeedback) ? accent : null,
+      borderColor: editMode && !isDraggingFeedback
+          ? theme.dividerColor.withValues(alpha: 0.95)
+          : null,
+      showShadow: isGlass || isDraggingFeedback,
       child: Stack(
         fit: StackFit.expand,
         children: [
           Padding(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  resolveIcon(sc.icon),
-                  color: online ? accent : muted,
-                  size: 21,
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: (online ? accent : muted)
+                        .withValues(alpha: highlightAltTab ? 0.22 : (isDark ? 0.13 : 0.10)),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: (online ? accent : muted)
+                          .withValues(alpha: highlightAltTab ? 0.42 : 0.16),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Icon(
+                    resolveIcon(sc.icon),
+                    color: online ? accent : muted,
+                    size: 18,
+                  ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 5),
                 Text(
                   sc.label,
-                  maxLines: 2,
+                  maxLines: altTab && !editMode ? 1 : 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, height: 1.2),
                 ),
                 if (altTab && !editMode) ...[
                   const SizedBox(height: 2),
                   Text(
                     altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold & Slide',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 9.5, color: accent),
                   ),
                 ],
@@ -2950,30 +3176,30 @@ class _ReorderableShortcutGrid extends StatelessWidget {
     );
 
     if (online && altTab) {
-      return GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onRunShortcut(sc);
-        },
+      return LiquidHoldButton(
+        enabled: true,
+        liquidColor: accent,
+        borderRadius: BorderRadius.circular(16),
+        holdScale: 1.035,
+        haptic: TactileHaptic.selection,
+        cancelOnHorizontalDrag: false,
+        onTap: () => onRunShortcut(sc),
         onLongPressStart: (details) => onStartAltTab(details.globalPosition.dx),
         onLongPressMoveUpdate: (details) => onUpdateAltTab(details.globalPosition.dx),
         onLongPressEnd: (_) => onEndAltTab(),
         onLongPressCancel: onEndAltTab,
-        child: AnimatedScale(
-          scale: altTabHoldActive ? 0.96 : 1.0,
-          duration: const Duration(milliseconds: 120),
-          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-          child: visual,
-        ),
+        child: visual,
       );
     }
 
-    return TactilePress(
+    return LiquidHoldButton(
       enabled: online,
+      liquidColor: accent,
+      borderRadius: BorderRadius.circular(16),
+      holdScale: 1.035,
+      haptic: TactileHaptic.light,
       onTap: () => onRunShortcut(sc),
       onLongPress: () => onDeleteShortcut(sc),
-      pressedScale: 0.95,
-      haptic: TactileHaptic.light,
       child: visual,
     );
   }

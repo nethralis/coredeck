@@ -40,7 +40,8 @@ public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, 
 public sealed record DiscordVoiceSettingsRequest(bool? Mute = null, bool? Deaf = null);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
-public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey);
+public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey, string? OpenRouterApiKey = null);
+public sealed record AutoScrollRequest(string? Direction, int? Speed = null);
 public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
 public sealed record NaraScanScreenRequest(int DisplayIndex = 0);
 public sealed record QuickWindowActionRequest(string? Action, string? App = null);
@@ -488,15 +489,7 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var dispIdx = Math.Clamp(req.DisplayIndex, 0, 3);
             var fg = _windows.GetForegroundWindowMeta();
-
-            // 1. Check universal in-memory scan cache FIRST (0 Gemini quota!)
-            var vision = _nara.TryMatchCachedScanElement(req.Target, dispIdx, fg);
-
-            // 2. Fallback to live RAM Vision ONLY if cache missed / window changed / scrolled far
-            if (vision is null)
-            {
-                vision = await _nara.FindElementOnScreenAsync(req.Target, dispIdx, _screenshot, ct);
-            }
+            var vision = await _nara.ClickOnScreenAsync(req.Target, dispIdx, _screenshot, fg, _touch, ct);
 
             if (!vision.Ok || !vision.Found)
             {
@@ -511,7 +504,6 @@ public sealed class DeckModuleRouter : IDisposable
                 });
             }
 
-            _touch.InjectTouch(dispIdx, "tap", vision.X, vision.Y);
             var targetLabel = string.IsNullOrWhiteSpace(vision.Label) ? (req.Target ?? "elemen") : vision.Label;
             return Results.Ok(new
             {
@@ -524,6 +516,17 @@ public sealed class DeckModuleRouter : IDisposable
                 provider = vision.Provider,
                 message = $"Mengklik {targetLabel}."
             });
+        });
+
+        // --- Smooth Local / Browser Auto-Scroll ---
+        app.MapPost("/api/v1/deck/auto-scroll", async (AutoScrollRequest req, CancellationToken ct) =>
+        {
+            if (_naraLive is not null)
+            {
+                var (ok, active, message) = await _naraLive.ControlAutoScrollAsync(req.Direction, req.Speed, ct);
+                return Results.Ok(new { ok, active, direction = (req.Direction ?? "stop").Trim().ToLowerInvariant(), speed = Math.Clamp(req.Speed ?? 110, 20, 600), message });
+            }
+            return Results.Json(new { ok = false, active = false, message = "Auto-scroll controller belum siap." }, statusCode: StatusCodes.Status503ServiceUnavailable);
         });
 
         // --- Discord Local IPC / RPC Integration (Named Pipe + DPAPI OAuth2) ---
@@ -582,7 +585,7 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
-        // --- Nara Voice & Chat Assistant: Edge Neural TTS + Gemini Flash / Groq (DPAPI Encrypted) ---
+        // --- Nara Voice & Chat Assistant: Edge Neural TTS + Gemini Flash / OpenRouter / Groq (DPAPI Encrypted) ---
         app.MapGet("/api/v1/nara/config", () =>
         {
             var cfg = _nara.GetPublicConfig();
@@ -591,6 +594,8 @@ public sealed class DeckModuleRouter : IDisposable
                 provider = cfg.Provider,
                 geminiConfigured = cfg.GeminiConfigured,
                 geminiKeyHint = cfg.GeminiKeyHint,
+                openRouterConfigured = cfg.OpenRouterConfigured,
+                openRouterKeyHint = cfg.OpenRouterKeyHint,
                 groqConfigured = cfg.GroqConfigured,
                 groqKeyHint = cfg.GroqKeyHint,
                 ttsVoice = cfg.TtsVoice
@@ -599,7 +604,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/config", (NaraConfigRequest req) =>
         {
-            var (ok, cfg, err) = _nara.UpdateConfig(req.Provider, req.GeminiApiKey, req.GroqApiKey);
+            var (ok, cfg, err) = _nara.UpdateConfig(req.Provider, req.GeminiApiKey, req.GroqApiKey, req.OpenRouterApiKey);
             if (!ok)
             {
                 return Results.BadRequest(new
@@ -609,6 +614,8 @@ public sealed class DeckModuleRouter : IDisposable
                     provider = cfg.Provider,
                     geminiConfigured = cfg.GeminiConfigured,
                     geminiKeyHint = cfg.GeminiKeyHint,
+                    openRouterConfigured = cfg.OpenRouterConfigured,
+                    openRouterKeyHint = cfg.OpenRouterKeyHint,
                     groqConfigured = cfg.GroqConfigured,
                     groqKeyHint = cfg.GroqKeyHint,
                     ttsVoice = cfg.TtsVoice
@@ -621,10 +628,18 @@ public sealed class DeckModuleRouter : IDisposable
                 provider = cfg.Provider,
                 geminiConfigured = cfg.GeminiConfigured,
                 geminiKeyHint = cfg.GeminiKeyHint,
+                openRouterConfigured = cfg.OpenRouterConfigured,
+                openRouterKeyHint = cfg.OpenRouterKeyHint,
                 groqConfigured = cfg.GroqConfigured,
                 groqKeyHint = cfg.GroqKeyHint,
                 ttsVoice = cfg.TtsVoice
             });
+        });
+
+        app.MapGet("/api/v1/nara/usage", async (CancellationToken ct) =>
+        {
+            var snapshot = await _nara.GetUsageSnapshotAsync(ct);
+            return Results.Ok(snapshot);
         });
 
         app.MapPost("/api/v1/nara/tts", async (NaraTtsRequest req, CancellationToken ct) =>
@@ -894,6 +909,7 @@ public sealed class DeckModuleRouter : IDisposable
 
     public void Dispose()
     {
+        _naraLive?.StopAutoScrollSync();
         ReleaseAllHeldModifiers();
         _automations.Dispose();
         _discord.Dispose();
