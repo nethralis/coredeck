@@ -388,13 +388,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Timer? _toolbarAutoHideTimer;
   bool _monitorMenuOpen = false;
 
-  // Letterbox quick-panel state (PC master volume + mic mute)
+  // Letterbox quick-panel & free-drag toolbar state
   int _pcVolumePercent = 60;
   bool _pcMicMuted = false;
   int _lastVolumeHapticStep = 12;
   Timer? _volumeDebounce;
   double _stripScrollAccum = 0;
   double _stripHapticAccum = 0;
+  bool _audioPopoverOpen = false;
+  bool _rightUtilityOpen = false;
+  bool _draggingToolbar = false;
+  Offset _toolbarPos = const Offset(12, 10);
+  bool _toolbarPosInitialized = false;
 
   // Codec / H.264 MediaCodec state
   bool _preferH264 = true;
@@ -564,9 +569,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   void _scheduleToolbarAutoHide() {
     _toolbarAutoHideTimer?.cancel();
-    if (!_showOverlay || _showKeyboard || _monitorMenuOpen) return;
+    if (!_showOverlay || _showKeyboard || _monitorMenuOpen || _audioPopoverOpen || _rightUtilityOpen || _draggingToolbar) return;
     _toolbarAutoHideTimer = Timer(_toolbarAutoHideDuration, () {
-      if (!mounted || !_showOverlay || _showKeyboard || _monitorMenuOpen) return;
+      if (!mounted || !_showOverlay || _showKeyboard || _monitorMenuOpen || _audioPopoverOpen || _rightUtilityOpen || _draggingToolbar) return;
       setState(() => _showOverlay = false);
     });
   }
@@ -632,12 +637,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       final muted = await _deckService.toggleMicMute(toggle: true);
       if (mounted) setState(() => _pcMicMuted = muted);
     } catch (_) {}
-  }
-
-  void _sendMoveWindowMonitor(String direction) {
-    HapticFeedback.selectionClick();
-    _deckService.sendKeyboardCombo(['WIN', 'SHIFT', direction]);
-    _scheduleToolbarAutoHide();
   }
 
   void _sendAppTextZoom(String key) {
@@ -1592,83 +1591,36 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  Widget _buildLeftLetterboxPanel(double barWidth, Color accent) {
-    final panelWidth = (barWidth - 8).clamp(38.0, 56.0);
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 52, 4, 14),
-        child: SizedBox(
-          width: panelWidth,
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xCC14161B),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF23262F)),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  _pcVolumePercent == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                  size: 14,
-                  color: _pcVolumePercent == 0 ? const Color(0xFFF87171) : accent,
+  /// Ultra-thin subtle left edge handle (punch-hole safe) opening unified Audio Popover on-demand.
+  Widget _buildLeftThinHandle(double safeLeft, Color accent) {
+    return Positioned(
+      left: safeLeft + 6,
+      top: 0,
+      bottom: 0,
+      child: Center(
+        child: Tooltip(
+          message: 'Kontrol Audio PC & Routing',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _toolbarAutoHideTimer?.cancel();
+              setState(() {
+                _rightUtilityOpen = false;
+                _audioPopoverOpen = !_audioPopoverOpen;
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: _audioPopoverOpen ? 6 : 4,
+                height: _audioPopoverOpen ? 44 : 34,
+                decoration: BoxDecoration(
+                  color: _audioPopoverOpen ? accent : Colors.white.withValues(alpha: 0.30),
+                  borderRadius: BorderRadius.circular(999),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  '$_pcVolumePercent',
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                Expanded(
-                  child: RotatedBox(
-                    quarterTurns: 3,
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 4,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                        activeTrackColor: accent,
-                        inactiveTrackColor: const Color(0xFF23262F),
-                        thumbColor: accent,
-                      ),
-                      child: Slider(
-                        value: _pcVolumePercent.toDouble(),
-                        min: 0,
-                        max: 100,
-                        onChanged: _onSideVolumeChanged,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Tooltip(
-                  message: _pcMicMuted ? 'Unmute Mic PC' : 'Mute Mic PC',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(9),
-                    onTap: _toggleSideMicMute,
-                    child: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: Icon(
-                        _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                        size: 16,
-                        color: _pcMicMuted ? const Color(0xFFF87171) : accent,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1676,25 +1628,235 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  Widget _buildRightLetterboxPanel(double barWidth, Color accent) {
-    final panelWidth = (barWidth - 8).clamp(40.0, 62.0);
-    final isCursor = _inputMode == DisplayInputMode.cursor;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(4, 52, 4, 14),
-        child: SizedBox(
-          width: panelWidth,
+  /// Ultra-thin subtle right edge handle (punch-hole safe) opening Scroll & Text Zoom popover on-demand.
+  Widget _buildRightThinHandle(double safeRight, Color accent) {
+    return Positioned(
+      right: safeRight + 6,
+      top: 0,
+      bottom: 0,
+      child: Center(
+        child: Tooltip(
+          message: 'Scroll Strip & Zoom Teks',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              _toolbarAutoHideTimer?.cancel();
+              setState(() {
+                _audioPopoverOpen = false;
+                _rightUtilityOpen = !_rightUtilityOpen;
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: _rightUtilityOpen ? 6 : 4,
+                height: _rightUtilityOpen ? 44 : 34,
+                decoration: BoxDecoration(
+                  color: _rightUtilityOpen ? accent : Colors.white.withValues(alpha: 0.30),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Unified Audio Popover: PC Master Volume slider + Mute Mic + 3-mode Audio Routing (PC / HP / Keduanya).
+  Widget _buildUnifiedAudioPopover(Color accent, EdgeInsets safePadding) {
+    final routingCtrl = widget.audioRoutingController;
+    return Positioned(
+      left: safePadding.left + 16,
+      top: safePadding.top + 54,
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 248,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xF214161B),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFF23262F)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.50),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    _pcVolumePercent == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                    size: 16,
+                    color: _pcVolumePercent == 0 ? const Color(0xFFF87171) : accent,
+                  ),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text(
+                      'Audio PC',
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  Text(
+                    '$_pcVolumePercent%',
+                    style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _toggleSideMicMute,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                            size: 13,
+                            color: _pcMicMuted ? const Color(0xFFF87171) : accent,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            _pcMicMuted ? 'Muted' : 'Mic',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: _pcMicMuted ? const Color(0xFFF87171) : accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 4,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
+                  activeTrackColor: accent,
+                  inactiveTrackColor: const Color(0xFF23262F),
+                  thumbColor: accent,
+                ),
+                child: Slider(
+                  value: _pcVolumePercent.toDouble(),
+                  min: 0,
+                  max: 100,
+                  onChanged: _onSideVolumeChanged,
+                ),
+              ),
+              if (routingCtrl != null) ...[
+                const SizedBox(height: 4),
+                const Text(
+                  'AUDIO ROUTING',
+                  style: TextStyle(
+                    color: Color(0xFF94A3B8),
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                AnimatedBuilder(
+                  animation: routingCtrl,
+                  builder: (_, __) {
+                    final cur = routingCtrl.mode;
+                    return Row(
+                      children: [
+                        for (final m in AudioRoutingMode.values) ...[
+                          if (m.index > 0) const SizedBox(width: 5),
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: routingCtrl.isBusy
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      routingCtrl.setMode(m);
+                                    },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: cur == m
+                                      ? accent.withValues(alpha: 0.16)
+                                      : const Color(0xFF0A0B0E),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: cur == m ? accent : const Color(0xFF23262F),
+                                  ),
+                                ),
+                                child: Text(
+                                  m == AudioRoutingMode.pc
+                                      ? 'PC'
+                                      : (m == AudioRoutingMode.phone ? 'HP' : 'Keduanya'),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: cur == m ? FontWeight.w700 : FontWeight.w500,
+                                    color: cur == m ? accent : Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// On-demand Right Utility Popover: vertical Scroll Strip + App Text Zoom (Ctrl + / 0 / -).
+  /// Zero duplicate Cursor or Keyboard buttons!
+  Widget _buildRightUtilityPopover(Color accent, EdgeInsets safePadding) {
+    return Positioned(
+      right: safePadding.right + 16,
+      top: safePadding.top + 54,
+      bottom: safePadding.bottom + 20,
+      child: Center(
+        child: Material(
+          color: Colors.transparent,
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+            width: 54,
+            constraints: const BoxConstraints(maxHeight: 250),
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
             decoration: BoxDecoration(
-              color: const Color(0xCC14161B),
+              color: const Color(0xF214161B),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: const Color(0xFF23262F)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.48),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
             ),
             child: Column(
               children: [
-                // Smooth Vertical Scroll Strip
                 Expanded(
                   child: Tooltip(
                     message: 'Scroll Strip (geser atas/bawah)',
@@ -1733,10 +1895,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             for (int i = 0; i < 3; i++)
                               Container(
                                 margin: const EdgeInsets.symmetric(vertical: 2),
-                                width: 14,
+                                width: 16,
                                 height: 2,
                                 decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: 0.45),
+                                  color: accent.withValues(alpha: 0.5),
                                   borderRadius: BorderRadius.circular(2),
                                 ),
                               ),
@@ -1748,68 +1910,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                // Quick Touch / Cursor Mode Toggle
-                Tooltip(
-                  message: isCursor ? 'Cursor Mode (Trackpad)' : 'Touch Mode (Direct)',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: _toggleInputMode,
-                    child: Container(
-                      width: 34,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: isCursor ? accent.withValues(alpha: 0.16) : const Color(0xFF0A0B0E),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: isCursor ? accent : const Color(0xFF23262F),
-                        ),
-                      ),
-                      child: Icon(
-                        isCursor ? Icons.mouse_rounded : Icons.touch_app_rounded,
-                        size: 15,
-                        color: isCursor ? accent : Colors.white70,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 5),
-                // Quick Keyboard Button
-                Tooltip(
-                  message: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      if (_showKeyboard) {
-                        _closeSoftKeyboard();
-                      } else {
-                        _toolbarAutoHideTimer?.cancel();
-                        _openSoftKeyboard();
-                      }
-                    },
-                    child: Container(
-                      width: 34,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: _showKeyboard ? accent.withValues(alpha: 0.16) : const Color(0xFF0A0B0E),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: _showKeyboard ? accent : const Color(0xFF23262F),
-                        ),
-                      ),
-                      child: Icon(
-                        Icons.keyboard_rounded,
-                        size: 15,
-                        color: _showKeyboard ? accent : Colors.white70,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 5),
-                // Mini App Text Zoom: Ctrl + / 0 / -
+                const SizedBox(height: 8),
                 Container(
-                  width: 34,
+                  width: 38,
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0A0B0E),
@@ -1916,12 +2019,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
 
-          // Letterbox Side Panels (ONLY visible at Fit 1.0x when black bars >= 44dp & keyboard closed).
-          // Auto fades out & ignores pointer immediately on pinch/double-tap zoom (> 1.05x) or Fill/Stretch.
+          // Ultra-clean Letterbox Side Handles (ONLY at Fit 1.0x when black bars >= 44dp & keyboard closed).
+          // Respects punch-hole camera SafeArea padding on both landscapeLeft & landscapeRight!
           Positioned.fill(
             child: LayoutBuilder(
-              builder: (_, constraints) {
+              builder: (ctx, constraints) {
                 final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                final safePad = MediaQuery.of(ctx).padding;
                 return ValueListenableBuilder<({double scale, Offset pan})>(
                   valueListenable: _viewportZoomNotifier,
                   builder: (_, viewport, __) {
@@ -1931,17 +2035,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       fitMode: _fitMode,
                       zoomScale: viewport.scale,
                     );
-                    final showPanels = bars.canShowPanels && !_showKeyboard && !_pausedForGame;
+                    final showHandles = bars.canShowPanels && !_showKeyboard && !_pausedForGame;
                     return IgnorePointer(
-                      ignoring: !showPanels,
+                      ignoring: !showHandles,
                       child: AnimatedOpacity(
                         duration: const Duration(milliseconds: 200),
                         curve: Curves.easeOutCubic,
-                        opacity: showPanels ? 1.0 : 0.0,
+                        opacity: showHandles ? 1.0 : 0.0,
                         child: Stack(
                           children: [
-                            if (bars.left >= 44) _buildLeftLetterboxPanel(bars.left, accent),
-                            if (bars.right >= 44) _buildRightLetterboxPanel(bars.right, accent),
+                            if (bars.left >= 44) _buildLeftThinHandle(safePad.left, accent),
+                            if (bars.right >= 44) _buildRightThinHandle(safePad.right, accent),
                           ],
                         ),
                       ),
@@ -1951,6 +2055,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               },
             ),
           ),
+
+          // Dismiss scrim when Audio or Right Utility Popover is open
+          if (_audioPopoverOpen || _rightUtilityOpen)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  setState(() {
+                    _audioPopoverOpen = false;
+                    _rightUtilityOpen = false;
+                  });
+                  _scheduleToolbarAutoHide();
+                },
+                child: const SizedBox.expand(),
+              ),
+            ),
+
+          if (_audioPopoverOpen) _buildUnifiedAudioPopover(accent, MediaQuery.of(context).padding),
+          if (_rightUtilityOpen) _buildRightUtilityPopover(accent, MediaQuery.of(context).padding),
 
           if (_pausedForGame)
             Container(
@@ -1970,310 +2093,319 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
 
-          // Dockable Edge Handle (top-center flush at top edge when collapsed -> leaves Windows top-right
-          // Minimize / Maximize / Close buttons 100% free and unobstructed!)
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              ignoring: _showOverlay,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                opacity: _showOverlay ? 0.0 : 1.0,
-                child: Center(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _revealToolbar();
-                    },
-                    child: Container(
-                      width: 64,
-                      height: 20,
-                      decoration: BoxDecoration(
-                        color: const Color(0xCC14161B),
-                        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(9)),
-                        border: const Border(
-                          left: BorderSide(color: Color(0xFF23262F)),
-                          right: BorderSide(color: Color(0xFF23262F)),
-                          bottom: BorderSide(color: Color(0xFF23262F)),
-                        ),
-                      ),
-                      child: Center(
-                        child: Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 16,
-                          color: accent,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          // Free-Drag Floating Toolbar (shrinks into circular bubble while dragging, auto-collapses into
+          // unobtrusive mini-bubble when idle, respects punch-hole SafeArea padding, zero duplicate buttons!)
+          Positioned.fill(
+            child: LayoutBuilder(
+              builder: (ctx, constraints) {
+                final mq = MediaQuery.of(ctx);
+                final pad = mq.padding;
+                final maxW = constraints.maxWidth;
+                final maxH = constraints.maxHeight;
+                const bubbleSize = 44.0;
 
-          // Dockable Floating Top Toolbar (slides & fades smoothly; auto-collapses after idle)
-          Positioned(
-            top: 8,
-            right: 10,
-            left: 10,
-            child: SafeArea(
-              child: IgnorePointer(
-                ignoring: !_showOverlay,
-                child: AnimatedSlide(
-                  duration: const Duration(milliseconds: 250),
-                  curve: Curves.easeOutCubic,
-                  offset: _showOverlay ? Offset.zero : const Offset(0, -0.45),
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 250),
-                    curve: Curves.easeOutCubic,
-                    opacity: _showOverlay ? 1.0 : 0.0,
-                    child: Row(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: Material(
-                            color: const Color(0xE814161B),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(11),
-                              side: const BorderSide(color: Color(0xFF23262F)),
-                            ),
-                            child: IconButton(
-                              tooltip: 'Keluar dari 2nd Monitor',
-                              visualDensity: VisualDensity.compact,
-                              color: Colors.white,
-                              icon: const Icon(Icons.arrow_back_rounded, size: 19),
-                              onPressed: () {
-                                HapticFeedback.selectionClick();
-                                _confirmExitSecondScreen();
-                              },
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                if (!_toolbarPosInitialized) {
+                  _toolbarPosInitialized = true;
+                  _toolbarPos = Offset(pad.left + 12, pad.top + 8);
+                }
+
+                final minX = pad.left + 8;
+                final maxX = (maxW - pad.right - bubbleSize - 8).clamp(minX, maxW);
+                final minY = pad.top + 6;
+                final maxY = (maxH - pad.bottom - bubbleSize - 8).clamp(minY, maxH);
+
+                final clampedX = _toolbarPos.dx.clamp(minX, maxX);
+                final clampedY = _toolbarPos.dy.clamp(minY, maxY);
+
+                // When expanded & not dragging, keep horizontal bar safely inside punch-hole bounds
+                final bool showFullBar = _showOverlay && !_draggingToolbar;
+                final double barLeft = showFullBar ? (pad.left + 10) : clampedX;
+                final double barTop = showFullBar
+                    ? clampedY.clamp(minY, (maxH - pad.bottom - 56).clamp(minY, maxH))
+                    : clampedY;
+
+                return Stack(
+                  children: [
+                    AnimatedPositioned(
+                      duration: _draggingToolbar
+                          ? Duration.zero
+                          : const Duration(milliseconds: 240),
+                      curve: Curves.easeOutCubic,
+                      left: barLeft,
+                      top: barTop,
+                      right: showFullBar ? (pad.right + 10) : null,
+                      child: GestureDetector(
+                        onPanStart: (_) {
+                          HapticFeedback.lightImpact();
+                          _toolbarAutoHideTimer?.cancel();
+                          setState(() {
+                            _draggingToolbar = true;
+                            _audioPopoverOpen = false;
+                            _rightUtilityOpen = false;
+                          });
+                        },
+                        onPanUpdate: (details) {
+                          setState(() {
+                            _toolbarPos = Offset(
+                              (_toolbarPos.dx + details.delta.dx).clamp(minX, maxX),
+                              (_toolbarPos.dy + details.delta.dy).clamp(minY, maxY),
+                            );
+                          });
+                        },
+                        onPanEnd: (_) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _draggingToolbar = false);
+                          _scheduleToolbarAutoHide();
+                        },
+                        child: _draggingToolbar
+                            ? Container(
+                                width: bubbleSize,
+                                height: bubbleSize,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xEE14161B),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: const Color(0xFF23262F)),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: latColor.withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: latColor.withValues(alpha: 0.4)),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            width: 6,
-                                            height: 6,
-                                            decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
-                                          ),
-                                          const SizedBox(width: 5),
-                                          Text(
-                                            ms != null
-                                                ? '${connStatus.compactModeLabel} · ${ms}ms'
-                                                : connStatus.compactModeLabel,
-                                            style: TextStyle(
-                                              color: latColor,
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    if (_displays.isNotEmpty) ...[
-                                      const SizedBox(width: 7),
-                                      _buildMonitorPicker(accent),
-                                    ],
-                                    // Compact Win+Shift+Left / Right window transfer across Mon 1 <-> Mon 2
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF0A0B0E),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: const Color(0xFF23262F)),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Tooltip(
-                                            message: 'Pindah Window ke Monitor Kiri (Win+Shift+←)',
-                                            child: InkWell(
-                                              borderRadius: BorderRadius.circular(6),
-                                              onTap: () => _sendMoveWindowMonitor('LEFT'),
-                                              child: Padding(
-                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                                child: Icon(Icons.west_rounded, size: 13, color: accent),
-                                              ),
-                                            ),
-                                          ),
-                                          Container(width: 1, height: 12, color: const Color(0xFF23262F)),
-                                          Tooltip(
-                                            message: 'Pindah Window ke Monitor Kanan (Win+Shift+→)',
-                                            child: InkWell(
-                                              borderRadius: BorderRadius.circular(6),
-                                              onTap: () => _sendMoveWindowMonitor('RIGHT'),
-                                              child: Padding(
-                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                                child: Icon(Icons.east_rounded, size: 13, color: accent),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Tooltip(
-                                      message: _inputMode == DisplayInputMode.cursor
-                                          ? 'Cursor Mode (Trackpad ala Moonlight)'
-                                          : 'Touch Mode (Direct Tap & Scroll)',
-                                      child: _ToolbarPill(
-                                        label: _inputMode == DisplayInputMode.cursor ? 'Cursor' : 'Touch',
-                                        icon: _inputMode == DisplayInputMode.cursor
-                                            ? Icons.mouse_rounded
-                                            : Icons.touch_app_rounded,
-                                        accent: _inputMode == DisplayInputMode.cursor
-                                            ? const Color(0xFF38BDF8)
-                                            : accent,
-                                        onTap: _toggleInputMode,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    _ToolbarPill(
-                                      label: DisplayTouchMapper.labelForFit(_fitMode),
-                                      icon: Icons.aspect_ratio_rounded,
-                                      accent: accent,
-                                      onTap: _cycleFitMode,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Tooltip(
-                                      message: _perfSummary.isNotEmpty
-                                          ? '$_activeEngineName | $_perfSummary'
-                                          : (_activeEngineName.isEmpty
-                                              ? 'FPS & Codec'
-                                              : 'Engine: $_activeEngineName'),
-                                      child: _ToolbarPill(
-                                        label: _activeCodecLabel.isNotEmpty
-                                            ? '${profile.label} $_activeCodecLabel'
-                                            : profile.label,
-                                        icon: Icons.speed_rounded,
-                                        accent: accent,
-                                        onTap: _cycleFpsOverride,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Tooltip(
-                                      message: _gpuMode == DisplayGpuMode.eco
-                                          ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
-                                          : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
-                                      child: _ToolbarPill(
-                                        label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
-                                        icon: _gpuMode == DisplayGpuMode.eco
-                                            ? Icons.eco_rounded
-                                            : Icons.bolt_rounded,
-                                        accent: _gpuMode == DisplayGpuMode.eco
-                                            ? const Color(0xFF10B981)
-                                            : const Color(0xFFF59E0B),
-                                        onTap: _toggleGpuMode,
-                                      ),
-                                    ),
-                                    if (widget.audioRoutingController != null) ...[
-                                      const SizedBox(width: 6),
-                                      AnimatedBuilder(
-                                        animation: widget.audioRoutingController!,
-                                        builder: (_, __) {
-                                          final ctrl = widget.audioRoutingController!;
-                                          final mode = ctrl.mode;
-                                          return Tooltip(
-                                            message: 'Audio Routing: ${mode.description}',
-                                            child: _ToolbarPill(
-                                              label: mode == AudioRoutingMode.pc
-                                                  ? 'PC'
-                                                  : (mode == AudioRoutingMode.phone ? 'HP' : 'PC+HP'),
-                                              icon: mode == AudioRoutingMode.pc
-                                                  ? Icons.volume_up_rounded
-                                                  : (mode == AudioRoutingMode.phone
-                                                      ? Icons.headphones_rounded
-                                                      : Icons.speaker_group_rounded),
-                                              accent: mode == AudioRoutingMode.pc
-                                                  ? const Color(0xFF94A3B8)
-                                                  : accent,
-                                              onTap: () {
-                                                HapticFeedback.selectionClick();
-                                                ctrl.cycleMode();
-                                                _scheduleToolbarAutoHide();
-                                              },
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ],
-                                    const SizedBox(width: 4),
-                                    IconButton(
-                                      tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                                      visualDensity: VisualDensity.compact,
-                                      color: _showKeyboard ? accent : Colors.white70,
-                                      icon: Icon(
-                                        _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-                                        size: 18,
-                                      ),
-                                      onPressed: () {
-                                        HapticFeedback.selectionClick();
-                                        if (_showKeyboard) {
-                                          _closeSoftKeyboard();
-                                          _scheduleToolbarAutoHide();
-                                        } else {
-                                          _toolbarAutoHideTimer?.cancel();
-                                          _openSoftKeyboard();
-                                        }
-                                      },
-                                    ),
-                                    IconButton(
-                                      tooltip: 'Ciutkan Toolbar ke Tepi',
-                                      visualDensity: VisualDensity.compact,
-                                      color: accent,
-                                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 19),
-                                      onPressed: () {
-                                        HapticFeedback.selectionClick();
-                                        _toolbarAutoHideTimer?.cancel();
-                                        setState(() => _showOverlay = false);
-                                      },
+                                  color: const Color(0xF014161B),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: accent, width: 1.5),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: accent.withValues(alpha: 0.30),
+                                      blurRadius: 14,
                                     ),
                                   ],
                                 ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
+                                child: Icon(Icons.open_with_rounded, size: 19, color: accent),
+                              )
+                            : (!showFullBar
+                                ? InkWell(
+                                    borderRadius: BorderRadius.circular(22),
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      _revealToolbar();
+                                    },
+                                    child: Container(
+                                      width: 38,
+                                      height: 38,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x9914161B),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.white.withValues(alpha: 0.18),
+                                        ),
+                                      ),
+                                      child: Icon(Icons.tune_rounded, size: 17, color: accent),
+                                    ),
+                                  )
+                                : Row(
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 6),
+                                        child: Material(
+                                          color: const Color(0xE814161B),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(11),
+                                            side: const BorderSide(color: Color(0xFF23262F)),
+                                          ),
+                                          child: IconButton(
+                                            tooltip: 'Keluar dari 2nd Monitor',
+                                            visualDensity: VisualDensity.compact,
+                                            color: Colors.white,
+                                            icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                                            onPressed: () {
+                                              HapticFeedback.selectionClick();
+                                              _confirmExitSecondScreen();
+                                            },
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: Align(
+                                          alignment: Alignment.centerRight,
+                                          child: SingleChildScrollView(
+                                            scrollDirection: Axis.horizontal,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xEE14161B),
+                                                borderRadius: BorderRadius.circular(12),
+                                                border: Border.all(color: const Color(0xFF23262F)),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  const Padding(
+                                                    padding: EdgeInsets.only(right: 4),
+                                                    child: Icon(
+                                                      Icons.drag_indicator_rounded,
+                                                      size: 16,
+                                                      color: Color(0xFF64748B),
+                                                    ),
+                                                  ),
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                                    decoration: BoxDecoration(
+                                                      color: latColor.withValues(alpha: 0.14),
+                                                      borderRadius: BorderRadius.circular(8),
+                                                      border: Border.all(color: latColor.withValues(alpha: 0.4)),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Container(
+                                                          width: 6,
+                                                          height: 6,
+                                                          decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
+                                                        ),
+                                                        const SizedBox(width: 5),
+                                                        Text(
+                                                          ms != null
+                                                              ? '${connStatus.compactModeLabel} · ${ms}ms'
+                                                              : connStatus.compactModeLabel,
+                                                          style: TextStyle(
+                                                            color: latColor,
+                                                            fontSize: 10.5,
+                                                            fontWeight: FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  if (_displays.isNotEmpty) ...[
+                                                    const SizedBox(width: 6),
+                                                    _buildMonitorPicker(accent),
+                                                  ],
+                                                  const SizedBox(width: 6),
+                                                  Tooltip(
+                                                    message: _inputMode == DisplayInputMode.cursor
+                                                        ? 'Cursor Mode (Trackpad ala Moonlight)'
+                                                        : 'Touch Mode (Direct Tap & Scroll)',
+                                                    child: _ToolbarPill(
+                                                      label: _inputMode == DisplayInputMode.cursor ? 'Cursor' : 'Touch',
+                                                      icon: _inputMode == DisplayInputMode.cursor
+                                                          ? Icons.mouse_rounded
+                                                          : Icons.touch_app_rounded,
+                                                      accent: _inputMode == DisplayInputMode.cursor
+                                                          ? const Color(0xFF38BDF8)
+                                                          : accent,
+                                                      onTap: _toggleInputMode,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  _ToolbarPill(
+                                                    label: DisplayTouchMapper.labelForFit(_fitMode),
+                                                    icon: Icons.aspect_ratio_rounded,
+                                                    accent: accent,
+                                                    onTap: _cycleFitMode,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Tooltip(
+                                                    message: _perfSummary.isNotEmpty
+                                                        ? '$_activeEngineName | $_perfSummary'
+                                                        : (_activeEngineName.isEmpty
+                                                            ? 'FPS & Codec'
+                                                            : 'Engine: $_activeEngineName'),
+                                                    child: _ToolbarPill(
+                                                      label: _activeCodecLabel.isNotEmpty
+                                                          ? '${profile.label} $_activeCodecLabel'
+                                                          : profile.label,
+                                                      icon: Icons.speed_rounded,
+                                                      accent: accent,
+                                                      onTap: _cycleFpsOverride,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Tooltip(
+                                                    message: _gpuMode == DisplayGpuMode.eco
+                                                        ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
+                                                        : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
+                                                    child: _ToolbarPill(
+                                                      label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
+                                                      icon: _gpuMode == DisplayGpuMode.eco
+                                                          ? Icons.eco_rounded
+                                                          : Icons.bolt_rounded,
+                                                      accent: _gpuMode == DisplayGpuMode.eco
+                                                          ? const Color(0xFF10B981)
+                                                          : const Color(0xFFF59E0B),
+                                                      onTap: _toggleGpuMode,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  // Unified Audio button (Volume PC + Mute Mic + Routing PC/HP/Keduanya)
+                                                  Tooltip(
+                                                    message: 'Volume PC, Mute Mic & Audio Routing',
+                                                    child: _ToolbarPill(
+                                                      label: '$_pcVolumePercent%',
+                                                      icon: _pcMicMuted
+                                                          ? Icons.mic_off_rounded
+                                                          : (_pcVolumePercent == 0
+                                                              ? Icons.volume_off_rounded
+                                                              : Icons.volume_up_rounded),
+                                                      accent: _audioPopoverOpen ? accent : const Color(0xFF94A3B8),
+                                                      onTap: () {
+                                                        HapticFeedback.selectionClick();
+                                                        _toolbarAutoHideTimer?.cancel();
+                                                        setState(() {
+                                                          _rightUtilityOpen = false;
+                                                          _audioPopoverOpen = !_audioPopoverOpen;
+                                                        });
+                                                      },
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  IconButton(
+                                                    tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                                                    visualDensity: VisualDensity.compact,
+                                                    color: _showKeyboard ? accent : Colors.white70,
+                                                    icon: Icon(
+                                                      _showKeyboard
+                                                          ? Icons.keyboard_hide_rounded
+                                                          : Icons.keyboard_rounded,
+                                                      size: 18,
+                                                    ),
+                                                    onPressed: () {
+                                                      HapticFeedback.selectionClick();
+                                                      if (_showKeyboard) {
+                                                        _closeSoftKeyboard();
+                                                        _scheduleToolbarAutoHide();
+                                                      } else {
+                                                        _toolbarAutoHideTimer?.cancel();
+                                                        _openSoftKeyboard();
+                                                      }
+                                                    },
+                                                  ),
+                                                  IconButton(
+                                                    tooltip: 'Ciutkan Toolbar',
+                                                    visualDensity: VisualDensity.compact,
+                                                    color: accent,
+                                                    icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 19),
+                                                    onPressed: () {
+                                                      HapticFeedback.selectionClick();
+                                                      _toolbarAutoHideTimer?.cancel();
+                                                      setState(() {
+                                                        _audioPopoverOpen = false;
+                                                        _rightUtilityOpen = false;
+                                                        _showOverlay = false;
+                                                      });
+                                                    },
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  )),
+                      ),
                     ),
-                  ),
-                ),
-              ),
+                  ],
+                );
+              },
             ),
           ),
 
-          // Zoom Reset Indicator anchored cleanly at bottom-right (never blocks center or Windows top-right controls)
+          // Zoom Reset Indicator anchored cleanly at bottom-right (punch-hole safe!)
           Positioned(
             bottom: 12,
-            right: 12,
+            right: MediaQuery.of(context).padding.right + 12,
             child: SafeArea(
               top: false,
               child: ValueListenableBuilder<Matrix4>(

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../models/deck_feature_models.dart';
 import '../models/deck_models.dart';
 import 'api_client.dart';
@@ -407,6 +409,45 @@ class DeckService {
       channelName: json['channelName']?.toString(),
       guildName: json['guildName']?.toString(),
     );
+  }
+
+  // --- Nara Voice Assistant: Edge Neural TTS & On-Demand Ollama Fallback ---
+  Future<Uint8List?> synthesizeNaraTts(String text, {String locale = 'id_ID'}) async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) return null;
+    try {
+      final bytes = await connectionManager.apiClient.signedPostForBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/tts',
+        creds: creds,
+        payload: {'text': text, 'locale': locale},
+        timeout: const Duration(seconds: 9),
+      );
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>?> resolveNaraIntentViaOllama(
+    String transcript, {
+    String locale = 'id_ID',
+  }) async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) return null;
+    try {
+      return await connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/resolve',
+        creds: creds,
+        payload: {'transcript': transcript, 'locale': locale},
+        timeout: const Duration(seconds: 18),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }
 

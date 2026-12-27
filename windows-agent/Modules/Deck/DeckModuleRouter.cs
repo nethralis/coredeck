@@ -19,6 +19,8 @@ public sealed record AppActionRequest(string? App, string? Action);
 public sealed record WebSearchRequest(string? Engine, string? Query);
 public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret, string? AccessToken, string? RedirectUri);
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
+public sealed record NaraTtsRequest(string? Text, string? Locale);
+public sealed record NaraResolveRequest(string? Transcript, string? Locale);
 
 public sealed class DeckModuleRouter : IDisposable
 {
@@ -28,6 +30,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly WindowManagerService _windows;
     private readonly AppDbStore _dbStore;
     private readonly DiscordIpcService _discord;
+    private readonly NaraAssistantService _nara = new();
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
     private System.Threading.Timer? _heldKeyWatchdog;
@@ -279,6 +282,25 @@ public sealed class DeckModuleRouter : IDisposable
                 req.Disconnect,
                 ct);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        // --- Nara Voice Assistant: Edge Neural TTS + On-Demand Silent Ollama Fallback ---
+        app.MapPost("/api/v1/nara/tts", async (NaraTtsRequest req, CancellationToken ct) =>
+        {
+            var (ok, bytes, voice, err) = await _nara.SynthesizeNeuralTtsAsync(req.Text, req.Locale, ct);
+            if (!ok || bytes.Length == 0)
+            {
+                return Results.Json(
+                    new { ok = false, voice, error = err ?? "tts_unavailable" },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            return Results.File(bytes, contentType: "audio/mpeg");
+        });
+
+        app.MapPost("/api/v1/nara/resolve", async (NaraResolveRequest req, CancellationToken ct) =>
+        {
+            var res = await _nara.ResolveIntentWithOllamaAsync(req.Transcript, req.Locale, ct);
+            return Results.Ok(res);
         });
     }
 

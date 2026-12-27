@@ -25,6 +25,7 @@ enum JarvisIntentType {
   discordSearchGuild,
   discordJoinVoice,
   discordLeaveVoice,
+  chat,
   unknown,
 }
 
@@ -107,13 +108,13 @@ class JarvisIntentParser {
       return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
     }
 
-    // Strip optional wake word prefix ("jarvis ...", "hey jarvis ...", "oke jarvis ...")
+    // Strip optional wake word prefix ("nara ...", "hey nara ...", "oke nara ...", or legacy "jarvis ...")
     var text = original
         .toLowerCase()
         .replaceAll(RegExp(r'[^\w\s%+./-]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    text = text.replaceFirst(RegExp(r'^(hey|hai|halo|oke|ok|hi)?\s*jarvis\s*'), '').trim();
+    text = text.replaceFirst(RegExp(r'^(hey|hai|halo|oke|ok|hi)?\s*(?:nara|jarvis)\s*'), '').trim();
     if (text.isEmpty) {
       return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
     }
@@ -350,6 +351,69 @@ class JarvisIntentParser {
     }
     final llmResult = await fallback.resolve(rawTranscript, locale: locale);
     return llmResult ?? local;
+  }
+
+  /// Maps a safe JSON intent payload returned by Windows Agent Ollama (`qwen2.5:3b`)
+  /// into a strongly-typed [JarvisIntent] while preserving heavy-command guardrails.
+  static JarvisIntent? fromOllamaJson(String rawTranscript, Map<String, dynamic>? json) {
+    if (json == null || json['ok'] != true) return null;
+    final intentName = (json['intent'] ?? '').toString().trim();
+    final target = json['target']?.toString().trim();
+    final secondary = json['secondaryTarget']?.toString().trim();
+    final numVal = json['numberValue'] is int
+        ? json['numberValue'] as int
+        : int.tryParse('${json['numberValue']}');
+    final reply = json['reply']?.toString().trim();
+
+    final type = switch (intentName) {
+      'muteMic' => JarvisIntentType.muteMic,
+      'unmuteMic' => JarvisIntentType.unmuteMic,
+      'toggleMic' => JarvisIntentType.toggleMic,
+      'setVolume' => JarvisIntentType.setVolume,
+      'volumeUp' => JarvisIntentType.volumeUp,
+      'volumeDown' => JarvisIntentType.volumeDown,
+      'lockPc' => JarvisIntentType.lockPc,
+      'sleepPc' => JarvisIntentType.sleepPc,
+      'shutdownPc' => JarvisIntentType.shutdownPc,
+      'restartPc' => JarvisIntentType.restartPc,
+      'screenshot' => JarvisIntentType.screenshot,
+      'applyProfile' => JarvisIntentType.applyProfile,
+      'mediaPlayPause' => JarvisIntentType.mediaPlayPause,
+      'mediaNext' => JarvisIntentType.mediaNext,
+      'mediaPrev' => JarvisIntentType.mediaPrev,
+      'switchMonitor' => JarvisIntentType.switchMonitor,
+      'openApp' => JarvisIntentType.openApp,
+      'focusApp' => JarvisIntentType.focusApp,
+      'closeApp' => JarvisIntentType.closeApp,
+      'webSearch' => JarvisIntentType.webSearch,
+      'discordSearchGuild' => JarvisIntentType.discordSearchGuild,
+      'discordJoinVoice' => JarvisIntentType.discordJoinVoice,
+      'discordLeaveVoice' => JarvisIntentType.discordLeaveVoice,
+      'chat' => JarvisIntentType.chat,
+      _ => JarvisIntentType.unknown,
+    };
+
+    if (type == JarvisIntentType.unknown) return null;
+
+    final requiresConfirm = type == JarvisIntentType.shutdownPc ||
+        type == JarvisIntentType.restartPc ||
+        type == JarvisIntentType.sleepPc;
+    final confirmPrompt = switch (type) {
+      JarvisIntentType.shutdownPc => 'Yakin ingin mematikan laptop sekarang?',
+      JarvisIntentType.restartPc => 'Yakin ingin restart laptop sekarang?',
+      JarvisIntentType.sleepPc => 'Yakin ingin menidurkan laptop ke mode Sleep?',
+      _ => null,
+    };
+
+    return JarvisIntent(
+      type: type,
+      rawTranscript: rawTranscript,
+      target: target,
+      secondaryTarget: type == JarvisIntentType.chat ? reply : secondary,
+      numberValue: numVal,
+      requiresConfirmation: requiresConfirm,
+      confirmationPrompt: confirmPrompt,
+    );
   }
 
   static String? _matchWhitelistedApp(String text) {
