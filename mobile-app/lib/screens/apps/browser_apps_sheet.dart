@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/tactile_press.dart';
 
 Future<void> showBrowserAppsSheet(
   BuildContext context,
@@ -374,8 +375,8 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       children: [
         Text(
-          'KONTROL DOM INSTAN (0 KUOTA VISION)',
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.6, color: muted),
+          'Kontrol Halaman',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: muted),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -468,8 +469,8 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
 
         const SizedBox(height: 16),
         Text(
-          'TAB TERBUKA (${_tabs.length})',
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.6, color: muted),
+          'Tab Terbuka (${_tabs.length})',
+          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: muted),
         ),
         const SizedBox(height: 8),
         for (final t in _tabs) ...[
@@ -641,15 +642,18 @@ class _TabPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
+    return TactilePress(
       onTap: onTap,
+      pressedScale: 0.96,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 9),
         decoration: BoxDecoration(
           color: selected ? accent.withValues(alpha: 0.14) : theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: selected ? accent : theme.dividerColor),
+          border: Border.all(
+            color: selected ? accent : theme.dividerColor.withValues(alpha: 0.72),
+            width: 0.9,
+          ),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -660,7 +664,7 @@ class _TabPill extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected ? accent : theme.colorScheme.secondary,
               ),
             ),
@@ -688,15 +692,20 @@ class _ActionChipBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final fg = accent ?? theme.colorScheme.onSurface;
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
+    return TactilePress(
       onTap: onTap,
+      pressedScale: 0.95,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
           color: accent != null ? accent!.withValues(alpha: 0.14) : theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: accent != null ? accent!.withValues(alpha: 0.45) : theme.dividerColor),
+          border: Border.all(
+            color: accent != null
+                ? accent!.withValues(alpha: 0.4)
+                : theme.dividerColor.withValues(alpha: 0.72),
+            width: 0.9,
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

@@ -239,8 +239,11 @@ class CoreDeckTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: m.border, width: 1),
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: m.border.withValues(alpha: isDark ? 0.72 : 0.85),
+            width: 0.9,
+          ),
         ),
       ),
       dialogTheme: DialogThemeData(
@@ -248,8 +251,52 @@ class CoreDeckTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: m.border, width: 1),
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+            color: m.border.withValues(alpha: isDark ? 0.8 : 0.9),
+            width: 0.9,
+          ),
+        ),
+      ),
+      textTheme: TextTheme(
+        titleLarge: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.35,
+          height: 1.25,
+          color: m.onSurface,
+        ),
+        titleMedium: TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.2,
+          height: 1.3,
+          color: m.onSurface,
+        ),
+        titleSmall: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.1,
+          height: 1.3,
+          color: m.onSurface,
+        ),
+        bodyMedium: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w400,
+          height: 1.4,
+          color: m.onSurface,
+        ),
+        bodySmall: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w400,
+          height: 1.35,
+          color: m.secondary,
+        ),
+        labelMedium: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.0,
+          color: m.secondary,
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
@@ -355,14 +402,20 @@ class CoreDeckTheme {
           foregroundColor: m.onPrimary,
           disabledBackgroundColor: m.surfaceElevated,
           disabledForegroundColor: m.secondary.withValues(alpha: 0.6),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          minimumSize: const Size(0, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: m.onSurface,
-          side: BorderSide(color: m.border, width: 1),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          side: BorderSide(color: m.border.withValues(alpha: 0.85), width: 0.9),
+          minimumSize: const Size(0, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
         ),
       ),
       textButtonTheme: TextButtonThemeData(

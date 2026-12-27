@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/tactile_press.dart';
 
 Future<void> showRefrytSheet(BuildContext context, ConnectionManager connectionManager) {
   return showModalBottomSheet<void>(
@@ -407,22 +408,25 @@ class _SegBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
+    return TactilePress(
       onTap: onTap,
+      pressedScale: 0.96,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 9),
         decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.15) : theme.colorScheme.surface,
+          color: selected ? accent.withValues(alpha: 0.14) : theme.colorScheme.surface,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: selected ? accent : theme.dividerColor),
+          border: Border.all(
+            color: selected ? accent : theme.dividerColor.withValues(alpha: 0.72),
+            width: 0.9,
+          ),
         ),
         alignment: Alignment.center,
         child: Text(
           label,
           style: TextStyle(
             fontSize: 12.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? accent : theme.colorScheme.secondary,
           ),
         ),
