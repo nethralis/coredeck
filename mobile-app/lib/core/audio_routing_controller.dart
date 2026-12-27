@@ -1,0 +1,240 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'connection_manager.dart';
+import 'native_media_bridge.dart';
+
+enum AudioRoutingMode {
+  pc,
+  phone,
+  both,
+}
+
+extension AudioRoutingModeExt on AudioRoutingMode {
+  String get wireValue => switch (this) {
+        AudioRoutingMode.pc => 'pc',
+        AudioRoutingMode.phone => 'phone',
+        AudioRoutingMode.both => 'both',
+      };
+
+  String get shortLabel => switch (this) {
+        AudioRoutingMode.pc => 'Laptop',
+        AudioRoutingMode.phone => 'HP',
+        AudioRoutingMode.both => 'Keduanya',
+      };
+
+  String get description => switch (this) {
+        AudioRoutingMode.pc => 'Audio hanya di speaker PC',
+        AudioRoutingMode.phone => 'Stream ke HP · Speaker PC auto-mute',
+        AudioRoutingMode.both => 'Stream ke HP · Speaker PC tetap aktif',
+      };
+
+  static AudioRoutingMode parse(String? raw) => switch ((raw ?? '').trim().toLowerCase()) {
+        'phone' || 'hp' => AudioRoutingMode.phone,
+        'both' || 'all' => AudioRoutingMode.both,
+        _ => AudioRoutingMode.pc,
+      };
+}
+
+/// App-wide controller for 3-mode Windows -> Android audio routing (/ws/audio + native AudioTrack).
+/// Automatically stops playback & cleans up on PC disconnect or when switching back to PC Only.
+class AudioRoutingController extends ChangeNotifier {
+  final ConnectionManager connectionManager;
+
+  AudioRoutingMode _mode = AudioRoutingMode.pc;
+  bool _isStreaming = false;
+  bool _busy = false;
+  String? _lastError;
+
+  WebSocketChannel? _ws;
+  StreamSubscription? _wsSub;
+  bool _audioTrackActive = false;
+
+  AudioRoutingController(this.connectionManager) {
+    connectionManager.addListener(_onConnectionChanged);
+  }
+
+  AudioRoutingMode get mode => _mode;
+  bool get isStreaming => _isStreaming;
+  bool get isBusy => _busy;
+  String? get lastError => _lastError;
+
+  void _onConnectionChanged() {
+    if (!connectionManager.status.isOnline && (_mode != AudioRoutingMode.pc || _ws != null || _audioTrackActive)) {
+      _stopLocalStream(resetModeToPc: true);
+    }
+  }
+
+  Future<void> syncFromServer() async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) return;
+    try {
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/media/audio-routing',
+        creds: creds,
+      );
+      final serverMode = AudioRoutingModeExt.parse(json['mode']?.toString());
+      if (serverMode == AudioRoutingMode.pc && _mode != AudioRoutingMode.pc) {
+        await _stopLocalStream(resetModeToPc: true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setMode(AudioRoutingMode nextMode) async {
+    if (_busy) return;
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+
+    if (nextMode == AudioRoutingMode.pc) {
+      _busy = true;
+      _lastError = null;
+      notifyListeners();
+      try {
+        await _stopLocalStream(resetModeToPc: true);
+        if (baseUrl != null && creds != null && connectionManager.status.isOnline) {
+          await connectionManager.apiClient.signedPost(
+            baseUrl: baseUrl,
+            pathAndQuery: '/api/v1/media/audio-routing',
+            creds: creds,
+            payload: {'mode': 'pc'},
+          );
+        }
+      } catch (e) {
+        _lastError = e.toString();
+      } finally {
+        _busy = false;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
+      _lastError = 'PC sedang offline.';
+      notifyListeners();
+      return;
+    }
+
+    _busy = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      // If already streaming on /ws/audio, switch live between phone <-> both with zero audio gap
+      if (_ws != null && _isStreaming) {
+        _ws!.sink.add(jsonEncode({'type': 'set_mode', 'mode': nextMode.wireValue}));
+        _mode = nextMode;
+        _busy = false;
+        notifyListeners();
+        return;
+      }
+
+      await _stopLocalStream(resetModeToPc: false);
+
+      final ws = await connectionManager.apiClient.connectSignedSocket(
+        baseUrl: baseUrl,
+        pathAndQuery: '/ws/audio?mode=${nextMode.wireValue}',
+        creds: creds,
+      );
+      _ws = ws;
+      _mode = nextMode;
+      _isStreaming = true;
+
+      _wsSub = ws.stream.listen(
+        (event) async {
+          if (event is Uint8List || event is List<int>) {
+            final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
+            if (bytes.isEmpty) return;
+            if (!_audioTrackActive) {
+              _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: 48000, channels: 2);
+            }
+            if (_audioTrackActive) {
+              NativeMediaBridge.enqueueAudioPcm(bytes);
+            }
+          } else {
+            try {
+              final map = jsonDecode(event.toString());
+              if (map is Map<String, dynamic>) {
+                final type = map['type']?.toString();
+                if (type == 'audio_config') {
+                  final sr = (map['sampleRate'] is int) ? map['sampleRate'] as int : 48000;
+                  final ch = (map['channels'] is int) ? map['channels'] as int : 2;
+                  _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: sr, channels: ch);
+                  _mode = AudioRoutingModeExt.parse(map['mode']?.toString());
+                  _isStreaming = true;
+                  notifyListeners();
+                } else if (type == 'audio_mode') {
+                  final parsed = AudioRoutingModeExt.parse(map['mode']?.toString());
+                  _mode = parsed;
+                  if (parsed == AudioRoutingMode.pc) {
+                    await _stopLocalStream(resetModeToPc: true);
+                  } else {
+                    notifyListeners();
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+        },
+        onError: (err) {
+          _lastError = 'Stream audio terputus';
+          _stopLocalStream(resetModeToPc: true);
+        },
+        onDone: () {
+          _stopLocalStream(resetModeToPc: true);
+        },
+      );
+    } catch (e) {
+      _lastError = 'Gagal mulai audio stream: $e';
+      await _stopLocalStream(resetModeToPc: true);
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> cycleMode() {
+    final next = switch (_mode) {
+      AudioRoutingMode.pc => AudioRoutingMode.phone,
+      AudioRoutingMode.phone => AudioRoutingMode.both,
+      AudioRoutingMode.both => AudioRoutingMode.pc,
+    };
+    return setMode(next);
+  }
+
+  Future<void> _stopLocalStream({required bool resetModeToPc}) async {
+    final sub = _wsSub;
+    _wsSub = null;
+    await sub?.cancel();
+
+    final ws = _ws;
+    _ws = null;
+    if (ws != null) {
+      try {
+        await ws.sink.close();
+      } catch (_) {}
+    }
+
+    if (_audioTrackActive) {
+      _audioTrackActive = false;
+      await NativeMediaBridge.stopAudioPlayback();
+    }
+
+    _isStreaming = false;
+    if (resetModeToPc) {
+      _mode = AudioRoutingMode.pc;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    connectionManager.removeListener(_onConnectionChanged);
+    _stopLocalStream(resetModeToPc: true);
+    super.dispose();
+  }
+}

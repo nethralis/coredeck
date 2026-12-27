@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../../core/audio_routing_controller.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/media_service.dart';
@@ -260,6 +261,59 @@ class DisplayTouchMapper {
     if (event['type']?.toString() != 'cursor_input') return false;
     return event['showKeyboard'] == true && event['cursor']?.toString() == 'ibeam';
   }
+
+  /// Computes exact left and right black letterbox widths inside [boxSize] when in Fit 1.0x mode.
+  /// Side utility panels only appear when Fit mode is active, zoom <= 1.05x, and each bar >= 44dp.
+  static ({double left, double right, bool canShowPanels}) computeLetterboxSideWidths({
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    required double zoomScale,
+    double minBarWidth = 44.0,
+  }) {
+    if (fitMode != DisplayFitMode.fit || zoomScale > 1.05) {
+      return (left: 0, right: 0, canShowPanels: false);
+    }
+    final rect = computeRenderRect(
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    final left = rect.left.clamp(0.0, boxSize.width / 2);
+    final right = (boxSize.width - rect.right).clamp(0.0, boxSize.width / 2);
+    final canShow = left >= minBarWidth && right >= minBarWidth;
+    return (left: left, right: right, canShowPanels: canShow);
+  }
+
+  /// Computes double-tap zoom toggle state:
+  /// - If currently zoomed (> 1.08x), resets cleanly to 1.0x (Offset.zero).
+  /// - Otherwise zooms to [targetScale] (default 2.0x) centered on [localFocal], strictly clamped
+  ///   via [clampPanForViewport] so zero black gaps appear.
+  static ({double scale, Offset pan}) computeDoubleTapZoom({
+    required Offset localFocal,
+    required double currentScale,
+    required Size boxSize,
+    required Size sourceSize,
+    required DisplayFitMode fitMode,
+    double targetScale = 2.0,
+  }) {
+    if (currentScale > 1.08) {
+      return (scale: 1.0, pan: Offset.zero);
+    }
+    final nextScale = targetScale.clamp(1.2, 3.5);
+    final rawPan = Offset(
+      boxSize.width / 2.0 - localFocal.dx * nextScale,
+      boxSize.height / 2.0 - localFocal.dy * nextScale,
+    );
+    final clampedPan = clampPanForViewport(
+      pan: rawPan,
+      scale: nextScale,
+      boxSize: boxSize,
+      sourceSize: sourceSize,
+      fitMode: fitMode,
+    );
+    return (scale: nextScale, pan: clampedPan);
+  }
 }
 
 enum DisplayGpuMode {
@@ -267,19 +321,32 @@ enum DisplayGpuMode {
   turbo,
 }
 
+enum DisplayInputMode {
+  touch,
+  cursor,
+}
+
 enum _SingleGestureState {
   idle,
   pending,
   scrolling,
+  cursorMoving,
   holdArmed,
   dragging,
+  twoFingerPending,
+  twoFingerScrolling,
   pinching,
 }
 
 class SecondScreenPage extends StatefulWidget {
   final ConnectionManager connectionManager;
+  final AudioRoutingController? audioRoutingController;
 
-  const SecondScreenPage({super.key, required this.connectionManager});
+  const SecondScreenPage({
+    super.key,
+    required this.connectionManager,
+    this.audioRoutingController,
+  });
 
   @override
   State<SecondScreenPage> createState() => _SecondScreenPageState();
@@ -289,8 +356,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   static const _prefFitModeKey = 'coredeck_2nd_screen_fit_v1';
   static const _prefFpsOverrideKey = 'coredeck_2nd_screen_fps_v1';
   static const _prefGpuModeKey = 'coredeck_2nd_screen_gpu_v1';
-  static const _toolbarAutoHideDuration = Duration(milliseconds: 3200);
+  static const _prefInputModeKey = 'coredeck_2nd_screen_input_v1';
+  static const _prefTouchpadSensKey = 'coredeck_touchpad_sensitivity_v1';
+  static const _toolbarAutoHideDuration = Duration(milliseconds: 3400);
   static const _holdDuration = Duration(milliseconds: 450);
+  static const _doubleTapWindow = Duration(milliseconds: 195);
+  static const _doubleTapSlopPx = 34.0;
   static const _moveSlopPx = 10.0;
 
   late final MediaService _mediaService;
@@ -309,8 +380,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   DisplayFitMode _fitMode = DisplayFitMode.fit;
   DisplayFpsOverride _fpsOverride = DisplayFpsOverride.auto;
   DisplayGpuMode _gpuMode = DisplayGpuMode.eco;
+  DisplayInputMode _inputMode = DisplayInputMode.touch;
+  double _cursorSensitivity = 1.6;
   Timer? _toolbarAutoHideTimer;
   bool _monitorMenuOpen = false;
+
+  // Letterbox quick-panel state (PC master volume + mic mute)
+  int _pcVolumePercent = 60;
+  bool _pcMicMuted = false;
+  int _lastVolumeHapticStep = 12;
+  Timer? _volumeDebounce;
+  double _stripScrollAccum = 0;
+  double _stripHapticAccum = 0;
 
   // Codec / H.264 MediaCodec state
   bool _preferH264 = true;
@@ -338,16 +419,24 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   bool _pausedForGame = false;
   String? _statusMessage = 'Menghubungkan ke layar PC...';
 
-  // Natural Mobile Gesture + Pinch-Zoom state (stored in global coords for exact RenderBox mapping)
+  // Natural Mobile Gesture + Cursor Mode + Pinch/Double-Tap Zoom state
   final Map<int, Offset> _activePointersGlobal = {};
   _SingleGestureState _gestureState = _SingleGestureState.idle;
   int? _primaryPointer;
   Offset _downGlobalPos = Offset.zero;
   Offset _lastGlobalPos = Offset.zero;
   Timer? _holdTimer;
+  Timer? _singleTapTimer;
+  DateTime _lastTapAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset _lastTapGlobalPos = Offset.zero;
   double _accumScrollDx = 0;
   double _accumScrollDy = 0;
+  double _accumCursorDx = 0;
+  double _accumCursorDy = 0;
   DateTime _lastMoveSent = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _twoFingerDownAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset _twoFingerLastMid = Offset.zero;
+  bool _twoFingerMoved = false;
 
   // Pinch zoom & pan state (mutates _transformController without full Scaffold rebuilds!)
   double _zoomScale = 1.0;
@@ -407,6 +496,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _holdTimer?.cancel();
+    _singleTapTimer?.cancel();
+    _volumeDebounce?.cancel();
     _toolbarAutoHideTimer?.cancel();
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setErrorCallback(null);
@@ -493,11 +584,69 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     await _openStream(_selectedDisplay);
   }
 
+  Future<void> _toggleInputMode() async {
+    final next = _inputMode == DisplayInputMode.touch
+        ? DisplayInputMode.cursor
+        : DisplayInputMode.touch;
+    HapticFeedback.lightImpact();
+    setState(() => _inputMode = next);
+    _scheduleToolbarAutoHide();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefInputModeKey, next.name);
+  }
+
+  Future<void> _loadAudioQuickState() async {
+    try {
+      final snap = await _deckService.getAudioSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _pcVolumePercent = snap.masterVolumePercent.clamp(0, 100);
+        _lastVolumeHapticStep = _pcVolumePercent ~/ 5;
+        _pcMicMuted = snap.micMuted;
+      });
+    } catch (_) {}
+  }
+
+  void _onSideVolumeChanged(double rawPercent) {
+    final pct = rawPercent.round().clamp(0, 100);
+    final step = pct ~/ 5;
+    if (step != _lastVolumeHapticStep) {
+      _lastVolumeHapticStep = step;
+      HapticFeedback.selectionClick();
+    }
+    setState(() => _pcVolumePercent = pct);
+    _volumeDebounce?.cancel();
+    _volumeDebounce = Timer(const Duration(milliseconds: 70), () {
+      _deckService.setMasterAudio(volumePercent: pct, mute: pct == 0 ? true : false).catchError((_) {});
+    });
+  }
+
+  Future<void> _toggleSideMicMute() async {
+    HapticFeedback.lightImpact();
+    try {
+      final muted = await _deckService.toggleMicMute(toggle: true);
+      if (mounted) setState(() => _pcMicMuted = muted);
+    } catch (_) {}
+  }
+
+  void _sendMoveWindowMonitor(String direction) {
+    HapticFeedback.selectionClick();
+    _deckService.sendKeyboardCombo(['WIN', 'SHIFT', direction]);
+    _scheduleToolbarAutoHide();
+  }
+
+  void _sendAppTextZoom(String key) {
+    HapticFeedback.selectionClick();
+    _deckService.sendKeyboardCombo(['CTRL', key]);
+  }
+
   Future<void> _initPrefsAndConnect() async {
     final prefs = await SharedPreferences.getInstance();
     final savedFit = prefs.getString(_prefFitModeKey);
     final savedFps = prefs.getString(_prefFpsOverrideKey);
     final savedGpu = prefs.getString(_prefGpuModeKey);
+    final savedInput = prefs.getString(_prefInputModeKey);
+    final savedSens = prefs.getDouble(_prefTouchpadSensKey);
 
     if (mounted) {
       setState(() {
@@ -514,9 +663,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         _gpuMode = savedGpu == DisplayGpuMode.turbo.name
             ? DisplayGpuMode.turbo
             : DisplayGpuMode.eco;
+        _inputMode = savedInput == DisplayInputMode.cursor.name
+            ? DisplayInputMode.cursor
+            : DisplayInputMode.touch;
+        if (savedSens != null) {
+          _cursorSensitivity = savedSens.clamp(0.6, 3.5);
+        }
       });
     }
 
+    _loadAudioQuickState();
     await _initAndConnect();
   }
 
@@ -858,6 +1014,55 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }));
   }
 
+  void _sendCursorAction(String action, {int dx = 0, int dy = 0}) {
+    final ws = _ws;
+    if (ws == null) return;
+    if (action == 'move') {
+      final now = DateTime.now();
+      if (now.difference(_lastMoveSent).inMilliseconds < 12) return;
+      _lastMoveSent = now;
+    }
+    ws.sink.add(jsonEncode({
+      'type': 'cursor',
+      'action': action,
+      if (dx != 0) 'dx': dx,
+      if (dy != 0) 'dy': dy,
+    }));
+  }
+
+  void _flushCursorMoveDelta({bool force = false}) {
+    final now = DateTime.now();
+    if (!force && now.difference(_lastMoveSent).inMilliseconds < 12) return;
+    final dx = _accumCursorDx.round();
+    final dy = _accumCursorDy.round();
+    if (dx == 0 && dy == 0) return;
+    _accumCursorDx -= dx;
+    _accumCursorDy -= dy;
+    _lastMoveSent = now;
+    _ws?.sink.add(jsonEncode({
+      'type': 'cursor',
+      'action': 'move',
+      'dx': dx.clamp(-220, 220),
+      'dy': dy.clamp(-220, 220),
+    }));
+  }
+
+  void _handleDoubleTapZoomAt(Offset globalPos) {
+    final box = _getVideoRenderBox();
+    if (box == null) return;
+    final local = box.globalToLocal(globalPos);
+    final res = DisplayTouchMapper.computeDoubleTapZoom(
+      localFocal: local,
+      currentScale: _zoomScale,
+      boxSize: box.size,
+      sourceSize: _sourceSize,
+      fitMode: _fitMode,
+      targetScale: 2.0,
+    );
+    HapticFeedback.lightImpact();
+    _applyZoomPan(res.scale, res.pan);
+  }
+
   Offset _clampPan(Offset pan, double scale, Size boxSize) {
     return DisplayTouchMapper.clampPanForViewport(
       pan: pan,
@@ -916,18 +1121,31 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _pinchStartPan = _panOffset;
   }
 
-  // --- Natural Mobile Pointer State Machine (RenderBox + direct screen-space rect zoom) ---
+  // --- Natural Mobile Pointer State Machine (Touch Direct + Cursor Trackpad + Pinch + Double-Tap Zoom) ---
   void _onPointerDown(PointerDownEvent e) {
     _activePointersGlobal[e.pointer] = e.position;
 
     if (_activePointersGlobal.length >= 2) {
       _holdTimer?.cancel();
+      _singleTapTimer?.cancel();
       if (_gestureState == _SingleGestureState.dragging) {
-        _sendTouchGlobal('up', _lastGlobalPos);
+        if (_inputMode == DisplayInputMode.cursor) {
+          _sendCursorAction('up');
+        } else {
+          _sendTouchGlobal('up', _lastGlobalPos);
+        }
       }
       _holdRingNotifier.value = null;
-      _gestureState = _SingleGestureState.pinching;
       _anchorPinchFromActivePointers();
+      _twoFingerDownAt = DateTime.now();
+      _twoFingerMoved = false;
+      final pts = _activePointersGlobal.values.take(2).toList();
+      _twoFingerLastMid = (pts[0] + pts[1]) / 2.0;
+      _accumScrollDx = 0;
+      _accumScrollDy = 0;
+      _gestureState = _inputMode == DisplayInputMode.cursor
+          ? _SingleGestureState.twoFingerPending
+          : _SingleGestureState.pinching;
       return;
     }
 
@@ -937,6 +1155,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _lastGlobalPos = e.position;
     _accumScrollDx = 0;
     _accumScrollDy = 0;
+    _accumCursorDx = 0;
+    _accumCursorDy = 0;
     _gestureState = _SingleGestureState.pending;
 
     _holdTimer?.cancel();
@@ -953,7 +1173,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (!_activePointersGlobal.containsKey(e.pointer)) return;
     _activePointersGlobal[e.pointer] = e.position;
 
-    if (_gestureState == _SingleGestureState.pinching) {
+    if (_gestureState == _SingleGestureState.twoFingerPending ||
+        _gestureState == _SingleGestureState.twoFingerScrolling ||
+        _gestureState == _SingleGestureState.pinching) {
       if (_activePointersGlobal.length < 2) return;
       final box = _getVideoRenderBox();
       if (box == null) return;
@@ -963,7 +1185,30 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       final p1 = box.globalToLocal(pts[1]);
       final curDist = (p0 - p1).distance.clamp(1.0, 10000.0);
       final curFocal = (p0 + p1) / 2.0;
+      final curMidGlobal = (pts[0] + pts[1]) / 2.0;
 
+      if (_gestureState == _SingleGestureState.twoFingerPending) {
+        final distDelta = (curDist - _pinchStartDist).abs();
+        final midDelta = (curFocal - _pinchStartFocalLocal).distance;
+        if (distDelta > 18.0) {
+          _twoFingerMoved = true;
+          _gestureState = _SingleGestureState.pinching;
+        } else if (midDelta > 10.0) {
+          _twoFingerMoved = true;
+          _gestureState = _SingleGestureState.twoFingerScrolling;
+        } else {
+          return;
+        }
+      }
+
+      if (_gestureState == _SingleGestureState.twoFingerScrolling) {
+        final midDelta = curMidGlobal - _twoFingerLastMid;
+        _twoFingerLastMid = curMidGlobal;
+        _feedCursorScrollDelta(midDelta);
+        return;
+      }
+
+      // Pinch-to-zoom (Touch & Cursor mode)
       final step = DisplayTouchMapper.computePinchStep(
         startScale: _pinchStartScale,
         startPan: _pinchStartPan,
@@ -975,8 +1220,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         sourceSize: _sourceSize,
         fitMode: _fitMode,
       );
-
-      // Update viewport rect notifier directly -> zero Scaffold rebuilds & zero Transform layer on Texture!
       _applyZoomPan(step.scale, step.pan);
       return;
     }
@@ -989,8 +1232,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       case _SingleGestureState.pending:
         if ((e.position - _downGlobalPos).distance > _moveSlopPx) {
           _holdTimer?.cancel();
-          _gestureState = _SingleGestureState.scrolling;
-          _feedScrollDelta(delta, e.position);
+          if (_inputMode == DisplayInputMode.cursor) {
+            _gestureState = _SingleGestureState.cursorMoving;
+            _accumCursorDx += delta.dx * _cursorSensitivity;
+            _accumCursorDy += delta.dy * _cursorSensitivity;
+            _flushCursorMoveDelta();
+          } else {
+            _gestureState = _SingleGestureState.scrolling;
+            _feedScrollDelta(delta, e.position);
+          }
         }
         break;
 
@@ -998,21 +1248,42 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         _feedScrollDelta(delta, e.position);
         break;
 
+      case _SingleGestureState.cursorMoving:
+        _accumCursorDx += delta.dx * _cursorSensitivity;
+        _accumCursorDy += delta.dy * _cursorSensitivity;
+        _flushCursorMoveDelta();
+        break;
+
       case _SingleGestureState.holdArmed:
         if ((e.position - _downGlobalPos).distance > _moveSlopPx) {
           HapticFeedback.selectionClick();
           _gestureState = _SingleGestureState.dragging;
           _holdRingNotifier.value = null;
-          _sendTouchGlobal('down', _downGlobalPos);
-          _sendTouchGlobal('move', e.position);
+          if (_inputMode == DisplayInputMode.cursor) {
+            _sendCursorAction('down');
+            _accumCursorDx += delta.dx * _cursorSensitivity;
+            _accumCursorDy += delta.dy * _cursorSensitivity;
+            _flushCursorMoveDelta(force: true);
+          } else {
+            _sendTouchGlobal('down', _downGlobalPos);
+            _sendTouchGlobal('move', e.position);
+          }
         }
         break;
 
       case _SingleGestureState.dragging:
-        _sendTouchGlobal('move', e.position);
+        if (_inputMode == DisplayInputMode.cursor) {
+          _accumCursorDx += delta.dx * _cursorSensitivity;
+          _accumCursorDy += delta.dy * _cursorSensitivity;
+          _flushCursorMoveDelta();
+        } else {
+          _sendTouchGlobal('move', e.position);
+        }
         break;
 
       case _SingleGestureState.idle:
+      case _SingleGestureState.twoFingerPending:
+      case _SingleGestureState.twoFingerScrolling:
       case _SingleGestureState.pinching:
         break;
     }
@@ -1033,15 +1304,41 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
   }
 
+  void _feedCursorScrollDelta(Offset delta) {
+    _accumScrollDy += delta.dy * 4.2;
+    _accumScrollDx += -delta.dx * 3.5;
+
+    final dy = _accumScrollDy.round();
+    final dx = _accumScrollDx.round();
+    if (dy.abs() >= 18 || dx.abs() >= 24) {
+      final sendDy = dy.abs() >= 18 ? dy.clamp(-480, 480) : 0;
+      final sendDx = dx.abs() >= 24 ? dx.clamp(-480, 480) : 0;
+      if (sendDy != 0) _accumScrollDy -= dy;
+      if (sendDx != 0) _accumScrollDx -= dx;
+      _sendCursorAction('scroll', dy: sendDy, dx: sendDx);
+    }
+  }
+
   void _onPointerUpOrCancel(int pointer, Offset globalPos, {bool cancelled = false}) {
     _activePointersGlobal.remove(pointer);
     _holdRingNotifier.value = null;
 
-    if (_gestureState == _SingleGestureState.pinching) {
+    if (_gestureState == _SingleGestureState.twoFingerPending ||
+        _gestureState == _SingleGestureState.twoFingerScrolling ||
+        _gestureState == _SingleGestureState.pinching) {
+      if (!cancelled &&
+          _gestureState == _SingleGestureState.twoFingerPending &&
+          !_twoFingerMoved &&
+          DateTime.now().difference(_twoFingerDownAt).inMilliseconds <= 240 &&
+          _activePointersGlobal.isEmpty) {
+        // 2-finger tap in Cursor Mode -> Right Click!
+        HapticFeedback.lightImpact();
+        _sendCursorAction('right_click');
+      }
+
       if (_activePointersGlobal.isEmpty) {
         _gestureState = _SingleGestureState.idle;
       } else if (_activePointersGlobal.length >= 2) {
-        // Re-anchor cleanly when a 3rd+ finger lifts while 2 fingers remain pinching
         _anchorPinchFromActivePointers();
       }
       return;
@@ -1053,21 +1350,63 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (!cancelled) {
       switch (_gestureState) {
         case _SingleGestureState.pending:
-          _sendTouchGlobal('tap', globalPos);
+          final now = DateTime.now();
+          final isDoubleTap = now.difference(_lastTapAt) <= _doubleTapWindow &&
+              (globalPos - _lastTapGlobalPos).distance <= _doubleTapSlopPx;
+          if (isDoubleTap) {
+            _singleTapTimer?.cancel();
+            _lastTapAt = DateTime.fromMillisecondsSinceEpoch(0);
+            _handleDoubleTapZoomAt(globalPos);
+          } else {
+            _lastTapAt = now;
+            _lastTapGlobalPos = globalPos;
+            final tapPos = globalPos;
+            final tapInputMode = _inputMode;
+            _singleTapTimer?.cancel();
+            _singleTapTimer = Timer(_doubleTapWindow, () {
+              if (!mounted) return;
+              HapticFeedback.selectionClick();
+              if (tapInputMode == DisplayInputMode.cursor) {
+                _sendCursorAction('tap');
+              } else {
+                _sendTouchGlobal('tap', tapPos);
+              }
+            });
+          }
           break;
         case _SingleGestureState.holdArmed:
-          _sendTouchGlobal('right_click', _downGlobalPos);
+          HapticFeedback.lightImpact();
+          if (_inputMode == DisplayInputMode.cursor) {
+            _sendCursorAction('right_click');
+          } else {
+            _sendTouchGlobal('right_click', _downGlobalPos);
+          }
           break;
         case _SingleGestureState.dragging:
-          _sendTouchGlobal('up', globalPos);
+          HapticFeedback.selectionClick();
+          if (_inputMode == DisplayInputMode.cursor) {
+            _flushCursorMoveDelta(force: true);
+            _sendCursorAction('up');
+          } else {
+            _sendTouchGlobal('up', globalPos);
+          }
+          break;
+        case _SingleGestureState.cursorMoving:
+          _flushCursorMoveDelta(force: true);
           break;
         case _SingleGestureState.scrolling:
         case _SingleGestureState.idle:
+        case _SingleGestureState.twoFingerPending:
+        case _SingleGestureState.twoFingerScrolling:
         case _SingleGestureState.pinching:
           break;
       }
     } else if (_gestureState == _SingleGestureState.dragging) {
-      _sendTouchGlobal('up', globalPos);
+      if (_inputMode == DisplayInputMode.cursor) {
+        _sendCursorAction('up');
+      } else {
+        _sendTouchGlobal('up', globalPos);
+      }
     }
 
     _primaryPointer = null;
@@ -1241,6 +1580,249 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
+  Widget _buildLeftLetterboxPanel(double barWidth, Color accent) {
+    final panelWidth = (barWidth - 8).clamp(38.0, 56.0);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 52, 4, 14),
+        child: SizedBox(
+          width: panelWidth,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xCC14161B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF23262F)),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  _pcVolumePercent == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                  size: 14,
+                  color: _pcVolumePercent == 0 ? const Color(0xFFF87171) : accent,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$_pcVolumePercent',
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Expanded(
+                  child: RotatedBox(
+                    quarterTurns: 3,
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 4,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                        activeTrackColor: accent,
+                        inactiveTrackColor: const Color(0xFF23262F),
+                        thumbColor: accent,
+                      ),
+                      child: Slider(
+                        value: _pcVolumePercent.toDouble(),
+                        min: 0,
+                        max: 100,
+                        onChanged: _onSideVolumeChanged,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Tooltip(
+                  message: _pcMicMuted ? 'Unmute Mic PC' : 'Mute Mic PC',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: _toggleSideMicMute,
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Icon(
+                        _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                        size: 16,
+                        color: _pcMicMuted ? const Color(0xFFF87171) : accent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRightLetterboxPanel(double barWidth, Color accent) {
+    final panelWidth = (barWidth - 8).clamp(40.0, 62.0);
+    final isCursor = _inputMode == DisplayInputMode.cursor;
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 52, 4, 14),
+        child: SizedBox(
+          width: panelWidth,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xCC14161B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFF23262F)),
+            ),
+            child: Column(
+              children: [
+                // Smooth Vertical Scroll Strip
+                Expanded(
+                  child: Tooltip(
+                    message: 'Scroll Strip (geser atas/bawah)',
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragStart: (_) {
+                        _stripScrollAccum = 0;
+                        _stripHapticAccum = 0;
+                      },
+                      onVerticalDragUpdate: (details) {
+                        _stripScrollAccum += details.delta.dy * 4.5;
+                        _stripHapticAccum += details.delta.dy.abs();
+                        if (_stripHapticAccum >= 28.0) {
+                          _stripHapticAccum = 0;
+                          HapticFeedback.selectionClick();
+                        }
+                        final dy = _stripScrollAccum.round();
+                        if (dy.abs() >= 18) {
+                          final sendDy = dy.clamp(-480, 480);
+                          _stripScrollAccum -= dy;
+                          _sendCursorAction('scroll', dy: sendDy);
+                        }
+                      },
+                      child: Container(
+                        width: double.infinity,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0A0B0E),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: const Color(0xFF23262F)),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.keyboard_arrow_up_rounded, size: 13, color: Color(0xFF64748B)),
+                            const SizedBox(height: 3),
+                            for (int i = 0; i < 3; i++)
+                              Container(
+                                margin: const EdgeInsets.symmetric(vertical: 2),
+                                width: 14,
+                                height: 2,
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(alpha: 0.45),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            const SizedBox(height: 3),
+                            const Icon(Icons.keyboard_arrow_down_rounded, size: 13, color: Color(0xFF64748B)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                // Quick Touch / Cursor Mode Toggle
+                Tooltip(
+                  message: isCursor ? 'Cursor Mode (Trackpad)' : 'Touch Mode (Direct)',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _toggleInputMode,
+                    child: Container(
+                      width: 34,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: isCursor ? accent.withValues(alpha: 0.16) : const Color(0xFF0A0B0E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isCursor ? accent : const Color(0xFF23262F),
+                        ),
+                      ),
+                      child: Icon(
+                        isCursor ? Icons.mouse_rounded : Icons.touch_app_rounded,
+                        size: 15,
+                        color: isCursor ? accent : Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                // Quick Keyboard Button
+                Tooltip(
+                  message: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      if (_showKeyboard) {
+                        _closeSoftKeyboard();
+                      } else {
+                        _toolbarAutoHideTimer?.cancel();
+                        _openSoftKeyboard();
+                      }
+                    },
+                    child: Container(
+                      width: 34,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: _showKeyboard ? accent.withValues(alpha: 0.16) : const Color(0xFF0A0B0E),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _showKeyboard ? accent : const Color(0xFF23262F),
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.keyboard_rounded,
+                        size: 15,
+                        color: _showKeyboard ? accent : Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                // Mini App Text Zoom: Ctrl + / 0 / -
+                Container(
+                  width: 34,
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A0B0E),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFF23262F)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _MiniZoomBtn(label: '+', onTap: () => _sendAppTextZoom('PLUS')),
+                      const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
+                      _MiniZoomBtn(label: '0', onTap: () => _sendAppTextZoom('0')),
+                      const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
+                      _MiniZoomBtn(label: '−', onTap: () => _sendAppTextZoom('MINUS')),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1322,6 +1904,42 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
 
+          // Letterbox Side Panels (ONLY visible at Fit 1.0x when black bars >= 44dp & keyboard closed).
+          // Auto fades out & ignores pointer immediately on pinch/double-tap zoom (> 1.05x) or Fill/Stretch.
+          Positioned.fill(
+            child: LayoutBuilder(
+              builder: (_, constraints) {
+                final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+                return ValueListenableBuilder<({double scale, Offset pan})>(
+                  valueListenable: _viewportZoomNotifier,
+                  builder: (_, viewport, __) {
+                    final bars = DisplayTouchMapper.computeLetterboxSideWidths(
+                      boxSize: boxSize,
+                      sourceSize: _sourceSize,
+                      fitMode: _fitMode,
+                      zoomScale: viewport.scale,
+                    );
+                    final showPanels = bars.canShowPanels && !_showKeyboard && !_pausedForGame;
+                    return IgnorePointer(
+                      ignoring: !showPanels,
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        opacity: showPanels ? 1.0 : 0.0,
+                        child: Stack(
+                          children: [
+                            if (bars.left >= 44) _buildLeftLetterboxPanel(bars.left, accent),
+                            if (bars.right >= 44) _buildRightLetterboxPanel(bars.right, accent),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+
           if (_pausedForGame)
             Container(
               color: Colors.black87,
@@ -1340,26 +1958,70 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
 
-          // Collapsible Auto-Hide Top Floating Toolbar with smooth 250ms Fade + Slide + IgnorePointer
-          // Zoom indicator ("1.3x Reset") stays anchored cleanly on the right side next to the toggle button.
+          // Dockable Edge Handle (top-center flush at top edge when collapsed -> leaves Windows top-right
+          // Minimize / Maximize / Close buttons 100% free and unobstructed!)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              ignoring: _showOverlay,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                opacity: _showOverlay ? 0.0 : 1.0,
+                child: Center(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _revealToolbar();
+                    },
+                    child: Container(
+                      width: 64,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC14161B),
+                        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(9)),
+                        border: const Border(
+                          left: BorderSide(color: Color(0xFF23262F)),
+                          right: BorderSide(color: Color(0xFF23262F)),
+                          bottom: BorderSide(color: Color(0xFF23262F)),
+                        ),
+                      ),
+                      child: Center(
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+          // Dockable Floating Top Toolbar (slides & fades smoothly; auto-collapses after idle)
           Positioned(
             top: 8,
             right: 10,
             left: 10,
             child: SafeArea(
-              child: Row(
-                children: [
-                  IgnorePointer(
-                    ignoring: !_showOverlay,
-                    child: AnimatedSlide(
-                      duration: const Duration(milliseconds: 250),
-                      curve: Curves.easeOutCubic,
-                      offset: _showOverlay ? Offset.zero : const Offset(0, -0.35),
-                      child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 250),
-                        curve: Curves.easeOutCubic,
-                        opacity: _showOverlay ? 1.0 : 0.0,
-                        child: Padding(
+              child: IgnorePointer(
+                ignoring: !_showOverlay,
+                child: AnimatedSlide(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeOutCubic,
+                  offset: _showOverlay ? Offset.zero : const Offset(0, -0.45),
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOutCubic,
+                    opacity: _showOverlay ? 1.0 : 0.0,
+                    child: Row(
+                      children: [
+                        Padding(
                           padding: const EdgeInsets.only(right: 8),
                           child: Material(
                             color: const Color(0xE814161B),
@@ -1379,188 +2041,244 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: IgnorePointer(
-                        ignoring: !_showOverlay,
-                        child: AnimatedSlide(
-                          duration: const Duration(milliseconds: 250),
-                          curve: Curves.easeOutCubic,
-                          offset: _showOverlay ? Offset.zero : const Offset(0, -0.35),
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 250),
-                            curve: Curves.easeOutCubic,
-                            opacity: _showOverlay ? 1.0 : 0.0,
-                            child: Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xEE14161B),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: const Color(0xFF23262F)),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: latColor.withValues(alpha: 0.14),
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: latColor.withValues(alpha: 0.4)),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Container(
-                                              width: 6,
-                                              height: 6,
-                                              decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xEE14161B),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: const Color(0xFF23262F)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: latColor.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: latColor.withValues(alpha: 0.4)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Container(
+                                            width: 6,
+                                            height: 6,
+                                            decoration: BoxDecoration(color: latColor, shape: BoxShape.circle),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            ms != null
+                                                ? '${connStatus.compactModeLabel} · ${ms}ms'
+                                                : connStatus.compactModeLabel,
+                                            style: TextStyle(
+                                              color: latColor,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
                                             ),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                              ms != null
-                                                  ? '${connStatus.compactModeLabel} · ${ms}ms'
-                                                  : connStatus.compactModeLabel,
-                                              style: TextStyle(
-                                                color: latColor,
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w700,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (_displays.isNotEmpty) ...[
+                                      const SizedBox(width: 7),
+                                      _buildMonitorPicker(accent),
+                                    ],
+                                    // Compact Win+Shift+Left / Right window transfer across Mon 1 <-> Mon 2
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0A0B0E),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: const Color(0xFF23262F)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Tooltip(
+                                            message: 'Pindah Window ke Monitor Kiri (Win+Shift+←)',
+                                            child: InkWell(
+                                              borderRadius: BorderRadius.circular(6),
+                                              onTap: () => _sendMoveWindowMonitor('LEFT'),
+                                              child: Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                                child: Icon(Icons.west_rounded, size: 13, color: accent),
                                               ),
                                             ),
-                                          ],
-                                        ),
+                                          ),
+                                          Container(width: 1, height: 12, color: const Color(0xFF23262F)),
+                                          Tooltip(
+                                            message: 'Pindah Window ke Monitor Kanan (Win+Shift+→)',
+                                            child: InkWell(
+                                              borderRadius: BorderRadius.circular(6),
+                                              onTap: () => _sendMoveWindowMonitor('RIGHT'),
+                                              child: Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                                child: Icon(Icons.east_rounded, size: 13, color: accent),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      if (_displays.isNotEmpty) ...[
-                                        const SizedBox(width: 7),
-                                        _buildMonitorPicker(accent),
-                                      ],
-                                      const SizedBox(width: 6),
-                                      _ToolbarPill(
-                                        label: DisplayTouchMapper.labelForFit(_fitMode),
-                                        icon: Icons.aspect_ratio_rounded,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: _inputMode == DisplayInputMode.cursor
+                                          ? 'Cursor Mode (Trackpad ala Moonlight)'
+                                          : 'Touch Mode (Direct Tap & Scroll)',
+                                      child: _ToolbarPill(
+                                        label: _inputMode == DisplayInputMode.cursor ? 'Cursor' : 'Touch',
+                                        icon: _inputMode == DisplayInputMode.cursor
+                                            ? Icons.mouse_rounded
+                                            : Icons.touch_app_rounded,
+                                        accent: _inputMode == DisplayInputMode.cursor
+                                            ? const Color(0xFF38BDF8)
+                                            : accent,
+                                        onTap: _toggleInputMode,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    _ToolbarPill(
+                                      label: DisplayTouchMapper.labelForFit(_fitMode),
+                                      icon: Icons.aspect_ratio_rounded,
+                                      accent: accent,
+                                      onTap: _cycleFitMode,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: _perfSummary.isNotEmpty
+                                          ? '$_activeEngineName | $_perfSummary'
+                                          : (_activeEngineName.isEmpty
+                                              ? 'FPS & Codec'
+                                              : 'Engine: $_activeEngineName'),
+                                      child: _ToolbarPill(
+                                        label: _activeCodecLabel.isNotEmpty
+                                            ? '${profile.label} $_activeCodecLabel'
+                                            : profile.label,
+                                        icon: Icons.speed_rounded,
                                         accent: accent,
-                                        onTap: _cycleFitMode,
+                                        onTap: _cycleFpsOverride,
                                       ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: _gpuMode == DisplayGpuMode.eco
+                                          ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
+                                          : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
+                                      child: _ToolbarPill(
+                                        label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
+                                        icon: _gpuMode == DisplayGpuMode.eco
+                                            ? Icons.eco_rounded
+                                            : Icons.bolt_rounded,
+                                        accent: _gpuMode == DisplayGpuMode.eco
+                                            ? const Color(0xFF10B981)
+                                            : const Color(0xFFF59E0B),
+                                        onTap: _toggleGpuMode,
+                                      ),
+                                    ),
+                                    if (widget.audioRoutingController != null) ...[
                                       const SizedBox(width: 6),
-                                      Tooltip(
-                                        message: _perfSummary.isNotEmpty
-                                            ? '$_activeEngineName | $_perfSummary'
-                                            : (_activeEngineName.isEmpty
-                                                ? 'FPS & Codec'
-                                                : 'Engine: $_activeEngineName'),
-                                        child: _ToolbarPill(
-                                          label: _activeCodecLabel.isNotEmpty
-                                              ? '${profile.label} $_activeCodecLabel'
-                                              : profile.label,
-                                          icon: Icons.speed_rounded,
-                                          accent: accent,
-                                          onTap: _cycleFpsOverride,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Tooltip(
-                                        message: _gpuMode == DisplayGpuMode.eco
-                                            ? 'Mode Eco: Intel UHD (GTX 1650 Ti tidur D3cold)'
-                                            : 'Mode Turbo: GTX 1650 Ti NVENC 60 FPS Low-Latency',
-                                        child: _ToolbarPill(
-                                          label: _gpuMode == DisplayGpuMode.eco ? 'Eco' : 'Turbo',
-                                          icon: _gpuMode == DisplayGpuMode.eco
-                                              ? Icons.eco_rounded
-                                              : Icons.bolt_rounded,
-                                          accent: _gpuMode == DisplayGpuMode.eco
-                                              ? const Color(0xFF10B981)
-                                              : const Color(0xFFF59E0B),
-                                          onTap: _toggleGpuMode,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      IconButton(
-                                        tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
-                                        visualDensity: VisualDensity.compact,
-                                        color: _showKeyboard ? accent : Colors.white70,
-                                        icon: Icon(
-                                          _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-                                          size: 18,
-                                        ),
-                                        onPressed: () {
-                                          HapticFeedback.selectionClick();
-                                          if (_showKeyboard) {
-                                            _closeSoftKeyboard();
-                                            _scheduleToolbarAutoHide();
-                                          } else {
-                                            _toolbarAutoHideTimer?.cancel();
-                                            _openSoftKeyboard();
-                                          }
+                                      AnimatedBuilder(
+                                        animation: widget.audioRoutingController!,
+                                        builder: (_, __) {
+                                          final ctrl = widget.audioRoutingController!;
+                                          final mode = ctrl.mode;
+                                          return Tooltip(
+                                            message: 'Audio Routing: ${mode.description}',
+                                            child: _ToolbarPill(
+                                              label: mode == AudioRoutingMode.pc
+                                                  ? 'PC'
+                                                  : (mode == AudioRoutingMode.phone ? 'HP' : 'PC+HP'),
+                                              icon: mode == AudioRoutingMode.pc
+                                                  ? Icons.volume_up_rounded
+                                                  : (mode == AudioRoutingMode.phone
+                                                      ? Icons.headphones_rounded
+                                                      : Icons.speaker_group_rounded),
+                                              accent: mode == AudioRoutingMode.pc
+                                                  ? const Color(0xFF94A3B8)
+                                                  : accent,
+                                              onTap: () {
+                                                HapticFeedback.selectionClick();
+                                                ctrl.cycleMode();
+                                                _scheduleToolbarAutoHide();
+                                              },
+                                            ),
+                                          );
                                         },
                                       ),
                                     ],
-                                  ),
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      tooltip: _showKeyboard ? 'Tutup Keyboard' : 'Buka Keyboard',
+                                      visualDensity: VisualDensity.compact,
+                                      color: _showKeyboard ? accent : Colors.white70,
+                                      icon: Icon(
+                                        _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+                                        size: 18,
+                                      ),
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        if (_showKeyboard) {
+                                          _closeSoftKeyboard();
+                                          _scheduleToolbarAutoHide();
+                                        } else {
+                                          _toolbarAutoHideTimer?.cancel();
+                                          _openSoftKeyboard();
+                                        }
+                                      },
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Ciutkan Toolbar ke Tepi',
+                                      visualDensity: VisualDensity.compact,
+                                      color: accent,
+                                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 19),
+                                      onPressed: () {
+                                        HapticFeedback.selectionClick();
+                                        _toolbarAutoHideTimer?.cancel();
+                                        setState(() => _showOverlay = false);
+                                      },
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                  ValueListenableBuilder<Matrix4>(
-                    valueListenable: _transformController,
-                    builder: (_, matrix, __) {
-                      final scale = matrix.getMaxScaleOnAxis();
-                      if (scale <= 1.03) return const SizedBox.shrink();
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _ToolbarPill(
-                          label: '${scale.toStringAsFixed(1)}x Reset',
-                          icon: Icons.zoom_out_map_rounded,
-                          accent: accent,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            _resetZoom();
-                          },
-                        ),
-                      );
+                ),
+              ),
+            ),
+          ),
+
+          // Zoom Reset Indicator anchored cleanly at bottom-right (never blocks center or Windows top-right controls)
+          Positioned(
+            bottom: 12,
+            right: 12,
+            child: SafeArea(
+              top: false,
+              child: ValueListenableBuilder<Matrix4>(
+                valueListenable: _transformController,
+                builder: (_, matrix, __) {
+                  final scale = matrix.getMaxScaleOnAxis();
+                  if (scale <= 1.03 || _showKeyboard) return const SizedBox.shrink();
+                  return _ToolbarPill(
+                    label: '${scale.toStringAsFixed(1)}x Reset',
+                    icon: Icons.zoom_out_map_rounded,
+                    accent: accent,
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      _resetZoom();
                     },
-                  ),
-                  Material(
-                    color: _showOverlay
-                        ? const Color(0xE814161B)
-                        : const Color(0x9914161B),
-                    shape: CircleBorder(
-                      side: BorderSide(
-                        color: _showOverlay
-                            ? const Color(0xFF23262F)
-                            : Colors.white.withValues(alpha: 0.16),
-                      ),
-                    ),
-                    child: IconButton(
-                      tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
-                      visualDensity: VisualDensity.compact,
-                      color: accent,
-                      icon: Icon(
-                        _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
-                        size: 18,
-                      ),
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        if (_showOverlay) {
-                          _toolbarAutoHideTimer?.cancel();
-                          setState(() => _showOverlay = false);
-                        } else {
-                          _revealToolbar();
-                        }
-                      },
-                    ),
-                  ),
-                ],
+                  );
+                },
               ),
             ),
           ),
@@ -1785,5 +2503,35 @@ class _QuickKeyButton extends StatelessWidget {
       ),
     );
     return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
+  }
+}
+
+class _MiniZoomBtn extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _MiniZoomBtn({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(5),
+      onTap: onTap,
+      child: SizedBox(
+        width: 34,
+        height: 20,
+        child: Center(
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              height: 1.0,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

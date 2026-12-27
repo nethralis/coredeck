@@ -68,7 +68,8 @@ internal static class Program
 
         var phoneWebcamService = new PhoneWebcamService(port);
         var touchInputService = new TouchInputService();
-        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService);
+        using var audioStreamService = new AudioStreamService();
+        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService, audioStreamService);
 
         var apiHost = new LocalApiHost(
             secretStore, pairingService, hmacVerifier, dbStore, port,

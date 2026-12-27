@@ -182,14 +182,14 @@ class SettingsScreen extends StatelessWidget {
                       style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
                     ),
                     const SizedBox(height: 8),
-                    const _InfoRow(label: 'Versi App', value: 'v0.7.1 (build 12)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.8.0 (build 13)'),
                   ] else ...[
                     _InfoRow(label: 'Host PC', value: creds.hostName),
                     _InfoRow(label: 'LAN IP', value: creds.lanIps.isEmpty ? 'USB Only' : creds.lanIps.join(', ')),
                     _InfoRow(label: 'Port', value: '${creds.port}'),
                     _InfoRow(label: 'Client ID', value: '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...'),
                     const _InfoRow(label: 'Storage', value: 'Android Keystore (HMAC-SHA256)'),
-                    const _InfoRow(label: 'Versi App', value: 'v0.7.1 (build 12)'),
+                    const _InfoRow(label: 'Versi App', value: 'v0.8.0 (build 13)'),
                     _InfoRow(
                       label: 'Versi Agent PC',
                       value: connectionManager.status.agentVersion != null &&

@@ -335,4 +335,41 @@ public sealed class MediaModulesTests
         // Live Win32 GetCursorInfo call should execute safely without throwing
         _ = TouchInputService.IsCurrentCursorIBeam();
     }
+
+    [Fact]
+    public void AudioStreamService_ParsesModesAndConvertsFloatToPcm16StereoCleanly()
+    {
+        Assert.Equal(AudioRoutingMode.PcOnly, AudioStreamService.ParseMode("pc"));
+        Assert.Equal(AudioRoutingMode.PhoneOnly, AudioStreamService.ParseMode("phone"));
+        Assert.Equal(AudioRoutingMode.PhoneOnly, AudioStreamService.ParseMode("hp"));
+        Assert.Equal(AudioRoutingMode.Both, AudioStreamService.ParseMode("both"));
+        Assert.Equal("phone", AudioStreamService.ToWireMode(AudioRoutingMode.PhoneOnly));
+        Assert.Equal("both", AudioStreamService.ToWireMode(AudioRoutingMode.Both));
+
+        // 48kHz IEEE Float stereo: 2 frames -> 8 bytes PCM16 stereo
+        var fmt48 = NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+        var src48 = new byte[16];
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(src48.AsSpan(0, 4), 1.0f);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(src48.AsSpan(4, 4), -1.0f);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(src48.AsSpan(8, 4), 0.5f);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(src48.AsSpan(12, 4), 0.0f);
+
+        var pcm48 = AudioStreamService.ConvertToPcm16Stereo(src48, src48.Length, fmt48, 48000);
+        Assert.Equal(8, pcm48.Length);
+        Assert.Equal((short)32767, System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm48.AsSpan(0, 2)));
+        Assert.Equal((short)-32767, System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm48.AsSpan(2, 2)));
+
+        // 44.1kHz -> 48kHz resampling produces non-empty 4-byte-aligned PCM16 stereo
+        var fmt44 = NAudio.Wave.WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
+        var src44 = new byte[441 * 8];
+        var pcmResampled = AudioStreamService.ConvertToPcm16Stereo(src44, src44.Length, fmt44, 48000);
+        Assert.True(pcmResampled.Length > src44.Length / 2);
+        Assert.Equal(0, pcmResampled.Length % 4);
+
+        // InputService PLUS / MINUS virtual keys for Ctrl + / - app zoom
+        Assert.True(CoreDeck.Agent.Modules.Deck.InputService.TryResolveVirtualKey("PLUS", out var vkPlus));
+        Assert.True(CoreDeck.Agent.Modules.Deck.InputService.TryResolveVirtualKey("MINUS", out var vkMinus));
+        Assert.Equal((ushort)0xBB, vkPlus);
+        Assert.Equal((ushort)0xBD, vkMinus);
+    }
 }

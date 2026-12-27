@@ -169,6 +169,100 @@ public sealed class TouchInputService
         }
     }
 
+    public void InjectRelativeCursor(string action, int dx = 0, int dy = 0)
+    {
+        var normalized = (action ?? string.Empty).Trim().ToLowerInvariant();
+        switch (normalized)
+        {
+            case "move":
+                if (dx == 0 && dy == 0) return;
+                SendMouseRelative(Math.Clamp(dx, -250, 250), Math.Clamp(dy, -250, 250), MouseEventfMove);
+                break;
+
+            case "click":
+            case "left_click":
+            case "tap":
+                SendInput(2, new[]
+                {
+                    new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseEventfLeftDown } } },
+                    new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseEventfLeftUp } } }
+                }, Marshal.SizeOf<INPUT>());
+                break;
+
+            case "right_click":
+                SendInput(2, new[]
+                {
+                    new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseEventfRightDown } } },
+                    new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseEventfRightUp } } }
+                }, Marshal.SizeOf<INPUT>());
+                break;
+
+            case "down":
+                SendMouseRelative(0, 0, MouseEventfLeftDown);
+                break;
+
+            case "up":
+                SendMouseRelative(0, 0, MouseEventfLeftUp);
+                break;
+
+            case "scroll":
+                var wheels = new List<INPUT>(2);
+                if (dy != 0)
+                {
+                    wheels.Add(new INPUT
+                    {
+                        type = InputMouse,
+                        u = new InputUnion
+                        {
+                            mi = new MOUSEINPUT
+                            {
+                                mouseData = unchecked((uint)Math.Clamp(dy, -600, 600)),
+                                dwFlags = MouseEventfWheel
+                            }
+                        }
+                    });
+                }
+                if (dx != 0)
+                {
+                    wheels.Add(new INPUT
+                    {
+                        type = InputMouse,
+                        u = new InputUnion
+                        {
+                            mi = new MOUSEINPUT
+                            {
+                                mouseData = unchecked((uint)Math.Clamp(dx, -600, 600)),
+                                dwFlags = MouseEventfHWheel
+                            }
+                        }
+                    });
+                }
+                if (wheels.Count > 0)
+                {
+                    SendInput((uint)wheels.Count, wheels.ToArray(), Marshal.SizeOf<INPUT>());
+                }
+                break;
+        }
+    }
+
+    private static void SendMouseRelative(int dx, int dy, uint flags)
+    {
+        var input = new INPUT
+        {
+            type = InputMouse,
+            u = new InputUnion
+            {
+                mi = new MOUSEINPUT
+                {
+                    dx = dx,
+                    dy = dy,
+                    dwFlags = flags
+                }
+            }
+        };
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
     private static void SendMouseAbsolute(int absX, int absY, uint flags)
     {
         var input = new INPUT

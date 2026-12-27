@@ -20,10 +20,12 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
         private const val H264_FRAME_CHANNEL = "dev.coredeck/h264_frame"
+        private const val AUDIO_PCM_CHANNEL = "dev.coredeck/audio_pcm"
     }
 
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
+    private val pcmAudioPlayer = PcmAudioPlayer()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,6 +49,26 @@ class MainActivity : FlutterActivity() {
                     val bytes = ByteArray(len)
                     message.get(bytes)
                     decoder.enqueueFrame(bytes)
+                }
+            }
+            reply.reply(null)
+        }
+
+        // Zero-copy raw PCM16 binary channel on a background TaskQueue for low-latency AudioTrack
+        val audioTaskQueue = messenger.makeBackgroundTaskQueue()
+        val audioPcmChannel = BasicMessageChannel(
+            messenger,
+            AUDIO_PCM_CHANNEL,
+            BinaryCodec.INSTANCE,
+            audioTaskQueue,
+        )
+        audioPcmChannel.setMessageHandler { message, reply ->
+            if (message != null) {
+                val len = message.remaining()
+                if (len > 0) {
+                    val bytes = ByteArray(len)
+                    message.get(bytes)
+                    pcmAudioPlayer.enqueuePcm(bytes)
                 }
             }
             reply.reply(null)
@@ -170,6 +192,18 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "audioStart" -> {
+                    val sampleRate = call.argument<Int>("sampleRate") ?: 48000
+                    val channels = call.argument<Int>("channels") ?: 2
+                    val ok = pcmAudioPlayer.start(sampleRate, channels)
+                    result.success(ok)
+                }
+
+                "audioStop" -> {
+                    pcmAudioPlayer.stop()
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -213,6 +247,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        pcmAudioPlayer.stop()
         activeDecoder?.dispose()
         activeDecoder = null
         super.onDestroy()

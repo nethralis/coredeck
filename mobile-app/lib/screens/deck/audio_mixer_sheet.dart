@@ -1,11 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../../core/audio_routing_controller.dart';
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
 
-Future<void> showAudioMixerSheet(BuildContext context, DeckService deckService) {
+Future<void> showAudioMixerSheet(
+  BuildContext context,
+  DeckService deckService, {
+  AudioRoutingController? audioRoutingController,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -16,15 +22,22 @@ Future<void> showAudioMixerSheet(BuildContext context, DeckService deckService) 
     ),
     builder: (_) => FractionallySizedBox(
       heightFactor: 0.86,
-      child: _AudioMixerSheetBody(deckService: deckService),
+      child: _AudioMixerSheetBody(
+        deckService: deckService,
+        audioRoutingController: audioRoutingController,
+      ),
     ),
   );
 }
 
 class _AudioMixerSheetBody extends StatefulWidget {
   final DeckService deckService;
+  final AudioRoutingController? audioRoutingController;
 
-  const _AudioMixerSheetBody({required this.deckService});
+  const _AudioMixerSheetBody({
+    required this.deckService,
+    this.audioRoutingController,
+  });
 
   @override
   State<_AudioMixerSheetBody> createState() => _AudioMixerSheetBodyState();
@@ -40,6 +53,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   @override
   void initState() {
     super.initState();
+    widget.audioRoutingController?.syncFromServer();
     _load();
   }
 
@@ -236,6 +250,143 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                   : ListView(
                       padding: const EdgeInsets.all(16),
                       children: [
+                        if (widget.audioRoutingController != null) ...[
+                          AnimatedBuilder(
+                            animation: widget.audioRoutingController!,
+                            builder: (ctx, _) {
+                              final ctrl = widget.audioRoutingController!;
+                              final current = ctrl.mode;
+                              return Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            current == AudioRoutingMode.pc
+                                                ? Icons.laptop_windows_rounded
+                                                : (current == AudioRoutingMode.phone
+                                                    ? Icons.smartphone_rounded
+                                                    : Icons.speaker_group_rounded),
+                                            size: 18,
+                                            color: accent,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          const Expanded(
+                                            child: Text(
+                                              'Audio Routing (PC ↔ HP)',
+                                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                            ),
+                                          ),
+                                          if (ctrl.isBusy)
+                                            SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                                            )
+                                          else if (ctrl.isStreaming)
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: accent.withValues(alpha: 0.14),
+                                                borderRadius: BorderRadius.circular(999),
+                                                border: Border.all(color: accent.withValues(alpha: 0.4)),
+                                              ),
+                                              child: Text(
+                                                'LIVE 48kHz',
+                                                style: TextStyle(
+                                                  fontSize: 9.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: accent,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        ctrl.lastError ?? current.description,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: ctrl.lastError != null
+                                              ? const Color(0xFFF87171)
+                                              : theme.colorScheme.secondary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        children: [
+                                          for (final mode in AudioRoutingMode.values) ...[
+                                            if (mode.index > 0) const SizedBox(width: 6),
+                                            Expanded(
+                                              child: InkWell(
+                                                borderRadius: BorderRadius.circular(9),
+                                                onTap: ctrl.isBusy
+                                                    ? null
+                                                    : () async {
+                                                        HapticFeedback.selectionClick();
+                                                        await ctrl.setMode(mode);
+                                                        await _load();
+                                                      },
+                                                child: AnimatedContainer(
+                                                  duration: const Duration(milliseconds: 160),
+                                                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                                                  decoration: BoxDecoration(
+                                                    color: current == mode
+                                                        ? accent.withValues(alpha: 0.16)
+                                                        : theme.scaffoldBackgroundColor,
+                                                    borderRadius: BorderRadius.circular(9),
+                                                    border: Border.all(
+                                                      color: current == mode ? accent : theme.dividerColor,
+                                                      width: current == mode ? 1.3 : 1,
+                                                    ),
+                                                  ),
+                                                  child: Column(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        mode == AudioRoutingMode.pc
+                                                            ? Icons.laptop_windows_rounded
+                                                            : (mode == AudioRoutingMode.phone
+                                                                ? Icons.smartphone_rounded
+                                                                : Icons.devices_rounded),
+                                                        size: 16,
+                                                        color: current == mode
+                                                            ? accent
+                                                            : theme.colorScheme.secondary,
+                                                      ),
+                                                      const SizedBox(height: 3),
+                                                      Text(
+                                                        mode.shortLabel,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 11.5,
+                                                          fontWeight: current == mode
+                                                              ? FontWeight.w700
+                                                              : FontWeight.w500,
+                                                          color: current == mode ? accent : null,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+
                         // Master + Mic Card
                         Card(
                           child: Padding(

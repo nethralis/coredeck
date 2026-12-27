@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:coredeck_mobile/core/audio_routing_controller.dart';
 import 'package:coredeck_mobile/core/media_service.dart';
 import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
 
@@ -307,5 +308,83 @@ void main() {
         ctrl.dispose();
       }
     }
+  });
+
+  test('DisplayTouchMapper.computeLetterboxSideWidths shows panels only at Fit 1.0x with sufficient bars', () {
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+
+    // 20:9 Fit 1.0x -> ~91dp black bars on each side -> panels visible
+    final fit10 = DisplayTouchMapper.computeLetterboxSideWidths(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      zoomScale: 1.0,
+    );
+    expect(fit10.canShowPanels, isTrue);
+    expect(fit10.left, greaterThan(80));
+    expect(fit10.right, greaterThan(80));
+
+    // Zoomed > 1.05x -> panels hidden
+    final zoomed = DisplayTouchMapper.computeLetterboxSideWidths(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      zoomScale: 1.2,
+    );
+    expect(zoomed.canShowPanels, isFalse);
+
+    // Fill or Stretch -> panels hidden
+    final fill = DisplayTouchMapper.computeLetterboxSideWidths(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fill,
+      zoomScale: 1.0,
+    );
+    expect(fill.canShowPanels, isFalse);
+  });
+
+  test('DisplayTouchMapper.computeDoubleTapZoom toggles cleanly between 2.0x and 1.0x without black gaps', () {
+    const box = Size(915, 412);
+    const src = Size(1920, 1080);
+
+    final zoomedIn = DisplayTouchMapper.computeDoubleTapZoom(
+      localFocal: const Offset(750, 120),
+      currentScale: 1.0,
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    expect(zoomedIn.scale, closeTo(2.0, 0.001));
+
+    final rect = DisplayTouchMapper.computeTransformedRect(
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+      scale: zoomedIn.scale,
+      pan: zoomedIn.pan,
+    );
+    expect(rect.left, lessThanOrEqualTo(0.01));
+    expect(rect.right, greaterThanOrEqualTo(box.width - 0.01));
+    expect(rect.top, lessThanOrEqualTo(0.01));
+    expect(rect.bottom, greaterThanOrEqualTo(box.height - 0.01));
+
+    final zoomedOut = DisplayTouchMapper.computeDoubleTapZoom(
+      localFocal: const Offset(750, 120),
+      currentScale: 2.0,
+      boxSize: box,
+      sourceSize: src,
+      fitMode: DisplayFitMode.fit,
+    );
+    expect(zoomedOut.scale, 1.0);
+    expect(zoomedOut.pan, Offset.zero);
+  });
+
+  test('AudioRoutingMode parsing and wire values match Windows Agent contract', () {
+    expect(AudioRoutingModeExt.parse('pc'), AudioRoutingMode.pc);
+    expect(AudioRoutingModeExt.parse('phone'), AudioRoutingMode.phone);
+    expect(AudioRoutingModeExt.parse('both'), AudioRoutingMode.both);
+    expect(AudioRoutingMode.phone.wireValue, 'phone');
+    expect(AudioRoutingMode.both.shortLabel, 'Keduanya');
   });
 }
