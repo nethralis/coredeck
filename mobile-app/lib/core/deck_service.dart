@@ -225,4 +225,20 @@ class DeckService {
       (json['skippedProtectedCount'] is int) ? json['skippedProtectedCount'] as int : 0,
     );
   }
+
+  // --- Gaming Mode: Sunshine Game Stream ---
+  Future<({bool installed, bool running, String message})> ensureSunshineRunning() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/gaming/sunshine',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      installed: json['installed'] == true,
+      running: json['running'] == true,
+      message: (json['message'] ?? 'Memeriksa Sunshine...').toString(),
+    );
+  }
 }

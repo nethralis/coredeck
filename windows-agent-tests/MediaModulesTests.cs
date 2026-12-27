@@ -144,9 +144,20 @@ public sealed class MediaModulesTests
 
         // Native 1:1 skips redundant luma scaling; downscale specifies explicit target dimensions and q=20 for <=10Mbps
         Assert.Contains("-thread_queue_size 2", gdiNative);
+        Assert.Contains("-f lavfi -i \"ddagrab=output_idx=0:framerate=60:draw_mouse=1,hwdownload,format=bgra\"", dda);
         Assert.Contains("scale=out_color_matrix=bt709:out_range=full,format=nv12", gdiNative);
         Assert.Contains("scale=1280:720:out_color_matrix=bt709:out_range=full,format=nv12", gdiScaled);
         Assert.Contains("-global_quality 20", gdiScaled);
+
+        // Turbo NVENC mode uses parallel ddagrab + CUDA h264_nvenc ULL zero-latency + FLV framing
+        var turbo = IntelQsvStreamRunner.BuildH264DdaNvencArgs(
+            0, 1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080, 60, 16000, 21280, 32000, 90);
+        Assert.Contains("-init_hw_device cuda=cu:0", turbo);
+        Assert.Contains("ddagrab=output_idx=1:framerate=60:draw_mouse=1", turbo);
+        Assert.Contains("hwupload_cuda", turbo);
+        Assert.Contains("-c:v h264_nvenc -preset p3 -tune ull -profile:v high", turbo);
+        Assert.Contains("-zerolatency 1", turbo);
+        Assert.Contains("-f flv pipe:1", turbo);
     }
 
     [Fact]

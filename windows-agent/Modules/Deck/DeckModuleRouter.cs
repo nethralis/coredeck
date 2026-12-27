@@ -190,6 +190,13 @@ public sealed class DeckModuleRouter : IDisposable
             var res = _windows.CloseBatchPolitely(hwnds);
             return Results.Ok(res);
         });
+
+        // --- Gaming Mode: Sunshine Game Stream Launcher ---
+        app.MapPost("/api/v1/deck/gaming/sunshine", async (CancellationToken ct) =>
+        {
+            var res = await SunshineService.EnsureRunningAsync(ct);
+            return Results.Ok(res);
+        });
     }
 
     private IResult HandleSingleClose(long hwnd)

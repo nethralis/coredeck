@@ -96,11 +96,12 @@ class MediaService {
     int bitrateKbps = 4000,
     String codec = 'h264',
     String engine = 'auto',
+    String gpuMode = 'eco',
     bool autoPauseGame = true,
   }) {
     final (baseUrl, creds) = _requireOnline();
     final path =
-        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&bitrate=$bitrateKbps&codec=$codec&engine=$engine&autoPauseGame=$autoPauseGame';
+        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&bitrate=$bitrateKbps&codec=$codec&engine=$engine&gpuMode=$gpuMode&autoPauseGame=$autoPauseGame';
     return connectionManager.apiClient.connectSignedSocket(
       baseUrl: baseUrl,
       pathAndQuery: path,

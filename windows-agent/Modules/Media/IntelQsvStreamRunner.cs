@@ -3,20 +3,22 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
+using Microsoft.Win32;
 
 namespace CoreDeck.Agent.Modules.Media;
 
 /// <summary>
-/// Hardware-accelerated display capture & encoder pinned strictly to Intel UHD Graphics (VendorId 0x8086)
-/// so the NVIDIA GTX 1650 Ti stays asleep in D3cold.
-/// Supports:
-///   1. Low-latency H.264 Annex-B (BT.709 Full Range, zero B-frames, AUD-delimited Access Units)
-///      via ddagrab (when Intel UHD owns the DXGI output) with automatic fallback to gdigrab -> h264_qsv.
-///   2. Fallback Intel QSV MJPEG (mjpeg_qsv) for clients without MediaCodec H.264.
+/// Hardware-accelerated display capture & encoder supporting two explicit modes:
+///   - Eco (default): strictly pinned to Intel UHD Graphics (VendorId 0x8086) so the
+///     NVIDIA GTX 1650 Ti stays asleep in D3cold. Uses parallel `-f lavfi -i ddagrab` -> h264_qsv
+///     (55-60 FPS) when Power Saving DXGI output is available, falling back cleanly to gdigrab -> h264_qsv.
+///   - Turbo (opt-in): uses parallel `-f lavfi -i ddagrab` -> h264_nvenc (GTX 1650 Ti CUDA ULL zero-latency,
+///     full 60 FPS) with automatic fallback to Intel QSV if NVENC is unavailable.
 /// </summary>
 public static class IntelQsvStreamRunner
 {
     private const uint IntelVendorId = 0x8086;
+    private const uint NvidiaVendorId = 0x10DE;
     private const int MaxRuntimeLogFileBytes = 256 * 1024;
     private const int MaxStderrBytesPerSession = 64 * 1024;
     private static readonly object RuntimeLogGate = new();
@@ -63,17 +65,22 @@ public static class IntelQsvStreamRunner
         }
     }
 
-    public sealed record IntelDxgiDiscovery(int? IntelAdapterIndex, int? IntelDdaOutputIndex);
+    public sealed record IntelDxgiDiscovery(
+        int? IntelAdapterIndex,
+        int? IntelDdaOutputIndex,
+        int? MatchedOutputIndex = null,
+        bool HasNvidiaGpu = false);
 
     /// <summary>
-    /// Locates the Intel UHD DXGI adapter (VendorId 0x8086) and checks if the target monitor bounds
-    /// are directly attached as a DXGI output on that Intel adapter (allowing zero-dGPU-wake ddagrab).
+    /// Locates Intel UHD (0x8086), NVIDIA (0x10DE), and the DXGI output index matching targetBounds.
     /// </summary>
     public static IntelDxgiDiscovery DiscoverIntelAdapter(Rectangle targetBounds)
     {
         IntPtr factoryPtr = IntPtr.Zero;
         int? intelAdapterIdx = null;
         int? intelOutputIdx = null;
+        int? matchedOutputIdx = null;
+        bool hasNvidia = false;
 
         try
         {
@@ -93,11 +100,15 @@ public static class IntelQsvStreamRunner
                     try
                     {
                         adapter.GetDesc1(out var desc);
-                        if (desc.VendorId != IntelVendorId) continue;
+                        if (desc.VendorId == IntelVendorId)
+                        {
+                            intelAdapterIdx ??= (int)i;
+                        }
+                        else if (desc.VendorId == NvidiaVendorId)
+                        {
+                            hasNvidia = true;
+                        }
 
-                        intelAdapterIdx ??= (int)i;
-
-                        // Check if this Intel adapter directly owns an output matching targetBounds
                         for (uint j = 0; j < 8; j++)
                         {
                             var ohr = adapter.EnumOutputs(j, out var output);
@@ -113,9 +124,12 @@ public static class IntelQsvStreamRunner
                                     w == targetBounds.Width &&
                                     h == targetBounds.Height)
                                 {
-                                    intelAdapterIdx = (int)i;
-                                    intelOutputIdx = (int)j;
-                                    break;
+                                    matchedOutputIdx ??= (int)j;
+                                    if (desc.VendorId == IntelVendorId)
+                                    {
+                                        intelAdapterIdx = (int)i;
+                                        intelOutputIdx = (int)j;
+                                    }
                                 }
                             }
                             finally
@@ -123,8 +137,6 @@ public static class IntelQsvStreamRunner
                                 Marshal.ReleaseComObject(output);
                             }
                         }
-
-                        if (intelOutputIdx.HasValue) break;
                     }
                     finally
                     {
@@ -149,7 +161,65 @@ public static class IntelQsvStreamRunner
             }
         }
 
-        return new IntelDxgiDiscovery(intelAdapterIdx, intelOutputIdx);
+        return new IntelDxgiDiscovery(intelAdapterIdx, intelOutputIdx, matchedOutputIdx, hasNvidia);
+    }
+
+    /// <summary>
+    /// Ensures the documented Windows per-app Graphics preference (Power Saving = Intel UHD, GpuPreference=1)
+    /// is configured for ffmpeg.exe on Optimus systems so DXGI Desktop Duplication (ddagrab) binds cleanly
+    /// to Intel UHD's compositor outputs (internal eDP & MttVDD) at 55-60 FPS while CUDA/NVENC stays available
+    /// in Turbo mode via explicit cuda=cu:0.
+    /// </summary>
+    public static bool EnsureFfmpegPowerSavingGpuPreference()
+    {
+        try
+        {
+            var ffmpegPath = ResolveFfmpegFullPath();
+            if (string.IsNullOrWhiteSpace(ffmpegPath)) return false;
+
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+            if (key is null) return false;
+
+            var existing = key.GetValue(ffmpegPath) as string;
+            if (!string.IsNullOrWhiteSpace(existing) &&
+                existing.Contains("GpuPreference=1", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            key.SetValue(ffmpegPath, "GpuPreference=1;", RegistryValueKind.String);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? ResolveFfmpegFullPath()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "where.exe",
+                Arguments = "ffmpeg.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var line = p.StandardOutput.ReadLine()?.Trim();
+            p.WaitForExit(1500);
+            if (!string.IsNullOrWhiteSpace(line) && File.Exists(line))
+            {
+                return line;
+            }
+        }
+        catch { }
+        return null;
     }
 
     public static int? FindIntelDxgiAdapterIndex() =>
@@ -180,9 +250,9 @@ public static class IntelQsvStreamRunner
     }
 
     /// <summary>
-    /// Streams low-latency H.264 Annex-B Access Units encoded on Intel UHD QuickSync (h264_qsv)
-    /// with accurate BT.709 Full Range color (color_range=pc, bt709 primaries/transfer/matrix),
-    /// stabilized rate control (no VBV pumping), and non-blocking GOP-aware drop-to-latest queueing.
+    /// Streams low-latency H.264 Annex-B Access Units with accurate BT.709 Full Range color.
+    /// - Eco mode (default): Intel UHD only (ddagrab_h264_qsv -> gdigrab_h264_qsv), keeping GTX 1650 Ti asleep (D3cold).
+    /// - Turbo mode (opt-in): DXGI ddagrab + GTX 1650 Ti NVENC ULL zero-latency (60 FPS), with safe fallback to Intel QSV.
     /// </summary>
     public static async Task<(bool ProducedFrames, string EngineUsed)> RunIntelQsvH264StreamAsync(
         Rectangle monitorBounds,
@@ -192,9 +262,10 @@ public static class IntelQsvStreamRunner
         IntelDxgiDiscovery intel,
         LowLatencyH264FrameQueue frameQueue,
         StreamPerfTracker? perfTracker,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool turboNvenc = false)
     {
-        if (!intel.IntelAdapterIndex.HasValue)
+        if (!intel.IntelAdapterIndex.HasValue && !turboNvenc)
         {
             return (false, "none");
         }
@@ -211,22 +282,48 @@ public static class IntelQsvStreamRunner
 
         var clampedFps = Math.Clamp(fps, 15, 60);
         var clampedBitrate = Math.Clamp(bitrateKbps, 1500, 20000);
-        // QVBR rate control (global_quality + bitrate/maxrate/bufsize): holds sharp constant visual quality
-        // across static/text/motion scenes with zero VBV pumping, while strictly honoring maxrate on LAN/USB.
         var maxRate = Math.Max(clampedBitrate + 3000, (int)Math.Round(clampedBitrate * 1.33));
-        // Generous 2s VBV buffer prevents IDR keyframe VBV shock / bitrate pumping.
         var bufSize = Math.Max(clampedBitrate * 2, 12000);
-        // 1.5s GOP (90 @ 60fps, 45 @ 30fps) balances fast keyframe resync with low IDR overhead.
         var gop = Math.Clamp((int)Math.Round(clampedFps * 1.5), 45, 90);
         var qvbrQuality = ResolveQvbrQuality(clampedBitrate);
 
-        // 1. Try DXGI Desktop Duplication (ddagrab) ONLY when the output is on the Intel adapter (never wakes dGPU)
-        if (intel.IntelDdaOutputIndex.HasValue)
+        var ddaOutputIdx = intel.IntelDdaOutputIndex ?? intel.MatchedOutputIndex;
+        bool ffmpegPowerSavingReady = ddaOutputIdx.HasValue && EnsureFfmpegPowerSavingGpuPreference();
+        int ddaAdapterIdx = ffmpegPowerSavingReady ? 0 : (intel.IntelAdapterIndex ?? 0);
+
+        // 0. Turbo Mode (opt-in): Parallel DXGI ddagrab + GTX 1650 Ti h264_nvenc ULL zero-latency (full 60 FPS)
+        if (turboNvenc && intel.HasNvidiaGpu && ddaOutputIdx.HasValue)
         {
-            var ddaArgs = BuildH264DdaArgs(
-                intel.IntelAdapterIndex.Value,
-                intel.IntelDdaOutputIndex.Value,
+            perfTracker?.SetEngine("ddagrab_h264_nvenc");
+            var nvencArgs = BuildH264DdaNvencArgs(
+                ddaAdapterIdx,
+                ddaOutputIdx.Value,
+                monitorBounds,
                 targetW,
+                targetH,
+                clampedFps,
+                clampedBitrate,
+                maxRate,
+                bufSize,
+                gop);
+
+            var nvencProduced = await RunFfmpegH264PipeAsync(nvencArgs, frameQueue, perfTracker, ct);
+            if (nvencProduced || ct.IsCancellationRequested)
+            {
+                return (nvencProduced, "ddagrab_h264_nvenc");
+            }
+        }
+
+        // 1. Eco Mode Primary: Parallel DXGI ddagrab -> h264_qsv on Intel UHD (55-60 FPS, zero dGPU wake!)
+        if (intel.IntelAdapterIndex.HasValue && ddaOutputIdx.HasValue && (intel.IntelDdaOutputIndex.HasValue || ffmpegPowerSavingReady))
+        {
+            perfTracker?.SetEngine("ddagrab_h264_qsv");
+            var ddaArgs = BuildH264DdaArgs(
+                ddaAdapterIdx,
+                ddaOutputIdx.Value,
+                monitorBounds,
+                targetW,
+                targetH,
                 clampedFps,
                 clampedBitrate,
                 maxRate,
@@ -241,9 +338,16 @@ public static class IntelQsvStreamRunner
             }
         }
 
-        // 2. Reliable Intel UHD gdigrab -> accurate BT.709 Full Range swscale -> h264_qsv QVBR (zero dGPU wake)
+        if (!intel.IntelAdapterIndex.HasValue)
+        {
+            return (false, "none");
+        }
+
+        // 2. Reliable Fallback: Intel UHD gdigrab -> accurate BT.709 Full Range swscale -> h264_qsv QVBR (zero dGPU wake)
+        perfTracker?.SetEngine("gdigrab_h264_qsv");
+        int gdiAdapterIdx = ffmpegPowerSavingReady ? 0 : intel.IntelAdapterIndex.Value;
         var gdiArgs = BuildH264GdiArgs(
-            intel.IntelAdapterIndex.Value,
+            gdiAdapterIdx,
             monitorBounds,
             targetW,
             targetH,
@@ -269,19 +373,75 @@ public static class IntelQsvStreamRunner
         int gop,
         int? qvbrQuality = null)
     {
+        return BuildH264DdaArgs(
+            intelAdapterIndex,
+            ddaOutputIndex,
+            new Rectangle(0, 0, targetWidth, 1080),
+            targetWidth,
+            1080,
+            fps,
+            bitrateKbps,
+            maxRateKbps,
+            bufSizeKbps,
+            gop,
+            qvbrQuality);
+    }
+
+    public static string BuildH264DdaArgs(
+        int intelAdapterIndex,
+        int ddaOutputIndex,
+        Rectangle monitorBounds,
+        int targetWidth,
+        int targetHeight,
+        int fps,
+        int bitrateKbps,
+        int maxRateKbps,
+        int bufSizeKbps,
+        int gop,
+        int? qvbrQuality = null)
+    {
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
+        var scaleFilter = (targetWidth == monitorBounds.Width && targetHeight == monitorBounds.Height)
+            ? "scale=out_color_matrix=bt709:out_range=full"
+            : $"scale={targetWidth}:{targetHeight}:out_color_matrix=bt709:out_range=full";
+
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
-            $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device d3d " +
-            $"-filter_complex \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1," +
-            $"hwdownload,format=bgra," +
-            $"scale={targetWidth}:-2:out_color_matrix=bt709:out_range=full," +
-            $"format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full," +
-            $"hwupload=extra_hw_frames=8:derive_device=qsv\" " +
+            $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
+            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
+            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full,hwupload=extra_hw_frames=8\" " +
             $"-fps_mode passthrough " +
             $"-c:v h264_qsv -preset fast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
             $"-async_depth 1 -look_ahead 0 -mbbrc 1 -rdo 1 " +
             $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
+            $"-flush_packets 1 -f flv pipe:1";
+    }
+
+    public static string BuildH264DdaNvencArgs(
+        int ddaAdapterIndex,
+        int ddaOutputIndex,
+        Rectangle monitorBounds,
+        int targetWidth,
+        int targetHeight,
+        int fps,
+        int bitrateKbps,
+        int maxRateKbps,
+        int bufSizeKbps,
+        int gop)
+    {
+        var scaleFilter = (targetWidth == monitorBounds.Width && targetHeight == monitorBounds.Height)
+            ? "scale=out_color_matrix=bt709:out_range=full"
+            : $"scale={targetWidth}:{targetHeight}:out_color_matrix=bt709:out_range=full";
+
+        return
+            $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
+            $"-init_hw_device d3d11va=d3d:{ddaAdapterIndex} -init_hw_device cuda=cu:0 -filter_hw_device d3d " +
+            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
+            $"-vf \"{scaleFilter},format=nv12,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=full,hwupload_cuda\" " +
+            $"-fps_mode passthrough " +
+            $"-c:v h264_nvenc -preset p3 -tune ull -profile:v high -rc vbr -cq 19 -bf 0 -g {gop} -forced-idr 1 -zerolatency 1 " +
+            $"-b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
             $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range pc " +
             $"-flush_packets 1 -f flv pipe:1";
     }

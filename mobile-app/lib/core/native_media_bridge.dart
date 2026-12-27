@@ -76,4 +76,13 @@ class NativeMediaBridge {
       return false;
     }
   }
+
+  static Future<bool> launchAndroidApp(String packageName) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('launchApp', {'packageName': packageName});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }
