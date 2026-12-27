@@ -138,7 +138,44 @@ public sealed class TextInputDetectorTests
     }
 
     [Fact]
-    public async Task DetectTextInputAsync_ShortCircuitsOnIBeamAndFallsBackToUiaAndCaret()
+    public async Task DetectTextInputAsync_StrictDefault_TriggersOnlyOnIBeamAndIgnoresUiaOrCaret()
+    {
+        // Strict default (allowUiAutomationFallback = false): clicking adjacent UI buttons must NOT trigger keyboard
+        bool uiaCalled = false;
+        bool caretCalled = false;
+        var editSnap = new TextInputDetector.UiaElementSnapshot(
+            TextInputDetector.UiaEditControlTypeId, true, false, true, false, true, false, "Edit", "Win32");
+
+        var strictMiss = await TextInputDetector.DetectTextInputAsync(
+            isIBeamProbe: () => false,
+            uiaProbe: _ => { uiaCalled = true; return Task.FromResult<TextInputDetector.UiaElementSnapshot?>(editSnap); },
+            caretProbe: () => { caretCalled = true; return true; },
+            delayMs: 0,
+            writeLog: false,
+            ct: CancellationToken.None);
+
+        Assert.False(strictMiss.IsTextInput);
+        Assert.Equal("not_ibeam", strictMiss.Source);
+        Assert.False(uiaCalled);
+        Assert.False(caretCalled);
+
+        // Real IDC_IBEAM cursor -> triggers immediately
+        var strictHit = await TextInputDetector.DetectTextInputAsync(
+            isIBeamProbe: () => true,
+            uiaProbe: _ => { uiaCalled = true; return Task.FromResult<TextInputDetector.UiaElementSnapshot?>(null); },
+            caretProbe: () => { caretCalled = true; return false; },
+            delayMs: 0,
+            writeLog: false,
+            ct: CancellationToken.None);
+
+        Assert.True(strictHit.IsTextInput);
+        Assert.Equal("ibeam", strictHit.Source);
+        Assert.False(uiaCalled);
+        Assert.False(caretCalled);
+    }
+
+    [Fact]
+    public async Task DetectTextInputAsync_OptInUiaFallback_ShortCircuitsOnIBeamAndFallsBackToUiaAndCaret()
     {
         // Case 1: I-beam cursor hit -> skips UIA and caret completely
         bool uiaCalled = false;
@@ -149,14 +186,15 @@ public sealed class TextInputDetectorTests
             caretProbe: () => { caretCalled = true; return false; },
             delayMs: 0,
             writeLog: false,
-            ct: CancellationToken.None);
+            ct: CancellationToken.None,
+            allowUiAutomationFallback: true);
 
         Assert.True(resIBeam.IsTextInput);
         Assert.Equal("ibeam", resIBeam.Source);
         Assert.False(uiaCalled);
         Assert.False(caretCalled);
 
-        // Case 2: Non-I-beam cursor -> falls back to UIA Edit
+        // Case 2: Non-I-beam cursor -> falls back to UIA Edit when explicitly opted-in
         var editSnap = new TextInputDetector.UiaElementSnapshot(
             TextInputDetector.UiaEditControlTypeId, true, false, true, false, true, false, "Edit", "Win32");
         var resUia = await TextInputDetector.DetectTextInputAsync(
@@ -165,7 +203,8 @@ public sealed class TextInputDetectorTests
             caretProbe: () => { caretCalled = true; return false; },
             delayMs: 0,
             writeLog: false,
-            ct: CancellationToken.None);
+            ct: CancellationToken.None,
+            allowUiAutomationFallback: true);
 
         Assert.True(resUia.IsTextInput);
         Assert.Equal("uia_edit", resUia.Source);
@@ -179,7 +218,8 @@ public sealed class TextInputDetectorTests
             caretProbe: () => true,
             delayMs: 0,
             writeLog: false,
-            ct: CancellationToken.None);
+            ct: CancellationToken.None,
+            allowUiAutomationFallback: true);
 
         Assert.True(resCaret.IsTextInput);
         Assert.Equal("gui_caret", resCaret.Source);
@@ -192,7 +232,8 @@ public sealed class TextInputDetectorTests
             caretProbe: () => true,
             delayMs: 0,
             writeLog: false,
-            ct: CancellationToken.None);
+            ct: CancellationToken.None,
+            allowUiAutomationFallback: true);
 
         Assert.False(resReadOnly.IsTextInput);
         Assert.Equal("uia_readonly", resReadOnly.Source);
@@ -217,10 +258,8 @@ public sealed class TextInputDetectorTests
         try
         {
             var res = await TextInputDetector.DetectTextInputAsync(
-                isIBeamProbe: () => false,
-                uiaProbe: _ => Task.FromResult<TextInputDetector.UiaElementSnapshot?>(
-                    new TextInputDetector.UiaElementSnapshot(
-                        TextInputDetector.UiaEditControlTypeId, true, false, true, false, false, false, "Edit", "Win32")),
+                isIBeamProbe: () => true,
+                uiaProbe: _ => Task.FromResult<TextInputDetector.UiaElementSnapshot?>(null),
                 caretProbe: () => false,
                 delayMs: 0,
                 writeLog: true,
@@ -230,7 +269,7 @@ public sealed class TextInputDetectorTests
             Assert.True(res.IsTextInput);
             Assert.True(File.Exists(tempLog));
             var content = await File.ReadAllTextAsync(tempLog);
-            Assert.Contains("show=True source=uia_edit ctrl=50004 class=Edit fw=Win32", content);
+            Assert.Contains("show=True source=ibeam", content);
         }
         finally
         {

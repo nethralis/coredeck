@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Core.Update;
 using CoreDeck.Agent.Modules.Media;
 
 namespace CoreDeck.Agent.UI;
@@ -17,7 +18,9 @@ public sealed class TrayAppContext : ApplicationContext
     private readonly int _port;
     private readonly string? _clipDropFolder;
     private readonly PhoneWebcamService? _phoneWebcam;
+    private readonly SelfUpdaterService _updaterService;
     private QrPairingForm? _activeQrForm;
+    private bool _checkingUpdates;
 
     public TrayAppContext(
         PairingService pairingService,
@@ -33,6 +36,7 @@ public sealed class TrayAppContext : ApplicationContext
         _port = port;
         _clipDropFolder = clipDropFolder;
         _phoneWebcam = phoneWebcam;
+        _updaterService = new SelfUpdaterService(LocalApiHost.AgentVersion);
 
         var menu = new ContextMenuStrip();
 
@@ -48,6 +52,7 @@ public sealed class TrayAppContext : ApplicationContext
         var clipDropItem = new ToolStripMenuItem("Open ClipDrop Folder", null, (_, _) => OpenClipDropFolder());
         var obsUrlItem = new ToolStripMenuItem("Copy OBS Phone Webcam URL", null, (_, _) => CopyObsWebcamUrl());
         var statusItem = new ToolStripMenuItem("Status & Active IP...", null, (_, _) => ShowStatusDialog());
+        var updateItem = new ToolStripMenuItem("Check for Updates...", null, async (_, _) => await CheckForUpdatesAsync());
         var exitItem = new ToolStripMenuItem("Exit CoreDeck", null, (_, _) => ExitThread());
 
         menu.Items.Add(pairItem);
@@ -55,13 +60,14 @@ public sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(clipDropItem);
         menu.Items.Add(obsUrlItem);
         menu.Items.Add(statusItem);
+        menu.Items.Add(updateItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(exitItem);
 
         _trayIcon = new NotifyIcon
         {
             Icon = CreateCoreDeckIcon(),
-            Text = $"CoreDeck Agent (Port {_port})",
+            Text = $"CoreDeck v{LocalApiHost.AgentVersion} (Port {_port})",
             ContextMenuStrip = menu,
             Visible = true
         };
@@ -137,6 +143,94 @@ public sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_checkingUpdates) return;
+        _checkingUpdates = true;
+        try
+        {
+            _trayIcon.ShowBalloonTip(
+                2000,
+                "CoreDeck Updater",
+                $"Memeriksa update terbaru (saat ini v{LocalApiHost.AgentVersion})...",
+                ToolTipIcon.Info);
+
+            var release = await _updaterService.CheckLatestReleaseAsync();
+            if (release is null)
+            {
+                MessageBox.Show(
+                    "Belum ditemukan paket Windows Agent di GitHub Release terbaru.",
+                    "CoreDeck Updater",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            if (!release.IsNewerThanCurrent)
+            {
+                MessageBox.Show(
+                    $"CoreDeck Agent v{LocalApiHost.AgentVersion} sudah versi terbaru.\n(Release terbaru di GitHub: {release.TagName})",
+                    "CoreDeck Updater",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            var shaLabel = !string.IsNullOrWhiteSpace(release.ExpectedSha256)
+                ? "SHA-256: Tersedia (akan diverifikasi otomatis)"
+                : "SHA-256: Tidak tercantum di release ini";
+
+            var confirm = MessageBox.Show(
+                $"Versi baru tersedia: {release.TagName}\n" +
+                $"Versi saat ini: v{LocalApiHost.AgentVersion}\n" +
+                $"{shaLabel}\n\n" +
+                $"Download, timpa file Agent, dan restart otomatis sekarang?",
+                "Update CoreDeck Agent",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+
+            if (confirm != DialogResult.Yes) return;
+
+            _trayIcon.ShowBalloonTip(
+                3000,
+                "CoreDeck Updater",
+                $"Mengunduh {release.AssetName} ({release.TagName})...",
+                ToolTipIcon.Info);
+
+            var result = await _updaterService.DownloadAndStageUpdateAsync(release);
+            if (!result.Success)
+            {
+                MessageBox.Show(
+                    result.Message,
+                    "Update Gagal",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            _trayIcon.ShowBalloonTip(
+                2500,
+                "CoreDeck Updater",
+                result.Message,
+                ToolTipIcon.Info);
+
+            // Exit current tray process cleanly so the detached helper replaces binaries and restarts Agent.
+            ExitThread();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"Gagal memeriksa update dari GitHub:\n{ex.Message}",
+                "CoreDeck Updater",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _checkingUpdates = false;
+        }
+    }
+
     private void ShowStatusDialog()
     {
         var ips = NetworkInterfaceHelper.GetActiveIpv4Addresses();
@@ -145,6 +239,7 @@ public sealed class TrayAppContext : ApplicationContext
         var wsCount = _apiHost.ConnectedWebSocketCount;
 
         MessageBox.Show(
+            $"Version: v{LocalApiHost.AgentVersion}\n" +
             $"Host: {Environment.MachineName}\n" +
             $"Port: {_port}\n" +
             $"Paired Devices (DPAPI): {pairedCount}\n" +

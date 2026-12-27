@@ -112,6 +112,7 @@ class ConnectionManager extends ChangeNotifier {
         mode: TransportMode.usb,
         creds: creds,
         hostName: usbHealth['host']?.toString() ?? creds.hostName,
+        agentVersion: usbHealth['version']?.toString(),
       );
       return;
     }
@@ -129,6 +130,7 @@ class ConnectionManager extends ChangeNotifier {
           mode: TransportMode.lan,
           creds: creds,
           hostName: lanHealth['host']?.toString() ?? creds.hostName,
+          agentVersion: lanHealth['version']?.toString(),
         );
         return;
       }
@@ -180,6 +182,7 @@ class ConnectionManager extends ChangeNotifier {
             mode: TransportMode.usb,
             creds: creds,
             hostName: usbHealth['host']?.toString() ?? creds.hostName,
+            agentVersion: usbHealth['version']?.toString(),
           );
         }
       } finally {
@@ -193,6 +196,7 @@ class ConnectionManager extends ChangeNotifier {
     required TransportMode mode,
     required PairedHostCredentials creds,
     required String hostName,
+    String? agentVersion,
   }) async {
     try {
       await apiClient.signedGet(
@@ -214,7 +218,13 @@ class ConnectionManager extends ChangeNotifier {
           try {
             final decoded = jsonDecode(raw.toString());
             if (decoded is Map<String, dynamic>) {
-              if (decoded['type'] == 'pong' && _lastPingSentAt != null) {
+              if (decoded['type'] == 'hello') {
+                final helloVer = decoded['version']?.toString();
+                if (helloVer != null && helloVer.isNotEmpty && _status.agentVersion != helloVer) {
+                  _status = _status.copyWith(agentVersion: helloVer);
+                  notifyListeners();
+                }
+              } else if (decoded['type'] == 'pong' && _lastPingSentAt != null) {
                 final rtt = DateTime.now()
                     .difference(_lastPingSentAt!)
                     .inMilliseconds
@@ -245,6 +255,7 @@ class ConnectionManager extends ChangeNotifier {
         mode: mode,
         activeBaseUrl: baseUrl,
         hostName: hostName,
+        agentVersion: agentVersion,
         message: 'Terhubung aman (HMAC-SHA256)',
       );
       notifyListeners();

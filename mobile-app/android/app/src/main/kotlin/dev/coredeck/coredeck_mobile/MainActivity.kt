@@ -1,6 +1,8 @@
 package dev.coredeck.coredeck_mobile
 
 import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -114,6 +116,24 @@ class MainActivity : FlutterActivity() {
                         result.success(savedPath)
                     } catch (e: Exception) {
                         result.error("SAVE_FAILED", e.message ?: "Failed saving image", null)
+                    }
+                }
+
+                "openUrl" -> {
+                    val url = call.argument<String>("url")?.trim() ?: ""
+                    val lower = url.lowercase()
+                    if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                        result.error("INVALID_URL", "Hanya URL http/https yang didukung", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("OPEN_URL_FAILED", e.message ?: "Gagal membuka link", null)
                     }
                 }
 

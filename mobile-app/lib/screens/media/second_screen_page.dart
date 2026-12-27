@@ -255,11 +255,16 @@ class DisplayTouchMapper {
   }
 
   /// Parses lightweight PC cursor_input WebSocket events to determine whether
-  /// the Android soft keyboard should automatically open (e.g. Windows IDC_IBEAM).
+  /// the Android soft keyboard should automatically open — STRICTLY on Windows IDC_IBEAM.
   static bool shouldAutoShowKeyboard(Map<String, dynamic> event) {
     if (event['type']?.toString() != 'cursor_input') return false;
-    return event['showKeyboard'] == true || event['cursor']?.toString() == 'ibeam';
+    return event['showKeyboard'] == true && event['cursor']?.toString() == 'ibeam';
   }
+}
+
+enum DisplayOrientationMode {
+  landscapeLocked,
+  auto,
 }
 
 enum _SingleGestureState {
@@ -283,6 +288,8 @@ class SecondScreenPage extends StatefulWidget {
 class _SecondScreenPageState extends State<SecondScreenPage> {
   static const _prefFitModeKey = 'coredeck_2nd_screen_fit_v1';
   static const _prefFpsOverrideKey = 'coredeck_2nd_screen_fps_v1';
+  static const _prefOrientModeKey = 'coredeck_2nd_screen_orient_v1';
+  static const _toolbarAutoHideDuration = Duration(milliseconds: 3200);
   static const _holdDuration = Duration(milliseconds: 450);
   static const _moveSlopPx = 10.0;
 
@@ -301,6 +308,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
   Size _sourceSize = const Size(1920, 1080);
   DisplayFitMode _fitMode = DisplayFitMode.fit;
   DisplayFpsOverride _fpsOverride = DisplayFpsOverride.auto;
+  DisplayOrientationMode _orientationMode = DisplayOrientationMode.landscapeLocked;
+  Timer? _toolbarAutoHideTimer;
+  bool _monitorMenuOpen = false;
 
   // Codec / H.264 MediaCodec state
   bool _preferH264 = true;
@@ -371,17 +381,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
       },
     );
 
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    _applyOrientationMode(_orientationMode);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    _scheduleToolbarAutoHide();
     _initPrefsAndConnect();
   }
 
   @override
   void dispose() {
     _holdTimer?.cancel();
+    _toolbarAutoHideTimer?.cancel();
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setErrorCallback(null);
     NativeMediaBridge.disposeH264Decoder();
@@ -439,10 +448,60 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     _openStream(_selectedDisplay);
   }
 
+  void _applyOrientationMode(DisplayOrientationMode mode) {
+    if (mode == DisplayOrientationMode.landscapeLocked) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+        DeviceOrientation.portraitUp,
+      ]);
+    }
+  }
+
+  void _scheduleToolbarAutoHide() {
+    _toolbarAutoHideTimer?.cancel();
+    if (!_showOverlay || _showKeyboard || _monitorMenuOpen) return;
+    _toolbarAutoHideTimer = Timer(_toolbarAutoHideDuration, () {
+      if (!mounted || !_showOverlay || _showKeyboard || _monitorMenuOpen) return;
+      setState(() => _showOverlay = false);
+    });
+  }
+
+  void _revealToolbar() {
+    if (!mounted) return;
+    if (!_showOverlay) {
+      setState(() => _showOverlay = true);
+    }
+    _scheduleToolbarAutoHide();
+  }
+
+  Future<void> _toggleOrientationMode() async {
+    final next = _orientationMode == DisplayOrientationMode.landscapeLocked
+        ? DisplayOrientationMode.auto
+        : DisplayOrientationMode.landscapeLocked;
+    HapticFeedback.selectionClick();
+    _applyOrientationMode(next);
+    setState(() => _orientationMode = next);
+    _scheduleToolbarAutoHide();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefOrientModeKey, next.name);
+  }
+
   Future<void> _initPrefsAndConnect() async {
     final prefs = await SharedPreferences.getInstance();
     final savedFit = prefs.getString(_prefFitModeKey);
     final savedFps = prefs.getString(_prefFpsOverrideKey);
+    final savedOrient = prefs.getString(_prefOrientModeKey);
+
+    final loadedOrient = savedOrient == DisplayOrientationMode.auto.name
+        ? DisplayOrientationMode.auto
+        : DisplayOrientationMode.landscapeLocked;
+    _applyOrientationMode(loadedOrient);
 
     if (mounted) {
       setState(() {
@@ -456,6 +515,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
           'fps60' => DisplayFpsOverride.fps60,
           _ => DisplayFpsOverride.auto,
         };
+        _orientationMode = loadedOrient;
       });
     }
 
@@ -471,6 +531,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     HapticFeedback.selectionClick();
     _resetZoom();
     setState(() => _fitMode = next);
+    _scheduleToolbarAutoHide();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefFitModeKey, next.name);
   }
@@ -483,6 +544,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     };
     HapticFeedback.selectionClick();
     setState(() => _fpsOverride = next);
+    _scheduleToolbarAutoHide();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefFpsOverrideKey, next.name);
     await _openStream(_selectedDisplay);
@@ -1066,6 +1128,122 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
     );
   }
 
+  Widget _buildMonitorPicker(Color accent) {
+    final safeIdx = _selectedDisplay.clamp(0, _displays.length - 1);
+    final active = _displays[safeIdx];
+    final shortTag = active.isPrimary
+        ? 'Mon ${active.index + 1}'
+        : (active.isVirtualLikely ? 'Mon ${active.index + 1} · 2nd' : 'Mon ${active.index + 1}');
+
+    return PopupMenuButton<int>(
+      tooltip: 'Pilih Monitor',
+      color: const Color(0xFF14161B),
+      elevation: 10,
+      offset: const Offset(0, 38),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFF23262F), width: 1),
+      ),
+      onOpened: () {
+        _monitorMenuOpen = true;
+        _toolbarAutoHideTimer?.cancel();
+      },
+      onCanceled: () {
+        _monitorMenuOpen = false;
+        _scheduleToolbarAutoHide();
+      },
+      onSelected: (idx) {
+        _monitorMenuOpen = false;
+        HapticFeedback.selectionClick();
+        _switchDisplay(idx);
+        _scheduleToolbarAutoHide();
+      },
+      itemBuilder: (_) => [
+        for (final d in _displays)
+          PopupMenuItem<int>(
+            value: d.index,
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: d.index == safeIdx
+                    ? const Color(0xFF10B981).withValues(alpha: 0.14)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: d.index == safeIdx
+                      ? const Color(0xFF10B981).withValues(alpha: 0.55)
+                      : Colors.transparent,
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    d.index == safeIdx ? Icons.check_circle_rounded : Icons.monitor_rounded,
+                    size: 16,
+                    color: d.index == safeIdx
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFF94A3B8),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Monitor ${d.index + 1} (${d.isPrimary ? "Utama" : (d.isVirtualLikely ? "2nd / Virtual" : "Eksternal")})',
+                          style: TextStyle(
+                            color: d.index == safeIdx ? const Color(0xFF10B981) : Colors.white,
+                            fontSize: 12,
+                            fontWeight: d.index == safeIdx ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          '${d.width}×${d.height}',
+                          style: const TextStyle(
+                            color: Color(0xFF94A3B8),
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: const Color(0xFF14161B),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFF23262F), width: 1),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.monitor_rounded, size: 13, color: Color(0xFF10B981)),
+            const SizedBox(width: 5),
+            Text(
+              shortTag,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: Color(0xFF94A3B8)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1165,7 +1343,38 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
               ),
             ),
 
-          // Collapsible Top Floating Toolbar (Back button isolated on far left with confirmation)
+          // Subtle top-center tap strip to reveal auto-hidden toolbar with 1 light tap
+          if (!_showOverlay)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                bottom: false,
+                child: Center(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _revealToolbar();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 6),
+                      child: Container(
+                        width: 44,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.34),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+          // Collapsible Auto-Hide Top Floating Toolbar (Back button isolated on far left with confirmation)
           Positioned(
             top: 8,
             right: 10,
@@ -1173,26 +1382,32 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
             child: SafeArea(
               child: Row(
                 children: [
-                  if (_showOverlay) ...[
-                    Material(
-                      color: const Color(0xDC14161B),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: const BorderSide(color: Color(0xFF23262F)),
-                      ),
-                      child: IconButton(
-                        tooltip: 'Keluar dari 2nd Monitor',
-                        visualDensity: VisualDensity.compact,
-                        color: Colors.white,
-                        icon: const Icon(Icons.arrow_back_rounded, size: 19),
-                        onPressed: () {
-                          HapticFeedback.selectionClick();
-                          _confirmExitSecondScreen();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: _showOverlay
+                        ? Padding(
+                            key: const ValueKey('back_btn'),
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Material(
+                              color: const Color(0xDC14161B),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                                side: const BorderSide(color: Color(0xFF23262F)),
+                              ),
+                              child: IconButton(
+                                tooltip: 'Keluar dari 2nd Monitor',
+                                visualDensity: VisualDensity.compact,
+                                color: Colors.white,
+                                icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                                onPressed: () {
+                                  HapticFeedback.selectionClick();
+                                  _confirmExitSecondScreen();
+                                },
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('back_hidden')),
+                  ),
                   Expanded(
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.end,
@@ -1221,9 +1436,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xDC14161B),
+                                  color: const Color(0xE814161B),
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(color: const Color(0xFF23262F)),
                                 ),
@@ -1259,31 +1474,27 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                                         ],
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
-                                    if (_displays.isNotEmpty)
-                                      DropdownButtonHideUnderline(
-                                        child: DropdownButton<int>(
-                                          value: _selectedDisplay.clamp(0, _displays.length - 1),
-                                          dropdownColor: const Color(0xFF14161B),
-                                          style: const TextStyle(color: Colors.white, fontSize: 11),
-                                          items: [
-                                            for (final d in _displays)
-                                              DropdownMenuItem(
-                                                value: d.index,
-                                                child: Text(d.displayLabel),
-                                              ),
-                                          ],
-                                          onChanged: (idx) {
-                                            if (idx != null) _switchDisplay(idx);
-                                          },
-                                        ),
-                                      ),
+                                    if (_displays.isNotEmpty) ...[
+                                      const SizedBox(width: 7),
+                                      _buildMonitorPicker(accent),
+                                    ],
                                     const SizedBox(width: 6),
                                     _ToolbarPill(
                                       label: DisplayTouchMapper.labelForFit(_fitMode),
                                       icon: Icons.aspect_ratio_rounded,
                                       accent: accent,
                                       onTap: _cycleFitMode,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    _ToolbarPill(
+                                      label: _orientationMode == DisplayOrientationMode.landscapeLocked
+                                          ? 'Land'
+                                          : 'Auto',
+                                      icon: _orientationMode == DisplayOrientationMode.landscapeLocked
+                                          ? Icons.screen_lock_landscape_rounded
+                                          : Icons.screen_rotation_rounded,
+                                      accent: accent,
+                                      onTap: _toggleOrientationMode,
                                     ),
                                     const SizedBox(width: 6),
                                     Tooltip(
@@ -1314,7 +1525,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                                         HapticFeedback.selectionClick();
                                         if (_showKeyboard) {
                                           _closeSoftKeyboard();
+                                          _scheduleToolbarAutoHide();
                                         } else {
+                                          _toolbarAutoHideTimer?.cancel();
                                           _openSoftKeyboard();
                                         }
                                       },
@@ -1327,8 +1540,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                           const SizedBox(width: 6),
                         ],
                         Material(
-                          color: const Color(0xDC14161B),
-                          shape: const CircleBorder(),
+                          color: _showOverlay
+                              ? const Color(0xDC14161B)
+                              : const Color(0x8814161B),
+                          shape: CircleBorder(
+                            side: BorderSide(
+                              color: _showOverlay
+                                  ? const Color(0xFF23262F)
+                                  : Colors.white.withValues(alpha: 0.14),
+                            ),
+                          ),
                           child: IconButton(
                             tooltip: _showOverlay ? 'Sembunyikan Toolbar' : 'Tampilkan Toolbar',
                             color: accent,
@@ -1336,7 +1557,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> {
                               _showOverlay ? Icons.visibility_off_rounded : Icons.tune_rounded,
                               size: 18,
                             ),
-                            onPressed: () => setState(() => _showOverlay = !_showOverlay),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              if (_showOverlay) {
+                                _toolbarAutoHideTimer?.cancel();
+                                setState(() => _showOverlay = false);
+                              } else {
+                                _revealToolbar();
+                              }
+                            },
                           ),
                         ),
                       ],

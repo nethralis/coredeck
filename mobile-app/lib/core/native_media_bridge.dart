@@ -67,4 +67,13 @@ class NativeMediaBridge {
     });
     return saved ?? 'Pictures/CoreDeck/$fileName';
   }
+
+  static Future<bool> openExternalUrl(String url) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openUrl', {'url': url});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }

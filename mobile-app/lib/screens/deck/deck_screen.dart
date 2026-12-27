@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/quick_profiles.dart';
 import '../../models/deck_feature_models.dart';
 import 'audio_mixer_sheet.dart';
 import '../media/phone_webcam_screen.dart';
@@ -36,14 +37,256 @@ class _DeckScreenState extends State<DeckScreen> {
   bool _micMuted = false;
   bool _editShortcutsMode = false;
   bool _loadedForOnline = false;
+  List<DeckQuickProfile> _profiles = QuickProfilesStore.defaults;
+  String? _activeProfileId;
+  String? _applyingProfileId;
 
   @override
   void initState() {
     super.initState();
     _deckService = DeckService(widget.connectionManager);
     widget.connectionManager.addListener(_onConnectionChanged);
+    _loadQuickProfiles();
     if (widget.connectionManager.status.isOnline) {
       _refreshDeckData();
+    }
+  }
+
+  Future<void> _loadQuickProfiles() async {
+    final loaded = await QuickProfilesStore.loadProfiles();
+    if (mounted) {
+      setState(() => _profiles = loaded);
+    }
+  }
+
+  IconData _resolveProfileIcon(String key) => switch (key) {
+        'work' => Icons.work_outline_rounded,
+        'gaming' => Icons.sports_esports_rounded,
+        'watch' => Icons.movie_outlined,
+        _ => Icons.auto_awesome_rounded,
+      };
+
+  Future<void> _applyQuickProfile(DeckQuickProfile profile) async {
+    if (_applyingProfileId != null) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _applyingProfileId = profile.id);
+
+    final summaryParts = <String>[];
+    try {
+      // 1. Switch audio output (matched by saved deviceId or smart keyword)
+      try {
+        final audio = await _deckService.getAudioSnapshot();
+        final target = profile.resolveAudioOutput(audio.outputDevices);
+        if (target != null && !target.isDefault) {
+          await _deckService.switchAudioOutput(target.id);
+          summaryParts.add(target.name.split('(').first.trim());
+        } else if (target != null) {
+          summaryParts.add(target.name.split('(').first.trim());
+        }
+      } catch (_) {}
+
+      // 2. Set mic mute state explicitly
+      try {
+        final muted = await _deckService.toggleMicMute(mute: profile.muteMic, toggle: false);
+        if (mounted) setState(() => _micMuted = muted);
+        summaryParts.add(muted ? 'Mic Mute' : 'Mic On');
+      } catch (_) {}
+
+      // 3. Apply optional master volume
+      if (profile.masterVolume != null) {
+        try {
+          await _deckService.setMasterAudio(volumePercent: profile.masterVolume, mute: false);
+          summaryParts.add('Vol ${profile.masterVolume}%');
+        } catch (_) {}
+      }
+
+      // 4. Fire linked hotkey shortcut if configured
+      final keys = profile.parseHotkeyTokens();
+      if (keys.isNotEmpty) {
+        _deckService.sendKeyboardCombo(keys);
+        summaryParts.add(profile.hotkeyPayload!);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _activeProfileId = profile.id;
+        _applyingProfileId = null;
+      });
+      final detail = summaryParts.isEmpty ? 'Diterapkan' : summaryParts.join(' · ');
+      _showSnack('${profile.name} aktif ($detail)');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _applyingProfileId = null);
+      _showSnack('Gagal terapkan ${profile.name}: $e');
+    }
+  }
+
+  Future<void> _editQuickProfile(DeckQuickProfile profile) async {
+    List<AudioOutputDevice> outputs = const [];
+    if (widget.connectionManager.status.isOnline) {
+      try {
+        final snap = await _deckService.getAudioSnapshot();
+        outputs = snap.outputDevices;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+
+    String? selectedDevId = profile.audioDeviceId;
+    String? selectedDevName = profile.audioDeviceName;
+    bool muteMic = profile.muteMic;
+    bool useVolume = profile.masterVolume != null;
+    double volume = (profile.masterVolume ?? 70).toDouble();
+    final hotkeyCtrl = TextEditingController(text: profile.hotkeyPayload ?? '');
+
+    final saved = await showModalBottomSheet<DeckQuickProfile>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final theme = Theme.of(ctx);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              MediaQuery.of(ctx).viewInsets.bottom + 18,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(_resolveProfileIcon(profile.iconKey), color: theme.colorScheme.primary, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Atur ${profile.name}',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (outputs.isNotEmpty) ...[
+                    Text(
+                      'Audio Output PC',
+                      style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      initialValue: outputs.any((o) => o.id == selectedDevId) ? selectedDevId : '',
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('Otomatis (deteksi Headset/Speaker)'),
+                        ),
+                        for (final o in outputs)
+                          DropdownMenuItem(
+                            value: o.id,
+                            child: Text(o.name, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        setSheetState(() {
+                          if (v == null || v.isEmpty) {
+                            selectedDevId = null;
+                            selectedDevName = null;
+                          } else {
+                            selectedDevId = v;
+                            selectedDevName = outputs.firstWhere((o) => o.id == v).name;
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Mute Mikrofon', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      muteMic ? 'Mic akan di-mute saat profile aktif' : 'Mic akan dinyalakan saat profile aktif',
+                      style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
+                    ),
+                    value: muteMic,
+                    onChanged: (v) => setSheetState(() => muteMic = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      useVolume ? 'Atur Volume Master (${volume.round()}%)' : 'Jangan ubah Volume Master',
+                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    value: useVolume,
+                    onChanged: (v) => setSheetState(() => useVolume = v),
+                  ),
+                  if (useVolume)
+                    Slider(
+                      value: volume,
+                      min: 5,
+                      max: 100,
+                      divisions: 19,
+                      label: '${volume.round()}%',
+                      onChanged: (v) => setSheetState(() => volume = v),
+                    ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: hotkeyCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Shortcut Otomatis (opsional, mis. WIN+G / MEDIA_PLAY_PAUSE)',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        final hk = hotkeyCtrl.text.trim();
+                        final updated = profile.copyWith(
+                          audioDeviceId: selectedDevId,
+                          audioDeviceName: selectedDevName,
+                          clearAudioDevice: selectedDevId == null,
+                          muteMic: muteMic,
+                          masterVolume: useVolume ? volume.round() : null,
+                          clearMasterVolume: !useVolume,
+                          hotkeyPayload: hk.isEmpty ? null : hk.toUpperCase(),
+                          clearHotkey: hk.isEmpty,
+                        );
+                        Navigator.of(ctx).pop(updated);
+                      },
+                      icon: const Icon(Icons.save_rounded, size: 18),
+                      label: const Text('Simpan Profile'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    hotkeyCtrl.dispose();
+
+    if (saved != null) {
+      final updatedList = _profiles.map((p) => p.id == saved.id ? saved : p).toList();
+      setState(() => _profiles = updatedList);
+      await QuickProfilesStore.saveProfiles(updatedList);
+      _showSnack('${saved.name} diperbarui.');
     }
   }
 
@@ -769,6 +1012,47 @@ class _DeckScreenState extends State<DeckScreen> {
           ),
 
           const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'QUICK PROFILES (1-TAP)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.7,
+                    color: theme.colorScheme.secondary,
+                  ),
+                ),
+              ),
+              Text(
+                'Hold: Atur',
+                style: TextStyle(fontSize: 10.5, color: theme.colorScheme.secondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (int idx = 0; idx < _profiles.length; idx++) ...[
+                if (idx > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: _QuickProfileCard(
+                    profile: _profiles[idx],
+                    icon: _resolveProfileIcon(_profiles[idx].iconKey),
+                    accent: accent,
+                    enabled: online,
+                    isActive: _activeProfileId == _profiles[idx].id,
+                    isLoading: _applyingProfileId == _profiles[idx].id,
+                    onTap: () => _applyQuickProfile(_profiles[idx]),
+                    onLongPress: () => _editQuickProfile(_profiles[idx]),
+                  ),
+                ),
+              ],
+            ],
+          ),
+
+          const SizedBox(height: 16),
           Text(
             'KONTROL CEPAT',
             style: TextStyle(
@@ -1074,6 +1358,94 @@ class _ToolCard extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickProfileCard extends StatelessWidget {
+  final DeckQuickProfile profile;
+  final IconData icon;
+  final Color accent;
+  final bool enabled;
+  final bool isActive;
+  final bool isLoading;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  const _QuickProfileCard({
+    required this.profile,
+    required this.icon,
+    required this.accent,
+    required this.enabled,
+    required this.isActive,
+    required this.isLoading,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final activeBorder = isActive ? accent : theme.dividerColor;
+    final subLabel = profile.audioDeviceName != null
+        ? profile.audioDeviceName!.split('(').first.trim()
+        : profile.subtitle;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: enabled ? onTap : null,
+      onLongPress: onLongPress,
+      child: Card(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: activeBorder, width: isActive ? 1.4 : 1),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: (isActive ? accent : (enabled ? accent : theme.colorScheme.secondary))
+                      .withValues(alpha: isActive ? 0.2 : 0.12),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: isLoading
+                    ? Padding(
+                        padding: const EdgeInsets.all(7),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                      )
+                    : Icon(
+                        icon,
+                        size: 18,
+                        color: enabled ? accent : theme.colorScheme.secondary,
+                      ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                profile.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: isActive ? accent : null,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10, color: theme.colorScheme.secondary),
               ),
             ],
           ),

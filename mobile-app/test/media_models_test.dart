@@ -133,7 +133,7 @@ void main() {
     expect(leftMargin, closeTo(rightMargin, 0.01));
   });
 
-  test('DisplayTouchMapper.shouldAutoShowKeyboard triggers only for cursor_input I-beam events', () {
+  test('DisplayTouchMapper.shouldAutoShowKeyboard triggers strictly for cursor_input I-beam events', () {
     expect(
       DisplayTouchMapper.shouldAutoShowKeyboard({
         'type': 'cursor_input',
@@ -141,6 +141,14 @@ void main() {
         'showKeyboard': true,
       }),
       isTrue,
+    );
+    expect(
+      DisplayTouchMapper.shouldAutoShowKeyboard({
+        'type': 'cursor_input',
+        'cursor': 'text_input',
+        'showKeyboard': true,
+      }),
+      isFalse,
     );
     expect(
       DisplayTouchMapper.shouldAutoShowKeyboard({

@@ -6,19 +6,18 @@ namespace CoreDeck.Agent.Modules.Media;
 /// Lightweight, event-driven Windows text input detector (zero continuous polling, zero hooks,
 /// zero GPU wake, zero extra NuGet packages).
 ///
-/// Triggered once after a touch tap or mouse-up (~100ms delay) in this layered order:
-///   1. Win32 GetCursorInfo against system IDC_IBEAM (32513)
-///   2. Fallback Windows UI Automation (native COM CUIAutomation -> GetFocusedElement):
-///      checks Edit (50004), Document (50030), ComboBox (50003) and editable Value/TextEdit patterns,
-///      while filtering out disabled controls, read-only fields, and non-editable browser documents.
-///   3. Bonus zero-overhead Win32 GetGUIThreadInfo (hwndCaret) fallback when UIA is unavailable or
-///      doesn't classify a legacy Win32 caret control.
+/// Triggered once after a touch tap or mouse-up (~100ms delay):
+///   - Strict default mode: checks ONLY Win32 GetCursorInfo against system IDC_IBEAM (32513),
+///     preventing false keyboard popups when clicking non-text buttons near chat inputs
+///     (e.g. model thinking toggle, AI voice button, toolbar icons).
+///   - Optional UI Automation / caret fallback helpers remain available for opt-in diagnostics/tests.
 /// </summary>
 public static class TextInputDetector
 {
     public const int DefaultDetectionDelayMs = 100;
     public const int DefaultUiaTimeoutMs = 500;
     public const long MaxLogFileBytes = 256 * 1024;
+    public const bool EnableUiAutomationFallbackByDefault = false;
 
     // Windows UI Automation ControlType IDs (from UIAutomationClient.h)
     public const int UiaComboBoxControlTypeId = 50003;
@@ -167,15 +166,17 @@ public static class TextInputDetector
     }
 
     /// <summary>
-    /// Waits ~100ms after click/tap (mouse up) so target Windows apps settle focus/cursor,
-    /// then checks IDC_IBEAM first, falls back to Windows UI Automation (Edit/Document/ComboBox
-    /// and editable patterns), and finally checks Win32 GetGUIThreadInfo caret.
+    /// Waits ~100ms after click/tap (mouse up) so target Windows apps settle cursor state,
+    /// then checks ONLY Win32 GetCursorInfo against IDC_IBEAM (32513) by default.
+    /// UI Automation / caret fallbacks are disabled by default to avoid false positives on
+    /// adjacent buttons in chat apps (thinking toggle, voice button, etc.).
     /// Logs every check to %LOCALAPPDATA%\CoreDeck\logs\keyboard_auto.log.
     /// </summary>
     public static Task<TextInputDetectionResult> DetectTextInputAsync(
         CancellationToken ct = default,
         int delayMs = DefaultDetectionDelayMs,
-        bool writeLog = true)
+        bool writeLog = true,
+        bool allowUiAutomationFallback = EnableUiAutomationFallbackByDefault)
     {
         return DetectTextInputAsync(
             isIBeamProbe: TouchInputService.IsCurrentCursorIBeam,
@@ -184,12 +185,13 @@ public static class TextInputDetector
             delayMs: delayMs,
             writeLog: writeLog,
             ct: ct,
-            logPathOverride: null);
+            logPathOverride: null,
+            allowUiAutomationFallback: allowUiAutomationFallback);
     }
 
     /// <summary>
     /// Testable pipeline entry point allowing injected probes while exercising the exact
-    /// async delay, cancellation, fallback order, and logging behavior.
+    /// async delay, cancellation, strict IDC_IBEAM gating, and logging behavior.
     /// </summary>
     public static async Task<TextInputDetectionResult> DetectTextInputAsync(
         Func<bool> isIBeamProbe,
@@ -198,7 +200,8 @@ public static class TextInputDetector
         int delayMs,
         bool writeLog,
         CancellationToken ct,
-        string? logPathOverride = null)
+        string? logPathOverride = null,
+        bool allowUiAutomationFallback = EnableUiAutomationFallbackByDefault)
     {
         if (delayMs > 0)
         {
@@ -206,7 +209,7 @@ public static class TextInputDetector
         }
         ct.ThrowIfCancellationRequested();
 
-        // Check 1: Fast Win32 GetCursorInfo against IDC_IBEAM (32513)
+        // Check 1 (Strict primary): Fast Win32 GetCursorInfo against IDC_IBEAM (32513)
         bool isIBeam = false;
         try
         {
@@ -222,6 +225,14 @@ public static class TextInputDetector
             var hit = new TextInputDetectionResult(true, "ibeam");
             if (writeLog) AppendDetectionLog(hit, logPathOverride);
             return hit;
+        }
+
+        // Strict I-beam mode: stop immediately if cursor is not IDC_IBEAM
+        if (!allowUiAutomationFallback)
+        {
+            var strictMiss = new TextInputDetectionResult(false, "not_ibeam");
+            if (writeLog) AppendDetectionLog(strictMiss, logPathOverride);
+            return strictMiss;
         }
 
         // Check 2: Fallback Windows UI Automation (Edit / Document / ComboBox / editable patterns)
