@@ -4,20 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
+import '../../widgets/glass_dialog.dart';
 
 Future<void> showWindowManagerSheet(BuildContext context, DeckService deckService) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.88,
-      child: _WindowManagerSheetBody(deckService: deckService),
-    ),
+    heightFactor: 0.88,
+    builder: (_) => _WindowManagerSheetBody(deckService: deckService),
   );
 }
 
@@ -116,25 +109,16 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
     if (_selectedHwnds.isEmpty) return;
 
     final count = _selectedHwnds.length;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Tutup $count Window?'),
-        content: const Text(
+      title: 'Tutup $count Window?',
+      message:
           'CoreDeck akan mengirim sinyal tutup sopan (WM_CLOSE) ke semua window yang dipilih. '
-          'CoreDeck Agent dan Explorer/Taskbar tetap dilindungi whitelist.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Tutup Semua'),
-          ),
-        ],
-      ),
+          'CoreDeck Agent dan Explorer tetap dilindungi whitelist.',
+      icon: Icons.close_fullscreen_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Tutup Semua',
+      danger: true,
     );
 
     if (confirmed != true) return;

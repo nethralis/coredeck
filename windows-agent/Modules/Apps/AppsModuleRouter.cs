@@ -146,11 +146,22 @@ public sealed class AppsModuleRouter : IDisposable
                 return Results.BadRequest(new { ok = false, error = "Perintah tidak diizinkan lewat endpoint ini." });
             }
 
-            var (ok, data, err) = await _browser.SendCommandAsync(cmd, req.Payload, 6000, ct);
+            var (ok, data, err) = await _browser.SendCommandAsync(cmd, req.Payload, 9000, ct);
             return Results.Ok(new
             {
                 ok,
                 data,
+                error = err
+            });
+        });
+
+        app.MapPost("/api/v1/apps/browser/reload-extension", async (CancellationToken ct) =>
+        {
+            var (ok, message, err) = await _browser.ReloadExtensionAsync(ct);
+            return Results.Ok(new
+            {
+                ok,
+                message,
                 error = err
             });
         });

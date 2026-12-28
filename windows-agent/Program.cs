@@ -86,7 +86,9 @@ internal static class Program
         var phoneWebcamService = new PhoneWebcamService(port);
         using var audioStreamService = new AudioStreamService();
         using var phoneMicService = new PhoneMicService();
-        var mediaRouter = new MediaModuleRouter(phoneWebcamService, touchInputService, audioStreamService, phoneMicService);
+        using var laptopCameraService = new LaptopCameraService();
+        var mediaRouter = new MediaModuleRouter(
+            phoneWebcamService, touchInputService, audioStreamService, phoneMicService, laptopCameraService);
 
         using var refrytService = new RefrytService();
         var taskManagerService = new TaskManagerService();
@@ -102,6 +104,122 @@ internal static class Program
             dbStore,
             deckRouter.Nara,
             touchInputService);
+        naraLiveProxy.AttachCoreDeckBridge(
+            getStatus: () =>
+            {
+                var mixer = audioMixer.GetSnapshot();
+                var routing = audioStreamService.GetStatus();
+                var mic = phoneMicService.GetStatus();
+                var cam = laptopCameraService.GetStatus();
+                var displays = SecondScreenService.ListDisplays();
+                var shortcuts = dbStore.ListShortcuts();
+                var bridge = browserBridgeService.GetStatus();
+                return Task.FromResult<object>(new
+                {
+                    ok = true,
+                    version = LocalApiHost.AgentVersion,
+                    audioOutput = routing.Mode,
+                    volumePercent = mixer.MasterVolumePercent,
+                    muted = mixer.MasterMuted,
+                    phoneMicStreaming = mic.Streaming,
+                    phoneMicLoopback = mic.LoopbackEnabled,
+                    vbCableDetected = mic.VbCableDetected,
+                    pcCameraAvailable = cam.Available,
+                    pcCameraStreaming = cam.Streaming,
+                    pcCameraRecording = cam.Recording,
+                    displayCount = displays.Count,
+                    shortcutsCount = shortcuts.Count,
+                    extension = bridge
+                });
+            },
+            setLoopback: enabled =>
+            {
+                var st = phoneMicService.SetLoopback(enabled);
+                return Task.FromResult<object>(new
+                {
+                    ok = true,
+                    loopbackEnabled = st.LoopbackEnabled,
+                    streaming = st.Streaming
+                });
+            },
+            takeCameraPhoto: async () =>
+            {
+                var res = await laptopCameraService.TakePhotoAsync();
+                return new
+                {
+                    ok = res.Ok,
+                    fileName = res.FileName,
+                    path = res.Path,
+                    sizeBytes = res.SizeBytes,
+                    error = res.Error
+                };
+            },
+            toggleCameraRecord: async start =>
+            {
+                var currentlyRecording = laptopCameraService.GetStatus().Recording;
+                var wantStart = start ?? !currentlyRecording;
+                var res = wantStart
+                    ? await laptopCameraService.StartRecordingAsync()
+                    : await laptopCameraService.StopRecordingAsync();
+                return new
+                {
+                    ok = res.Ok,
+                    recording = res.Recording,
+                    fileName = res.FileName,
+                    path = res.Path,
+                    error = res.Error
+                };
+            },
+            setDisplayMode: mode =>
+            {
+                var res = SecondScreenService.SetDisplayProjectionMode(mode);
+                return Task.FromResult<object>(new
+                {
+                    ok = res.Ok,
+                    mode = res.Mode,
+                    error = res.Error
+                });
+            },
+            searchFiles: query =>
+            {
+                var matches = new List<object>();
+                foreach (var root in fileBrowserService.ListRoots())
+                {
+                    if (!root.Exists) continue;
+                    var page = fileBrowserService.BrowsePaged(root.Id, null, query, 0, 8);
+                    if (!page.Ok) continue;
+                    foreach (var entry in page.Entries)
+                    {
+                        matches.Add(new
+                        {
+                            root = root.Id,
+                            name = entry.Name,
+                            path = entry.RelativePath,
+                            isDirectory = entry.IsDirectory,
+                            sizeBytes = entry.SizeBytes
+                        });
+                        if (matches.Count >= 15) break;
+                    }
+                    if (matches.Count >= 15) break;
+                }
+                return Task.FromResult<object>(new
+                {
+                    ok = true,
+                    query,
+                    count = matches.Count,
+                    results = matches
+                });
+            },
+            reloadExtension: async () =>
+            {
+                var res = await browserBridgeService.ReloadExtensionAsync();
+                return new
+                {
+                    ok = res.Ok,
+                    message = res.Message,
+                    error = res.Error
+                };
+            });
         deckRouter.AttachNaraLiveProxy(naraLiveProxy);
 
         var apiHost = new LocalApiHost(

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -51,6 +52,70 @@ public sealed class SecondScreenService
     public static bool IsPointInsideBounds(int x, int y, Rectangle bounds)
     {
         return x >= bounds.Left && x < bounds.Right && y >= bounds.Top && y < bounds.Bottom;
+    }
+
+    public static bool TryResolveDisplayProjectionArg(string? mode, out string normalizedMode, out string switchArg)
+    {
+        var key = (mode ?? string.Empty).Trim().ToLowerInvariant();
+        switch (key)
+        {
+            case "extend":
+                normalizedMode = "extend";
+                switchArg = "/extend";
+                return true;
+            case "internal":
+            case "pc":
+            case "pc_only":
+            case "pconly":
+                normalizedMode = "internal";
+                switchArg = "/internal";
+                return true;
+            case "clone":
+            case "duplicate":
+                normalizedMode = "clone";
+                switchArg = "/clone";
+                return true;
+            case "external":
+            case "second_only":
+            case "secondonly":
+                normalizedMode = "external";
+                switchArg = "/external";
+                return true;
+            default:
+                normalizedMode = string.Empty;
+                switchArg = string.Empty;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Safe, non-blocking Win+P projection switcher using native Windows DisplaySwitch.exe (zero dGPU wake).
+    /// Supports "extend", "internal" (PC screen only), "clone", and "external".
+    /// </summary>
+    public static (bool Ok, string Mode, string? Error) SetDisplayProjectionMode(string? mode)
+    {
+        if (!TryResolveDisplayProjectionArg(mode, out var normalizedMode, out var switchArg))
+        {
+            return (false, mode ?? string.Empty, "Mode projection tidak valid. Gunakan: extend, internal, clone, external.");
+        }
+
+        try
+        {
+            var sysExe = Path.Combine(Environment.SystemDirectory, "DisplaySwitch.exe");
+            var fileName = File.Exists(sysExe) ? sysExe : "DisplaySwitch.exe";
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = switchArg,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            return (true, normalizedMode, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, normalizedMode, $"Gagal mengubah mode tampilan ({normalizedMode}): {ex.Message}");
+        }
     }
 
     /// <summary>

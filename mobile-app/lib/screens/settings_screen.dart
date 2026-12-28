@@ -14,6 +14,7 @@ import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
 import '../theme/coredeck_theme.dart';
 import '../widgets/automations_settings_card.dart';
+import '../widgets/glass_dialog.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/nara_api_keys_card.dart';
 import '../widgets/tactile_press.dart';
@@ -47,8 +48,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.17.0';
-  static const String _appBuildLabel = 'v0.17.0 (build 32)';
+  static const String _appVersion = '0.18.0';
+  static const String _appBuildLabel = 'v0.18.0 (build 33)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
 
@@ -93,24 +94,15 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Future<void> _confirmUnpair(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Lepas Perangkat?'),
-        content: const Text(
+      title: 'Lepas Perangkat?',
+      message:
           'Token di Android Keystore akan dihapus dan perangkat ini akan dicabut dari PC jika sedang terhubung.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Lepas'),
-          ),
-        ],
-      ),
+      icon: Icons.link_off_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Lepas',
+      danger: true,
     );
 
     if (confirmed == true) {
@@ -1174,7 +1166,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'CoreDeck v0.17.0',
+                      'CoreDeck v0.18.0',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

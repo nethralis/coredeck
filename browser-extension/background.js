@@ -1,12 +1,16 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.17.0';
+const EXTENSION_VERSION = '0.18.0';
 const COMMAND_TIMEOUT_MS = 10000;
-const RECONNECT_DELAY_MS = 1500;
-const KEEPALIVE_PING_MS = 20000;
+const RECONNECT_INITIAL_MS = 1000;
+const RECONNECT_STEADY_MS = 1500;
+const KEEPALIVE_PING_MS = 16000;
+const STALE_PONG_THRESHOLD_MS = 45000;
 
 let ws = null;
 let reconnectTimer = null;
 let keepAliveInterval = null;
+let reconnectAttempts = 0;
+let lastActivityTs = Date.now();
 let currentState = { connected: false, lastError: null, browserName: 'Helium / Chromium' };
 
 function detectBrowserName() {
@@ -30,12 +34,20 @@ function startKeepAliveLoop() {
   if (keepAliveInterval) return;
   keepAliveInterval = setInterval(() => {
     if (ws && ws.readyState === WebSocket.OPEN) {
+      // Detect half-open/zombie socket after agent restart or system sleep
+      if (Date.now() - lastActivityTs > STALE_PONG_THRESHOLD_MS) {
+        try { ws.close(); } catch (_) {}
+        ws = null;
+        currentState = { ...currentState, connected: false };
+        scheduleReconnect(true);
+        return;
+      }
       try {
         ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
       } catch (_) {
         try { ws.close(); } catch (_) {}
         ws = null;
-        scheduleReconnect();
+        scheduleReconnect(true);
       }
     } else if (!ws || ws.readyState === WebSocket.CLOSED) {
       connectWs();
@@ -66,11 +78,13 @@ async function connectWs() {
     ws = new WebSocket(fullUrl);
   } catch (err) {
     currentState = { connected: false, lastError: String(err), browserName: cfg.browserName };
-    scheduleReconnect();
+    scheduleReconnect(false);
     return;
   }
 
   ws.onopen = () => {
+    reconnectAttempts = 0;
+    lastActivityTs = Date.now();
     currentState = { connected: true, lastError: null, browserName: cfg.browserName };
     startKeepAliveLoop();
     try {
@@ -79,6 +93,7 @@ async function connectWs() {
   };
 
   ws.onmessage = async (event) => {
+    lastActivityTs = Date.now();
     let msg;
     try {
       msg = JSON.parse(event.data);
@@ -101,6 +116,15 @@ async function connectWs() {
     const payload = msg?.payload || {};
     if (!reqId || !command) return;
 
+    // Special instant-response handler so reload never drops/refreshes tabs and replies before reloading
+    if (command === 'reload_extension') {
+      sendResponse(reqId, { ok: true, message: 'Extension reloading...' }, msg?.id);
+      setTimeout(() => {
+        try { chrome.runtime.reload(); } catch (_) {}
+      }, 120);
+      return;
+    }
+
     try {
       const result = await withTimeout(handleCommand(command, payload), COMMAND_TIMEOUT_MS);
       sendResponse(reqId, { ok: true, ...result }, msg?.id);
@@ -116,7 +140,7 @@ async function connectWs() {
   ws.onclose = () => {
     ws = null;
     currentState = { ...currentState, connected: false };
-    scheduleReconnect();
+    scheduleReconnect(false);
   };
 }
 
@@ -146,12 +170,16 @@ function sendResponse(reqId, body, legacyId) {
   } catch (_) {}
 }
 
-function scheduleReconnect() {
+function scheduleReconnect(immediate) {
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  const delay = immediate
+    ? 350
+    : (reconnectAttempts <= 2 ? RECONNECT_INITIAL_MS : RECONNECT_STEADY_MS);
+  reconnectAttempts += 1;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     connectWs();
-  }, RECONNECT_DELAY_MS);
+  }, delay);
 }
 
 async function resolveTargetTab(tabId) {
@@ -161,6 +189,12 @@ async function resolveTargetTab(tabId) {
   const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tabs || tabs.length === 0) throw new Error('Tidak ada tab aktif.');
   return tabs[0];
+}
+
+function assertHttpTab(tab, actionLabel) {
+  if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
+    throw new Error(`Halaman internal browser tidak mendukung ${actionLabel}.`);
+  }
 }
 
 async function getWindowTabsOrdered() {
@@ -250,7 +284,6 @@ async function handleCloseTabs(payload = {}) {
         `Tab #${uniqueIndices.join(', #')} tidak ditemukan (hanya ada ${pool.length} tab non-pin di jendela aktif).`
       );
     }
-    // Resolve ALL target tabIds first before removing so tab indices never shift!
     const targetIds = targets.map((t) => t.id);
     await chrome.tabs.remove(targetIds);
     const note = missing.length > 0 ? ` (tab #${missing.join(', #')} tidak ada)` : '';
@@ -277,6 +310,23 @@ async function handleCloseTabs(payload = {}) {
     closedTitles: [activeTab.title || ''],
     message: `Tab "${activeTab.title || 'aktif'}" ditutup.`
   };
+}
+
+async function execAllFramesSafe(tabId, func, args = []) {
+  try {
+    return await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func,
+      args
+    });
+  } catch (_) {
+    // Fallback to top frame if a cross-origin frame blocks injection
+    return await chrome.scripting.executeScript({
+      target: { tabId, allFrames: false },
+      func,
+      args
+    });
+  }
 }
 
 async function handleCommand(command, payload) {
@@ -314,9 +364,7 @@ async function handleCommand(command, payload) {
 
     case 'auto_scroll': {
       const tab = await resolveTargetTab(payload.tabId);
-      if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-        throw new Error('Halaman internal browser tidak mendukung auto-scroll.');
-      }
+      assertHttpTab(tab, 'auto-scroll');
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedAutoScroll,
@@ -325,56 +373,184 @@ async function handleCommand(command, payload) {
       return res?.[0]?.result || { active: false, message: 'Auto-scroll diperbarui.' };
     }
 
-    case 'dom_action': {
+    case 'get_page_snapshot': {
       const tab = await resolveTargetTab(payload.tabId);
-      if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-        throw new Error('Halaman internal browser tidak bisa dikontrol DOM.');
-      }
-      if (tab.status && tab.status !== 'complete') {
-        throw new Error('Halaman tab masih dimuat, tunggu selesai dulu.');
-      }
-      const action = String(payload?.action || '').toLowerCase();
-      const mediaAllFrames = new Set([
-        'play_pause', 'mute', 'unmute', 'toggle_mute', 'volume_up', 'volume_down',
-        'bookmark_video', 'save_video', 'like'
-      ]);
-      const useAllFrames = mediaAllFrames.has(action);
-      const results = await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: useAllFrames },
-        func: injectedDomAction,
-        args: [payload]
-      });
-
+      assertHttpTab(tab, 'snapshot halaman');
+      const results = await execAllFramesSafe(tab.id, injectedGetPageSnapshot, []);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
-      if (valid.length === 0) return { acted: false, message: `Aksi ${action} selesai` };
-
-      // Prefer frames that actually acted with highest priority (e.g. iframe holding the <video> player)
-      const actedList = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0));
-      if (actedList.length > 0) {
-        return actedList[0];
-      }
-      return valid[0];
+      const top = valid.find((r) => r.isTopFrame) || valid[0] || {};
+      const videoCandidates = valid
+        .filter((r) => r.activeVideo && r.activeVideo.found)
+        .sort((a, b) => {
+          const ap = a.activeVideo.playing ? 1 : 0;
+          const bp = b.activeVideo.playing ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return (b.activeVideo.area || 0) - (a.activeVideo.area || 0);
+        });
+      const bestVid = videoCandidates[0]?.activeVideo || {
+        found: false,
+        playing: false,
+        muted: false,
+        volume: 1,
+        currentTime: 0,
+        duration: 0
+      };
+      return {
+        url: top.url || tab.url || '',
+        title: top.title || tab.title || '',
+        activeVideo: {
+          found: !!bestVid.found,
+          playing: !!bestVid.playing,
+          muted: !!bestVid.muted,
+          volume: Number(bestVid.volume ?? 1),
+          currentTime: Number(bestVid.currentTime ?? 0),
+          duration: Number(bestVid.duration ?? 0)
+        },
+        actions: Array.isArray(top.actions) ? top.actions.slice(0, 10) : []
+      };
     }
 
+    case 'list_videos': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'daftar video');
+      const maxCount = Math.max(1, Math.min(15, Number(payload.limit || 15)));
+      const results = await execAllFramesSafe(tab.id, injectedListVideos, [maxCount]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const top = valid.find((r) => r.isTopFrame);
+      const chosen = (top && top.videos && top.videos.length > 0)
+        ? top
+        : (valid.sort((a, b) => (b.videos?.length || 0) - (a.videos?.length || 0))[0] || { videos: [] });
+      return {
+        url: tab.url || '',
+        title: tab.title || '',
+        count: chosen.videos?.length || 0,
+        videos: (chosen.videos || []).slice(0, maxCount)
+      };
+    }
+
+    case 'click_video': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'klik video');
+      const results = await execAllFramesSafe(tab.id, injectedClickVideo, [payload || {}]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const acted = valid.find((r) => r.acted);
+      if (acted) return acted;
+      return valid[0] || { acted: false, message: 'Video tidak ditemukan.' };
+    }
+
+    case 'read_video_info': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'info video');
+      const results = await execAllFramesSafe(tab.id, injectedReadVideoInfo, []);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const top = valid.find((r) => r.isTopFrame) || valid[0] || {};
+      const bestVidFrame = valid
+        .filter((r) => r.video && r.video.found)
+        .sort((a, b) => {
+          const ap = a.video.playing ? 1 : 0;
+          const bp = b.video.playing ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return (b.video.area || 0) - (a.video.area || 0);
+        })[0];
+      const v = bestVidFrame?.video || top.video || { found: false, playing: false, muted: false, volume: 1, currentTime: 0, duration: 0 };
+      return {
+        url: top.url || tab.url || '',
+        title: top.title || tab.title || '',
+        channel: top.channel || '',
+        stats: top.stats || '',
+        description: top.description || '',
+        duration: v.durationFormatted || top.duration || '',
+        playback: {
+          found: !!v.found,
+          playing: !!v.playing,
+          paused: v.found ? !v.playing : true,
+          muted: !!v.muted,
+          volume: Number(v.volume ?? 1),
+          currentTime: Number(v.currentTime ?? 0),
+          duration: Number(v.duration ?? 0)
+        }
+      };
+    }
+
+    case 'read_page_text':
     case 'extract_page': {
       const tab = await resolveTargetTab(payload.tabId);
-      if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-        throw new Error('Halaman internal tidak bisa dirangkum.');
-      }
+      assertHttpTab(tab, 'baca teks halaman');
       if (tab.status && tab.status !== 'complete') {
         throw new Error('Halaman masih dimuat, coba lagi sebentar.');
       }
+      const maxChars = Math.max(500, Math.min(6000, Number(payload.maxChars || 4000)));
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        func: () => {
-          const title = document.title || '';
-          const url = location.href;
-          const main = document.querySelector('article, main, [role="main"]') || document.body;
-          const raw = (main?.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
-          return { title, url, text: raw.slice(0, 4000) };
-        }
+        func: injectedReadPageText,
+        args: [maxChars]
       });
-      return res?.[0]?.result || { title: tab.title, url: tab.url, text: '' };
+      return res?.[0]?.result || { title: tab.title || '', url: tab.url || '', text: '', charCount: 0 };
+    }
+
+    case 'search_on_page': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'pencarian di halaman');
+      const query = String(payload.query ?? payload.text ?? '').trim();
+      if (!query) throw new Error('Kata kunci pencarian kosong.');
+      const results = await execAllFramesSafe(tab.id, injectedSearchOnPage, [{ query, submit: payload.submit !== false }]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
+      if (acted) return acted;
+      return valid[0] || { acted: false, message: 'Kotak pencarian tidak ditemukan di halaman ini.' };
+    }
+
+    case 'player_control': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'kontrol pemutar');
+      const results = await execAllFramesSafe(tab.id, injectedPlayerControl, [payload || {}]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
+      if (acted) return acted;
+      return valid[0] || { acted: false, message: 'Pemutar video tidak ditemukan di halaman ini.' };
+    }
+
+    case 'click_element': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'klik elemen');
+      const results = await execAllFramesSafe(tab.id, injectedClickElement, [payload || {}]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
+      if (acted) return acted;
+      return valid[0] || { acted: false, message: 'Elemen target tidak ditemukan.' };
+    }
+
+    case 'dom_action': {
+      const action = String(payload?.action || '').toLowerCase();
+      // Route universal v0.18.0 actions seamlessly when invoked through dom_action too
+      if (action === 'get_page_snapshot') return await handleCommand('get_page_snapshot', payload);
+      if (action === 'list_videos') return await handleCommand('list_videos', payload);
+      if (action === 'click_video') return await handleCommand('click_video', payload);
+      if (action === 'read_video_info') return await handleCommand('read_video_info', payload);
+      if (action === 'read_page_text') return await handleCommand('read_page_text', payload);
+      if (action === 'search_on_page') return await handleCommand('search_on_page', payload);
+      if (action === 'click_element') return await handleCommand('click_element', payload);
+      if (action === 'player_control') return await handleCommand('player_control', payload);
+
+      const playerActions = new Set([
+        'like', 'comment', 'save', 'bookmark', 'bookmark_video', 'save_video',
+        'share', 'mute', 'unmute', 'toggle_mute', 'volume_up', 'volume_down',
+        'play', 'pause', 'toggle_play', 'play_pause', 'fullscreen', 'seek'
+      ]);
+      if (playerActions.has(action)) {
+        return await handleCommand('player_control', { ...payload, control: action });
+      }
+
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'kontrol DOM');
+      if (tab.status && tab.status !== 'complete') {
+        throw new Error('Halaman tab masih dimuat, tunggu selesai dulu.');
+      }
+      const results = await execAllFramesSafe(tab.id, injectedDomAction, [payload]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      if (valid.length === 0) return { acted: false, message: `Aksi ${action} selesai` };
+      const actedList = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0));
+      return actedList[0] || valid[0];
     }
 
     case 'whatsapp_read': {
@@ -430,7 +606,6 @@ function injectedAutoScroll(payload) {
   let speed = prev?.speed || 110;
   let adj = rawAdj;
 
-  // Allow direction itself to carry speed commands ("slower"/"faster") while preserving active direction
   if (rawDir === 'slower' || rawDir === 'slow' || rawDir === 'decrease' || rawDir === 'pelan' || rawDir === 'lambat') {
     adj = 'slower';
     dir = prev?.direction || 'down';
@@ -449,12 +624,8 @@ function injectedAutoScroll(payload) {
     speed = Math.max(15, Math.min(600, speed));
   }
 
-  if (prev && prev.rafId) {
-    cancelAnimationFrame(prev.rafId);
-  }
-  if (prev && prev.keyHandler) {
-    window.removeEventListener('keydown', prev.keyHandler, true);
-  }
+  if (prev && prev.rafId) cancelAnimationFrame(prev.rafId);
+  if (prev && prev.keyHandler) window.removeEventListener('keydown', prev.keyHandler, true);
   window.__coredeckAutoScroll = null;
 
   if (dir === 'stop') {
@@ -468,7 +639,6 @@ function injectedAutoScroll(payload) {
   const findScrollableTarget = () => {
     const docEl = document.scrollingElement || document.documentElement;
     if (docEl && docEl.scrollHeight > window.innerHeight + 24) return window;
-    // Fallback for SPA containers (e.g. Discord/Twitter/Reader panes)
     const candidates = Array.from(document.querySelectorAll('main, [role="main"], article, div')).filter((el) => {
       const style = getComputedStyle(el);
       if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return false;
@@ -499,11 +669,8 @@ function injectedAutoScroll(payload) {
     const whole = carry >= 0 ? Math.floor(carry) : Math.ceil(carry);
     if (whole !== 0) {
       carry -= whole;
-      if (scrollTarget === window) {
-        window.scrollBy(0, whole);
-      } else {
-        scrollTarget.scrollTop += whole;
-      }
+      if (scrollTarget === window) window.scrollBy(0, whole);
+      else scrollTarget.scrollTop += whole;
     }
     state.rafId = requestAnimationFrame(step);
   };
@@ -518,9 +685,650 @@ function injectedAutoScroll(payload) {
   };
 }
 
-function injectedDomAction(payload) {
-  const action = String(payload?.action || '').toLowerCase();
+function injectedGetPageSnapshot() {
   const isTopFrame = window === window.top;
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 4 || r.height <= 4) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  // Active video detection
+  const vids = queryAllDeep('video').filter((v) => {
+    const r = v.getBoundingClientRect();
+    return r.width > 40 && r.height > 40;
+  });
+  const vh = window.innerHeight || 900;
+  vids.sort((a, b) => {
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    const aIn = ra.bottom > 0 && ra.top < vh ? 1 : 0;
+    const bIn = rb.bottom > 0 && rb.top < vh ? 1 : 0;
+    if (aIn !== bIn) return bIn - aIn;
+    const aPlay = !a.paused ? 1 : 0;
+    const bPlay = !b.paused ? 1 : 0;
+    if (aPlay !== bPlay) return bPlay - aPlay;
+    return (rb.width * rb.height) - (ra.width * ra.height);
+  });
+  const bestVid = vids[0] || queryAllDeep('video')[0] || null;
+  let activeVideo = { found: false, playing: false, muted: false, volume: 1, currentTime: 0, duration: 0, area: 0 };
+  if (bestVid) {
+    const vr = bestVid.getBoundingClientRect();
+    activeVideo = {
+      found: true,
+      playing: !bestVid.paused && !bestVid.ended,
+      muted: !!bestVid.muted,
+      volume: Number((bestVid.volume ?? 1).toFixed(2)),
+      currentTime: Number((bestVid.currentTime || 0).toFixed(1)),
+      duration: Number.isFinite(bestVid.duration) ? Number(bestVid.duration.toFixed(1)) : 0,
+      area: Math.round(vr.width * vr.height)
+    };
+  }
+
+  let actions = [];
+  if (isTopFrame) {
+    window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
+    const seen = new Set();
+    const candidates = queryAllDeep('input[type="search"], [role="searchbox"], input[type="text"], button, [role="button"], a[href]')
+      .filter((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < (window.innerWidth || 1600);
+      });
+
+    for (const el of candidates) {
+      if (actions.length >= 10) break;
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role') || (tag === 'input' ? (el.type || 'input') : tag);
+      const label = (
+        el.getAttribute('aria-label') ||
+        el.getAttribute('placeholder') ||
+        el.getAttribute('title') ||
+        el.innerText ||
+        ''
+      ).replace(/\s+/g, ' ').trim().slice(0, 64);
+      if (!label) continue;
+      const key = `${role}:${label.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const refId = `act_${actions.length + 1}`;
+      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      actions.push({
+        index: actions.length + 1,
+        role,
+        label,
+        tag,
+        clickRef: refId
+      });
+    }
+  }
+
+  return {
+    isTopFrame,
+    url: location.href,
+    title: document.title || '',
+    activeVideo,
+    actions
+  };
+}
+
+function injectedListVideos(maxCount) {
+  const isTopFrame = window === window.top;
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 12 || r.height <= 12) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
+  const videos = [];
+  const seenHref = new Set();
+  const seenTitle = new Set();
+
+  const pushItem = (clickEl, title, channel, duration, href) => {
+    if (!clickEl || videos.length >= maxCount) return;
+    const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+    const cleanHref = String(href || '').trim();
+    if (!cleanTitle && !cleanHref) return;
+    if (cleanHref && seenHref.has(cleanHref)) return;
+    if (!cleanHref && cleanTitle && seenTitle.has(cleanTitle.toLowerCase())) return;
+    if (cleanHref) seenHref.add(cleanHref);
+    if (cleanTitle) seenTitle.add(cleanTitle.toLowerCase());
+
+    const idx = videos.length + 1;
+    const refId = `vid_${idx}`;
+    window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(clickEl) : clickEl;
+    videos.push({
+      index: idx,
+      title: cleanTitle || `Video #${idx}`,
+      channel: String(channel || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      duration: String(duration || '').replace(/\s+/g, ' ').trim().slice(0, 20),
+      href: cleanHref,
+      clickRef: refId
+    });
+  };
+
+  // 1. Site-aware rich video cards (YouTube, TikTok, Bilibili)
+  const richCardSelectors = [
+    'ytd-rich-item-renderer',
+    'ytd-video-renderer',
+    'ytd-compact-video-renderer',
+    'ytd-grid-video-renderer',
+    'ytd-playlist-video-renderer',
+    'ytd-reel-item-renderer',
+    '[data-e2e="user-post-item"]',
+    '[data-e2e="search_top-item"]',
+    '[data-e2e="explore-item"]',
+    '.bili-video-card',
+    '.video-card',
+    '.bstar-video-card'
+  ];
+
+  for (const card of queryAllDeep(richCardSelectors.join(','))) {
+    if (videos.length >= maxCount) break;
+    if (!isVisible(card)) continue;
+    const titleEl = card.querySelector('a#video-title-link, a#video-title, h3 a, .bili-video-card__info--tit a, .bstar-video-card__title-text, [data-e2e="search-card-video-caption"], [data-e2e="user-post-item-desc"], a[title]');
+    const linkEl = (titleEl && titleEl.closest('a')) || card.querySelector('a[href*="/watch"], a[href*="/shorts/"], a[href*="/video/"], a[href*="/play/"], a[href]');
+    const clickTarget = titleEl || linkEl || card;
+    const title = titleEl?.getAttribute('title') || titleEl?.innerText || linkEl?.getAttribute('aria-label') || linkEl?.getAttribute('title') || card.innerText?.split('\n')?.[0] || '';
+    const channelEl = card.querySelector('ytd-channel-name a, #channel-name, .bili-video-card__info--author, [data-e2e="search-card-user-unique-id"], [data-e2e="video-author-uniqueid"]');
+    const durEl = card.querySelector('ytd-thumbnail-overlay-time-status-renderer, badge-shape .badge-shape-wiz__text, .bili-video-card__stats__duration, .duration, [class*="duration"]');
+    pushItem(clickTarget, title, channelEl?.innerText || '', durEl?.innerText || '', linkEl?.href || '');
+  }
+
+  // 2. Universal fallback for anime/streaming & any generic web page (thumbnail links & media cards)
+  if (videos.length < maxCount) {
+    const links = queryAllDeep('a[href], [role="link"]').filter(isVisible);
+    for (const a of links) {
+      if (videos.length >= maxCount) break;
+      const href = a.href || a.getAttribute('href') || '';
+      const img = a.querySelector('img, video, picture');
+      const imgRect = img ? img.getBoundingClientRect() : null;
+      const hasThumb = !!(imgRect && imgRect.width >= 90 && imgRect.height >= 55);
+      const looksVideoUrl = /\/(watch|video|videos|play|episode|ep|anime|movie|film|stream|shorts|reel|v)\b/i.test(href);
+      if (!hasThumb && !looksVideoUrl) continue;
+
+      const card = a.closest('article, li, [class*="card"], [class*="item"], [class*="video"], [class*="episode"]') || a;
+      const heading = a.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"]') ||
+        card.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"]');
+      const title = heading?.innerText || a.getAttribute('title') || a.getAttribute('aria-label') || img?.getAttribute('alt') || a.innerText || '';
+      if (!title || title.trim().length < 2) continue;
+      const durEl = card.querySelector('[class*="duration"], [class*="time"], [class*="ep"]');
+      const chanEl = card.querySelector('[class*="channel"], [class*="author"], [class*="uploader"]');
+      pushItem(a, title, chanEl?.innerText || '', durEl?.innerText || '', href);
+    }
+  }
+
+  return { isTopFrame, videos };
+}
+
+function injectedClickVideo(payload) {
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const resolveRef = (refKey) => {
+    if (!refKey || !window.__coredeckRefs) return null;
+    const entry = window.__coredeckRefs[refKey];
+    if (!entry) return null;
+    const el = typeof entry.deref === 'function' ? entry.deref() : entry;
+    return (el && el.isConnected) ? el : null;
+  };
+
+  const idx = Math.max(1, Number(payload?.index || 1));
+  const clickRef = String(payload?.clickRef || '').trim();
+
+  let target = resolveRef(clickRef) || resolveRef(`vid_${idx}`);
+
+  // Fallback: live universal query if list_videos wasn't called yet
+  if (!target) {
+    const queryAllDeep = (selector) => {
+      const out = [];
+      const visit = (root) => {
+        try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+        try {
+          for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) visit(el.shadowRoot);
+          }
+        } catch (_) {}
+      };
+      visit(document);
+      return out;
+    };
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 12 || r.height <= 12) return false;
+      const st = getComputedStyle(el);
+      return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+    };
+
+    const cards = queryAllDeep(
+      'ytd-rich-item-renderer a#video-title-link, ytd-video-renderer a#video-title, ytd-compact-video-renderer a#thumbnail, [data-e2e="user-post-item"] a, .bili-video-card a[href], a[href*="/watch"], a[href*="/video/"], a[href*="/play/"], a[href*="/episode"]'
+    ).filter(isVisible);
+    const seen = new Set();
+    const dedup = [];
+    for (const c of cards) {
+      const key = c.href || c.innerText?.trim();
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      dedup.push(c);
+    }
+    target = dedup[idx - 1] || null;
+  }
+
+  if (!target) {
+    return { acted: false, message: `Video #${idx} tidak ditemukan.` };
+  }
+
+  try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+  flashClickHighlight(target);
+  const clickable = target.closest?.('a, button, [role="button"], [role="link"]') || target;
+  clickable.click();
+
+  const title = (target.getAttribute?.('title') || target.getAttribute?.('aria-label') || target.innerText || `Video #${idx}`)
+    .replace(/\s+/g, ' ').trim().slice(0, 90);
+  return {
+    acted: true,
+    index: idx,
+    clickRef: clickRef || `vid_${idx}`,
+    title,
+    href: clickable.href || '',
+    message: `Membuka video #${idx}: ${title}`
+  };
+}
+
+function injectedReadVideoInfo() {
+  const isTopFrame = window === window.top;
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+  const firstText = (selectors) => {
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      const t = (el?.innerText || el?.getAttribute?.('content') || el?.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (t) return t;
+    }
+    return '';
+  };
+  const fmtTime = (sec) => {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    const s = Math.floor(sec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`
+      : `${m}:${String(rem).padStart(2, '0')}`;
+  };
+
+  const vids = queryAllDeep('video');
+  vids.sort((a, b) => {
+    const aPlay = !a.paused ? 1 : 0;
+    const bPlay = !b.paused ? 1 : 0;
+    if (aPlay !== bPlay) return bPlay - aPlay;
+    const ra = a.getBoundingClientRect();
+    const rb = b.getBoundingClientRect();
+    return (rb.width * rb.height) - (ra.width * ra.height);
+  });
+  const vid = vids[0] || null;
+  let video = { found: false, playing: false, muted: false, volume: 1, currentTime: 0, duration: 0, durationFormatted: '', area: 0 };
+  if (vid) {
+    const vr = vid.getBoundingClientRect();
+    const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+    video = {
+      found: true,
+      playing: !vid.paused && !vid.ended,
+      muted: !!vid.muted,
+      volume: Number((vid.volume ?? 1).toFixed(2)),
+      currentTime: Number((vid.currentTime || 0).toFixed(1)),
+      duration: Number(dur.toFixed(1)),
+      durationFormatted: fmtTime(dur),
+      area: Math.round(vr.width * vr.height)
+    };
+  }
+
+  if (!isTopFrame) {
+    return { isTopFrame, video };
+  }
+
+  const title = firstText([
+    'h1.ytd-watch-metadata yt-formatted-string',
+    'ytd-watch-metadata h1',
+    '[data-e2e="browse-video-desc"]',
+    '[data-e2e="video-desc"]',
+    'h1.video-title',
+    '.bstar-meta__title',
+    'meta[property="og:title"]',
+    'h1'
+  ]) || document.title || '';
+
+  const channel = firstText([
+    'ytd-watch-metadata ytd-channel-name a',
+    '#owner ytd-channel-name a',
+    '[data-e2e="browse-username"]',
+    '[data-e2e="video-author-uniqueid"]',
+    '.up-name',
+    '.bstar-meta__author',
+    'meta[name="author"]'
+  ]);
+
+  const statsParts = [];
+  const views = firstText([
+    '#info-container #info span',
+    'ytd-video-view-count-renderer',
+    '.view-text',
+    '[data-e2e="video-views"]'
+  ]);
+  const likes = firstText([
+    'like-button-view-model button',
+    '[data-e2e="like-count"]',
+    '[data-e2e="browse-like-count"]',
+    '.video-like-info'
+  ]);
+  if (views) statsParts.push(views);
+  if (likes) statsParts.push(`Likes: ${likes}`);
+
+  const description = firstText([
+    '#description-inline-expander',
+    'ytd-text-inline-expander',
+    '[data-e2e="video-desc"]',
+    '.desc-info-text',
+    'meta[name="description"]'
+  ]).slice(0, 600);
+
+  return {
+    isTopFrame,
+    url: location.href,
+    title: title.slice(0, 180),
+    channel: channel.slice(0, 80),
+    stats: statsParts.join(' | ').slice(0, 160),
+    description,
+    duration: video.durationFormatted,
+    video
+  };
+}
+
+function injectedReadPageText(maxChars) {
+  const title = document.title || '';
+  const url = location.href;
+  const root = document.querySelector('#mw-content-text, article, main, [role="main"]') || document.body;
+  if (!root) return { title, url, text: '', charCount: 0 };
+
+  const clone = root.cloneNode(true);
+  const removeSelectors = [
+    'script', 'style', 'noscript', 'svg', 'canvas', 'iframe',
+    'nav', 'header', 'footer', 'aside',
+    '.mw-editsection', '.navbox', '.vertical-navbox', '.reflist',
+    '[aria-hidden="true"]', '[hidden]'
+  ];
+  try {
+    for (const junk of clone.querySelectorAll(removeSelectors.join(','))) {
+      junk.remove();
+    }
+  } catch (_) {}
+
+  const raw = (clone.innerText || clone.textContent || '')
+    .replace(/\r/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const text = raw.slice(0, maxChars);
+  return { title, url, text, charCount: text.length };
+}
+
+function injectedSearchOnPage(payload) {
+  const query = String(payload?.query || '').trim();
+  const shouldSubmit = payload?.submit !== false;
+  if (!query) return { acted: false, priority: 0, message: 'Query pencarian kosong.' };
+
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 12 || r.height <= 12) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02 && !el.disabled;
+  };
+
+  const searchSelectors = [
+    'input[name="search_query"]',
+    'input[data-e2e="search-user-input"]',
+    'input[type="search"]',
+    '[role="searchbox"]',
+    'input[name="q"]',
+    'input[name="search"]',
+    'input[name="keyword"]',
+    'input[aria-label*="search" i]',
+    'input[aria-label*="cari" i]',
+    'input[placeholder*="search" i]',
+    'input[placeholder*="cari" i]',
+    'form[role="search"] input[type="text"]',
+    'header input[type="text"]'
+  ];
+
+  const findSearchInput = () => {
+    for (const sel of searchSelectors) {
+      const nodes = queryAllDeep(sel).filter(isVisible);
+      if (nodes.length > 0) return nodes[0];
+    }
+    return null;
+  };
+
+  let input = findSearchInput();
+
+  // If collapsed behind a search icon button, click it once and re-check
+  if (!input) {
+    const toggleBtn = queryAllDeep(
+      'button[aria-label*="search" i], button[aria-label*="cari" i], [data-e2e="search-button"], .search-icon'
+    ).filter(isVisible)[0];
+    if (toggleBtn) {
+      flashClickHighlight(toggleBtn);
+      toggleBtn.click();
+      input = findSearchInput();
+    }
+  }
+
+  if (!input) {
+    return { acted: false, priority: 0, message: 'Kotak pencarian tidak ditemukan di halaman ini.' };
+  }
+
+  try { input.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+  flashClickHighlight(input);
+  input.focus();
+
+  // Use native value setter so React/Vue/Polymer/Lit inputs pick up the change reliably
+  if (input.tagName === 'INPUT' || input.tagName === 'TEXTAREA') {
+    const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(input, query);
+    else input.value = query;
+  } else if (input.isContentEditable) {
+    input.textContent = query;
+  }
+
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: query, inputType: 'insertText' }));
+  input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+  if (shouldSubmit) {
+    const enterInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+    input.dispatchEvent(new KeyboardEvent('keydown', enterInit));
+    input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
+    input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
+
+    const form = input.closest?.('form');
+    if (form) {
+      const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button[aria-label*="search" i], button[aria-label*="cari" i], #search-icon-legacy');
+      if (submitBtn && isVisible(submitBtn)) {
+        submitBtn.click();
+      } else if (typeof form.requestSubmit === 'function') {
+        try { form.requestSubmit(); } catch (_) {}
+      } else {
+        try { form.submit(); } catch (_) {}
+      }
+    }
+  }
+
+  return {
+    acted: true,
+    priority: 15,
+    query,
+    message: `Mencari "${query}" di halaman ini.`
+  };
+}
+
+function injectedPlayerControl(payload) {
+  const rawAction = String(payload?.control || payload?.action || '').trim().toLowerCase();
+  const isTopFrame = window === window.top;
+
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
 
   const isVisible = (el) => {
     if (!el) return false;
@@ -530,25 +1338,9 @@ function injectedDomAction(payload) {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
   };
 
-  const queryAllDeep = (selector) => {
-    const out = [];
-    const visit = (root) => {
-      try {
-        out.push(...root.querySelectorAll(selector));
-      } catch (_) {}
-      try {
-        const all = root.querySelectorAll('*');
-        for (const el of all) {
-          if (el.shadowRoot) visit(el.shadowRoot);
-        }
-      } catch (_) {}
-    };
-    visit(document);
-    return out;
-  };
-
   const findBestInViewport = (selectors) => {
     const vh = window.innerHeight || 900;
+    const vw = window.innerWidth || 1600;
     const centerY = vh / 2;
     let best = null;
     let bestDist = Infinity;
@@ -557,8 +1349,7 @@ function injectedDomAction(payload) {
       const nodes = queryAllDeep(sel).filter(isVisible);
       for (const el of nodes) {
         const r = el.getBoundingClientRect();
-        const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < (window.innerWidth || 1600);
-        if (!inView) continue;
+        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
         const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
         if (dist < bestDist) {
           bestDist = dist;
@@ -591,24 +1382,16 @@ function injectedDomAction(payload) {
     return vids[0];
   };
 
-  const clickClickable = (el) => {
+  const clickWithFlash = (el) => {
     const target = el.closest?.('button, a, [role="button"]') || el;
+    flashClickHighlight(target);
     target.click();
     return target;
   };
 
-  if (action === 'scroll_down') {
-    if (!isTopFrame) return { acted: false, priority: 0 };
-    window.scrollBy({ top: Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
-    return { acted: true, priority: 5, message: 'Scroll turun' };
-  }
-  if (action === 'scroll_up') {
-    if (!isTopFrame) return { acted: false, priority: 0 };
-    window.scrollBy({ top: -Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
-    return { acted: true, priority: 5, message: 'Scroll naik' };
-  }
+  const video = findBestVideo();
 
-  if (action === 'play_pause') {
+  if (rawAction === 'play' || rawAction === 'pause' || rawAction === 'toggle_play' || rawAction === 'play_pause') {
     const playerBtn = findBestInViewport([
       'button.ytp-play-button',
       '.bpx-player-ctrl-play',
@@ -619,32 +1402,51 @@ function injectedDomAction(payload) {
       '.vjs-play-control',
       '.jw-icon-playback',
       '.dplayer-play-icon',
-      '.art-control-playAndPause'
+      '.art-control-playAndPause',
+      'button[aria-label*="Play" i]',
+      'button[aria-label*="Pause" i]'
     ]);
-    const video = findBestVideo();
+    if (video) {
+      if (rawAction === 'play') {
+        if (video.paused) {
+          flashClickHighlight(video);
+          video.play().catch(() => { if (playerBtn) clickWithFlash(playerBtn); });
+        }
+        return { acted: true, priority: 14, playing: true, message: 'Video diputar' };
+      }
+      if (rawAction === 'pause') {
+        if (!video.paused) {
+          flashClickHighlight(video);
+          video.pause();
+        }
+        return { acted: true, priority: 14, playing: false, message: 'Video dijeda' };
+      }
+    }
     if (playerBtn) {
-      clickClickable(playerBtn);
+      clickWithFlash(playerBtn);
       return { acted: true, priority: 14, message: 'Toggle Play/Pause pemutar video' };
     }
     if (video) {
+      flashClickHighlight(video);
       if (video.paused) {
         video.play().catch(() => {});
-        return { acted: true, priority: 12, message: 'Video diputar' };
-      } else {
-        video.pause();
-        return { acted: true, priority: 12, message: 'Video dijeda' };
+        return { acted: true, priority: 12, playing: true, message: 'Video diputar' };
       }
+      video.pause();
+      return { acted: true, priority: 12, playing: false, message: 'Video dijeda' };
     }
-    const audio = document.querySelector('audio');
+    const audio = queryAllDeep('audio')[0];
     if (audio) {
-      if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+      if (rawAction === 'play') audio.play().catch(() => {});
+      else if (rawAction === 'pause') audio.pause();
+      else if (audio.paused) audio.play().catch(() => {});
+      else audio.pause();
       return { acted: true, priority: 8, message: audio.paused ? 'Audio dijeda' : 'Audio diputar' };
     }
     return { acted: false, priority: 0, message: 'Tidak ada pemutar media di halaman ini' };
   }
 
-  if (action === 'mute' || action === 'unmute' || action === 'toggle_mute') {
-    const video = findBestVideo();
+  if (rawAction === 'mute' || rawAction === 'unmute' || rawAction === 'toggle_mute') {
     const muteBtn = findBestInViewport([
       'button.ytp-mute-button',
       '[data-e2e="video-sound"]',
@@ -662,101 +1464,374 @@ function injectedDomAction(payload) {
       'button[aria-label*="Bisukan" i]',
       'button[aria-label*="Suara" i]'
     ]);
-
     const currentlyMuted = video ? (video.muted || video.volume === 0) : null;
-    if (action === 'mute' && currentlyMuted === true) {
-      return { acted: true, priority: 10, message: 'Video sudah dalam kondisi mute' };
+    if (rawAction === 'mute' && currentlyMuted === true) {
+      return { acted: true, priority: 10, muted: true, message: 'Video sudah dalam kondisi mute' };
     }
-    if (action === 'unmute' && currentlyMuted === false) {
-      return { acted: true, priority: 10, message: 'Suara video sudah aktif' };
+    if (rawAction === 'unmute' && currentlyMuted === false) {
+      return { acted: true, priority: 10, muted: false, message: 'Suara video sudah aktif' };
     }
-
     if (muteBtn) {
-      clickClickable(muteBtn);
-      // Sync underlying <video> property if explicit mute/unmute didn't flip immediately
+      clickWithFlash(muteBtn);
       if (video) {
-        if (action === 'mute' && !video.muted) video.muted = true;
-        if (action === 'unmute') {
+        if (rawAction === 'mute' && !video.muted) video.muted = true;
+        if (rawAction === 'unmute') {
           video.muted = false;
           if (video.volume === 0) video.volume = 0.6;
         }
       }
-      const stateLabel = action === 'mute'
-        ? 'Video dibisukan'
-        : (action === 'unmute' ? 'Suara video dinyalakan' : (video?.muted ? 'Video dibisukan' : 'Suara video dinyalakan'));
-      return { acted: true, priority: 15, message: stateLabel };
+      const nextMuted = rawAction === 'mute' ? true : (rawAction === 'unmute' ? false : !!video?.muted);
+      return { acted: true, priority: 15, muted: nextMuted, message: nextMuted ? 'Video dibisukan' : 'Suara video dinyalakan' };
     }
-
     if (video) {
-      const nextMuted = action === 'mute' ? true : (action === 'unmute' ? false : !video.muted);
+      flashClickHighlight(video);
+      const nextMuted = rawAction === 'mute' ? true : (rawAction === 'unmute' ? false : !video.muted);
       video.muted = nextMuted;
       if (!nextMuted && video.volume === 0) video.volume = 0.6;
-      return { acted: true, priority: 12, message: nextMuted ? 'Video dibisukan' : 'Suara video dinyalakan' };
+      return { acted: true, priority: 12, muted: nextMuted, message: nextMuted ? 'Video dibisukan' : 'Suara video dinyalakan' };
     }
-
-    // Fallback keyboard 'm' on top frame only (low priority so any real <video> iframe wins)
     if (isTopFrame) {
-      const target = document.activeElement || document.body;
-      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
-      target.dispatchEvent(new KeyboardEvent('keyup', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
+      const t = document.activeElement || document.body;
+      t.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
+      t.dispatchEvent(new KeyboardEvent('keyup', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
       return { acted: true, priority: 2, message: 'Toggle mute (tombol M) dikirim' };
     }
     return { acted: false, priority: 0, message: 'Pemutar video tidak ditemukan' };
   }
 
-  if (action === 'volume_up' || action === 'volume_down') {
-    const media = findBestVideo() || document.querySelector('audio');
-    if (!media) {
-      return { acted: false, priority: 0, message: 'Tidak ada elemen video/audio di halaman ini' };
-    }
+  if (rawAction === 'volume_up' || rawAction === 'volume_down') {
+    const media = video || queryAllDeep('audio')[0];
+    if (!media) return { acted: false, priority: 0, message: 'Tidak ada elemen video/audio di halaman ini' };
     const rawStep = Number(payload?.step);
     const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(0.5, rawStep) : 0.18;
-    const delta = action === 'volume_up' ? step : -step;
+    const delta = rawAction === 'volume_up' ? step : -step;
     if (delta > 0 && media.muted) media.muted = false;
     const nextVol = Math.max(0, Math.min(1, Number((media.volume + delta).toFixed(2))));
     media.volume = nextVol;
     if (nextVol === 0) media.muted = true;
-    return { acted: true, priority: 13, message: `Volume pemutar video diatur ke ${Math.round(nextVol * 100)}%` };
+    flashClickHighlight(media);
+    return { acted: true, priority: 13, volume: nextVol, message: `Volume pemutar video diatur ke ${Math.round(nextVol * 100)}%` };
   }
 
-  if (action === 'bookmark_video' || action === 'save_video') {
-    const selectors = [
+  if (rawAction === 'fullscreen') {
+    const fsBtn = findBestInViewport([
+      'button.ytp-fullscreen-button',
+      '.bpx-player-ctrl-full',
+      '.bilibili-player-video-btn-fullscreen',
+      '[data-e2e="fullscreen-icon"]',
+      '[data-plyr="fullscreen"]',
+      '.vjs-fullscreen-control',
+      '.jw-icon-fullscreen',
+      '.dplayer-full-icon',
+      '.art-control-fullscreen',
+      'button[aria-label*="Full screen" i]',
+      'button[aria-label*="Fullscreen" i]',
+      'button[aria-label*="Layar penuh" i]'
+    ]);
+    if (fsBtn) {
+      clickWithFlash(fsBtn);
+      return { acted: true, priority: 15, message: 'Toggle fullscreen pemutar video' };
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return { acted: true, priority: 12, message: 'Keluar dari fullscreen' };
+    }
+    if (video && typeof video.requestFullscreen === 'function') {
+      flashClickHighlight(video);
+      video.requestFullscreen().catch(() => {});
+      return { acted: true, priority: 12, message: 'Masuk fullscreen video' };
+    }
+    return { acted: false, priority: 0, message: 'Tombol fullscreen tidak ditemukan' };
+  }
+
+  if (rawAction === 'seek') {
+    const hasPercent = payload?.percent !== undefined && payload?.percent !== null && Number.isFinite(Number(payload.percent));
+    const hasDelta = payload?.deltaSeconds !== undefined && payload?.deltaSeconds !== null && Number.isFinite(Number(payload.deltaSeconds));
+    if (video && Number.isFinite(video.duration) && video.duration > 0) {
+      let targetTime = video.currentTime || 0;
+      if (hasPercent) {
+        const pct = Math.max(0, Math.min(100, Number(payload.percent)));
+        targetTime = (pct / 100) * video.duration;
+      } else if (hasDelta) {
+        targetTime = Math.max(0, Math.min(video.duration, targetTime + Number(payload.deltaSeconds)));
+      }
+      video.currentTime = targetTime;
+      const slider = findBestInViewport(['.ytp-progress-bar', '[role="slider"]', 'input[type="range"]']);
+      flashClickHighlight(slider || video);
+      return {
+        acted: true,
+        priority: 15,
+        currentTime: Number(targetTime.toFixed(1)),
+        duration: Number(video.duration.toFixed(1)),
+        message: `Seek ke ${Math.round(targetTime)}s`
+      };
+    }
+    // Fallback to role="slider" click if percent provided
+    const slider = findBestInViewport(['.ytp-progress-bar', '[role="slider"]', 'input[type="range"]']);
+    if (slider && hasPercent) {
+      const pct = Math.max(0, Math.min(100, Number(payload.percent))) / 100;
+      const r = slider.getBoundingClientRect();
+      const clientX = r.left + r.width * pct;
+      const clientY = r.top + r.height / 2;
+      flashClickHighlight(slider);
+      slider.dispatchEvent(new MouseEvent('mousedown', { clientX, clientY, bubbles: true }));
+      slider.dispatchEvent(new MouseEvent('mouseup', { clientX, clientY, bubbles: true }));
+      slider.dispatchEvent(new MouseEvent('click', { clientX, clientY, bubbles: true }));
+      return { acted: true, priority: 10, message: `Seek slider ke ${Math.round(pct * 100)}%` };
+    }
+    return { acted: false, priority: 0, message: 'Pemutar/slider seek tidak ditemukan' };
+  }
+
+  if (rawAction === 'like') {
+    const btn = findBestInViewport([
+      'like-button-view-model button',
+      'button[aria-label*="like this video" i]',
+      '[data-e2e="like-icon"]',
+      '[data-e2e="browse-like-icon"]',
+      '[data-testid="like"]',
+      '.video-like',
+      'button[aria-label*="Suka" i]',
+      'button[aria-label*="Like" i]'
+    ]);
+    if (btn) {
+      clickWithFlash(btn);
+      return { acted: true, priority: 14, message: 'Tombol Like diklik' };
+    }
+    return { acted: false, priority: 0, message: 'Tombol Like tidak ditemukan' };
+  }
+
+  if (rawAction === 'save' || rawAction === 'bookmark' || rawAction === 'bookmark_video' || rawAction === 'save_video') {
+    const btn = findBestInViewport([
       '[data-e2e="undefined-icon"]',
       '[data-e2e="bookmark-icon"]',
       '[data-e2e="browse-bookmark-icon"]',
+      '.video-fav',
       'button[aria-label*="Add to Favorites" i]',
       'button[aria-label*="Remove from Favorites" i]',
       'button[aria-label*="Bookmark" i]',
       'button[aria-label*="Save" i]',
       'button[aria-label*="Simpan" i]',
       'button[aria-label*="Favorit" i]'
-    ];
-    const btn = findBestInViewport(selectors);
+    ]);
     if (btn) {
-      clickClickable(btn);
-      return { acted: true, priority: 15, message: 'Tombol Save/Bookmark video diklik' };
+      clickWithFlash(btn);
+      return { acted: true, priority: 15, message: 'Tombol Save/Bookmark diklik' };
     }
-    return { acted: false, priority: 0, message: 'Tombol Save/Bookmark tidak ditemukan di halaman ini' };
+    return { acted: false, priority: 0, message: 'Tombol Save/Bookmark tidak ditemukan' };
   }
 
-  if (action === 'like') {
-    const selectors = [
-      'like-button-view-model button',
-      'button[aria-label*="like this video" i]',
-      'button[aria-label*="Suka" i]',
-      '[data-e2e="like-icon"]',
-      '[data-e2e="browse-like-icon"]',
-      '[data-testid="like"]',
-      'button[aria-label*="Like" i]'
-    ];
-    const btn = findBestInViewport(selectors);
+  if (rawAction === 'comment') {
+    const btn = findBestInViewport([
+      '[data-e2e="comment-icon"]',
+      '[data-e2e="browse-comment-icon"]',
+      '#placeholder-area',
+      'button[aria-label*="Comment" i]',
+      'button[aria-label*="Komentar" i]',
+      '#comments'
+    ]);
     if (btn) {
-      clickClickable(btn);
-      return { acted: true, priority: 14, message: 'Tombol Like diklik' };
+      try { btn.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+      clickWithFlash(btn);
+      return { acted: true, priority: 14, message: 'Bagian komentar dibuka' };
     }
-    return { acted: false, priority: 0, message: 'Tombol Like tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Tombol/kolom komentar tidak ditemukan' };
   }
 
+  if (rawAction === 'share') {
+    const btn = findBestInViewport([
+      '[data-e2e="share-icon"]',
+      '[data-e2e="browse-share-icon"]',
+      '.video-share',
+      'button[aria-label*="Share" i]',
+      'button[aria-label*="Bagikan" i]'
+    ]);
+    if (btn) {
+      clickWithFlash(btn);
+      return { acted: true, priority: 14, message: 'Tombol Share diklik' };
+    }
+    return { acted: false, priority: 0, message: 'Tombol Share tidak ditemukan' };
+  }
+
+  return { acted: false, priority: 0, message: `Kontrol pemutar '${rawAction}' tidak dikenali` };
+}
+
+function injectedClickElement(payload) {
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 4 || r.height <= 4) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  let target = null;
+  const clickRef = String(payload?.clickRef || '').trim();
+  if (clickRef && window.__coredeckRefs && window.__coredeckRefs[clickRef]) {
+    const entry = window.__coredeckRefs[clickRef];
+    const el = typeof entry.deref === 'function' ? entry.deref() : entry;
+    if (el && el.isConnected) target = el;
+  }
+
+  if (!target && payload?.selector) {
+    target = queryAllDeep(String(payload.selector)).filter(isVisible)[0] || null;
+  }
+
+  if (!target && payload?.text) {
+    const q = String(payload.text).trim().toLowerCase();
+    const candidates = queryAllDeep('a, button, [role="button"], [role="link"], input[type="submit"], [tabindex]').filter(isVisible);
+    target = candidates.find((el) => {
+      const hay = `${el.innerText || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase();
+      return hay.includes(q);
+    }) || null;
+  }
+
+  if (!target) {
+    return { acted: false, priority: 0, message: 'Elemen target tidak ditemukan.' };
+  }
+
+  try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+  flashClickHighlight(target);
+  target.click();
+  const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'elemen')
+    .replace(/\s+/g, ' ').trim().slice(0, 50);
+  return { acted: true, priority: 12, message: `Mengklik "${label}"` };
+}
+
+function injectedDomAction(payload) {
+  const action = String(payload?.action || '').toLowerCase();
+  const isTopFrame = window === window.top;
+
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 4 || r.height <= 4) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+
+  const findBestInViewport = (selectors) => {
+    const vh = window.innerHeight || 900;
+    const centerY = vh / 2;
+    let best = null;
+    let bestDist = Infinity;
+    for (const sel of selectors) {
+      const nodes = queryAllDeep(sel).filter(isVisible);
+      for (const el of nodes) {
+        const r = el.getBoundingClientRect();
+        const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < (window.innerWidth || 1600);
+        if (!inView) continue;
+        const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = el;
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  };
+
+  const clickClickable = (el) => {
+    const target = el.closest?.('button, a, [role="button"]') || el;
+    flashClickHighlight(target);
+    target.click();
+    return target;
+  };
+
+  if (action === 'scroll_down') {
+    if (!isTopFrame) return { acted: false, priority: 0 };
+    window.scrollBy({ top: Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
+    return { acted: true, priority: 5, message: 'Scroll turun' };
+  }
+  if (action === 'scroll_up') {
+    if (!isTopFrame) return { acted: false, priority: 0 };
+    window.scrollBy({ top: -Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
+    return { acted: true, priority: 5, message: 'Scroll naik' };
+  }
   if (action === 'next') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     const btn = findBestInViewport([
@@ -773,7 +1848,6 @@ function injectedDomAction(payload) {
     window.scrollBy({ top: window.innerHeight, behavior: 'smooth' });
     return { acted: true, priority: 5, message: 'Lanjut ke item berikutnya' };
   }
-
   if (action === 'prev') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     const btn = findBestInViewport([
@@ -789,31 +1863,17 @@ function injectedDomAction(payload) {
     history.back();
     return { acted: true, priority: 5, message: 'Kembali ke halaman sebelumnya' };
   }
-
-  if (action === 'click_video') {
-    if (!isTopFrame) return { acted: false, priority: 0 };
-    const idx = Math.max(1, Number(payload?.index || 1)) - 1;
-    const cards = Array.from(document.querySelectorAll(
-      'ytd-rich-item-renderer a#video-title-link, ytd-video-renderer a#video-title, ytd-compact-video-renderer a#thumbnail, a[href*="/watch?v="]'
-    )).filter(isVisible);
-    if (cards[idx]) {
-      cards[idx].click();
-      return { acted: true, priority: 10, message: `Membuka video #${idx + 1}` };
-    }
-    return { acted: false, priority: 0, message: `Video #${idx + 1} tidak ditemukan` };
-  }
-
   if (action === 'click_text') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     const q = String(payload?.text || '').trim().toLowerCase();
     if (!q) return { acted: false, priority: 0, message: 'Target teks kosong' };
-    const candidates = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]')).filter(isVisible);
+    const candidates = queryAllDeep('a, button, [role="button"], input[type="submit"]').filter(isVisible);
     const match = candidates.find((el) => {
       const t = ((el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '')).toLowerCase();
       return t.includes(q);
     });
     if (match) {
-      match.click();
+      clickClickable(match);
       return { acted: true, priority: 10, message: `Mengklik "${(match.innerText || match.getAttribute('aria-label') || q).trim().slice(0, 40)}"` };
     }
     return { acted: false, priority: 0, message: `Elemen "${q}" tidak ditemukan` };
@@ -869,7 +1929,7 @@ function injectedWhatsAppSend(text) {
   return { sent: true, text };
 }
 
-// Keepalive alarm (30s) + 20s ping interval to prevent MV3 service worker sleep in Helium/Chromium
+// Keepalive alarm + 16s ping interval to prevent MV3 service worker sleep in Helium/Chromium
 chrome.alarms.create('coredeck_keepalive', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'coredeck_keepalive') {

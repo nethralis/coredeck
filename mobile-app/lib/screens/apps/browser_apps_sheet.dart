@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 
 Future<void> showBrowserAppsSheet(
@@ -10,20 +11,12 @@ Future<void> showBrowserAppsSheet(
   ConnectionManager connectionManager, {
   int initialSegment = 0, // 0 = Helium / Browser, 1 = WhatsApp Web
 }) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.90,
-      child: _BrowserAppsSheetBody(
-        connectionManager: connectionManager,
-        initialSegment: initialSegment,
-      ),
+    heightFactor: 0.90,
+    builder: (_) => _BrowserAppsSheetBody(
+      connectionManager: connectionManager,
+      initialSegment: initialSegment,
     ),
   );
 }
@@ -173,34 +166,38 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
     if (text.isEmpty || _busy) return;
     HapticFeedback.mediumImpact();
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Konfirmasi Kirim WhatsApp'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Kirim pesan ke "${_waChatName ?? 'Chat Aktif'}" di WhatsApp Web?',
-              style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.secondary),
+      title: 'Konfirmasi Kirim WhatsApp',
+      icon: Icons.send_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Kirim',
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Kirim pesan ke "${_waChatName ?? 'Chat Aktif'}" di WhatsApp Web?',
+            style: const TextStyle(fontSize: 12.5, color: GlassDialogTokens.textMuted),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: GlassDialogTokens.fieldFill,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: GlassDialogTokens.hairline),
             ),
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Theme.of(ctx).colorScheme.surface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Theme.of(ctx).dividerColor),
+            child: Text(
+              text,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+                color: GlassDialogTokens.textPrimary,
               ),
-              child: Text(text, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
             ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Kirim')),
+          ),
         ],
       ),
     );
@@ -326,9 +323,9 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '1. Buka chrome://extensions di Helium -> aktifkan Developer mode.\n'
-                      '2. Klik Load unpacked -> pilih folder browser-extension CoreDeck.\n'
-                      '3. Salin token lokal di bawah ini dan paste ke popup extension.',
+                      '1. Buka chrome://extensions di Helium lalu aktifkan Developer mode.\n'
+                      '2. Klik Load unpacked lalu pilih folder browser-extension CoreDeck.\n'
+                      '3. Salin token lokal di bawah ini dan tempel ke popup extension.',
                       style: TextStyle(fontSize: 11.5, color: muted, height: 1.4),
                     ),
                     const SizedBox(height: 10),

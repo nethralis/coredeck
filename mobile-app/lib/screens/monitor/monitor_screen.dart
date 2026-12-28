@@ -8,6 +8,7 @@ import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
 import '../../core/ui_style_prefs.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 
 class MonitorScreen extends StatefulWidget {
@@ -169,17 +170,12 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
       if (!mounted) return;
       bool autoSleep = _runtimeStatus?.watcherAutoSleep ?? false;
 
-      final selected = await showModalBottomSheet<WatchableProcess>(
+      final selected = await showGlassBottomSheet<WatchableProcess>(
         context: context,
-        isScrollControlled: true,
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        ),
+        heightFactor: 0.78,
+        showDragHandle: true,
         builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setSheetState) => FractionallySizedBox(
-            heightFactor: 0.78,
-            child: Column(
+          builder: (ctx, setSheetState) => Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
@@ -232,7 +228,6 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                 ),
               ],
             ),
-          ),
         ),
       );
 

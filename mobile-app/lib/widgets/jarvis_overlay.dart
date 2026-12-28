@@ -546,22 +546,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 final bool snappedLeft = effectiveNormX < 0.5;
 
                 double hiddenStripLeft = snappedLeft
-                    ? bounds.left
-                    : (bounds.right + orbSize - hiddenTabW);
-                // Strictly lock collapsed Nara edge tab INSIDE the 16:9 video frame (NEVER spill into black bars!)
-                if (videoRect != null) {
-                  hiddenStripLeft = _safeClamp(
-                    hiddenStripLeft,
-                    videoRect.left,
-                    math.max(videoRect.left, videoRect.right - hiddenTabW),
-                  );
-                } else {
-                  hiddenStripLeft = _safeClamp(
-                    hiddenStripLeft,
-                    safePad.left,
-                    math.max(safePad.left, viewport.width - safePad.right - hiddenTabW),
-                  );
-                }
+                    ? (videoRect != null ? videoRect.left : safePad.left)
+                    : (videoRect != null
+                        ? math.max(videoRect.left, videoRect.right - hiddenTabW)
+                        : math.max(safePad.left, viewport.width - safePad.right - hiddenTabW));
 
                 final double hiddenMinTop = videoRect != null ? videoRect.top : bounds.top;
                 final double hiddenMaxTop = videoRect != null

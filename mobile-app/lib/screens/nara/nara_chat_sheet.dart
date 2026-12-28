@@ -1538,7 +1538,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             ),
           ],
           Text(
-            msg.text,
+            JarvisController.sanitizeVisibleText(msg.text).trim(),
             style: TextStyle(
               color: textColor,
               fontSize: 13.5,
@@ -1823,8 +1823,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     }
 
     // 3. Left-aligned streaming live Nara reply bubble (locked permanently into history on barge-in!)
-    final liveReplyText = ctrl.liveOutputText.trim().isNotEmpty
-        ? ctrl.liveOutputText.trim()
+    final liveReplyText = JarvisController.sanitizeVisibleText(ctrl.liveOutputText).trim().isNotEmpty
+        ? JarvisController.sanitizeVisibleText(ctrl.liveOutputText).trim()
         : (ctrl.isEnglish ? 'Speaking...' : 'Berbicara...');
     final liveProviderLabel = ctrl.activeProviderLabel ?? 'Gemini Live';
 

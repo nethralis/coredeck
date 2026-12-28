@@ -72,8 +72,35 @@ if (-not (Test-Path $exe)) {
     throw "CoreDeck.Agent.exe tidak ditemukan di $dstFull"
 }
 
-Write-Host "Menjalankan ulang CoreDeck.Agent.exe di System Tray (detached via explorer.exe)..."
-Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
+$hasTask = $false
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $null = & schtasks.exe /Query /TN "CoreDeckAgent" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $hasTask = $true
+    }
+} catch {
+    $hasTask = $false
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+
+if ($hasTask) {
+    Write-Host "Menjalankan ulang CoreDeck.Agent lewat Task Scheduler (CoreDeckAgent, Elevated Administrator)..."
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & schtasks.exe /Run /TN "CoreDeckAgent" | Out-Null
+    $taskExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($taskExit -ne 0) {
+        Write-Host "Task Scheduler gagal dijalankan (exit=$taskExit), fallback ke explorer.exe..."
+        Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
+    }
+} else {
+    Write-Host "Menjalankan ulang CoreDeck.Agent.exe di System Tray (detached via explorer.exe)..."
+    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
+}
 
 $health = $null
 for ($i = 0; $i -lt 8; $i++) {

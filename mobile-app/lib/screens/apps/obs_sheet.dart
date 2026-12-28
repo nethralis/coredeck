@@ -3,21 +3,14 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/glass_dialog.dart';
 import '../media/phone_webcam_screen.dart';
 
 Future<void> showObsControlSheet(BuildContext context, ConnectionManager connectionManager) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.72,
-      child: _ObsSheetBody(connectionManager: connectionManager),
-    ),
+    heightFactor: 0.72,
+    builder: (_) => _ObsSheetBody(connectionManager: connectionManager),
   );
 }
 

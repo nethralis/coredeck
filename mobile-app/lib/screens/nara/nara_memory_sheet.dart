@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 import '../../widgets/undo_toast.dart';
@@ -16,8 +17,9 @@ Future<void> showNaraMemorySheet(
   JarvisController? jarvisController,
   String? initialTrigger,
 }) {
-  return showSpringModalSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
+    heightFactor: 0.86,
     builder: (ctx) => NaraMemorySheet(
       connectionManager: connectionManager,
       jarvisController: jarvisController,
@@ -172,22 +174,44 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     }
     if (!mounted) return;
 
-    final raw = await showDialog<String>(
+    final raw = await showGlassDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Import Nara Memory (JSON)'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 7,
-          style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
-          decoration: const InputDecoration(
-            hintText: '[{"triggerPhrase":"mode fokus","actionType":"hotkey","actionPayload":"F11"}]',
-          ),
+      builder: (ctx) => GlassDialogShell(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Import Nara Memory (JSON)',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              maxLines: 7,
+              style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                hintText:
+                    '[{"triggerPhrase":"mode fokus","actionType":"hotkey","actionPayload":"F11"}]',
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Batal'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, ctrl.text),
+                  child: const Text('Import'),
+                ),
+              ],
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Import')),
-        ],
       ),
     );
     ctrl.dispose();
@@ -227,16 +251,29 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     String actionType = existing?.actionType ?? initialType ?? 'hotkey';
     final jarvis = widget.jarvisController;
 
-    final saved = await showDialog<bool>(
+    const actionLabels = <String, String>{
+      'hotkey': 'Hotkey Keyboard (mis. F11 / CTRL+SHIFT+T)',
+      'open_app': 'Buka Aplikasi (mis. helium / discord)',
+      'open_url': 'Buka URL (https://...)',
+      'window_action': 'Aksi Window (minimize / maximize)',
+      'macro': 'Macro Multi-Step (dipisah ;)',
+      'instruction': 'Instruksi Custom untuk Nara',
+    };
+
+    final saved = await showGlassDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text(existing == null ? 'Tambah Nara Memory' : 'Edit Nara Memory'),
-          content: SingleChildScrollView(
+        builder: (ctx, setDlg) => GlassDialogShell(
+          child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  existing == null ? 'Tambah Nara Memory' : 'Edit Nara Memory',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 14),
                 Row(
                   children: [
                     Expanded(
@@ -280,20 +317,60 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: actionType,
-                  decoration: const InputDecoration(labelText: 'Jenis Aksi'),
-                  items: const [
-                    DropdownMenuItem(value: 'hotkey', child: Text('Hotkey Keyboard (mis. F11 / CTRL+SHIFT+T)')),
-                    DropdownMenuItem(value: 'open_app', child: Text('Buka Aplikasi (mis. helium / discord)')),
-                    DropdownMenuItem(value: 'open_url', child: Text('Buka URL (https://...)')),
-                    DropdownMenuItem(value: 'window_action', child: Text('Aksi Window (minimize / maximize)')),
-                    DropdownMenuItem(value: 'macro', child: Text('Macro Multi-Step (dipisah ;)')),
-                    DropdownMenuItem(value: 'instruction', child: Text('Instruksi Custom untuk Nara')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDlg(() => actionType = v);
+                const Text(
+                  'Jenis Aksi',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: GlassDialogTokens.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TactilePress(
+                  onTap: () async {
+                    final picked = await showGlassOptionsSheet<String>(
+                      context: ctx,
+                      title: 'Pilih Jenis Aksi',
+                      options: [
+                        for (final entry in actionLabels.entries)
+                          GlassOptionItem<String>(
+                            value: entry.key,
+                            label: entry.value,
+                            selected: entry.key == actionType,
+                          ),
+                      ],
+                    );
+                    if (picked != null) {
+                      setDlg(() => actionType = picked);
+                    }
                   },
+                  pressedScale: 0.98,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: GlassDialogTokens.fieldFill,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: GlassDialogTokens.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            actionLabels[actionType] ?? actionType,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 19,
+                          color: GlassDialogTokens.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -318,26 +395,36 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                     hintText: 'Penjelasan singkat untuk Nara',
                   ),
                 ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Batal'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        if (triggerCtrl.text.trim().isEmpty || payloadCtrl.text.trim().isEmpty) {
+                          return;
+                        }
+                        await _deck.saveNaraMemory(
+                          id: existing?.id,
+                          triggerPhrase: triggerCtrl.text.trim(),
+                          actionType: actionType,
+                          actionPayload: payloadCtrl.text.trim(),
+                          description: descCtrl.text.trim(),
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      },
+                      child: const Text('Simpan'),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
-            FilledButton(
-              onPressed: () async {
-                if (triggerCtrl.text.trim().isEmpty || payloadCtrl.text.trim().isEmpty) return;
-                await _deck.saveNaraMemory(
-                  id: existing?.id,
-                  triggerPhrase: triggerCtrl.text.trim(),
-                  actionType: actionType,
-                  actionPayload: payloadCtrl.text.trim(),
-                  description: descCtrl.text.trim(),
-                );
-                if (ctx.mounted) Navigator.pop(ctx, true);
-              },
-              child: const Text('Simpan'),
-            ),
-          ],
         ),
       ),
     );
@@ -355,74 +442,55 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final mq = MediaQuery.of(context);
 
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 680, maxHeight: mq.size.height * 0.86),
-        child: GlassSurface(
-          enableBlur: true,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-          child: SafeArea(
-            top: false,
-            child: Column(
+    return SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+            child: Row(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 4),
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: theme.dividerColor,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-                  child: Row(
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Nara Memory', style: theme.textTheme.titleMedium),
-                            Text(
-                              'Skill & trigger permanen di SQLite PC',
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_refreshing)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-                          ),
-                        ),
-                      IconButton(
-                        tooltip: 'Export JSON',
-                        onPressed: _items.isEmpty ? null : _exportJson,
-                        icon: const Icon(Icons.upload_file_rounded, size: 19),
-                      ),
-                      IconButton(
-                        tooltip: 'Import JSON',
-                        onPressed: _importJson,
-                        icon: const Icon(Icons.download_rounded, size: 19),
-                      ),
-                      IconButton(
-                        tooltip: 'Tutup',
-                        onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 20),
+                      Text('Nara Memory', style: theme.textTheme.titleMedium),
+                      Text(
+                        'Skill & trigger permanen di SQLite PC',
+                        style: theme.textTheme.bodySmall,
                       ),
                     ],
                   ),
                 ),
-                Divider(height: 1, color: theme.dividerColor),
+                if (_refreshing)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Export JSON',
+                  onPressed: _items.isEmpty ? null : _exportJson,
+                  icon: const Icon(Icons.upload_file_rounded, size: 19),
+                ),
+                IconButton(
+                  tooltip: 'Import JSON',
+                  onPressed: _importJson,
+                  icon: const Icon(Icons.download_rounded, size: 19),
+                ),
+                IconButton(
+                  tooltip: 'Tutup',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: theme.dividerColor),
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
@@ -570,21 +638,18 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                     ],
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () => _openEditor(),
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('Tambah Memory Baru'),
-                    ),
-                  ),
-                ),
-              ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => _openEditor(),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Tambah Memory Baru'),
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

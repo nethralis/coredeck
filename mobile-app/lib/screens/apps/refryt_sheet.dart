@@ -5,21 +5,14 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 
 Future<void> showRefrytSheet(BuildContext context, ConnectionManager connectionManager) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.88,
-      child: _RefrytSheetBody(connectionManager: connectionManager),
-    ),
+    heightFactor: 0.88,
+    builder: (_) => _RefrytSheetBody(connectionManager: connectionManager),
   );
 }
 

@@ -39,6 +39,7 @@ public sealed record DiscordConfigRequest(string? ClientId, string? ClientSecret
 public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, string? ChannelQuery, bool Disconnect = false);
 public sealed record DiscordVoiceSettingsRequest(bool? Mute = null, bool? Deaf = null);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
+public sealed record NaraSttJsonRequest(string? AudioBase64, string? MimeType = null, string? Locale = null);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
 public sealed record NaraConfigRequest(
     string? Provider = null,
@@ -689,6 +690,79 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var snapshot = await _nara.GetUsageSnapshotAsync(ct);
             return Results.Ok(snapshot);
+        });
+
+        app.MapPost("/api/v1/nara/stt", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            const int maxSttBytes = 10 * 1024 * 1024;
+            var contentType = ctx.Request.ContentType ?? string.Empty;
+            var locale = ctx.Request.Query["locale"].FirstOrDefault();
+            var mimeType = ctx.Request.Query["mimeType"].FirstOrDefault();
+            byte[] audioBytes;
+
+            if (contentType.Contains("application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                NaraSttJsonRequest? body;
+                try
+                {
+                    body = await ctx.Request.ReadFromJsonAsync<NaraSttJsonRequest>(cancellationToken: ct);
+                }
+                catch
+                {
+                    return Results.BadRequest(new { ok = false, text = "", error = "invalid_json" });
+                }
+
+                if (body is null || string.IsNullOrWhiteSpace(body.AudioBase64))
+                {
+                    return Results.BadRequest(new { ok = false, text = "", error = "empty_audio" });
+                }
+
+                try
+                {
+                    audioBytes = Convert.FromBase64String(body.AudioBase64.Trim());
+                }
+                catch
+                {
+                    return Results.BadRequest(new { ok = false, text = "", error = "invalid_base64" });
+                }
+
+                locale = !string.IsNullOrWhiteSpace(body.Locale) ? body.Locale : locale;
+                mimeType = !string.IsNullOrWhiteSpace(body.MimeType) ? body.MimeType : mimeType;
+            }
+            else
+            {
+                using var ms = new MemoryStream();
+                var buffer = new byte[16 * 1024];
+                int read;
+                while ((read = await ctx.Request.Body.ReadAsync(buffer, ct)) > 0)
+                {
+                    if (ms.Length + read > maxSttBytes)
+                    {
+                        return Results.Json(new { ok = false, text = "", error = "audio_too_large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
+                    }
+                    ms.Write(buffer, 0, read);
+                }
+                audioBytes = ms.ToArray();
+                if (string.IsNullOrWhiteSpace(mimeType)) mimeType = contentType;
+            }
+
+            if (audioBytes.Length == 0)
+            {
+                return Results.BadRequest(new { ok = false, text = "", error = "empty_audio" });
+            }
+
+            var stt = await _nara.TranscribeAudioGroqWhisperAsync(audioBytes, mimeType, locale, ct);
+            return Results.Ok(new
+            {
+                ok = stt.Ok,
+                text = stt.Text,
+                language = stt.Language,
+                latencyMs = stt.LatencyMs,
+                provider = stt.Provider,
+                model = stt.Model,
+                rejectedNonLatin = stt.RejectedNonLatin,
+                error = stt.Error
+            });
         });
 
         app.MapPost("/api/v1/nara/tts", async (NaraTtsRequest req, CancellationToken ct) =>

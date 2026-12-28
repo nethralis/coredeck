@@ -438,4 +438,105 @@ public sealed class MediaModulesTests
         Assert.Equal((ushort)0xBB, vkPlus);
         Assert.Equal((ushort)0xBD, vkMinus);
     }
+
+    [Fact]
+    public void PhoneMicService_DefaultNoLoopback_AndIndependentLoopbackToggle()
+    {
+        // Virtual cable detection strictly identifies virtual cables and rejects regular speakers
+        Assert.True(PhoneMicService.IsVirtualCableDeviceName("CABLE Input (VB-Audio Virtual Cable)"));
+        Assert.True(PhoneMicService.IsVirtualCableDeviceName("VB-Audio Hi-Fi Cable"));
+        Assert.True(PhoneMicService.IsVirtualCableDeviceName("Virtual Audio Device"));
+        Assert.False(PhoneMicService.IsVirtualCableDeviceName("Realtek(R) Audio Speakers"));
+        Assert.False(PhoneMicService.IsVirtualCableDeviceName("Headphones (Bluetooth)"));
+        Assert.False(PhoneMicService.IsVirtualCableDeviceName(null));
+
+        using var svc = new PhoneMicService();
+        var idle = svc.GetStatus();
+        Assert.False(idle.Streaming);
+        Assert.False(idle.LoopbackEnabled); // Default OFF — zero unintended speaker loopback!
+
+        // Passing -1 (default PC speakers) must never bind primary sink to speakers
+        var afterInvalidSelect = svc.SelectDevice(-1);
+        Assert.Equal(-1, afterInvalidSelect.SelectedDeviceNumber);
+        Assert.False(afterInvalidSelect.LoopbackEnabled);
+
+        // Toggle independent loopback ON -> OFF while idle
+        var onStatus = svc.SetLoopback(true);
+        Assert.True(onStatus.LoopbackEnabled);
+        Assert.True(svc.LoopbackEnabled);
+
+        var offStatus = svc.SetLoopback(false);
+        Assert.False(offStatus.LoopbackEnabled);
+        Assert.False(svc.LoopbackEnabled);
+
+        // Start & stop cleanly without throwing even if VB-Cable is absent
+        var started = svc.Start();
+        Assert.True(started.Streaming);
+        Assert.False(started.LoopbackEnabled);
+        svc.FeedPcm16(new byte[320], 320);
+
+        svc.Stop();
+        Assert.False(svc.GetStatus().Streaming);
+    }
+
+    [Fact]
+    public void LaptopCameraService_IdleStatus_Naming_AndD3ColdSafeRecordingArgs()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-cam-{Guid.NewGuid():N}");
+        using var svc = new LaptopCameraService(tempDir);
+
+        // Strictly idle at rest (0% CPU, camera OFF)
+        var status = svc.GetStatus();
+        Assert.False(status.Streaming);
+        Assert.False(status.Recording);
+        Assert.Equal(0, status.RecordingSeconds);
+        Assert.Null(status.LastSavedFile);
+
+        // Flat Downloads\CoreDeck default path (no extra subfolder)
+        var defaultDir = LaptopCameraService.GetDefaultOutputDirectory();
+        Assert.EndsWith(Path.Combine("Downloads", "CoreDeck"), defaultDir, StringComparison.OrdinalIgnoreCase);
+
+        // Deterministic timestamped photo & video filenames
+        var ts = new DateTimeOffset(2026, 12, 29, 9, 5, 42, TimeSpan.Zero);
+        Assert.Equal("Camera_20261229_090542.jpg", LaptopCameraService.BuildPhotoFileName(ts));
+        Assert.Equal("Camera_20261229_090542.mp4", LaptopCameraService.BuildVideoFileName(ts));
+
+        // Recording ffmpeg pipeline uses CPU libx264 veryfast + faststart (never wakes dGPU)
+        var args = LaptopCameraService.BuildRecordingFfmpegArgs(@"C:\Temp\Camera_20261229_090542.mp4", 15);
+        Assert.Contains("-f mjpeg -framerate 15 -i pipe:0", args);
+        Assert.Contains("-c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart", args);
+        Assert.DoesNotContain("nvenc", args, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cuda", args, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SecondScreenService_ValidatesDisplayProjectionModesAccurately()
+    {
+        Assert.True(SecondScreenService.TryResolveDisplayProjectionArg("extend", out var m1, out var a1));
+        Assert.Equal("extend", m1);
+        Assert.Equal("/extend", a1);
+
+        Assert.True(SecondScreenService.TryResolveDisplayProjectionArg("internal", out var m2, out var a2));
+        Assert.Equal("internal", m2);
+        Assert.Equal("/internal", a2);
+
+        Assert.True(SecondScreenService.TryResolveDisplayProjectionArg("pc_only", out var m3, out var a3));
+        Assert.Equal("internal", m3);
+        Assert.Equal("/internal", a3);
+
+        Assert.True(SecondScreenService.TryResolveDisplayProjectionArg("clone", out var m4, out var a4));
+        Assert.Equal("clone", m4);
+        Assert.Equal("/clone", a4);
+
+        Assert.True(SecondScreenService.TryResolveDisplayProjectionArg("external", out var m5, out var a5));
+        Assert.Equal("external", m5);
+        Assert.Equal("/external", a5);
+
+        Assert.False(SecondScreenService.TryResolveDisplayProjectionArg("invalid-mode", out _, out _));
+        Assert.False(SecondScreenService.TryResolveDisplayProjectionArg("", out _, out _));
+
+        var badRes = SecondScreenService.SetDisplayProjectionMode("not_a_real_mode");
+        Assert.False(badRes.Ok);
+        Assert.False(string.IsNullOrWhiteSpace(badRes.Error));
+    }
 }

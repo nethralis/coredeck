@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -132,6 +133,17 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
             (map['action'] != rawName ? map['action'] : null) ??
             'toggle';
         actions.add((tool: 'toggle_phone_mic', value: rawVal.toString().trim()));
+      } else if (rawName == 'set_phone_mic_loopback' ||
+          rawName == 'setphonemicloopback' ||
+          rawName == 'phone_mic_loopback_changed') {
+        final args = map['args'] is Map ? map['args'] as Map : null;
+        final rawVal = map['enabled'] ??
+            map['state'] ??
+            map['target'] ??
+            args?['enabled'] ??
+            args?['state'] ??
+            false;
+        actions.add((tool: 'set_phone_mic_loopback', value: rawVal.toString().trim()));
       }
     }
 
@@ -166,8 +178,8 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
     );
     if (json == null) {
       lastFailureMessage = locale.toLowerCase().startsWith('en')
-          ? 'AI server is busy or timed out. Please try again shortly.'
-          : 'Server AI sedang sibuk atau timeout, coba lagi sebentar.';
+          ? 'AI server timed out. Try again in a moment.'
+          : 'Server AI lagi sibuk atau timeout. Coba lagi sebentar.';
       return null;
     }
 
@@ -194,8 +206,8 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
           prov.contains('500') ||
           prov.contains('error')) {
         lastFailureMessage = locale.toLowerCase().startsWith('en')
-            ? 'AI server is busy or timed out. Please try again shortly.'
-            : 'Server AI sedang sibuk atau timeout, coba lagi sebentar.';
+            ? 'AI server timed out. Try again in a moment.'
+            : 'Server AI lagi sibuk atau timeout. Coba lagi sebentar.';
       }
       return null;
     }
@@ -241,7 +253,27 @@ class JarvisController extends ChangeNotifier {
   static const _maxHistoryMessages = 60;
   static const _multiStepDelay = Duration(milliseconds: 450);
   static const _maxPreConnectPcmBytes = 160 * 1024; // ~5s of 16kHz PCM16 mono
+  static const _maxHoldSttPcmBytes = 1120 * 1024; // ~35s of 16kHz PCM16 mono
+  static const _holdTailPaddingDuration = Duration(milliseconds: 480);
+  static const _silencePadBytes480ms = 15360; // 480ms of 16kHz mono PCM16 silence (16000 * 2 * 0.48)
   static const _wakeWordCooldown = Duration(seconds: 5);
+
+  /// Matches stray non-Latin scripts (Devanagari/Hindi, Indic, Arabic, Cyrillic, CJK, Hangul, Thai, Hebrew)
+  /// that speech models occasionally hallucinate on ambient noise.
+  static final RegExp _nonLatinScriptRegex = RegExp(
+    r'[\u0900-\u097F'
+    r'\u0980-\u0DFF'
+    r'\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF'
+    r'\u0400-\u052F'
+    r'\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF'
+    r'\u0E00-\u0E7F'
+    r'\u0590-\u05FF'
+    r']',
+  );
+  static final RegExp _hiddenActiveTagRegex = RegExp(
+    r'\[Active:[^\]]*\]\s*',
+    caseSensitive: false,
+  );
 
   final ConnectionManager connectionManager;
   late final VoiceIntentFallback fallback;
@@ -271,21 +303,29 @@ class JarvisController extends ChangeNotifier {
   void Function(String? initialTrigger)? onOpenSaveMemoryPrompt;
 
   /// Optional client-side Deck tool hooks for syncing local controllers when Nara invokes
-  /// `set_audio_output` (`pc` / `phone` / `both`) or `toggle_phone_mic` (`on` / `off` / `toggle`).
+  /// `set_audio_output` (`pc` / `phone` / `both`), `toggle_phone_mic` (`on` / `off` / `toggle`),
+  /// or `set_phone_mic_loopback` (`true` / `false`).
   Future<void> Function(String mode)? onSetAudioOutput;
   Future<void> Function(String action)? onTogglePhoneMic;
+  Future<void> Function(bool enabled)? onSetPhoneMicLoopback;
 
-  /// Reactive notifiers fired whenever Nara triggers client-side Deck audio routing or phone mic.
+  /// Reactive notifiers fired whenever Nara triggers client-side Deck audio routing, phone mic,
+  /// or phone mic loopback.
   final ValueNotifier<({String mode, int seq})?> audioOutputRequest =
       ValueNotifier<({String mode, int seq})?>(null);
   final ValueNotifier<({String action, int seq})?> phoneMicRequest =
       ValueNotifier<({String action, int seq})?>(null);
+  final ValueNotifier<({bool enabled, int seq})?> phoneMicLoopbackRequest =
+      ValueNotifier<({bool enabled, int seq})?>(null);
   int _audioOutputSeq = 0;
   int _phoneMicSeq = 0;
+  int _phoneMicLoopbackSeq = 0;
   String? _lastAudioOutputKey;
   DateTime _lastAudioOutputAt = DateTime.fromMillisecondsSinceEpoch(0);
   String? _lastPhoneMicKey;
   DateTime _lastPhoneMicAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool? _lastPhoneMicLoopbackVal;
+  DateTime _lastPhoneMicLoopbackAt = DateTime.fromMillisecondsSinceEpoch(0);
   StreamSubscription<Map<String, dynamic>>? _wsDeckEventsSub;
 
   bool _enabled = true;
@@ -355,9 +395,15 @@ class JarvisController extends ChangeNotifier {
   String? _liveCommittedUserMessageId;
   String _liveInputBuffer = '';
   String _liveOutputBuffer = '';
+  String? _pendingLiveToolSummary;
   int _liveSentPcmBytes = 0;
   int _livePreConnectBufferedBytes = 0;
   final List<Uint8List> _livePreConnectPcmQueue = [];
+  // Full PCM16 buffer captured during Hold-to-Talk for Groq Whisper STT fallback/hybrid path
+  final BytesBuilder _holdSttPcmBuffer = BytesBuilder(copy: false);
+  bool _holdUsesGroqStt = false;
+  String _configuredRoutingMode = 'smart_hybrid';
+  String _configuredPreferredProvider = 'auto';
   Timer? _liveZeroByteWatchdog;
   Timer? _holdReleaseTailTimer;
   Timer? _recordingTicker;
@@ -382,14 +428,18 @@ class JarvisController extends ChangeNotifier {
     _wsDeckEventsSub = connectionManager.wsEvents.listen(_onGlobalWsDeckEvent);
   }
 
-  /// Wires optional client-side Deck audio routing / phone mic handlers so Nara tool calls
+  /// Wires optional client-side Deck audio routing / phone mic / loopback handlers so Nara tool calls
   /// stay synchronized with local controllers.
   void attachDeckControllers({
     Future<void> Function(String mode)? onSetAudioOutput,
     Future<void> Function(String action)? onTogglePhoneMic,
+    Future<void> Function(bool enabled)? onSetPhoneMicLoopback,
   }) {
     if (onSetAudioOutput != null) this.onSetAudioOutput = onSetAudioOutput;
     if (onTogglePhoneMic != null) this.onTogglePhoneMic = onTogglePhoneMic;
+    if (onSetPhoneMicLoopback != null) {
+      this.onSetPhoneMicLoopback = onSetPhoneMicLoopback;
+    }
   }
 
   /// Parses raw `provider` and `model` fields (including compound strings like `groq:openai/gpt-oss-120b`).
@@ -519,6 +569,8 @@ class JarvisController extends ChangeNotifier {
           .trim()
           .toLowerCase();
       final preferred = (json['preferredProvider'] ?? '').toString().trim().toLowerCase();
+      _configuredRoutingMode = routingMode;
+      _configuredPreferredProvider = preferred.isEmpty ? 'auto' : preferred;
       final hasGemini = json['hasGeminiKey'] == true || json['geminiConfigured'] == true;
       final hasGroq = json['hasGroqKey'] == true || json['groqConfigured'] == true;
       final hasOpenRouter = json['hasOpenRouterKey'] == true || json['openRouterConfigured'] == true;
@@ -593,6 +645,36 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
+  static bool _parseBoolValue(dynamic raw) {
+    if (raw is bool) return raw;
+    final lower = (raw ?? '').toString().trim().toLowerCase();
+    return lower == 'true' ||
+        lower == 'on' ||
+        lower == '1' ||
+        lower == 'enable' ||
+        lower == 'enabled' ||
+        lower == 'aktif';
+  }
+
+  void _handleClientPhoneMicLoopback(dynamic rawEnabled) {
+    final enabled = _parseBoolValue(rawEnabled);
+    final now = DateTime.now();
+    if (_lastPhoneMicLoopbackVal == enabled &&
+        now.difference(_lastPhoneMicLoopbackAt).inMilliseconds < 350) {
+      return;
+    }
+    _lastPhoneMicLoopbackVal = enabled;
+    _lastPhoneMicLoopbackAt = now;
+    phoneMicLoopbackRequest.value = (
+      enabled: enabled,
+      seq: ++_phoneMicLoopbackSeq,
+    );
+    final cb = onSetPhoneMicLoopback;
+    if (cb != null) {
+      unawaited(cb(enabled).catchError((_) {}));
+    }
+  }
+
   void _dispatchClientDeckAction(String tool, dynamic value) {
     final name = tool.trim().toLowerCase();
     if (name == 'set_audio_output' || name == 'setaudiooutput' || name == 'audio_output_changed') {
@@ -601,6 +683,10 @@ class JarvisController extends ChangeNotifier {
       }
     } else if (name == 'toggle_phone_mic' || name == 'togglephonemic' || name == 'phone_mic_changed') {
       _handleClientPhoneMic(value);
+    } else if (name == 'set_phone_mic_loopback' ||
+        name == 'setphonemicloopback' ||
+        name == 'phone_mic_loopback_changed') {
+      _handleClientPhoneMicLoopback(value);
     }
   }
 
@@ -613,6 +699,9 @@ class JarvisController extends ChangeNotifier {
     } else if (type == 'toggle_phone_mic' || type == 'phone_mic_changed') {
       final act = event['action'] ?? event['state'] ?? event['enabled'] ?? event['target'] ?? 'toggle';
       _handleClientPhoneMic(act);
+    } else if (type == 'set_phone_mic_loopback' || type == 'phone_mic_loopback_changed') {
+      final val = event['enabled'] ?? event['state'] ?? event['target'] ?? false;
+      _handleClientPhoneMicLoopback(val);
     } else if (type == 'client_action') {
       final action = (event['action'] ?? event['tool'] ?? '').toString().trim().toLowerCase();
       if (action == 'set_audio_output') {
@@ -621,6 +710,9 @@ class JarvisController extends ChangeNotifier {
       } else if (action == 'toggle_phone_mic') {
         final act = event['state'] ?? event['enabled'] ?? event['target'] ?? 'toggle';
         _handleClientPhoneMic(act);
+      } else if (action == 'set_phone_mic_loopback') {
+        final val = event['enabled'] ?? event['state'] ?? event['target'] ?? false;
+        _handleClientPhoneMicLoopback(val);
       }
     }
   }
@@ -753,7 +845,7 @@ class JarvisController extends ChangeNotifier {
     String? provider,
     String? model,
   }) {
-    final clean = text.trim();
+    final clean = sanitizeVisibleText(text).trim();
     if (clean.isEmpty) return null;
     final parsed = role == NaraMessageRole.assistant
         ? parseProviderAndModel(provider ?? _activeProvider, model ?? _activeModel)
@@ -1248,13 +1340,141 @@ class JarvisController extends ChangeNotifier {
     });
   }
 
-  /// Appends incremental Gemini Live transcription chunks cleanly WITHOUT inserting fake spaces
-  /// inside sub-word tokens (fixes "Clic k mini mize" -> "Click minimize").
+  /// Returns true when [text] contains stray non-Latin scripts (Devanagari/Hindi,
+  /// Arabic, Cyrillic, CJK, Hangul, Thai, Hebrew).
+  static bool containsNonLatinScript(String text) {
+    if (text.isEmpty) return false;
+    return _nonLatinScriptRegex.hasMatch(text);
+  }
+
+  /// Strips stray non-Latin script hallucinations while preserving intentional
+  /// leading/trailing spaces on valid Latin chunks. Returns `''` if the chunk was
+  /// exclusively non-Latin.
+  static String stripNonLatinScript(String text) {
+    if (text.isEmpty) return '';
+    if (!_nonLatinScriptRegex.hasMatch(text)) return text;
+    final stripped = text.replaceAll(_nonLatinScriptRegex, '');
+    if (stripped.trim().isEmpty) return '';
+    return stripped.replaceAll(RegExp(r' {2,}'), ' ');
+  }
+
+  /// Removes hidden internal tags (`[Active: ...]`) and stray non-Latin scripts
+  /// before displaying text to the user.
+  static String sanitizeVisibleText(String text) {
+    if (text.isEmpty) return '';
+    final noTags = text.replaceAll(_hiddenActiveTagRegex, '');
+    return stripNonLatinScript(noTags);
+  }
+
+  /// Appends incremental Gemini Live transcription chunks cleanly:
+  /// - Preserves intentional leading/trailing spaces so words NEVER glue together
+  ///   (`sekarangsudahteruka`, `telahdiminimalkan`).
+  /// - Joins sub-word tokens without injecting fake spaces (`Clic` + `k` + ` mini` + `mize` -> `Click minimize`).
+  /// - Filters stray non-Latin script hallucinations and hidden `[Active: ...]` tags.
+  /// - Inserts a clean space after sentence/clause punctuation when followed directly by a letter.
   static String mergeTranscriptChunk(String existing, String chunk) {
     if (chunk.isEmpty) return existing;
-    if (existing.isEmpty) return chunk.trimLeft();
-    final combined = existing + chunk;
+    final cleaned = chunk
+        .replaceAll('\u200B', '')
+        .replaceAll('\uFEFF', '')
+        .replaceAll('\u00A0', ' ')
+        .replaceAll('\t', ' ')
+        .replaceAll(_hiddenActiveTagRegex, '');
+    final filtered = stripNonLatinScript(cleaned);
+    if (filtered.isEmpty) return existing;
+    if (existing.isEmpty) return filtered.trimLeft();
+
+    var sep = '';
+    final lastChar = existing[existing.length - 1];
+    final firstChar = filtered[0];
+    final lastIsPunct = lastChar == '.' ||
+        lastChar == ',' ||
+        lastChar == '!' ||
+        lastChar == '?' ||
+        lastChar == ';' ||
+        lastChar == ':';
+    final firstIsLetter = RegExp(r'[A-Za-z]').hasMatch(firstChar);
+    if (lastIsPunct && firstIsLetter) {
+      sep = ' ';
+    }
+
+    final combined = '$existing$sep$filtered';
     return combined.replaceAll(RegExp(r' {2,}'), ' ');
+  }
+
+  void _appendHoldSttPcm(Uint8List pcm) {
+    if (pcm.isEmpty) return;
+    if (_holdSttPcmBuffer.length + pcm.length <= _maxHoldSttPcmBytes) {
+      _holdSttPcmBuffer.add(pcm);
+    }
+  }
+
+  void _clearHoldSttPcm() {
+    _holdSttPcmBuffer.clear();
+  }
+
+  bool get _prefersGroqWhisperHoldPath {
+    if (_configuredRoutingMode == 'single' &&
+        (_configuredPreferredProvider == 'groq' ||
+            _configuredPreferredProvider == 'openrouter')) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Posts captured 16kHz mono PCM16 audio to `POST /api/v1/nara/stt` (Groq Whisper
+  /// `whisper-large-v3-turbo`) for fast, accurate Indonesian/English dictation.
+  Future<({bool ok, String text, bool rejectedNonLatin, String? provider, String? model})?>
+      transcribeWithGroqWhisper(Uint8List pcmBytes) async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null ||
+        creds == null ||
+        !connectionManager.status.isOnline ||
+        pcmBytes.length < 3200) {
+      return null;
+    }
+
+    Map<String, dynamic>? json;
+    final pathWithLocale =
+        '/api/v1/nara/stt?locale=${Uri.encodeQueryComponent(_localeId)}';
+    try {
+      json = await connectionManager.apiClient.signedPostBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: pathWithLocale,
+        creds: creds,
+        bytes: pcmBytes,
+        contentType: 'audio/pcm',
+        timeout: const Duration(seconds: 15),
+      );
+    } catch (_) {
+      try {
+        json = await connectionManager.apiClient.signedPost(
+          baseUrl: baseUrl,
+          pathAndQuery: '/api/v1/nara/stt',
+          creds: creds,
+          payload: {
+            'audioBase64': base64Encode(pcmBytes),
+            'locale': _localeId,
+          },
+          timeout: const Duration(seconds: 15),
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final rejected = json['rejectedNonLatin'] == true;
+    final rawText = (json['text'] ?? '').toString();
+    final cleanText = sanitizeVisibleText(rawText).trim();
+    final ok = json['ok'] == true && !rejected && cleanText.isNotEmpty;
+    return (
+      ok: ok,
+      text: cleanText,
+      rejectedNonLatin: rejected,
+      provider: json['provider']?.toString(),
+      model: json['model']?.toString(),
+    );
   }
 
   void _startRecordingTelemetry() {
@@ -1318,6 +1538,9 @@ class JarvisController extends ChangeNotifier {
     _liveInputBuffer = '';
     _liveTranscript = '';
     _liveCommittedUserMessageId = null;
+    _pendingLiveToolSummary = null;
+    _holdUsesGroqStt = false;
+    _clearHoldSttPcm();
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
     HapticFeedback.mediumImpact();
@@ -1331,7 +1554,7 @@ class JarvisController extends ChangeNotifier {
   }
 
   void _upsertLiveUserMessage(String raw) {
-    final clean = raw.trim();
+    final clean = sanitizeVisibleText(raw).trim();
     if (clean.isEmpty) return;
     if (_liveCommittedUserMessageId != null) {
       final idx = _messages.lastIndexWhere((m) => m.id == _liveCommittedUserMessageId);
@@ -1356,7 +1579,7 @@ class JarvisController extends ChangeNotifier {
   /// into chat history so holding the Orb again ONLY stops audio playback and NEVER overwrites
   /// or wipes the previous assistant bubble.
   void _commitLiveOutputIfNeeded() {
-    final clean = _liveOutputBuffer.trim();
+    final clean = sanitizeVisibleText(_liveOutputBuffer).trim();
     if (clean.isEmpty) {
       _liveOutputBuffer = '';
       return;
@@ -1402,14 +1625,24 @@ class JarvisController extends ChangeNotifier {
     _livePreConnectBufferedBytes = 0;
   }
 
+  void _sendLiveSilencePadAndActivityEnd(WebSocket socket) {
+    if (socket.readyState != WebSocket.open) return;
+    try {
+      // Append ~480ms of zero-PCM16 silence padding right before activity_end
+      // so Gemini Live VAD / endpointing NEVER cuts off the final word.
+      socket.add(Uint8List(_silencePadBytes480ms));
+    } catch (_) {}
+    try {
+      socket.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
+    } catch (_) {}
+  }
+
   void nudgeLiveTurnEnd() {
     final s = _liveSocket;
     if (_liveActive && s != null && s.readyState == WebSocket.open) {
       HapticFeedback.selectionClick();
       NativeMediaBridge.stopPhoneMicCapture();
-      try {
-        s.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
-      } catch (_) {}
+      _sendLiveSilencePadAndActivityEnd(s);
       _commitLiveInputIfNeeded();
       _liveTranscript = '';
       _visualState = JarvisVisualState.thinking;
@@ -1448,17 +1681,27 @@ class JarvisController extends ChangeNotifier {
     final existing = _liveSocket;
     if (_liveActive &&
         _liveManualVad &&
+        !_prefersGroqWhisperHoldPath &&
         existing != null &&
         existing.readyState == WebSocket.open) {
       await NativeMediaBridge.flushNaraAudioPlayback();
+      if (!_muteNaraVoice && !_naraTrackStarted) {
+        _naraTrackStarted = await NativeMediaBridge.startNaraAudioPlayback(
+          sampleRate: 24000,
+          channels: 1,
+        );
+      }
       await _stopAllSpeech();
       _liveAudioPlaying = false;
       _liveInputBuffer = '';
       _liveOutputBuffer = '';
+      _pendingLiveToolSummary = null;
       _liveCommittedUserMessageId = null;
       _liveTurnProvider = _activeProvider ?? 'gemini_live';
       _liveTurnModel = _activeModel;
       _liveSentPcmBytes = 0;
+      _holdUsesGroqStt = false;
+      _clearHoldSttPcm();
       _livePreConnectPcmQueue.clear();
       _livePreConnectBufferedBytes = 0;
       _isHoldRecording = true;
@@ -1500,10 +1743,13 @@ class JarvisController extends ChangeNotifier {
     _isHoldRecording = true;
     _isHoldLocked = false;
     _holdEndPending = false;
+    _holdUsesGroqStt = false;
+    _clearHoldSttPcm();
     _holdReleaseTailTimer?.cancel();
     _startRecordingTelemetry();
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
+    _pendingLiveToolSummary = null;
     _liveCommittedUserMessageId = null;
     _liveSentPcmBytes = 0;
     _livePreConnectPcmQueue.clear();
@@ -1522,10 +1768,13 @@ class JarvisController extends ChangeNotifier {
     if (gen != _sessionGen) return;
 
     if (connectionManager.status.isOnline && !_pausedByExternalMic) {
-      // Wire mic callbacks and begin AudioRecord BEFORE/DURING WS handshake so zero first words are lost!
+      // Wire mic callbacks and begin AudioRecord BEFORE/DURING WS handshake so zero first words are lost,
+      // while simultaneously buffering PCM16 for Groq Whisper STT fallback/hybrid dictation!
       NativeMediaBridge.setMicCallbacks(
         onPcmChunk: (pcm) {
           if (pcm.isEmpty || gen != _sessionGen || (!_isHoldRecording && _holdReleaseTailTimer == null)) return;
+          _appendHoldSttPcm(pcm);
+          if (_holdUsesGroqStt) return;
           final s = _liveSocket;
           if (_liveActive && s != null && s.readyState == WebSocket.open) {
             try {
@@ -1556,6 +1805,7 @@ class JarvisController extends ChangeNotifier {
       if (!micOk) {
         _isHoldRecording = false;
         _holdEndPending = false;
+        _clearHoldSttPcm();
         _syncMusicDuck();
         _showResult(
           JarvisVisualState.warning,
@@ -1569,6 +1819,16 @@ class JarvisController extends ChangeNotifier {
         return;
       }
 
+      // If routing prefers Groq/OpenRouter (non-Gemini-Live), record PCM16 directly for Groq Whisper STT
+      if (_prefersGroqWhisperHoldPath) {
+        _holdUsesGroqStt = true;
+        if (_holdEndPending && !_isHoldRecording) {
+          _holdEndPending = false;
+          await _finalizeGroqWhisperHoldTurn(gen);
+        }
+        return;
+      }
+
       final liveRes = await _tryStartGeminiLiveSession(
         gen,
         manualVad: true,
@@ -1576,25 +1836,31 @@ class JarvisController extends ChangeNotifier {
       );
       if (liveRes.started || gen != _sessionGen) return;
 
-      // Live unavailable: stop raw mic capture and fall back cleanly
-      await NativeMediaBridge.stopPhoneMicCapture();
-      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+      // Gemini Live unavailable: seamlessly switch this active hold to Groq Whisper STT
+      // WITHOUT stopping AudioRecord or losing a single spoken word!
       _livePreConnectPcmQueue.clear();
       _livePreConnectBufferedBytes = 0;
+      _holdUsesGroqStt = true;
 
       if (!_isHoldRecording) {
-        _showResult(
-          JarvisVisualState.warning,
-          liveRes.error ??
-              (isEnglish ? 'Nara connection failed.' : 'Koneksi Nara gagal.'),
-          speak: false,
-          recordInHistory: false,
-          gen: gen,
-        );
+        if (_holdSttPcmBuffer.length >= 3200) {
+          await _finalizeGroqWhisperHoldTurn(gen);
+        } else {
+          await NativeMediaBridge.stopPhoneMicCapture();
+          NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+          _clearHoldSttPcm();
+          _showResult(
+            JarvisVisualState.warning,
+            liveRes.error ??
+                (isEnglish ? 'Nara connection failed.' : 'Koneksi Nara gagal.'),
+            speak: false,
+            recordInHistory: false,
+            gen: gen,
+          );
+        }
         return;
       }
-      // Still holding -> fall back to Android STT for this hold
-      await _startAndroidSttListening(gen, isFollowUp: false, notice: liveRes.error);
+      // User is still holding -> keep recording PCM16 cleanly until release -> POST /api/v1/nara/stt
       return;
     }
 
@@ -1602,8 +1868,53 @@ class JarvisController extends ChangeNotifier {
     await _startAndroidSttListening(gen, isFollowUp: false);
   }
 
-  /// Releases Hold-to-Talk with a ~300ms acoustic tail so final letters/syllables are never clipped,
-  /// then sends 1 complete turn to Nara (strictly 1 reply, zero spam).
+  Future<void> _finalizeGroqWhisperHoldTurn(int gen) async {
+    await NativeMediaBridge.stopPhoneMicCapture();
+    NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+    _syncMusicDuck();
+    if (gen != _sessionGen) return;
+
+    final pcmBytes = _holdSttPcmBuffer.takeBytes();
+    _holdUsesGroqStt = false;
+    if (pcmBytes.length < 3200) {
+      _visualState = JarvisVisualState.ready;
+      _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+      _soundLevel = 0.0;
+      notifyListeners();
+      _autoCollapseTimer?.cancel();
+      _autoCollapseTimer = Timer(const Duration(seconds: 4), () {
+        if (_visualState == JarvisVisualState.ready && !_isHoldRecording) {
+          cancel();
+        }
+      });
+      return;
+    }
+
+    _visualState = JarvisVisualState.thinking;
+    _responseText = isEnglish ? 'Transcribing...' : 'Mentranskrip...';
+    _soundLevel = 0.0;
+    notifyListeners();
+
+    final sttRes = await transcribeWithGroqWhisper(pcmBytes);
+    if (gen != _sessionGen) return;
+    if (sttRes == null || !sttRes.ok || sttRes.text.isEmpty) {
+      _showResult(
+        JarvisVisualState.warning,
+        sttRes?.rejectedNonLatin == true
+            ? (isEnglish ? 'Speech not clear. Try again.' : 'Suara kurang jelas. Coba lagi.')
+            : (isEnglish ? 'No speech detected.' : 'Tidak ada suara terdeteksi.'),
+        speak: false,
+        recordInHistory: false,
+        gen: gen,
+      );
+      return;
+    }
+
+    await _handleFinalTranscript(sttRes.text, gen, speakReply: true);
+  }
+
+  /// Releases Hold-to-Talk with ~480ms tail audio + zero-PCM silence padding so final
+  /// syllables/words are NEVER cut off, then sends 1 complete turn (Gemini Live or Groq Whisper STT).
   Future<void> finishHoldToTalk({bool forceImmediate = false}) async {
     if (!_isHoldRecording) return;
     final gen = _sessionGen;
@@ -1624,6 +1935,12 @@ class JarvisController extends ChangeNotifier {
     Future<void> finalizeSend() async {
       _holdReleaseTailTimer = null;
       if (gen != _sessionGen) return;
+
+      if (_holdUsesGroqStt) {
+        await _finalizeGroqWhisperHoldTurn(gen);
+        return;
+      }
+
       await NativeMediaBridge.stopPhoneMicCapture();
       _syncMusicDuck();
       if (gen != _sessionGen) return;
@@ -1632,6 +1949,7 @@ class JarvisController extends ChangeNotifier {
       if (_liveActive && s != null && s.readyState == WebSocket.open) {
         _flushPreConnectPcm(s);
         if (_liveSentPcmBytes < 3200) {
+          _clearHoldSttPcm();
           _visualState = JarvisVisualState.ready;
           _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
           _soundLevel = 0.0;
@@ -1644,9 +1962,8 @@ class JarvisController extends ChangeNotifier {
           });
           return;
         }
-        try {
-          s.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
-        } catch (_) {}
+        _sendLiveSilencePadAndActivityEnd(s);
+        _clearHoldSttPcm();
         _visualState = JarvisVisualState.thinking;
         _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
         _soundLevel = 0.0;
@@ -1659,6 +1976,12 @@ class JarvisController extends ChangeNotifier {
         return;
       }
 
+      // If we captured raw PCM16 while online, use Groq Whisper STT before Android STT
+      if (_holdSttPcmBuffer.length >= 3200 && connectionManager.status.isOnline) {
+        await _finalizeGroqWhisperHoldTurn(gen);
+        return;
+      }
+
       // Android STT fallback path
       await stopListeningNow();
     }
@@ -1667,8 +1990,8 @@ class JarvisController extends ChangeNotifier {
     if (forceImmediate) {
       await finalizeSend();
     } else {
-      // Keep mic recording ~300ms tail after release so final words never clip!
-      _holdReleaseTailTimer = Timer(const Duration(milliseconds: 300), () {
+      // Keep mic recording ~480ms tail after release so final words never clip!
+      _holdReleaseTailTimer = Timer(_holdTailPaddingDuration, () {
         unawaited(finalizeSend());
       });
     }
@@ -1852,6 +2175,7 @@ class JarvisController extends ChangeNotifier {
                   _holdEndPending = false;
                   await NativeMediaBridge.stopPhoneMicCapture();
                   if (_liveSentPcmBytes < 3200) {
+                    _clearHoldSttPcm();
                     _visualState = JarvisVisualState.ready;
                     _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
                     _soundLevel = 0.0;
@@ -1863,11 +2187,8 @@ class JarvisController extends ChangeNotifier {
                       }
                     });
                   } else {
-                    try {
-                      socket.add(jsonEncode({
-                        'type': _liveManualVad ? 'activity_end' : 'audio_stream_end',
-                      }));
-                    } catch (_) {}
+                    _sendLiveSilencePadAndActivityEnd(socket);
+                    _clearHoldSttPcm();
                     _commitLiveInputIfNeeded();
                     _liveTranscript = '';
                     _visualState = JarvisVisualState.thinking;
@@ -1925,16 +2246,19 @@ class JarvisController extends ChangeNotifier {
               } else if (type == 'input_transcript') {
                 final txt = (map['text'] ?? '').toString();
                 if (txt.isNotEmpty) {
-                  _liveInputBuffer = mergeTranscriptChunk(_liveInputBuffer, txt);
-                  if (_visualState == JarvisVisualState.listening) {
-                    _liveTranscript = _liveInputBuffer;
-                  } else {
-                    // Bug #5: After release (thinking/speaking), commit/update strictly on the
-                    // right-aligned user bubble — NEVER leak user text into the left thinking pill!
-                    _upsertLiveUserMessage(_liveInputBuffer);
-                    _liveTranscript = '';
+                  final nextInput = mergeTranscriptChunk(_liveInputBuffer, txt);
+                  if (nextInput != _liveInputBuffer) {
+                    _liveInputBuffer = nextInput;
+                    if (_visualState == JarvisVisualState.listening) {
+                      _liveTranscript = _liveInputBuffer;
+                    } else {
+                      // Bug #5: After release (thinking/speaking), commit/update strictly on the
+                      // right-aligned user bubble — NEVER leak user text into the left thinking pill!
+                      _upsertLiveUserMessage(_liveInputBuffer);
+                      _liveTranscript = '';
+                    }
+                    notifyListeners();
                   }
-                  notifyListeners();
                 }
               } else if (type == 'output_transcript') {
                 if (_isHoldRecording) return;
@@ -1942,12 +2266,15 @@ class JarvisController extends ChangeNotifier {
                 if (txt.isNotEmpty) {
                   _commitLiveInputIfNeeded();
                   _liveTranscript = '';
-                  _liveOutputBuffer = mergeTranscriptChunk(_liveOutputBuffer, txt);
-                  _responseText = _liveOutputBuffer;
-                  if (_visualState == JarvisVisualState.thinking) {
-                    _visualState = JarvisVisualState.speaking;
+                  final nextOut = mergeTranscriptChunk(_liveOutputBuffer, txt);
+                  if (nextOut != _liveOutputBuffer) {
+                    _liveOutputBuffer = nextOut;
+                    _responseText = _liveOutputBuffer;
+                    if (_visualState == JarvisVisualState.thinking) {
+                      _visualState = JarvisVisualState.speaking;
+                    }
+                    notifyListeners();
                   }
-                  notifyListeners();
                 }
               } else if (type == 'set_audio_output' || type == 'audio_output_changed') {
                 final mode = (map['mode'] ?? map['output'] ?? map['target'] ?? '').toString().trim();
@@ -1955,6 +2282,9 @@ class JarvisController extends ChangeNotifier {
               } else if (type == 'toggle_phone_mic' || type == 'phone_mic_changed') {
                 final act = map['action'] ?? map['state'] ?? map['enabled'] ?? map['target'] ?? 'toggle';
                 _handleClientPhoneMic(act);
+              } else if (type == 'set_phone_mic_loopback' || type == 'phone_mic_loopback_changed') {
+                final val = map['enabled'] ?? map['state'] ?? map['target'] ?? false;
+                _handleClientPhoneMicLoopback(val);
               } else if (type == 'client_action') {
                 final act = (map['action'] ?? map['tool'] ?? '').toString().trim().toLowerCase();
                 if (act == 'set_audio_output') {
@@ -1963,6 +2293,9 @@ class JarvisController extends ChangeNotifier {
                 } else if (act == 'toggle_phone_mic') {
                   final val = map['state'] ?? map['enabled'] ?? map['target'] ?? 'toggle';
                   _handleClientPhoneMic(val);
+                } else if (act == 'set_phone_mic_loopback') {
+                  final val = map['enabled'] ?? map['state'] ?? map['target'] ?? false;
+                  _handleClientPhoneMicLoopback(val);
                 }
               } else if (type == 'live_activity') {
                 final activeNow = map['active'] == true;
@@ -2010,6 +2343,15 @@ class JarvisController extends ChangeNotifier {
                       resObj?['enabled'] ??
                       'toggle';
                   _handleClientPhoneMic(act);
+                } else if (toolName == 'set_phone_mic_loopback') {
+                  final val = map['enabled'] ??
+                      map['state'] ??
+                      args?['enabled'] ??
+                      args?['state'] ??
+                      resObj?['enabled'] ??
+                      resObj?['loopbackEnabled'] ??
+                      false;
+                  _handleClientPhoneMicLoopback(val);
                 } else if (toolName == 'switch_display' || toolName == 'switch_monitor') {
                   final rawIdx = map['displayIndex'] ??
                       map['index'] ??
@@ -2020,36 +2362,34 @@ class JarvisController extends ChangeNotifier {
                   if (idx != null) monitorSwitchRequest.value = idx.clamp(0, 1);
                 }
 
+                // 1 Clean Bubble Policy: NEVER append a separate raw tool summary bubble here!
+                // Buffer it only as fallback in case the turn completes without a natural reply.
                 final silent = map['silent'] == true ||
                     map['isLiveActivity'] == true ||
                     toolName == 'auto_scroll';
-                final summary = (map['summary'] ?? '').toString().trim();
+                final summary = sanitizeVisibleText((map['summary'] ?? '').toString()).trim();
                 _commitLiveInputIfNeeded();
                 if (!silent && summary.isNotEmpty) {
-                  _responseText = summary;
-                  final last = _messages.isNotEmpty ? _messages.last : null;
-                  final isRecentDup = last != null &&
-                      last.role == NaraMessageRole.assistant &&
-                      last.text == summary &&
-                      DateTime.now().difference(last.timestamp).inSeconds < 3;
-                  if (!isRecentDup) {
-                    _appendMessage(
-                      NaraMessageRole.assistant,
-                      summary,
-                      provider: _liveTurnProvider ?? _activeProvider ?? 'gemini_live',
-                      model: _liveTurnModel ?? _activeModel,
-                    );
+                  _pendingLiveToolSummary = summary;
+                  if (_liveOutputBuffer.trim().isEmpty) {
+                    _responseText = summary;
+                    notifyListeners();
                   }
-                  notifyListeners();
                 }
               } else if (type == 'turn_complete') {
                 final hadLiveAudio = _liveAudioPlaying;
                 _liveAudioPlaying = false;
                 _commitLiveInputIfNeeded();
-                final finalReply = _liveOutputBuffer.trim();
+                final finalReply = sanitizeVisibleText(_liveOutputBuffer).trim();
+                final fallbackSummary = _pendingLiveToolSummary?.trim();
+                _pendingLiveToolSummary = null;
                 if (finalReply.isNotEmpty) {
                   _commitLiveOutputIfNeeded();
                   _responseText = finalReply;
+                } else if (fallbackSummary != null && fallbackSummary.isNotEmpty) {
+                  _liveOutputBuffer = fallbackSummary;
+                  _commitLiveOutputIfNeeded();
+                  _responseText = fallbackSummary;
                 }
                 _liveInputBuffer = '';
                 _liveCommittedUserMessageId = null;
@@ -2178,10 +2518,13 @@ class JarvisController extends ChangeNotifier {
     _holdEndPending = false;
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
+    _pendingLiveToolSummary = null;
     _liveCommittedUserMessageId = null;
     _liveSentPcmBytes = 0;
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
+    _holdUsesGroqStt = false;
+    _clearHoldSttPcm();
 
     if (wasActive) {
       _armWakeWordCooldown();
@@ -2333,13 +2676,14 @@ class JarvisController extends ChangeNotifier {
         },
         onResult: (result) {
           if (gen != _sessionGen || _isHandlingCommand || _finalHandledForCurrentSession) return;
-          if (result.recognizedWords.trim().isNotEmpty) {
+          final filteredWords = sanitizeVisibleText(result.recognizedWords).trim();
+          if (filteredWords.isNotEmpty) {
             _followUpSilenceTimer?.cancel();
           }
-          _liveTranscript = result.recognizedWords;
+          _liveTranscript = filteredWords;
           notifyListeners();
           if (result.finalResult) {
-            _handleFinalTranscript(result.recognizedWords, gen, speakReply: true);
+            _handleFinalTranscript(filteredWords, gen, speakReply: true);
           }
         },
       );
@@ -3042,8 +3386,8 @@ class JarvisController extends ChangeNotifier {
           ok: true,
           label: 'Save Memory',
           message: isEnglish
-              ? 'Opening Nara Memory form — name your trigger or hold mic.'
-              : 'Membuka form Nara Memory — beri nama trigger atau tahan mic.',
+              ? 'Opening Nara Memory. Name your trigger or hold mic.'
+              : 'Form Nara Memory dibuka. Beri nama trigger atau tahan mic.',
         );
 
       case JarvisIntentType.scanScreen:
@@ -3203,13 +3547,14 @@ class JarvisController extends ChangeNotifier {
   }) {
     if (gen != _sessionGen) return;
     HapticFeedback.lightImpact();
+    final cleanMsg = sanitizeVisibleText(message).trim();
     _visualState = state;
-    _responseText = message;
+    _responseText = cleanMsg;
     _soundLevel = 0.0;
-    if (recordInHistory) {
+    if (recordInHistory && cleanMsg.isNotEmpty) {
       _appendMessage(
         NaraMessageRole.assistant,
-        message,
+        cleanMsg,
         isError: state == JarvisVisualState.warning,
         actionsSummary: actionsSummary,
         provider: provider,
@@ -3217,10 +3562,10 @@ class JarvisController extends ChangeNotifier {
       );
     }
     notifyListeners();
-    if (speak) {
+    if (speak && cleanMsg.isNotEmpty) {
       // Single-reply anti-spam: in Hold-to-Talk never auto-reopen mic; in Tap-to-Toggle stay calm too
       _expectFollowUpAfterSpeech = false;
-      _speakOnce(message, gen: gen, enterSpeakingVisual: state == JarvisVisualState.success);
+      _speakOnce(cleanMsg, gen: gen, enterSpeakingVisual: state == JarvisVisualState.success);
     } else {
       _expectFollowUpAfterSpeech = false;
       _autoCollapseTimer?.cancel();
@@ -3301,7 +3646,15 @@ class JarvisController extends ChangeNotifier {
     } else if (type == 'turn_complete') {
       _liveAudioPlaying = false;
       _commitLiveInputIfNeeded();
-      _commitLiveOutputIfNeeded();
+      final finalReply = sanitizeVisibleText(_liveOutputBuffer).trim();
+      final fallbackSummary = _pendingLiveToolSummary?.trim();
+      _pendingLiveToolSummary = null;
+      if (finalReply.isNotEmpty) {
+        _commitLiveOutputIfNeeded();
+      } else if (fallbackSummary != null && fallbackSummary.isNotEmpty) {
+        _liveOutputBuffer = fallbackSummary;
+        _commitLiveOutputIfNeeded();
+      }
       _liveInputBuffer = '';
       _liveCommittedUserMessageId = null;
       _visualState = JarvisVisualState.ready;
@@ -3315,8 +3668,19 @@ class JarvisController extends ChangeNotifier {
       } else if (toolName == 'toggle_phone_mic') {
         final act = map['action'] ?? map['state'] ?? args?['action'] ?? args?['state'] ?? 'toggle';
         _handleClientPhoneMic(act);
+      } else if (toolName == 'set_phone_mic_loopback') {
+        final val = map['enabled'] ?? map['state'] ?? args?['enabled'] ?? args?['state'] ?? false;
+        _handleClientPhoneMicLoopback(val);
       }
-    } else if (type == 'set_audio_output' || type == 'toggle_phone_mic' || type == 'client_action') {
+      final silent = map['silent'] == true || map['isLiveActivity'] == true;
+      final summary = sanitizeVisibleText((map['summary'] ?? '').toString()).trim();
+      if (!silent && summary.isNotEmpty) {
+        _pendingLiveToolSummary = summary;
+      }
+    } else if (type == 'set_audio_output' ||
+        type == 'toggle_phone_mic' ||
+        type == 'set_phone_mic_loopback' ||
+        type == 'client_action') {
       _onGlobalWsDeckEvent(map);
     }
   }
@@ -3339,6 +3703,7 @@ class JarvisController extends ChangeNotifier {
     latestClipDropScreenshot.dispose();
     audioOutputRequest.dispose();
     phoneMicRequest.dispose();
+    phoneMicLoopbackRequest.dispose();
     try {
       unawaited(_stt.cancel().catchError((_) {}));
       unawaited(_tts.stop().catchError((_) {}));

@@ -6,26 +6,19 @@ import 'package:flutter/services.dart';
 import '../../core/audio_routing_controller.dart';
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
+import '../../widgets/glass_dialog.dart';
 
 Future<void> showAudioMixerSheet(
   BuildContext context,
   DeckService deckService, {
   AudioRoutingController? audioRoutingController,
 }) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.86,
-      child: _AudioMixerSheetBody(
-        deckService: deckService,
-        audioRoutingController: audioRoutingController,
-      ),
+    heightFactor: 0.86,
+    builder: (_) => _AudioMixerSheetBody(
+      deckService: deckService,
+      audioRoutingController: audioRoutingController,
     ),
   );
 }
@@ -444,13 +437,12 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                         ),
                         const SizedBox(height: 16),
 
-                        // Output Switcher (Headset <-> Speaker)
+                        // Output Switcher (Headset / Speaker)
                         Text(
-                          'OUTPUT AUDIO (HEADSET / SPEAKER)',
+                          'Output Audio',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
-                            letterSpacing: 0.6,
                             color: theme.colorScheme.secondary,
                           ),
                         ),
@@ -491,11 +483,10 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
 
                         // Per-App Audio Sessions
                         Text(
-                          'PER-APP MIXER (${snap.sessions.length})',
+                          'Per-App Mixer (${snap.sessions.length})',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
-                            letterSpacing: 0.6,
                             color: theme.colorScheme.secondary,
                           ),
                         ),

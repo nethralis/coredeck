@@ -11,10 +11,16 @@ import '../../core/clipboard_smart_parser.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/download_manager.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
+import '../../core/ui_style_prefs.dart';
+import '../../widgets/glass_dialog.dart';
+import '../../widgets/glass_surface.dart';
+import '../../widgets/tactile_press.dart';
 import '../image_preview_screen.dart';
 import 'browse_pc_tab.dart';
+import 'file_reader_screen.dart';
 
 class ClipDropScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -38,7 +44,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   final TextEditingController _clipInputCtrl = TextEditingController();
   StreamSubscription<Map<String, dynamic>>? _wsSub;
 
-  int _subTabIndex = 0; // 0 = Drop, 1 = Browse PC
+  int _subTabIndex = 0; // 0 = Drop, 1 = Browse PC, 2 = Downloads
   String? _pcClipboardText;
   List<ClipboardHistoryItem> _clipboardHistory = const [];
   bool _historyExpanded = false;
@@ -62,6 +68,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     super.initState();
     _service = ClipDropService(widget.connectionManager);
     _deckService = DeckService(widget.connectionManager);
+    DownloadManager.instance.init();
     widget.connectionManager.addListener(_onConnectionChanged);
     widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.addListener(_onSharedHandoffUpdated);
@@ -172,7 +179,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         raw = data?.text?.trim();
       }
       if (raw == null || raw.isEmpty) {
-        _snack('Clipboard HP kosong — copy link dulu ya.');
+        _snack('Clipboard HP kosong, salin link dulu.');
         return;
       }
 
@@ -228,32 +235,14 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   }
 
   void _showAutoCopyHelpDialog() {
-    showDialog<void>(
+    showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.content_copy_rounded, size: 20),
-            SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Cara Kerja Auto Copy',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ],
-        ),
-        content: const Text(
-          'Saat fitur ini aktif, setiap teks atau tautan yang kamu salin (Ctrl+C) di laptop akan otomatis langsung tersalin ke clipboard HP ini selama terhubung ke CoreDeck.',
-          style: TextStyle(fontSize: 13.5, height: 1.45),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Mengerti'),
-          ),
-        ],
-      ),
+      title: 'Cara Kerja Auto Copy',
+      message:
+          'Saat fitur ini aktif, setiap teks atau tautan yang disalin (Ctrl+C) di laptop otomatis tersalin ke clipboard HP selama terhubung ke CoreDeck.',
+      icon: Icons.content_copy_rounded,
+      showCancel: false,
+      confirmLabel: 'Mengerti',
     );
   }
 
@@ -445,13 +434,31 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   }
 
   Future<void> _downloadAndShareFile(SharedFileItem item) async {
+    HapticFeedback.lightImpact();
+    _snack('Mengunduh ${item.name}...');
     try {
-      _snack('Mengunduh ${item.name}...');
-      final bytes = await _service.downloadPcFile(item.name);
-      final dir = await getTemporaryDirectory();
-      final outFile = File('${dir.path}/${item.name}');
-      await outFile.writeAsBytes(bytes, flush: true);
-      await Share.shareXFiles([XFile(outFile.path)], text: item.name);
+      final rec = await DownloadManager.instance.downloadClipDropFile(
+        connectionManager: widget.connectionManager,
+        fileName: item.name,
+        expectedBytes: item.sizeBytes,
+      );
+      if (!mounted) return;
+      if (rec != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${rec.fileName} tersimpan di ${DownloadManager.instance.shortFolderName}'),
+            duration: const Duration(milliseconds: 2200),
+            action: SnackBarAction(
+              label: 'Downloads',
+              onPressed: () {
+                if (mounted) setState(() => _subTabIndex = 2);
+              },
+            ),
+          ),
+        );
+      } else {
+        _snack('Gagal mengunduh ${item.name}.');
+      }
     } catch (e) {
       _snack('Gagal unduh file: $e');
     }
@@ -477,22 +484,29 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     if (targetNames.isEmpty) return;
     bool alsoDeleteOnPc = false;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(title),
-          content: Column(
+        builder: (ctx, setDialogState) => GlassDialogShell(
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
+                title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 10),
+              Text(
                 targetNames.length == 1
                     ? 'Hapus "${targetNames.first}" dari daftar Drop?'
                     : 'Hapus ${targetNames.length} file dari daftar Drop?',
-                style: const TextStyle(fontSize: 13.5),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  color: GlassDialogTokens.textMuted,
+                ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 controlAffinity: ListTileControlAffinity.leading,
@@ -508,24 +522,29 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                 value: alsoDeleteOnPc,
                 onChanged: (v) => setDialogState(() => alsoDeleteOnPc = v == true),
               ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('Batal'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: alsoDeleteOnPc
+                        ? FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFFDC2626),
+                            foregroundColor: Colors.white,
+                          )
+                        : null,
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: Text(alsoDeleteOnPc ? 'Hapus Permanen' : 'Hapus dari List'),
+                  ),
+                ],
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              style: alsoDeleteOnPc
-                  ? FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                    )
-                  : null,
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(alsoDeleteOnPc ? 'Hapus Permanen' : 'Hapus dari List'),
-            ),
-          ],
         ),
       ),
     );
@@ -562,7 +581,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     final opened = await NativeMediaBridge.openExternalUrl(url);
     if (!opened) {
       await Clipboard.setData(ClipboardData(text: url));
-      _snack('Tidak ada browser tersedia — link disalin ke clipboard.');
+      _snack('Tidak ada browser tersedia, link disalin ke clipboard.');
     }
   }
 
@@ -586,30 +605,24 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
 
     return Column(
       children: [
-        // Sub-tab Segmented Switcher: Drop | Browse PC
+        // Sub-tab Segmented Switcher: Drop | Browse PC | Downloads
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(
-                  value: 0,
-                  icon: Icon(Icons.bolt_rounded, size: 16),
-                  label: Text('Drop'),
-                ),
-                ButtonSegment(
-                  value: 1,
-                  icon: Icon(Icons.folder_open_rounded, size: 16),
-                  label: Text('Browse PC'),
-                ),
-              ],
-              selected: {_subTabIndex},
-              onSelectionChanged: (sel) {
-                HapticFeedback.selectionClick();
-                setState(() => _subTabIndex = sel.first);
-              },
-            ),
+          child: AnimatedBuilder(
+            animation: DownloadManager.instance,
+            builder: (_, __) {
+              final activeDownloads = DownloadManager.instance.activeCount;
+              return _FilesSegmentedBar(
+                selectedIndex: _subTabIndex,
+                activeDownloadCount: activeDownloads,
+                accent: accent,
+                muted: muted,
+                onSelected: (idx) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _subTabIndex = idx);
+                },
+              );
+            },
           ),
         ),
         Expanded(
@@ -617,8 +630,16 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               ? BrowsePcTab(
                   connectionManager: widget.connectionManager,
                   service: _service,
+                  onOpenDownloads: () => setState(() => _subTabIndex = 2),
                 )
-              : RefreshIndicator(
+              : _subTabIndex == 2
+                  ? _DownloadsTabView(
+                      accent: accent,
+                      muted: muted,
+                      errorColor: errorColor,
+                      onSnack: _snack,
+                    )
+                  : RefreshIndicator(
                   onRefresh: () => _refreshAll(clearHidden: true),
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(16, 6, 16, 112),
@@ -694,11 +715,11 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              'HANDOFF HP KE PC',
+                              'Handoff ke PC',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                letterSpacing: 0.7,
+                                letterSpacing: -0.1,
                                 color: muted,
                               ),
                             ),
@@ -728,11 +749,11 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
 
                       // 1. Clipboard Sync Card + Clipboard History (10-15 items)
                       Text(
-                        'CLIPBOARD SYNC (2 ARAH)',
+                        'Clipboard Sync',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          letterSpacing: 0.7,
+                          letterSpacing: -0.1,
                           color: muted,
                         ),
                       ),
@@ -941,11 +962,11 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           const SizedBox(height: 18),
           // 2. 1-Tap Screenshot Card
           Text(
-            '1-TAP SCREENSHOT PC KE HP',
+            'Screenshot PC',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
-              letterSpacing: 0.7,
+              letterSpacing: -0.1,
               color: muted,
             ),
           ),
@@ -1041,11 +1062,11 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'TRANSFER FILE (LAN / USB)',
+                  'Transfer File',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    letterSpacing: 0.7,
+                    letterSpacing: -0.1,
                     color: muted,
                   ),
                 ),
@@ -1334,7 +1355,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       IconButton(
-                                        tooltip: 'Unduh & Bagikan ke HP',
+                                        tooltip: 'Download ke HP',
                                         visualDensity: VisualDensity.compact,
                                         icon: const Icon(Icons.download_rounded, size: 20),
                                         onPressed: online ? () => _downloadAndShareFile(f) : null,
@@ -1368,6 +1389,668 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                 ),
         ),
       ],
+    );
+  }
+}
+
+class _FilesSegmentedBar extends StatelessWidget {
+  final int selectedIndex;
+  final int activeDownloadCount;
+  final Color accent;
+  final Color muted;
+  final ValueChanged<int> onSelected;
+
+  const _FilesSegmentedBar({
+    required this.selectedIndex,
+    required this.activeDownloadCount,
+    required this.accent,
+    required this.muted,
+    required this.onSelected,
+  });
+
+  static const _tabs = [
+    (label: 'Drop', icon: Icons.bolt_rounded),
+    (label: 'Browse PC', icon: Icons.folder_open_rounded),
+    (label: 'Downloads', icon: Icons.download_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final hairline = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.10)
+            : theme.dividerColor.withValues(alpha: 0.72))
+        : theme.dividerColor;
+
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isGlass
+            ? (isDark
+                ? Colors.white.withValues(alpha: 0.055)
+                : Colors.white.withValues(alpha: 0.68))
+            : theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: hairline, width: 0.9),
+      ),
+      child: Row(
+        children: [
+          for (int i = 0; i < _tabs.length; i++)
+            Expanded(
+              child: TactilePress(
+                onTap: () => onSelected(i),
+                pressedScale: 0.96,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  decoration: BoxDecoration(
+                    color: selectedIndex == i
+                        ? accent.withValues(alpha: isDark ? 0.22 : 0.14)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selectedIndex == i
+                          ? accent.withValues(alpha: 0.55)
+                          : Colors.transparent,
+                      width: 0.9,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _tabs[i].icon,
+                        size: 14,
+                        color: selectedIndex == i ? accent : muted,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          _tabs[i].label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight:
+                                selectedIndex == i ? FontWeight.w600 : FontWeight.w500,
+                            color: selectedIndex == i ? accent : muted,
+                          ),
+                        ),
+                      ),
+                      if (i == 2 && activeDownloadCount > 0) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: accent,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '$activeDownloadCount',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onPrimary,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DownloadsTabView extends StatelessWidget {
+  final Color accent;
+  final Color muted;
+  final Color errorColor;
+  final ValueChanged<String> onSnack;
+
+  const _DownloadsTabView({
+    required this.accent,
+    required this.muted,
+    required this.errorColor,
+    required this.onSnack,
+  });
+
+  IconData _iconForRecord(DownloadedFileRecord rec) {
+    if (rec.isImage) return Icons.image_outlined;
+    final lower = rec.fileName.toLowerCase();
+    if (lower.endsWith('.pdf')) return Icons.picture_as_pdf_outlined;
+    if (rec.isDocument) return Icons.description_outlined;
+    if (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov')) {
+      return Icons.play_circle_outline_rounded;
+    }
+    if (lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.flac')) {
+      return Icons.audiotrack_rounded;
+    }
+    if (lower.endsWith('.zip') || lower.endsWith('.rar') || lower.endsWith('.7z')) {
+      return Icons.folder_zip_outlined;
+    }
+    return Icons.insert_drive_file_outlined;
+  }
+
+  Future<void> _openRecord(BuildContext context, DownloadedFileRecord rec) async {
+    final file = File(rec.localPath);
+    if (!await file.exists()) {
+      onSnack('File sudah tidak ada di penyimpanan HP.');
+      return;
+    }
+    try {
+      if (rec.isImage) {
+        final bytes = await file.readAsBytes();
+        if (!context.mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => ImagePreviewScreen(
+              imageBytes: bytes,
+              title: rec.fileName,
+              filePrefix: 'CoreDeck_DL',
+            ),
+          ),
+        );
+        return;
+      }
+      if (rec.isDocument) {
+        final bytes = await file.readAsBytes();
+        if (!context.mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => FileReaderScreen(
+              fileName: rec.fileName,
+              bytes: bytes,
+              mimeType: rec.mimeType,
+            ),
+          ),
+        );
+        return;
+      }
+      await DownloadManager.instance.shareRecord(rec);
+    } catch (e) {
+      onSnack('Gagal membuka file: $e');
+    }
+  }
+
+  Future<void> _confirmDeleteRecord(
+    BuildContext context,
+    DownloadedFileRecord rec,
+  ) async {
+    final ok = await showGlassConfirmDialog(
+      context: context,
+      title: 'Hapus File Download?',
+      message: 'Hapus "${rec.fileName}" dari riwayat dan penyimpanan HP?',
+      icon: Icons.delete_outline_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Hapus',
+      danger: true,
+    );
+    if (ok == true) {
+      await DownloadManager.instance.deleteRecord(rec, deleteFileFromStorage: true);
+      onSnack('${rec.fileName} dihapus.');
+    }
+  }
+
+  Future<void> _openRecordMenu(
+    BuildContext context,
+    DownloadedFileRecord rec,
+  ) async {
+    final action = await showGlassOptionsSheet<String>(
+      context: context,
+      title: rec.fileName,
+      subtitle: rec.formattedSize,
+      options: [
+        const GlassOptionItem<String>(
+          value: 'open',
+          label: 'Buka',
+          icon: Icons.open_in_new_rounded,
+        ),
+        const GlassOptionItem<String>(
+          value: 'share',
+          label: 'Share',
+          icon: Icons.share_rounded,
+        ),
+        if (rec.isImage)
+          const GlassOptionItem<String>(
+            value: 'gallery',
+            label: 'Simpan ke Galeri',
+            icon: Icons.photo_library_outlined,
+          ),
+        const GlassOptionItem<String>(
+          value: 'delete',
+          label: 'Hapus',
+          icon: Icons.delete_outline_rounded,
+          danger: true,
+        ),
+      ],
+    );
+    if (!context.mounted || action == null) return;
+    if (action == 'open') {
+      await _openRecord(context, rec);
+    } else if (action == 'share') {
+      try {
+        await DownloadManager.instance.shareRecord(rec);
+      } catch (e) {
+        onSnack('Gagal share: $e');
+      }
+    } else if (action == 'gallery') {
+      try {
+        final saved = await DownloadManager.instance.saveRecordToGallery(rec);
+        onSnack('Disimpan ke Galeri ($saved)');
+      } catch (e) {
+        onSnack('Gagal simpan ke Galeri: $e');
+      }
+    } else if (action == 'delete') {
+      await _confirmDeleteRecord(context, rec);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dm = DownloadManager.instance;
+
+    return AnimatedBuilder(
+      animation: dm,
+      builder: (context, _) {
+        final active = dm.activeTasks;
+        final failed = dm.failedTasks;
+        final completed = dm.completedFiles;
+
+        return RefreshIndicator(
+          onRefresh: dm.refreshExistence,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+            children: [
+              // Destination Folder Banner
+              GlassSurface(
+                enableBlur: false,
+                borderRadius: BorderRadius.circular(18),
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(Icons.folder_outlined, size: 19, color: accent),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Folder Tujuan Download',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                dm.displayFolderPath,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 38),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                            ),
+                            onPressed: () async {
+                              HapticFeedback.selectionClick();
+                              try {
+                                final picked = await dm.pickCustomFolder();
+                                if (picked != null) {
+                                  onSnack('Folder download diubah ke $picked');
+                                }
+                              } catch (e) {
+                                onSnack('Gagal memilih folder: $e');
+                              }
+                            },
+                            icon: const Icon(Icons.create_new_folder_outlined, size: 17),
+                            label: const Text('Ganti Folder'),
+                          ),
+                        ),
+                        if (dm.customFolderPath != null) ...[
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 38),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                            ),
+                            onPressed: () async {
+                              HapticFeedback.selectionClick();
+                              await dm.resetDefaultFolder();
+                              onSnack('Folder download dikembalikan ke default.');
+                            },
+                            child: const Text('Default'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              // Active Downloads
+              if (active.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                Text(
+                  'Sedang Mengunduh (${active.length})',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: muted,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                for (final task in active) ...[
+                  GlassSurface(
+                    enableBlur: false,
+                    borderRadius: BorderRadius.circular(16),
+                    highlightColor: accent,
+                    padding: const EdgeInsets.all(13),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.downloading_rounded, size: 18, color: accent),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                task.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              task.progress != null
+                                  ? '${(task.progress! * 100).round()}%'
+                                  : '...',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: task.progress,
+                            minHeight: 5,
+                            backgroundColor: theme.dividerColor,
+                            valueColor: AlwaysStoppedAnimation<Color>(accent),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Text(
+                              task.formattedTransfer,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: muted,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const Spacer(),
+                            if (task.formattedSpeed.isNotEmpty)
+                              Text(
+                                task.formattedSpeed,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: muted,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+
+              // Failed Downloads
+              if (failed.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                for (final task in failed) ...[
+                  GlassSurface(
+                    enableBlur: false,
+                    borderRadius: BorderRadius.circular(14),
+                    borderColor: errorColor.withValues(alpha: 0.45),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.error_outline_rounded, size: 18, color: errorColor),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                task.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                task.error ?? 'Download gagal',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: errorColor),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Tutup',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.close_rounded, size: 17, color: muted),
+                          onPressed: () => dm.clearFailedTask(task.id),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+
+              // Completed Files
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'File Terunduh (${completed.length})',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: muted,
+                      ),
+                    ),
+                  ),
+                  if (completed.any((r) => !r.exists))
+                    TextButton(
+                      onPressed: dm.clearMissingRecords,
+                      child: const Text('Bersihkan hilang', style: TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (completed.isEmpty)
+                GlassSurface(
+                  enableBlur: false,
+                  borderRadius: BorderRadius.circular(16),
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    children: [
+                      Icon(Icons.download_done_rounded, size: 28, color: muted),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Belum ada file terunduh',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Download file dari tab Browse PC atau Drop untuk memantau progres di sini.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12, color: muted),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                for (final rec in completed) ...[
+                  TactilePress(
+                    onTap: () => _openRecord(context, rec),
+                    pressedScale: 0.985,
+                    child: GlassSurface(
+                      enableBlur: false,
+                      borderRadius: BorderRadius.circular(15),
+                      padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: (rec.exists ? accent : errorColor)
+                                  .withValues(alpha: 0.13),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              _iconForRecord(rec),
+                              size: 19,
+                              color: rec.exists ? accent : errorColor,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  rec.fileName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Text(
+                                      rec.exists ? rec.formattedSize : 'File dipindah/dihapus',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: rec.exists ? muted : errorColor,
+                                      ),
+                                    ),
+                                    if (rec.formattedDate.isNotEmpty) ...[
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        rec.formattedDate,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: muted,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (rec.isImage && rec.exists)
+                            IconButton(
+                              tooltip: 'Simpan ke Galeri',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(Icons.photo_library_outlined, size: 18, color: accent),
+                              onPressed: () async {
+                                try {
+                                  final saved = await dm.saveRecordToGallery(rec);
+                                  onSnack('Disimpan ke Galeri ($saved)');
+                                } catch (e) {
+                                  onSnack('Gagal simpan: $e');
+                                }
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Share',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(Icons.share_rounded, size: 18, color: muted),
+                            onPressed: rec.exists
+                                ? () async {
+                                    try {
+                                      await dm.shareRecord(rec);
+                                    } catch (e) {
+                                      onSnack('Gagal share: $e');
+                                    }
+                                  }
+                                : null,
+                          ),
+                          IconButton(
+                            tooltip: 'Opsi lainnya',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
+                            onPressed: () => _openRecordMenu(context, rec),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+            ],
+          ),
+        );
+      },
     );
   }
 }
