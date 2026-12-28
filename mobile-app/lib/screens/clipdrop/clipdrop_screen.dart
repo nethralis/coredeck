@@ -621,7 +621,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               : RefreshIndicator(
                   onRefresh: () => _refreshAll(clearHidden: true),
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 112),
                     children: [
                       // Incoming Android Share Intent Handoff Banner
                       if (_incomingHandoffText != null && _incomingHandoffText!.isNotEmpty) ...[

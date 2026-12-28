@@ -59,6 +59,92 @@ public sealed class DeckModulesTests : IDisposable
     }
 
     [Fact]
+    public void InputService_TypeTextBatching_PreservesLongParagraphsNewlinesAndSurrogatePairsWithout256CharTruncation()
+    {
+        // > 500 chars multi-paragraph text with CRLF, LF, and UTF-16 surrogate pair right at a 64-char boundary
+        var prefix63 = new string('A', 63);
+        var emoji = "\U0001F680"; // 2 UTF-16 code units (high+low surrogate)
+        var longParagraph = prefix63 + emoji + "\r\n" + string.Join("\n", Enumerable.Range(1, 15).Select(i => $"Paragraf {i}: CoreDeck Monitor & Keyboard Relay menulis teks panjang tanpa terpotong sama sekali."));
+        Assert.True(longParagraph.Length > 700);
+
+        var dispatchedBatches = new List<string>();
+        var pauseDelays = new List<int>();
+
+        InputService.TypeTextWithDispatcher(
+            longParagraph,
+            batch => dispatchedBatches.Add(batch),
+            delayMs => pauseDelays.Add(delayMs));
+
+        // Multiple safe batches (<= 64 chars each), inter-batch delay called between every pair of batches
+        Assert.True(dispatchedBatches.Count > 10);
+        Assert.Equal(dispatchedBatches.Count - 1, pauseDelays.Count);
+        Assert.All(pauseDelays, d => Assert.Equal(InputService.InterBatchDelayMs, d));
+        Assert.All(dispatchedBatches, b => Assert.InRange(b.Length, 1, InputService.DefaultTypeTextBatchChars));
+
+        // Surrogate pair MUST NOT be split across batches!
+        Assert.Equal(63, dispatchedBatches[0].Length);
+        Assert.StartsWith(emoji, dispatchedBatches[1]);
+
+        // Reassembling all batches matches the normalized original 100% intact (NO 256-char truncation!)
+        var reassembled = string.Concat(dispatchedBatches);
+        var expectedNormalized = longParagraph.Replace("\r\n", "\n");
+        Assert.Equal(expectedNormalized, reassembled);
+
+        // Safety cap at 16384 chars without splitting surrogate pair
+        var huge = new string('x', InputService.MaxTypeTextLength - 1) + emoji + "TAIL";
+        var cappedBatches = InputService.SplitTextIntoSafeBatches(huge);
+        var cappedReassembled = string.Concat(cappedBatches);
+        Assert.Equal(InputService.MaxTypeTextLength - 1, cappedReassembled.Length);
+        Assert.False(char.IsHighSurrogate(cappedReassembled[^1]));
+    }
+
+    [Fact]
+    public void NaraAssistantService_PinnedSessionContext_RetainsOnSameTab_InvalidatesOnSwitch_AndInjectsShortcutCheatSheet()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_pinned.dpapi"));
+        var svc = new NaraAssistantService(store);
+
+        var ytWin = new ForegroundWindowMeta(501, "chrome", "Helium", "Lo-fi Study Beats - YouTube");
+        var tiktokWin = new ForegroundWindowMeta(502, "chrome", "Helium", "For You - TikTok");
+
+        // 1. Pin initial YouTube tab + scanned elements
+        svc.UpdatePinnedContext(ytWin, activeUrl: "https://www.youtube.com/watch?v=abc123", lastScanSummary: "Elements: Play, Mute, Like, Subscribe");
+        var snap1 = svc.GetPinnedContextSnapshot();
+        Assert.NotNull(snap1);
+        Assert.Equal("Helium", snap1!.ActiveApp);
+        Assert.Equal("Lo-fi Study Beats - YouTube", snap1.ActiveTitle);
+        Assert.Equal("https://www.youtube.com/watch?v=abc123", snap1.ActiveUrl);
+        Assert.Contains("Subscribe", snap1.LastScanSummary);
+
+        // 2. Staying on the same window/tab keeps pinned URL & scan summary intact
+        Assert.False(svc.SyncPinnedContextWindow(ytWin));
+        var snap2 = svc.GetPinnedContextSnapshot();
+        Assert.Equal("https://www.youtube.com/watch?v=abc123", snap2!.ActiveUrl);
+        Assert.Contains("Subscribe", snap2.LastScanSummary);
+
+        // 3. Built-in shortcut cheat-sheet + pinned context are both injected into system prompt
+        var tracker = new NaraPinnedContextTracker();
+        tracker.Update(ytWin.Hwnd, ytWin.AppName, ytWin.Title, snap2.ActiveUrl, snap2.LastScanSummary);
+        var prompt = NaraAssistantService.BuildIntentSystemPrompt(isEnglish: false, pinnedContextBlock: tracker.FormatPinnedPromptBlock());
+        Assert.Contains("YouTube:", prompt);
+        Assert.Contains("Shift+N", prompt);
+        Assert.Contains("TikTok:", prompt);
+        Assert.Contains("Bilibili:", prompt);
+        Assert.Contains("Ctrl+Shift+T", prompt);
+        Assert.Contains("press_key", prompt);
+        Assert.Contains("https://www.youtube.com/watch?v=abc123", prompt);
+        Assert.Contains("Subscribe", prompt);
+
+        // 4. Switching to a different tab/window automatically clears stale scan summary & URL
+        Assert.True(svc.SyncPinnedContextWindow(tiktokWin));
+        var snap3 = svc.GetPinnedContextSnapshot();
+        Assert.NotNull(snap3);
+        Assert.Equal("For You - TikTok", snap3!.ActiveTitle);
+        Assert.Null(snap3.ActiveUrl);
+        Assert.Null(snap3.LastScanSummary);
+    }
+
+    [Fact]
     public void PowerService_ClampsDelayAndStartsWithNoActiveTimer()
     {
         Assert.Equal(0, PowerService.ClampDelaySeconds(-50));

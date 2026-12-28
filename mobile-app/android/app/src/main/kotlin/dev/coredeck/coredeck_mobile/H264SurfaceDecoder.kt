@@ -39,12 +39,12 @@ class H264SurfaceDecoder(
 ) {
     companion object {
         private const val TAG = "CoreDeckH264"
-        // Absorb normal 60 FPS TCP/Wi-Fi A-MPDU bursts (3-6 frames arriving within a few ms)
-        // so we don't spuriously drop P-frames and freeze until the next IDR (up to 2s later).
-        private const val MAX_QUEUED_FRAMES = 8
-        private const val MAX_QUEUE_AGE_NS = 220_000_000L // 220 ms
-        private const val IDR_FLUSH_AGE_NS = 50_000_000L // 50 ms
+        // Tight ultra-low-latency queue: absorbs 2-3 frame Wi-Fi A-MPDU micro-bursts
+        // without piling up lag, and always flushes stale frames immediately on IDR.
+        private const val MAX_QUEUED_FRAMES = 4
+        private const val MAX_QUEUE_AGE_NS = 95_000_000L // 95 ms
         private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
+        private const val RECOVER_COOLDOWN_NS = 3_000_000_000L // 3 s
     }
 
     private data class PendingFrame(
@@ -56,11 +56,14 @@ class H264SurfaceDecoder(
     private val disposed = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     private val frameCounter = AtomicLong(0)
+    private val reconfiguring = AtomicBoolean(false)
 
     private val queueLock = Any()
-    private val pendingFrames = ArrayDeque<PendingFrame>(12)
+    private val pendingFrames = ArrayDeque<PendingFrame>(8)
     private val availableInputIndices = ArrayDeque<Int>(8)
     private var waitingForKeyFrame = true
+    private var lastSpsBytes: ByteArray? = null
+    private var lastRecoveryNs = 0L
 
     // Maps presentationTimeUs -> (enqueuedNs, submittedNs) for accurate decode-time logging
     private val submitTimesNs = ConcurrentHashMap<Long, Long>()
@@ -76,6 +79,7 @@ class H264SurfaceDecoder(
     private var codecThread: HandlerThread? = null
     private var codecHandler: Handler? = null
     private var codec: MediaCodec? = null
+    private var activeSurface: Surface? = null
 
     val textureId: Long
         get() = surfaceProducer.id()
@@ -84,6 +88,7 @@ class H264SurfaceDecoder(
         return try {
             surfaceProducer.setSize(width, height)
             val s = surfaceProducer.getSurface()
+            activeSurface = s
 
             val thread = HandlerThread("CoreDeckH264Codec", Process.THREAD_PRIORITY_URGENT_DISPLAY)
             thread.start()
@@ -91,70 +96,7 @@ class H264SurfaceDecoder(
             codecThread = thread
             codecHandler = handler
 
-            val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            mc.setCallback(object : MediaCodec.Callback() {
-                override fun onInputBufferAvailable(mcRef: MediaCodec, index: Int) {
-                    if (disposed.get() || failed.get()) return
-                    synchronized(queueLock) {
-                        availableInputIndices.addLast(index)
-                        drainPendingToInputBuffersLocked(mcRef)
-                    }
-                }
-
-                override fun onOutputBufferAvailable(
-                    mcRef: MediaCodec,
-                    index: Int,
-                    info: MediaCodec.BufferInfo,
-                ) {
-                    if (disposed.get() || failed.get()) {
-                        try { mcRef.releaseOutputBuffer(index, false) } catch (_: Throwable) {}
-                        return
-                    }
-
-                    val nowNs = System.nanoTime()
-                    val submitNs = submitTimesNs.remove(info.presentationTimeUs)
-                    val queueWaitNs = queueWaitTimesNs.remove(info.presentationTimeUs)
-
-                    try {
-                        // Immediately render to SurfaceProducer on the exact microsecond decode completes
-                        mcRef.releaseOutputBuffer(index, true)
-                    } catch (_: Throwable) {
-                        triggerFailure()
-                        return
-                    }
-
-                    decodedCount++
-                    if (submitNs != null) {
-                        sumDecodeMs += (nowNs - submitNs) / 1_000_000.0
-                    }
-                    if (queueWaitNs != null) {
-                        sumQueueMs += queueWaitNs / 1_000_000.0
-                    }
-
-                    maybeEmitStats(nowNs)
-                }
-
-                override fun onError(mcRef: MediaCodec, e: MediaCodec.CodecException) {
-                    Log.e(TAG, "MediaCodec async error: ${e.message}")
-                    triggerFailure()
-                }
-
-                override fun onOutputFormatChanged(mcRef: MediaCodec, format: MediaFormat) {
-                    val std = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        format.containsKey(MediaFormat.KEY_COLOR_STANDARD)
-                    ) format.getInteger(MediaFormat.KEY_COLOR_STANDARD) else -1
-                    val rng = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        format.containsKey(MediaFormat.KEY_COLOR_RANGE)
-                    ) format.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
-                    val trc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                        format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
-                    ) format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
-                    Log.i(TAG, "MediaCodec output format (std=$std rng=$rng trc=$trc): $format")
-                }
-            }, handler)
-
-            configureCodecWithFallback(mc, s)
-            mc.start()
+            val mc = createAndStartCodec(s, handler)
             codec = mc
             Log.i(
                 TAG,
@@ -167,6 +109,160 @@ class H264SurfaceDecoder(
             failed.set(true)
             releaseSync()
             false
+        }
+    }
+
+    private fun createAndStartCodec(surface: Surface, handler: Handler): MediaCodec {
+        val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        mc.setCallback(object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(mcRef: MediaCodec, index: Int) {
+                if (disposed.get() || failed.get() || reconfiguring.get() || mcRef !== codec) return
+                synchronized(queueLock) {
+                    availableInputIndices.addLast(index)
+                    drainPendingToInputBuffersLocked(mcRef)
+                }
+            }
+
+            override fun onOutputBufferAvailable(
+                mcRef: MediaCodec,
+                index: Int,
+                info: MediaCodec.BufferInfo,
+            ) {
+                if (disposed.get() || failed.get() || reconfiguring.get() || mcRef !== codec) {
+                    try { mcRef.releaseOutputBuffer(index, false) } catch (_: Throwable) {}
+                    return
+                }
+
+                val nowNs = System.nanoTime()
+                val submitNs = submitTimesNs.remove(info.presentationTimeUs)
+                val queueWaitNs = queueWaitTimesNs.remove(info.presentationTimeUs)
+
+                // Never render empty/codec-config buffers to the Surface (prevents blank/white flashes)
+                val shouldRender = info.size > 0 &&
+                    (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
+
+                try {
+                    mcRef.releaseOutputBuffer(index, shouldRender)
+                } catch (_: Throwable) {
+                    attemptInPlaceRecoveryOrFail("releaseOutputBuffer failed")
+                    return
+                }
+
+                if (shouldRender) {
+                    decodedCount++
+                    if (submitNs != null) {
+                        sumDecodeMs += (nowNs - submitNs) / 1_000_000.0
+                    }
+                    if (queueWaitNs != null) {
+                        sumQueueMs += queueWaitNs / 1_000_000.0
+                    }
+                    maybeEmitStats(nowNs)
+                }
+            }
+
+            override fun onError(mcRef: MediaCodec, e: MediaCodec.CodecException) {
+                if (disposed.get() || mcRef !== codec) return
+                Log.e(TAG, "MediaCodec async error: ${e.message} (transient=${e.isTransient}, recoverable=${e.isRecoverable})")
+                attemptInPlaceRecoveryOrFail("CodecException: ${e.message}")
+            }
+
+            override fun onOutputFormatChanged(mcRef: MediaCodec, format: MediaFormat) {
+                val std = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    format.containsKey(MediaFormat.KEY_COLOR_STANDARD)
+                ) format.getInteger(MediaFormat.KEY_COLOR_STANDARD) else -1
+                val rng = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    format.containsKey(MediaFormat.KEY_COLOR_RANGE)
+                ) format.getInteger(MediaFormat.KEY_COLOR_RANGE) else -1
+                val trc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+                ) format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
+                Log.i(TAG, "MediaCodec output format (std=$std rng=$rng trc=$trc): $format")
+            }
+        }, handler)
+
+        configureCodecWithFallback(mc, surface)
+        mc.start()
+        return mc
+    }
+
+    /**
+     * Safely resets and reconfigures MediaCodec IN-PLACE onto the existing SurfaceProducer
+     * WITHOUT releasing the SurfaceProducer, keeping the last valid rendered frame on screen
+     * (zero blank/white flash during QSV <-> NVENC switch, reconnect, or transient codec error).
+     */
+    private fun attemptInPlaceRecoveryOrFail(reason: String, keepPendingKeyFrame: Boolean = false) {
+        if (disposed.get() || failed.get()) return
+        val handler = codecHandler ?: run {
+            triggerFailure()
+            return
+        }
+        val nowNs = System.nanoTime()
+        if (!keepPendingKeyFrame && (nowNs - lastRecoveryNs) < RECOVER_COOLDOWN_NS) {
+            Log.e(TAG, "In-place codec recovery rate-limited ($reason); escalating failure")
+            triggerFailure()
+            return
+        }
+        if (!reconfiguring.compareAndSet(false, true)) return
+        lastRecoveryNs = nowNs
+
+        handler.post {
+            try {
+                if (disposed.get() || failed.get()) return@post
+                val surface = activeSurface ?: surfaceProducer.getSurface()
+                if (!surface.isValid) {
+                    triggerFailure()
+                    return@post
+                }
+
+                synchronized(queueLock) {
+                    availableInputIndices.clear()
+                    if (keepPendingKeyFrame) {
+                        // Keep only the newest keyframe (and any subsequent P-frames) so recovery is instant
+                        var latestKeyIdx = -1
+                        val list = pendingFrames.toList()
+                        for (i in list.indices.reversed()) {
+                            if (list[i].isKeyFrame) {
+                                latestKeyIdx = i
+                                break
+                            }
+                        }
+                        pendingFrames.clear()
+                        if (latestKeyIdx >= 0) {
+                            for (i in latestKeyIdx until list.size) {
+                                pendingFrames.addLast(list[i])
+                            }
+                            waitingForKeyFrame = false
+                        } else {
+                            waitingForKeyFrame = true
+                        }
+                    } else {
+                        pendingFrames.clear()
+                        waitingForKeyFrame = true
+                    }
+                }
+                submitTimesNs.clear()
+                queueWaitTimesNs.clear()
+
+                val oldCodec = codec
+                codec = null
+                try { oldCodec?.stop() } catch (_: Throwable) {}
+                try { oldCodec?.release() } catch (_: Throwable) {}
+
+                val fresh = createAndStartCodec(surface, handler)
+                codec = fresh
+                Log.i(TAG, "In-place MediaCodec reconfigure succeeded ($reason)")
+            } catch (t: Throwable) {
+                Log.e(TAG, "In-place MediaCodec reconfigure failed ($reason): ${t.message}")
+                triggerFailure()
+            } finally {
+                reconfiguring.set(false)
+                val mc = codec
+                if (mc != null && !disposed.get() && !failed.get()) {
+                    synchronized(queueLock) {
+                        drainPendingToInputBuffersLocked(mc)
+                    }
+                }
+            }
         }
     }
 
@@ -204,27 +300,32 @@ class H264SurfaceDecoder(
 
     /**
      * Thread-safe, non-blocking frame ingress (invoked on Flutter's background BinaryMessenger thread).
-     * Never blocks the caller and absorbs brief 60 FPS network bursts without spurious IDR drops.
+     * Never blocks the caller; drops stale queued frames immediately on IDR so latency stays ultra-low.
      */
     fun enqueueFrame(data: ByteArray) {
         if (disposed.get() || failed.get() || data.isEmpty()) return
 
-        val isKey = containsSpsOrIdr(data)
+        val spsBytes = extractSpsNal(data)
+        val isKey = spsBytes != null || containsSpsOrIdr(data)
         val nowNs = System.nanoTime()
+        var needsSpsReconfigure = false
 
         synchronized(queueLock) {
             if (disposed.get() || failed.get()) return
 
             if (isKey) {
-                // Only flush pending frames ahead of an IDR when recovering or genuinely backed up;
-                // preserves smooth motion if 1-2 fresh P-frames (<50ms) arrived in the same burst.
-                if (pendingFrames.isNotEmpty()) {
-                    val head = pendingFrames.peekFirst()
-                    val headAgeNs = if (head != null) (nowNs - head.enqueuedNs) else 0L
-                    if (waitingForKeyFrame || pendingFrames.size >= 3 || headAgeNs > IDR_FLUSH_AGE_NS) {
-                        droppedCount += pendingFrames.size
-                        pendingFrames.clear()
+                if (spsBytes != null) {
+                    val prev = lastSpsBytes
+                    if (prev != null && !prev.contentEquals(spsBytes)) {
+                        needsSpsReconfigure = true
                     }
+                    lastSpsBytes = spsBytes
+                }
+                // Always drop stale queued frames ahead of a fresh IDR so we immediately
+                // jump to the latest keyframe with minimum latency.
+                if (pendingFrames.isNotEmpty()) {
+                    droppedCount += pendingFrames.size
+                    pendingFrames.clear()
                 }
                 waitingForKeyFrame = false
                 pendingFrames.addLast(PendingFrame(data, true, nowNs))
@@ -237,7 +338,7 @@ class H264SurfaceDecoder(
                 val head = pendingFrames.peekFirst()
                 val staleHead = head != null && (nowNs - head.enqueuedNs) > MAX_QUEUE_AGE_NS
                 if (pendingFrames.size >= MAX_QUEUED_FRAMES || staleHead) {
-                    // Decoder genuinely fell behind -> drop stale P-frames and resync cleanly on next IDR
+                    // Keep queue ultra-low-latency: drop stale P-frames cleanly and resync on next IDR
                     droppedCount += pendingFrames.size + 1
                     pendingFrames.clear()
                     waitingForKeyFrame = true
@@ -247,8 +348,14 @@ class H264SurfaceDecoder(
                 pendingFrames.addLast(PendingFrame(data, false, nowNs))
             }
 
-            val mc = codec ?: return
-            drainPendingToInputBuffersLocked(mc)
+            if (!needsSpsReconfigure && !reconfiguring.get()) {
+                val mc = codec ?: return
+                drainPendingToInputBuffersLocked(mc)
+            }
+        }
+
+        if (needsSpsReconfigure) {
+            attemptInPlaceRecoveryOrFail("inline SPS changed", keepPendingKeyFrame = true)
         }
     }
 
@@ -282,7 +389,7 @@ class H264SurfaceDecoder(
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "queueInputBuffer failed: ${t.message}")
-                triggerFailure()
+                attemptInPlaceRecoveryOrFail("queueInputBuffer: ${t.message}")
                 return
             }
         }
@@ -356,6 +463,7 @@ class H264SurfaceDecoder(
         try { codec?.stop() } catch (_: Throwable) {}
         try { codec?.release() } catch (_: Throwable) {}
         codec = null
+        activeSurface = null
 
         // SurfaceProducer owns its Surface (ImageReader or SurfaceTexture) and must be
         // released on the main thread for FlutterJNI texture unregistration safety.
@@ -371,6 +479,48 @@ class H264SurfaceDecoder(
         try { codecThread?.quitSafely() } catch (_: Throwable) {}
         codecThread = null
         codecHandler = null
+    }
+
+    /**
+     * Extracts the raw SPS NAL payload (type 7) from an Annex-B Access Unit if present,
+     * used to detect inline encoder/stream profile switches without dropping the Surface.
+     */
+    private fun extractSpsNal(bytes: ByteArray): ByteArray? {
+        var i = 0
+        val limit = bytes.size - 4
+        while (i <= limit) {
+            if (bytes[i].toInt() == 0 && bytes[i + 1].toInt() == 0) {
+                var nalOffset = -1
+                if (bytes[i + 2].toInt() == 1) {
+                    nalOffset = i + 3
+                } else if (i + 4 < bytes.size && bytes[i + 2].toInt() == 0 && bytes[i + 3].toInt() == 1) {
+                    nalOffset = i + 4
+                }
+                if (nalOffset in bytes.indices) {
+                    val nalType = bytes[nalOffset].toInt() and 0x1F
+                    if (nalType == 7) {
+                        var end = bytes.size
+                        var j = nalOffset + 1
+                        while (j <= limit) {
+                            if (bytes[j].toInt() == 0 && bytes[j + 1].toInt() == 0 &&
+                                (bytes[j + 2].toInt() == 1 || (j + 3 < bytes.size && bytes[j + 2].toInt() == 0 && bytes[j + 3].toInt() == 1))
+                            ) {
+                                end = j
+                                break
+                            }
+                            j++
+                        }
+                        if (end > nalOffset) {
+                            return bytes.copyOfRange(nalOffset, end)
+                        }
+                    }
+                    i = nalOffset
+                    continue
+                }
+            }
+            i++
+        }
+        return null
     }
 
     private fun containsSpsOrIdr(bytes: ByteArray): Boolean {

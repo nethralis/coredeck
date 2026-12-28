@@ -146,9 +146,37 @@ public sealed class AppsModulesTests
         Assert.Contains("refryt_control", json);
         Assert.Contains("discord_voice", json);
         Assert.Contains("take_screenshot", json);
-        // Strict ID & EN language constraint
-        Assert.Contains("Devanagari", json);
-        Assert.Contains("Bahasa Indonesia", json);
+        // Strict ID & EN language constraint + built-in web shortcut cheat-sheet + pinned context
+        using var doc = JsonDocument.Parse(json);
+        var sysText = doc.RootElement
+            .GetProperty("setup")
+            .GetProperty("systemInstruction")
+            .GetProperty("parts")[0]
+            .GetProperty("text")
+            .GetString()!;
+
+        Assert.Contains("Devanagari", sysText);
+        Assert.Contains("Bahasa Indonesia", sysText);
+        Assert.Contains("YouTube:", sysText);
+        Assert.Contains("Shift+N", sysText);
+        Assert.Contains("TikTok:", sysText);
+        Assert.Contains("Bilibili:", sysText);
+        Assert.Contains("Ctrl+Shift+T", sysText);
+        Assert.Contains("press_key", sysText);
+
+        var withPinned = CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+            isEn: true,
+            pinnedContextBlock: "[Pinned Active Context] App: Helium | Title: Anime Ep 1 - Bilibili | URL: https://www.bilibili.tv/play/123");
+        using var pinnedDoc = JsonDocument.Parse(withPinned);
+        var pinnedSysText = pinnedDoc.RootElement
+            .GetProperty("setup")
+            .GetProperty("systemInstruction")
+            .GetProperty("parts")[0]
+            .GetProperty("text")
+            .GetString()!;
+        Assert.Contains("Bilibili:", pinnedSysText);
+        Assert.Contains("https://www.bilibili.tv/play/123", pinnedSysText);
     }
 
     [Fact]
@@ -185,45 +213,66 @@ public sealed class AppsModulesTests
             Assert.False(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
                 new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(4, "Antigravity", "Antigravity", "Antigravity")));
 
-            // 2. Real save_memory + list_memories SQLite persistence
-            using var saveArgs = JsonDocument.Parse("""{"trigger":"mode fokus","actionType":"hotkey","actionPayload":"F11","description":"Fullscreen"}""");
-            var (saveOk, saveMsg) = await proxy.ExecuteLiveToolAsync("save_memory", saveArgs.RootElement, CancellationToken.None);
+            // 2. Real save_memory + live session reload + deduplication + list_memories + run_memory end-to-end
+            const string sid = "test-sess-1";
+            using var saveArgs = JsonDocument.Parse("""{"trigger":"mode santai","actionType":"instruction","actionPayload":"Buka playlist lofi sore","description":"Santai sore"}""");
+            var (saveOk, saveMsg) = await proxy.ExecuteLiveToolAsync("save_memory", saveArgs.RootElement, CancellationToken.None, sid);
             Assert.True(saveOk);
-            Assert.Contains("mode fokus", saveMsg);
+            Assert.Contains("mode santai", saveMsg);
 
-            var (listOk, listJson) = await proxy.ExecuteLiveToolAsync("list_memories", null, CancellationToken.None);
+            // Live session known memories immediately refreshed without reconnecting!
+            var sessionMems = proxy.GetSessionKnownMemories(sid);
+            Assert.Single(sessionMems);
+            Assert.Equal("mode santai", sessionMems[0].TriggerPhrase);
+
+            // Re-saving same trigger updates cleanly instead of duplicating
+            using var updateArgs = JsonDocument.Parse("""{"trigger":"Mode Santai","actionType":"instruction","actionPayload":"Putar jazz malam","description":"Santai malam"}""");
+            var (updOk, _) = await proxy.ExecuteLiveToolAsync("save_memory", updateArgs.RootElement, CancellationToken.None, sid);
+            Assert.True(updOk);
+            Assert.Single(db.ListNaraMemories());
+            Assert.Equal("Putar jazz malam", proxy.GetSessionKnownMemories(sid)[0].ActionPayload);
+
+            var (listOk, listJson) = await proxy.ExecuteLiveToolAsync("list_memories", null, CancellationToken.None, sid);
             Assert.True(listOk);
-            Assert.Contains("mode fokus", listJson);
-            Assert.Contains("F11", listJson);
+            Assert.Contains("Mode Santai", listJson);
+            Assert.Contains("Putar jazz malam", listJson);
 
-            // 3. get_capabilities returns concise JSON manifest with 0.16.1 version and zero source code
-            var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None);
+            // run_memory executes and increments use_count in SQLite
+            using var runArgs = JsonDocument.Parse("""{"trigger":"mode santai"}""");
+            var (runOk, runMsg) = await proxy.ExecuteLiveToolAsync("run_memory", runArgs.RootElement, CancellationToken.None, sid);
+            Assert.True(runOk);
+            Assert.Contains("Putar jazz malam", runMsg);
+            Assert.Equal(1, db.ListNaraMemories()[0].UseCount);
+
+            // 3. get_capabilities returns concise JSON manifest with 0.16.2 version and zero source code
+            var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None, sid);
             Assert.True(capOk);
-            Assert.Contains("0.16.1", capJson);
+            Assert.Contains("0.16.2", capJson);
             Assert.Contains("bookmark_video", capJson);
             Assert.Contains("type_text", capJson);
             Assert.DoesNotContain("using System", capJson);
 
             // 4. press_key rejects sentences with clear guidance to use type_text
             using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
-            var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None);
+            var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None, sid);
             Assert.False(badKeyOk);
             Assert.Contains("type_text", badKeyMsg);
 
             // 5. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W
             using var closeIdxArgs = JsonDocument.Parse("""{"indices":[1,3]}""");
-            var (closeOk, closeMsg) = await proxy.ExecuteLiveToolAsync("close_tabs", closeIdxArgs.RootElement, CancellationToken.None);
+            var (closeOk, closeMsg) = await proxy.ExecuteLiveToolAsync("close_tabs", closeIdxArgs.RootElement, CancellationToken.None, sid);
             Assert.False(closeOk);
             Assert.Contains("offline", closeMsg, StringComparison.OrdinalIgnoreCase);
 
             // 6. Smooth auto_scroll start & stop toggles cleanly
             using var stopArgs = JsonDocument.Parse("""{"direction":"stop"}""");
-            var (stopOk, _) = await proxy.ExecuteLiveToolAsync("auto_scroll", stopArgs.RootElement, CancellationToken.None);
+            var (stopOk, _) = await proxy.ExecuteLiveToolAsync("auto_scroll", stopArgs.RootElement, CancellationToken.None, sid);
             Assert.True(stopOk);
             Assert.False(proxy.IsAutoScrollActive);
 
-            // 7. Agent version bumped to 0.16.1
-            Assert.Equal("0.16.1", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+            // 7. Agent version bumped to 0.16.2 & Control WS buffer limit is 64 KB
+            Assert.Equal("0.16.2", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+            Assert.Equal(64 * 1024, CoreDeck.Agent.Core.Network.LocalApiHost.MaxControlMessageBytes);
         }
         finally
         {

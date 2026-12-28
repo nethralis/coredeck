@@ -110,61 +110,120 @@ public sealed class MediaModulesTests
     }
 
     [Fact]
-    public void IntelQsvStreamRunner_LowLatencyH264Args_UseQvbrHighProfileAndAccurateBt709Swscale()
+    public void IntelQsvStreamRunner_LowLatencyH264Args_OptimizeUsbAndLanWithStrictIntelEcoPinning()
     {
-        var dda = IntelQsvStreamRunner.BuildH264DdaArgs(1, 0, 1920, 60, 12000, 16000, 24000, 90);
-        var gdiNative = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1920, 60, 12000, 16000, 24000, 90);
-        var gdiScaled = IntelQsvStreamRunner.BuildH264GdiArgs(1, new Rectangle(1920, 0, 1920, 1080), 1280, 30, 5500, 8500, 12000, 45);
+        // 1. ResolveEncodingProfile: USB ultra-thin VBV (bitrate/2) vs LAN moderate VBV (~bitrate)
+        var usbEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 6000, transport: "usb", turboNvenc: false);
+        Assert.Equal("usb", usbEco30.Transport);
+        Assert.Equal(30, usbEco30.Fps);
+        Assert.Equal(3000, usbEco30.BufSizeKbps); // bitrateKbps / 2
+        Assert.Equal(4, usbEco30.ExtraHwFrames);
+        Assert.Equal("veryfast", usbEco30.QsvPreset);
+        Assert.Equal("p1", usbEco30.NvencPreset);
 
-        foreach (var args in new[] { dda, gdiNative })
+        var lanEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
+        Assert.Equal("lan", lanEco30.Transport);
+        Assert.Equal(5500, lanEco30.BufSizeKbps); // ~bitrateKbps
+        Assert.True(usbEco30.BufSizeKbps < lanEco30.BufSizeKbps);
+
+        var usbTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
+        Assert.Equal("usb", usbTurbo60.Transport);
+        Assert.Equal(60, usbTurbo60.Fps);
+        Assert.Equal(6000, usbTurbo60.BufSizeKbps);
+        Assert.Equal("p1", usbTurbo60.NvencPreset);
+
+        // 2. USB & LAN QSV Eco args: zero-latency flags, Intel UHD pinned (zero cuda/nvenc), no mbbrc/rdo encode delay
+        var ddaUsb = IntelQsvStreamRunner.BuildH264DdaArgs(
+            1, 0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
+            usbEco30.Fps, usbEco30.BitrateKbps, usbEco30.MaxRateKbps, usbEco30.BufSizeKbps, usbEco30.Gop, usbEco30.QvbrQuality, "usb");
+        var gdiUsb = IntelQsvStreamRunner.BuildH264GdiArgs(
+            1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080,
+            usbEco30.Fps, usbEco30.BitrateKbps, usbEco30.MaxRateKbps, usbEco30.BufSizeKbps, usbEco30.Gop, usbEco30.QvbrQuality, "usb");
+        var ddaLan = IntelQsvStreamRunner.BuildH264DdaArgs(
+            1, 0, new Rectangle(0, 0, 1920, 1080), 1280, 720,
+            lanEco30.Fps, lanEco30.BitrateKbps, lanEco30.MaxRateKbps, lanEco30.BufSizeKbps, lanEco30.Gop, lanEco30.QvbrQuality, "lan");
+
+        foreach (var args in new[] { ddaUsb, gdiUsb, ddaLan })
         {
-            Assert.Contains("-loglevel info -nostats", args);
-            Assert.Contains("-preset fast", args);
-            Assert.Contains("-profile:v high", args);
-            Assert.Contains("-async_depth 1", args);
-            Assert.Contains("-look_ahead 0", args);
-            Assert.Contains("-mbbrc 1", args);
-            Assert.Contains("-rdo 1", args);
-            Assert.Contains("-g 90", args);
+            Assert.Contains("-fflags nobuffer -flags low_delay", args);
+            Assert.Contains("-c:v h264_qsv -preset veryfast -profile:v high -bf 0", args);
+            Assert.Contains("-async_depth 1 -look_ahead 0", args);
             Assert.Contains("-forced_idr 1", args);
-            Assert.Contains("-aud 1", args);
-            Assert.Contains("-global_quality 18", args);
-            Assert.Contains("-b:v 12000k -maxrate 16000k -bufsize 24000k", args);
-            Assert.Contains("-fps_mode passthrough", args);
-            Assert.DoesNotContain("-low_delay_brc", args);
-            Assert.DoesNotContain("-qmin", args);
-            Assert.DoesNotContain("-qmax", args);
-            Assert.DoesNotContain("vpp_qsv", args);
+            Assert.Contains("-flush_packets 1 -f flv pipe:1", args);
+            Assert.DoesNotContain("-mbbrc 1", args);
+            Assert.DoesNotContain("-rdo 1", args);
             Assert.DoesNotContain("cuda", args);
             Assert.DoesNotContain("nvenc", args);
-            Assert.DoesNotContain("out_range=full", args);
-            Assert.DoesNotContain("color_range pc", args);
+            Assert.DoesNotContain("vpp_qsv", args);
             Assert.Contains("in_range=full:out_color_matrix=bt709:out_range=tv", args);
             Assert.Contains("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", args);
-            Assert.Contains("extra_hw_frames=8", args);
             Assert.Contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv", args);
-            Assert.Contains("-f flv pipe:1", args);
         }
 
-        // Native 1:1 skips redundant luma scaling; downscale specifies explicit target dimensions and q=20 for <=10Mbps
-        Assert.Contains("-thread_queue_size 2", gdiNative);
-        Assert.Contains("-f lavfi -i \"ddagrab=output_idx=0:framerate=60:draw_mouse=1,hwdownload,format=bgra\"", dda);
-        Assert.Contains("scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", gdiNative);
-        Assert.Contains("scale=1280:720:in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", gdiScaled);
-        Assert.Contains("-global_quality 20", gdiScaled);
+        Assert.Contains("extra_hw_frames=4", ddaUsb);
+        Assert.Contains("extra_hw_frames=4", gdiUsb);
+        Assert.Contains($"-b:v {usbEco30.BitrateKbps}k -maxrate {usbEco30.MaxRateKbps}k -bufsize {usbEco30.BufSizeKbps}k", ddaUsb);
+        Assert.Contains("extra_hw_frames=6", ddaLan);
+        Assert.Contains($"-b:v {lanEco30.BitrateKbps}k -maxrate {lanEco30.MaxRateKbps}k -bufsize {lanEco30.BufSizeKbps}k", ddaLan);
+        Assert.Contains("scale=1280:720:in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", ddaLan);
 
-        // Turbo NVENC mode uses parallel ddagrab + CUDA h264_nvenc ULL zero-latency + BT.709 TV range + FLV framing
-        var turbo = IntelQsvStreamRunner.BuildH264DdaNvencArgs(
-            0, 1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080, 60, 16000, 21280, 32000, 90);
-        Assert.Contains("-init_hw_device cuda=cu:0", turbo);
-        Assert.Contains("ddagrab=output_idx=1:framerate=60:draw_mouse=1", turbo);
-        Assert.Contains("in_range=full:out_color_matrix=bt709:out_range=tv", turbo);
-        Assert.Contains("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv", turbo);
-        Assert.Contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv", turbo);
-        Assert.Contains("hwupload_cuda", turbo);
-        Assert.Contains("-c:v h264_nvenc -preset p3 -tune ull -profile:v high", turbo);
-        Assert.Contains("-zerolatency 1", turbo);
-        Assert.Contains("-f flv pipe:1", turbo);
+        // 3. Turbo NVENC 60 FPS on USB vs LAN
+        var turboUsb = IntelQsvStreamRunner.BuildH264DdaNvencArgs(
+            0, 1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080,
+            60, usbTurbo60.BitrateKbps, usbTurbo60.MaxRateKbps, usbTurbo60.BufSizeKbps, usbTurbo60.Gop, "usb");
+        Assert.Contains("-init_hw_device cuda=cu:0", turboUsb);
+        Assert.Contains("-c:v h264_nvenc -preset p1 -tune ull -profile:v high", turboUsb);
+        Assert.Contains("-bf 0", turboUsb);
+        Assert.Contains("-zerolatency 1", turboUsb);
+        Assert.Contains($"-bufsize {usbTurbo60.BufSizeKbps}k", turboUsb);
+        Assert.Contains("-flush_packets 1 -f flv pipe:1", turboUsb);
+
+        var turboLan = IntelQsvStreamRunner.BuildH264DdaNvencArgs(
+            0, 1, new Rectangle(1920, 0, 1920, 1080), 1920, 1080,
+            60, 12000, 15000, 12000, 60, "lan");
+        Assert.Contains("-c:v h264_nvenc -preset p2 -tune ull", turboLan);
+        Assert.Contains("-zerolatency 1", turboLan);
+
+        // 4. x264 software fallback uses -tune zerolatency -bf 0
+        var x264 = IntelQsvStreamRunner.BuildH264X264FallbackArgs(
+            new Rectangle(0, 0, 1920, 1080), 1280, 720, 30, 5000, 6000, 2500, 30);
+        Assert.Contains("-c:v libx264 -preset ultrafast -tune zerolatency", x264);
+        Assert.Contains("-bf 0", x264);
+        Assert.Contains("-flush_packets 1 -f flv pipe:1", x264);
+    }
+
+    [Fact]
+    public async Task LowLatencyH264FrameQueue_DropOldestChannelForUsbAndLan_AlwaysDeliversLatestFrameAndResetsCleanly()
+    {
+        using var usbQueue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport("usb");
+        Assert.True(usbQueue.UsesLatestFrameChannel);
+        Assert.Equal(1, usbQueue.Capacity);
+
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var frame1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x11 };
+        var frame2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x22 };
+        var frame3 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x33 };
+
+        // Enqueue 3 frames before consumer reads -> capacity=1 DropOldest keeps ONLY latest frame3
+        Assert.Equal(0, usbQueue.Enqueue(frame1, true, now));
+        Assert.Equal(1, usbQueue.Enqueue(frame2, false, now));
+        Assert.Equal(1, usbQueue.Enqueue(frame3, false, now));
+
+        var latest = await usbQueue.DequeueAsync(CancellationToken.None);
+        Assert.NotNull(latest);
+        Assert.Equal(frame3, latest!.Value.Data);
+
+        // ResetForStreamTransition clears stale frames & GOP drop state so new display's IDR arrives cleanly
+        usbQueue.DropToNextKeyFrame();
+        Assert.Equal(1, usbQueue.Enqueue(frame2, false, now)); // skipped while waiting for IDR
+        usbQueue.ResetForStreamTransition();
+
+        var freshIdr = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x99 };
+        Assert.Equal(0, usbQueue.Enqueue(freshIdr, true, now));
+        var afterReset = await usbQueue.DequeueAsync(CancellationToken.None);
+        Assert.NotNull(afterReset);
+        Assert.True(afterReset!.Value.IsKeyFrame);
+        Assert.Equal(freshIdr, afterReset.Value.Data);
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,9 +15,12 @@ import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/media_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../core/phone_mic_controller.dart';
 import '../../models/deck_feature_models.dart';
 import '../../models/deck_models.dart';
+import '../../widgets/liquid_hold_button.dart';
 import '../../widgets/status_badge.dart';
+import '../../widgets/tactile_press.dart';
 
 enum DisplayFitMode {
   fit,
@@ -399,12 +403,14 @@ class SecondScreenPage extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController? audioRoutingController;
   final JarvisController? jarvisController;
+  final PhoneMicController? phoneMicController;
 
   const SecondScreenPage({
     super.key,
     required this.connectionManager,
     this.audioRoutingController,
     this.jarvisController,
+    this.phoneMicController,
   });
 
   @override
@@ -446,7 +452,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   // Right utility + unified full Audio Mixer popover & free-drag toolbar state
   int _pcVolumePercent = 60;
+  bool _pcMasterMuted = false;
   bool _pcMicMuted = false;
+  bool _mediaIsPlaying = true;
+  bool _altTabHoldActive = false;
+  double _altTabLastStepX = 0;
+  static const double _altTabStepThresholdPx = 34.0;
   List<AudioAppSession> _audioSessions = const [];
   bool _loadingAudioSessions = false;
   int _lastVolumeHapticStep = 12;
@@ -465,13 +476,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   EdgeInsets _lastMediaPadding = EdgeInsets.zero;
   Size _lastMediaSize = Size.zero;
 
-  // Codec / H.264 MediaCodec state
+  // Codec / H.264 MediaCodec state (Anti-White-Screen: always hold last valid frame!)
   bool _preferH264 = true;
   int? _h264TextureId;
   int _h264TexWidth = 0;
   int _h264TexHeight = 0;
   bool _h264Initializing = false;
   int _h264InitGen = 0;
+  int? _deferredReinitWidth;
+  int? _deferredReinitHeight;
+  bool _pendingDisposeOldH264OnJpeg = false;
+  bool _awaitingFreshStreamFrame = false;
   final List<Uint8List> _pendingInitH264Frames = [];
   bool _h264FallbackTriggered = false;
   String _activeCodecLabel = '';
@@ -490,6 +505,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   DateTime _lastManualKeyboardClose = DateTime.fromMillisecondsSinceEpoch(0);
   bool _pausedForGame = false;
   String? _statusMessage = 'Menghubungkan ke layar PC...';
+  String? _transitionMessage;
+
+  bool get _hasRenderedFrame => _h264TextureId != null || _currentJpegFrame != null;
 
   // Natural Mobile Gesture + Cursor Mode + Pinch/Double-Tap Zoom state
   final Map<int, Offset> _activePointersGlobal = {};
@@ -562,6 +580,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _enforceSensorLandscape();
+    } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _endMonitorAltTab();
     }
   }
 
@@ -675,6 +695,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   @override
   void dispose() {
+    _endMonitorAltTab();
     widget.jarvisController?.monitorSwitchRequest.removeListener(_onJarvisMonitorSwitch);
     widget.jarvisController?.activeVideoBounds.value = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -723,7 +744,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (currentMode != _lastTransportMode) {
       _lastTransportMode = currentMode;
       if (widget.connectionManager.status.isOnline) {
-        _openStream(_selectedDisplay);
+        final modeLabel = currentMode == TransportMode.usb ? 'USB' : 'LAN';
+        _openStream(_selectedDisplay, transitionLabel: 'Menyambung via $modeLabel...');
       }
     }
     setState(() {});
@@ -735,13 +757,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _preferH264 = false;
     _h264Initializing = false;
     _h264InitGen++;
+    _deferredReinitWidth = null;
+    _deferredReinitHeight = null;
     _pendingInitH264Frames.clear();
-    NativeMediaBridge.disposeH264Decoder();
+    // Keep holding last valid frame until MJPEG replacement arrives (defer disposal)
+    _pendingDisposeOldH264OnJpeg = true;
     setState(() {
-      _h264TextureId = null;
-      _statusMessage = 'Beralih ke mode MJPEG aman...';
+      if (_hasRenderedFrame) {
+        _transitionMessage = 'Beralih ke mode aman...';
+      } else {
+        _statusMessage = 'Beralih ke mode MJPEG aman...';
+      }
     });
-    _openStream(_selectedDisplay);
+    _openStream(_selectedDisplay, transitionLabel: 'Beralih ke mode aman...');
   }
 
   void _scheduleToolbarAutoHide() {
@@ -779,7 +807,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _scheduleToolbarAutoHide();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefGpuModeKey, next.name);
-    await _openStream(_selectedDisplay);
+    await _openStream(
+      _selectedDisplay,
+      transitionLabel: next == DisplayGpuMode.turbo ? 'Mode Turbo...' : 'Mode Eco...',
+    );
   }
 
   Future<void> _toggleInputMode() async {
@@ -802,6 +833,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       if (!mounted) return;
       setState(() {
         _pcVolumePercent = snap.masterVolumePercent.clamp(0, 100);
+        _pcMasterMuted = snap.masterMuted;
         _lastVolumeHapticStep = _pcVolumePercent ~/ 5;
         _pcMicMuted = snap.micMuted;
         _audioSessions = snap.sessions;
@@ -859,11 +891,61 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       _lastVolumeHapticStep = step;
       HapticFeedback.selectionClick();
     }
-    setState(() => _pcVolumePercent = pct);
+    setState(() {
+      _pcVolumePercent = pct;
+      _pcMasterMuted = pct == 0;
+    });
     _volumeDebounce?.cancel();
     _volumeDebounce = Timer(const Duration(milliseconds: 70), () {
-      _deckService.setMasterAudio(volumePercent: pct, mute: pct == 0 ? true : false).catchError((_) {});
+      _deckService.setMasterAudio(volumePercent: pct, mute: pct == 0).catchError((_) {});
     });
+  }
+
+  Future<void> _toggleSideMasterMute() async {
+    final nextMuted = !_pcMasterMuted;
+    HapticFeedback.lightImpact();
+    setState(() => _pcMasterMuted = nextMuted);
+    try {
+      await _deckService.setMasterAudio(mute: nextMuted);
+    } catch (_) {}
+  }
+
+  void _startMonitorAltTab(double globalX) {
+    if (_altTabHoldActive) return;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _altTabHoldActive = true;
+      _altTabLastStepX = globalX;
+    });
+    _deckService.sendKeyboardKeyState('ALT', down: true);
+    _deckService.sendKeyboardCombo(const ['TAB']);
+  }
+
+  void _updateMonitorAltTab(double globalX) {
+    if (!_altTabHoldActive) return;
+    double delta = globalX - _altTabLastStepX;
+    while (delta >= _altTabStepThresholdPx) {
+      HapticFeedback.selectionClick();
+      _deckService.sendKeyboardCombo(const ['TAB']);
+      _altTabLastStepX += _altTabStepThresholdPx;
+      delta = globalX - _altTabLastStepX;
+    }
+    while (delta <= -_altTabStepThresholdPx) {
+      HapticFeedback.selectionClick();
+      _deckService.sendKeyboardCombo(const ['SHIFT', 'TAB']);
+      _altTabLastStepX -= _altTabStepThresholdPx;
+      delta = globalX - _altTabLastStepX;
+    }
+  }
+
+  void _endMonitorAltTab() {
+    if (!_altTabHoldActive) return;
+    _deckService.sendKeyboardKeyState('ALT', down: false);
+    if (mounted) {
+      setState(() => _altTabHoldActive = false);
+    } else {
+      _altTabHoldActive = false;
+    }
   }
 
   Future<void> _toggleSideMicMute() async {
@@ -944,7 +1026,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _scheduleToolbarAutoHide();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefFpsOverrideKey, next.name);
-    await _openStream(_selectedDisplay);
+    final nextProfile = _resolveStreamProfile();
+    await _openStream(
+      _selectedDisplay,
+      transitionLabel: 'Mengatur ${nextProfile.fps} FPS...',
+    );
   }
 
   ({int fps, int maxWidth, int quality, int bitrateKbps, String label}) _resolveStreamProfile() {
@@ -1005,11 +1091,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
   }
 
-  void _sendKeyboardText({bool withEnter = false}) {
+  Future<void> _sendKeyboardText({bool withEnter = false}) async {
     final text = _kbController.text;
     if (text.isNotEmpty) {
-      _deckService.sendKeyboardText(text);
       _kbController.clear();
+      await _deckService.sendKeyboardText(text);
     }
     if (withEnter) {
       _deckService.sendKeyboardCombo(const ['ENTER']);
@@ -1038,19 +1124,62 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
   }
 
-  Future<void> _ensureH264Decoder(int width, int height) async {
+  bool _containsH264Keyframe(Uint8List bytes) {
+    final limit = bytes.length - 4;
+    for (int i = 0; i <= limit; i++) {
+      if (bytes[i] == 0 && bytes[i + 1] == 0) {
+        int nalOffset = -1;
+        if (bytes[i + 2] == 1) {
+          nalOffset = i + 3;
+        } else if (i + 4 < bytes.length && bytes[i + 2] == 0 && bytes[i + 3] == 1) {
+          nalOffset = i + 4;
+        }
+        if (nalOffset >= 0 && nalOffset < bytes.length) {
+          final nalType = bytes[nalOffset] & 0x1F;
+          if (nalType == 7 || nalType == 5) return true;
+          i = nalOffset;
+        }
+      }
+    }
+    return false;
+  }
+
+  Future<void> _ensureH264Decoder(
+    int width,
+    int height, {
+    bool deferUntilKeyframe = false,
+  }) async {
     if (!_preferH264) return;
     if (_h264TextureId != null && _h264TexWidth == width && _h264TexHeight == height) {
+      _deferredReinitWidth = null;
+      _deferredReinitHeight = null;
+      _pendingDisposeOldH264OnJpeg = false;
+      if (_pendingInitH264Frames.isNotEmpty) {
+        final buffered = List<Uint8List>.from(_pendingInitH264Frames);
+        _pendingInitH264Frames.clear();
+        for (final frame in buffered) {
+          NativeMediaBridge.decodeH264Frame(frame);
+        }
+      }
       return;
     }
+
+    // Anti White-Screen: when switching resolution while an existing Texture is visible,
+    // keep displaying the old Texture until the first new H.264 keyframe arrives!
+    if (deferUntilKeyframe && _h264TextureId != null && _pendingInitH264Frames.isEmpty) {
+      _deferredReinitWidth = width;
+      _deferredReinitHeight = height;
+      return;
+    }
+
     if (_h264Initializing && _h264TexWidth == width && _h264TexHeight == height) {
       return;
     }
 
     final gen = ++_h264InitGen;
     _h264Initializing = true;
-    _h264TexWidth = width;
-    _h264TexHeight = height;
+    _deferredReinitWidth = null;
+    _deferredReinitHeight = null;
 
     final texId = await NativeMediaBridge.createH264Decoder(width: width, height: height);
     if (!mounted || gen != _h264InitGen) return;
@@ -1058,31 +1187,53 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (texId != null) {
       final buffered = List<Uint8List>.from(_pendingInitH264Frames);
       _pendingInitH264Frames.clear();
+      // Prime the new SurfaceProducer with buffered IDR/frames BEFORE swapping the Texture widget
+      // so Impeller never renders an uninitialized blank/white surface!
+      for (final frame in buffered) {
+        await NativeMediaBridge.decodeH264Frame(frame);
+      }
+      if (buffered.isNotEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 24));
+      }
+      if (!mounted || gen != _h264InitGen) return;
+      _awaitingFreshStreamFrame = false;
+      _pendingDisposeOldH264OnJpeg = false;
       setState(() {
         _h264TextureId = texId;
         _h264TexWidth = width;
         _h264TexHeight = height;
         _currentJpegFrame = null;
         _statusMessage = null;
+        _transitionMessage = null;
       });
-      // Immediately feed buffered initial keyframe + frames so video renders without waiting for 2nd IDR
-      for (final frame in buffered) {
-        NativeMediaBridge.decodeH264Frame(frame);
-      }
     } else {
       _pendingInitH264Frames.clear();
       _handleH264DecodeError();
     }
   }
 
-  Future<void> _openStream(int displayIndex) async {
+  Future<void> _openStream(int displayIndex, {String? transitionLabel}) async {
     await _closeStream();
     final profile = _resolveStreamProfile();
+    final label = transitionLabel ?? 'Menyambung Monitor ${displayIndex + 1}...';
 
-    setState(() {
-      _pausedForGame = false;
-      _statusMessage = 'Menyambung Monitor ${displayIndex + 1} (${profile.fps} FPS)...';
-    });
+    // Anti White-Screen: NEVER wipe _h264TextureId or _currentJpegFrame!
+    // Hold the last valid rendered frame on screen with only a subtle corner pill.
+    _awaitingFreshStreamFrame = true;
+    _deferredReinitWidth = null;
+    _deferredReinitHeight = null;
+    _pendingDisposeOldH264OnJpeg = false;
+    if (mounted) {
+      setState(() {
+        _pausedForGame = false;
+        if (_hasRenderedFrame) {
+          _transitionMessage = label;
+          _statusMessage = null;
+        } else {
+          _statusMessage = 'Menyambung Monitor ${displayIndex + 1} (${profile.fps} FPS)...';
+        }
+      });
+    }
 
     try {
       final ws = await _mediaService.connectDisplayStream(
@@ -1104,25 +1255,54 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
             final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
             if (isJpeg) {
+              final shouldDisposeOldH264 = _h264TextureId != null || _pendingDisposeOldH264OnJpeg;
+              _pendingDisposeOldH264OnJpeg = false;
+              _awaitingFreshStreamFrame = false;
               if (mounted) {
                 setState(() {
                   _h264TextureId = null;
                   _currentJpegFrame = bytes;
                   _statusMessage = null;
+                  _transitionMessage = null;
                   _pausedForGame = false;
                 });
               }
-            } else if (_h264TextureId != null) {
+              if (shouldDisposeOldH264) {
+                // Only dispose old H.264 decoder AFTER replacement JPEG frame is on screen
+                NativeMediaBridge.disposeH264Decoder();
+              }
+            } else if (_deferredReinitWidth != null && _deferredReinitHeight != null) {
+              // Hold last valid Texture while waiting for the first new IDR frame of the resized stream
+              if (_containsH264Keyframe(bytes)) {
+                _pendingInitH264Frames
+                  ..clear()
+                  ..add(bytes);
+                final w = _deferredReinitWidth!;
+                final h = _deferredReinitHeight!;
+                _ensureH264Decoder(w, h, deferUntilKeyframe: false);
+              } else {
+                if (_pendingInitH264Frames.length >= 4) {
+                  _pendingInitH264Frames.removeAt(0);
+                }
+                _pendingInitH264Frames.add(bytes);
+              }
+            } else if (_h264TextureId != null && !_h264Initializing) {
               NativeMediaBridge.decodeH264Frame(bytes);
-              if (_statusMessage != null && mounted) {
-                setState(() {
-                  _statusMessage = null;
-                  _pausedForGame = false;
-                });
+              if (_statusMessage != null || _transitionMessage != null || _awaitingFreshStreamFrame) {
+                _awaitingFreshStreamFrame = false;
+                if (mounted) {
+                  setState(() {
+                    _statusMessage = null;
+                    _transitionMessage = null;
+                    _pausedForGame = false;
+                  });
+                }
               }
             } else if (_preferH264) {
               // Buffer initial H.264 frames while MediaCodec SurfaceProducer finishes async init
-              if (_pendingInitH264Frames.length >= 6) {
+              if (_containsH264Keyframe(bytes)) {
+                _pendingInitH264Frames.clear();
+              } else if (_pendingInitH264Frames.length >= 6) {
                 _pendingInitH264Frames.removeAt(0);
               }
               _pendingInitH264Frames.add(bytes);
@@ -1152,13 +1332,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     });
                   }
                   if (codec == 'h264') {
-                    _ensureH264Decoder(sw, sh);
+                    final sizeChanged = _h264TextureId != null &&
+                        (_h264TexWidth != sw || _h264TexHeight != sh);
+                    _ensureH264Decoder(sw, sh, deferUntilKeyframe: sizeChanged);
                   } else {
+                    // Anti White-Screen: keep holding old H.264 texture until first JPEG arrives
                     _h264Initializing = false;
                     _h264InitGen++;
+                    _deferredReinitWidth = null;
+                    _deferredReinitHeight = null;
                     _pendingInitH264Frames.clear();
-                    NativeMediaBridge.disposeH264Decoder();
-                    if (mounted) setState(() => _h264TextureId = null);
+                    _pendingDisposeOldH264OnJpeg = _h264TextureId != null;
                   }
                 } else if (type == 'stream_stats') {
                   final capMs = (map['avgCaptureMs'] is num) ? (map['avgCaptureMs'] as num).toDouble() : 0.0;
@@ -1182,6 +1366,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   if (mounted) {
                     setState(() {
                       _pausedForGame = true;
+                      _transitionMessage = null;
                       _statusMessage = 'Auto-paused saat game fullscreen aktif (hemat GPU/FPS).';
                     });
                   }
@@ -1193,14 +1378,35 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           }
         },
         onError: (_) {
-          if (mounted) setState(() => _statusMessage = 'Stream layar terputus.');
+          if (!mounted) return;
+          setState(() {
+            if (_hasRenderedFrame) {
+              _transitionMessage = 'Menyambung ulang...';
+            } else {
+              _statusMessage = 'Stream layar terputus.';
+            }
+          });
         },
         onDone: () {
-          if (mounted) setState(() => _statusMessage = 'Stream layar dihentikan.');
+          if (!mounted) return;
+          setState(() {
+            if (_hasRenderedFrame) {
+              _transitionMessage = 'Stream terhenti, menyambung...';
+            } else {
+              _statusMessage = 'Stream layar dihentikan.';
+            }
+          });
         },
       );
     } catch (e) {
-      if (mounted) setState(() => _statusMessage = 'Gagal konek stream: $e');
+      if (!mounted) return;
+      setState(() {
+        if (_hasRenderedFrame) {
+          _transitionMessage = 'Menyambung ulang...';
+        } else {
+          _statusMessage = 'Gagal konek stream: $e';
+        }
+      });
     }
   }
 
@@ -1224,8 +1430,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void _switchDisplay(int index) {
     final disp = (index >= 0 && index < _displays.length) ? _displays[index] : null;
     _resetZoom();
+    // Anti White-Screen: never wipe _h264TextureId or _currentJpegFrame during display switch!
+    _awaitingFreshStreamFrame = true;
     setState(() {
       _selectedDisplay = index;
+      if (_hasRenderedFrame) {
+        _transitionMessage = 'Menyambung Monitor ${index + 1}...';
+      }
       if (disp != null && disp.width > 0 && disp.height > 0) {
         _sourceSize = Size(disp.width.toDouble(), disp.height.toDouble());
       }
@@ -1870,28 +2081,37 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Widget _buildVideoRightThinHandle() {
     return Center(
       child: Tooltip(
-        message: 'Audio, Scroll & Zoom Teks',
+        message: 'Kontrol Cepat Monitor',
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
             HapticFeedback.selectionClick();
             _toolbarAutoHideTimer?.cancel();
+            final willOpen = !_rightUtilityOpen;
+            if (!willOpen) {
+              _endMonitorAltTab();
+            }
             setState(() {
-              _rightUtilityOpen = !_rightUtilityOpen;
-              if (!_rightUtilityOpen) _audioSectionExpanded = false;
+              _rightUtilityOpen = willOpen;
+              if (!willOpen) _audioSectionExpanded = false;
             });
+            if (willOpen) {
+              _loadAudioQuickState();
+            } else {
+              _scheduleToolbarAutoHide();
+            }
           },
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
+              curve: const Cubic(0.23, 1.0, 0.32, 1.0),
               width: _rightUtilityOpen ? 5 : 4,
               height: _rightUtilityOpen ? 60 : 52,
               decoration: BoxDecoration(
                 color: _rightUtilityOpen
-                    ? Colors.white.withValues(alpha: 0.72)
-                    : Colors.white.withValues(alpha: 0.34),
+                    ? Colors.white.withValues(alpha: 0.78)
+                    : Colors.white.withValues(alpha: 0.36),
                 borderRadius: BorderRadius.circular(999),
               ),
             ),
@@ -1957,483 +2177,759 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     };
   }
 
-  /// Unified right popover INSIDE punch-hole-safe video display bounds:
-  /// - Compact strip: Audio Mixer toggle + Vertical Scroll Strip + Mini App Text Zoom (+ / 0 / -)
-  /// - Expanded Full Audio Mixer: Master Volume + Mute Mic + 3-mode Audio Routing (Material icons only)
-  ///   + Per-App Audio Mixer list (fetched via getAudioSnapshot, controlled via setAppAudio).
+  /// Compact, uncluttered dark-glass Monitor Quick Controls popover opened from the right
+  /// black-bar grey handle. Strictly positioned inside punch-hole-safe video bounds:
+  /// 1. Quick Volume + Mute PC (+ expandable Per-App Mixer toggle)
+  /// 2. Mini Media Controls (Prev / Play-Pause / Next, icon-only)
+  /// 3. Lower-middle thumb zone: Alt+Tab Hold+Slide App Switcher (LiquidHoldButton)
+  /// 4. Bottom compact side-by-side pills: Speaker HP (emerald) + Use Phone Mic
+  /// Plus slim right rail (Scroll Strip + mini +/0/− text zoom).
   Widget _buildUnifiedRightPopover(Rect safeVideo, Size boxSize, Color accent) {
     final routingCtrl = widget.audioRoutingController;
-    final maxExpandedW = (safeVideo.width - 12.0).clamp(54.0, 284.0);
-    final panelW = _audioSectionExpanded ? maxExpandedW : 54.0;
-    final panelRight = safeVideo.right - 6.0;
-    final panelLeft = (panelRight - panelW).clamp(safeVideo.left, safeVideo.right);
-    final panelTop = safeVideo.top + 44.0;
-    final panelBottom = (boxSize.height - safeVideo.bottom) + 6.0;
-    final panelMaxH = (safeVideo.height - 52.0).clamp(180.0, 340.0);
+    final phoneMicCtrl = widget.phoneMicController;
+    const emerald = Color(0xFF10B981);
+    const mutedRed = Color(0xFFF87171);
+
+    final double targetW = _audioSectionExpanded ? 304.0 : 288.0;
+    final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 12.0));
+    final double panelRight = safeVideo.right - 6.0;
+    final double panelLeft = (panelRight - panelW).clamp(safeVideo.left, safeVideo.right);
+    final double panelTop = safeVideo.top + 8.0;
+    final double panelBottom = (boxSize.height - safeVideo.bottom) + 8.0;
+    final double panelMaxH = (safeVideo.height - 16.0).clamp(180.0, 360.0);
+    final double panelH = math.min(panelMaxH, _audioSectionExpanded ? 326.0 : 216.0);
+    final bool isEffectiveMuted = _pcMasterMuted || _pcVolumePercent == 0;
 
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
+      duration: const Duration(milliseconds: 180),
+      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
       left: panelLeft,
       top: panelTop,
       bottom: panelBottom,
       child: Align(
-        alignment: Alignment.centerRight,
-        child: Material(
-          color: Colors.transparent,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            width: panelW,
-            constraints: BoxConstraints(maxHeight: panelMaxH),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: const Color(0xF514161B),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF23262F)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.52),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Expandable Complete Audio Mixer Section
-                if (_audioSectionExpanded)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Master Volume header + refresh button
-                            Row(
-                              children: [
-                                Icon(
-                                  _pcVolumePercent == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                                  size: 15,
-                                  color: _pcVolumePercent == 0 ? const Color(0xFFF87171) : accent,
-                                ),
-                                const SizedBox(width: 5),
-                                const Expanded(
-                                  child: Text(
-                                    'Audio Mixer',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
+        alignment: Alignment.bottomRight,
+        child: RepaintBoundary(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Material(
+                color: Colors.transparent,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  width: panelW,
+                  height: panelH,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9111318),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.11),
+                      width: 1,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Left main column: Volume -> Media -> Alt+Tab (thumb zone) -> Speaker HP / Phone Mic
+                      Expanded(
+                        child: SingleChildScrollView(
+                          physics: const ClampingScrollPhysics(),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // 1. Quick Volume + Mute PC + Per-App Mixer toggle
+                              Container(
+                                height: 38,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF191C24),
+                                    borderRadius: BorderRadius.circular(10),
                                   ),
-                                ),
-                                Text(
-                                  '$_pcVolumePercent%',
-                                  style: TextStyle(color: accent, fontSize: 11.5, fontWeight: FontWeight.w700),
-                                ),
-                                const SizedBox(width: 4),
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(6),
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    _loadAudioQuickState(showLoading: true);
-                                  },
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(3),
-                                    child: Icon(Icons.refresh_rounded, size: 14, color: Color(0xFF94A3B8)),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 4,
-                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.5),
-                                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                                activeTrackColor: accent,
-                                inactiveTrackColor: const Color(0xFF23262F),
-                                thumbColor: accent,
-                              ),
-                              child: Slider(
-                                value: _pcVolumePercent.toDouble(),
-                                min: 0,
-                                max: 100,
-                                onChanged: _onSideVolumeChanged,
-                              ),
-                            ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(8),
-                              onTap: _toggleSideMicMute,
-                              child: Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: (_pcMicMuted ? const Color(0xFFF87171) : accent).withValues(alpha: 0.45),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                                      size: 14,
-                                      color: _pcMicMuted ? const Color(0xFFF87171) : accent,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      _pcMicMuted ? 'Mic Muted' : 'Mic Aktif',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: _pcMicMuted ? const Color(0xFFF87171) : accent,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-
-                            // 3-Mode Audio Routing (Clean Material Icons Only, Zero Emojis)
-                            if (routingCtrl != null) ...[
-                              const SizedBox(height: 8),
-                              const Text(
-                                'Output Audio',
-                                style: TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 5),
-                              AnimatedBuilder(
-                                animation: routingCtrl,
-                                builder: (_, __) {
-                                  final cur = routingCtrl.mode;
-                                  return Row(
+                                  child: Row(
                                     children: [
-                                      for (final m in AudioRoutingMode.values) ...[
-                                        if (m.index > 0) const SizedBox(width: 5),
-                                        Expanded(
-                                          child: Tooltip(
-                                            message: m.description,
-                                            child: InkWell(
-                                              borderRadius: BorderRadius.circular(8),
-                                              onTap: routingCtrl.isBusy
-                                                  ? null
-                                                  : () {
-                                                      HapticFeedback.selectionClick();
-                                                      routingCtrl.setMode(m);
-                                                    },
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                                                alignment: Alignment.center,
-                                                decoration: BoxDecoration(
-                                                  color: cur == m
-                                                      ? accent.withValues(alpha: 0.16)
-                                                      : const Color(0xFF0A0B0E),
-                                                  borderRadius: BorderRadius.circular(8),
-                                                  border: Border.all(
-                                                    color: cur == m ? accent : const Color(0xFF23262F),
-                                                  ),
-                                                ),
-                                                child: Column(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
-                                                    Icon(
-                                                      switch (m) {
-                                                        AudioRoutingMode.pc => Icons.laptop_windows_rounded,
-                                                        AudioRoutingMode.phone => Icons.smartphone_rounded,
-                                                        AudioRoutingMode.both => Icons.devices_rounded,
-                                                      },
-                                                      size: 15,
-                                                      color: cur == m ? accent : Colors.white70,
-                                                    ),
-                                                    const SizedBox(height: 2),
-                                                    Text(
-                                                      switch (m) {
-                                                        AudioRoutingMode.pc => 'PC',
-                                                        AudioRoutingMode.phone => 'HP',
-                                                        AudioRoutingMode.both => 'Keduanya',
-                                                      },
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        fontSize: 9.5,
-                                                        fontWeight: cur == m ? FontWeight.w700 : FontWeight.w500,
-                                                        color: cur == m ? accent : const Color(0xFF94A3B8),
-                                                      ),
-                                                    ),
-                                                  ],
+                                      Tooltip(
+                                        message: isEffectiveMuted ? 'Unmute PC' : 'Mute PC',
+                                        child: TactilePress(
+                                          pressedScale: 0.92,
+                                          haptic: TactileHaptic.none,
+                                          onTap: _toggleSideMasterMute,
+                                          child: SizedBox(
+                                            width: 28,
+                                            height: 28,
+                                            child: Center(
+                                              child: Icon(
+                                                isEffectiveMuted
+                                                    ? Icons.volume_off_rounded
+                                                    : Icons.volume_up_rounded,
+                                                size: 16,
+                                                color: isEffectiveMuted ? mutedRed : Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: SliderTheme(
+                                          data: SliderTheme.of(context).copyWith(
+                                            trackHeight: 3.5,
+                                            thumbShape: const RoundSliderThumbShape(
+                                              enabledThumbRadius: 6,
+                                            ),
+                                            overlayShape: const RoundSliderOverlayShape(
+                                              overlayRadius: 11,
+                                            ),
+                                            activeTrackColor:
+                                                isEffectiveMuted ? const Color(0xFF475569) : accent,
+                                            inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
+                                            thumbColor: isEffectiveMuted ? mutedRed : Colors.white,
+                                          ),
+                                          child: Slider(
+                                            value: _pcVolumePercent.toDouble(),
+                                            min: 0,
+                                            max: 100,
+                                            onChanged: _onSideVolumeChanged,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(
+                                        width: 28,
+                                        child: Text(
+                                          isEffectiveMuted ? 'Off' : '$_pcVolumePercent',
+                                          textAlign: TextAlign.right,
+                                          style: TextStyle(
+                                            color: isEffectiveMuted
+                                                ? mutedRed
+                                                : const Color(0xFFCBD5E1),
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Tooltip(
+                                        message: 'Mixer Per-Aplikasi',
+                                        child: TactilePress(
+                                          pressedScale: 0.92,
+                                          onTap: () {
+                                            final willExpand = !_audioSectionExpanded;
+                                            setState(() => _audioSectionExpanded = willExpand);
+                                            if (willExpand) {
+                                              _loadAudioQuickState(
+                                                showLoading: _audioSessions.isEmpty,
+                                              );
+                                            }
+                                          },
+                                          child: Container(
+                                            width: 26,
+                                            height: 26,
+                                            decoration: BoxDecoration(
+                                              color: _audioSectionExpanded
+                                                  ? accent.withValues(alpha: 0.18)
+                                                  : Colors.transparent,
+                                              borderRadius: BorderRadius.circular(7),
+                                            ),
+                                            child: Icon(
+                                              Icons.tune_rounded,
+                                              size: 14,
+                                              color: _audioSectionExpanded
+                                                  ? accent
+                                                  : const Color(0xFF94A3B8),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                // Expandable Per-App Mixer (quiet, no BackdropFilter inside list!)
+                                if (_audioSectionExpanded) ...[
+                                  const SizedBox(height: 8),
+                                  _buildExpandablePerAppMixer(accent, mutedRed),
+                                ],
+
+                                const SizedBox(height: 8),
+
+                                // 2. Mini Media Control (icon-only compact row: Prev / Play-Pause / Next)
+                                Container(
+                                  height: 36,
+                                  padding: const EdgeInsets.all(3),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF191C24),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Tooltip(
+                                          message: 'Sebelumnya',
+                                          child: TactilePress(
+                                            pressedScale: 0.94,
+                                            onTap: () => _deckService
+                                                .sendKeyboardCombo(const ['MEDIA_PREV']),
+                                            child: const SizedBox(
+                                              height: 30,
+                                              child: Center(
+                                                child: Icon(
+                                                  Icons.skip_previous_rounded,
+                                                  size: 19,
+                                                  color: Color(0xFFE2E8F0),
                                                 ),
                                               ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Container(
+                                        width: 1,
+                                        height: 16,
+                                        color: Colors.white.withValues(alpha: 0.08),
+                                      ),
+                                      Expanded(
+                                        child: Tooltip(
+                                          message: 'Putar / Jeda',
+                                          child: TactilePress(
+                                            pressedScale: 0.94,
+                                            onTap: () {
+                                              setState(() => _mediaIsPlaying = !_mediaIsPlaying);
+                                              _deckService.sendKeyboardCombo(
+                                                const ['MEDIA_PLAY_PAUSE'],
+                                              );
+                                            },
+                                            child: SizedBox(
+                                              height: 30,
+                                              child: Center(
+                                                child: Icon(
+                                                  _mediaIsPlaying
+                                                      ? Icons.pause_rounded
+                                                      : Icons.play_arrow_rounded,
+                                                  size: 20,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Container(
+                                        width: 1,
+                                        height: 16,
+                                        color: Colors.white.withValues(alpha: 0.08),
+                                      ),
+                                      Expanded(
+                                        child: Tooltip(
+                                          message: 'Berikutnya',
+                                          child: TactilePress(
+                                            pressedScale: 0.94,
+                                            onTap: () => _deckService
+                                                .sendKeyboardCombo(const ['MEDIA_NEXT']),
+                                            child: const SizedBox(
+                                              height: 30,
+                                              child: Center(
+                                                child: Icon(
+                                                  Icons.skip_next_rounded,
+                                                  size: 19,
+                                                  color: Color(0xFFE2E8F0),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                const SizedBox(height: 10),
+
+                                // 3. Lower-Middle Thumb Zone: Quick Alt+Tab App Switcher
+                                //    Wrapped in LiquidHoldButton with exact Deck Hold + Slide gesture!
+                                LiquidHoldButton(
+                                  borderRadius: BorderRadius.circular(12),
+                                  liquidColor: accent,
+                                  holdScale: 1.035,
+                                  cancelOnHorizontalDrag: false,
+                                  haptic: TactileHaptic.selection,
+                                  onTap: () => _deckService.sendKeyboardCombo(const ['ALT', 'TAB']),
+                                  onLongPressStart: (details) =>
+                                      _startMonitorAltTab(details.globalPosition.dx),
+                                  onLongPressMoveUpdate: (details) =>
+                                      _updateMonitorAltTab(details.globalPosition.dx),
+                                  onLongPressEnd: (_) => _endMonitorAltTab(),
+                                  onLongPressCancel: _endMonitorAltTab,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                                    height: 50,
+                                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                                    decoration: BoxDecoration(
+                                      color: _altTabHoldActive
+                                          ? accent.withValues(alpha: 0.22)
+                                          : const Color(0xFF1E222D),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: _altTabHoldActive
+                                            ? accent
+                                            : Colors.white.withValues(alpha: 0.12),
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.swap_horiz_rounded,
+                                          size: 19,
+                                          color: _altTabHoldActive ? accent : Colors.white,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            _altTabHoldActive ? 'Geser kiri / kanan' : 'Alt+Tab',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _altTabHoldActive ? accent : Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: -0.1,
                                             ),
                                           ),
                                         ),
                                       ],
-                                    ],
-                                  );
-                                },
-                              ),
-                            ],
-
-                            // Per-App Audio Mixer Section
-                            const SizedBox(height: 10),
-                            const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                const Icon(Icons.tune_rounded, size: 13, color: Color(0xFF94A3B8)),
-                                const SizedBox(width: 5),
-                                const Expanded(
-                                  child: Text(
-                                    'Mixer Per-Aplikasi',
-                                    style: TextStyle(
-                                      color: Color(0xFF94A3B8),
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
-                                if (_loadingAudioSessions)
-                                  SizedBox(
-                                    width: 11,
-                                    height: 11,
-                                    child: CircularProgressIndicator(strokeWidth: 1.8, color: accent),
-                                  ),
+
+                                const SizedBox(height: 10),
+
+                                // 4. Two Compact Side-by-Side Pills: Speaker HP + Use Phone Mic
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: routingCtrl != null
+                                          ? AnimatedBuilder(
+                                              animation: routingCtrl,
+                                              builder: (_, __) {
+                                                final active =
+                                                    routingCtrl.mode == AudioRoutingMode.phone ||
+                                                        routingCtrl.mode == AudioRoutingMode.both;
+                                                final label = routingCtrl.mode == AudioRoutingMode.both
+                                                    ? 'PC + HP'
+                                                    : 'Speaker HP';
+                                                return _buildQuickTogglePill(
+                                                  icon: active
+                                                      ? Icons.headphones_rounded
+                                                      : Icons.smartphone_rounded,
+                                                  label: label,
+                                                  active: active,
+                                                  busy: routingCtrl.isBusy,
+                                                  activeColor: emerald,
+                                                  tooltip: active
+                                                      ? 'Audio ke HP aktif (tahan untuk ganti mode)'
+                                                      : 'Alihkan audio PC ke Speaker HP',
+                                                  onTap: routingCtrl.isBusy
+                                                      ? null
+                                                      : () {
+                                                          final next = active
+                                                              ? AudioRoutingMode.pc
+                                                              : AudioRoutingMode.phone;
+                                                          routingCtrl.setMode(next);
+                                                        },
+                                                  onLongPress: routingCtrl.isBusy
+                                                      ? null
+                                                      : () => routingCtrl.cycleMode(),
+                                                );
+                                              },
+                                            )
+                                          : _buildQuickTogglePill(
+                                              icon: Icons.smartphone_rounded,
+                                              label: 'Speaker HP',
+                                              active: false,
+                                              busy: false,
+                                              activeColor: emerald,
+                                              tooltip: 'Audio Speaker HP',
+                                              onTap: null,
+                                            ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: phoneMicCtrl != null
+                                          ? AnimatedBuilder(
+                                              animation: phoneMicCtrl,
+                                              builder: (_, __) {
+                                                final active = phoneMicCtrl.isActive;
+                                                final busy = phoneMicCtrl.isConnecting;
+                                                return _buildQuickTogglePill(
+                                                  icon: active
+                                                      ? Icons.mic_rounded
+                                                      : Icons.mic_none_rounded,
+                                                  label: 'Use Phone Mic',
+                                                  active: active || busy,
+                                                  busy: busy,
+                                                  activeColor: accent,
+                                                  tooltip: active
+                                                      ? 'Matikan mikrofon HP'
+                                                      : 'Gunakan HP sebagai mikrofon PC',
+                                                  onTap: () => phoneMicCtrl.toggle(),
+                                                );
+                                              },
+                                            )
+                                          : _buildQuickTogglePill(
+                                              icon: _pcMicMuted
+                                                  ? Icons.mic_off_rounded
+                                                  : Icons.mic_none_rounded,
+                                              label: 'Use Phone Mic',
+                                              active: false,
+                                              busy: false,
+                                              activeColor: accent,
+                                              tooltip: 'Gunakan mikrofon HP',
+                                              onTap: null,
+                                            ),
+                                    ),
+                                  ],
+                                ),
                               ],
                             ),
-                            const SizedBox(height: 6),
-                            if (_audioSessions.isEmpty)
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF0A0B0E),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: const Color(0xFF23262F)),
-                                ),
-                                child: Text(
-                                  _loadingAudioSessions
-                                      ? 'Memuat sesi audio PC...'
-                                      : 'Belum ada aplikasi bersuara aktif.',
-                                  style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
-                                ),
-                              )
-                            else
-                              for (final session in _audioSessions)
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 6),
-                                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF0A0B0E),
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(color: const Color(0xFF23262F)),
-                                  ),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          InkWell(
-                                            borderRadius: BorderRadius.circular(6),
-                                            onTap: () => _toggleAppMute(session),
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(2),
-                                              child: Icon(
-                                                session.muted || session.volumePercent == 0
-                                                    ? Icons.volume_off_rounded
-                                                    : Icons.volume_up_rounded,
-                                                size: 14,
-                                                color: session.muted || session.volumePercent == 0
-                                                    ? const Color(0xFFF87171)
-                                                    : accent,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              session.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: session.muted ? const Color(0xFF94A3B8) : Colors.white,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            session.muted ? 'Mute' : '${session.volumePercent}%',
-                                            style: TextStyle(
-                                              color: session.muted
-                                                  ? const Color(0xFFF87171)
-                                                  : const Color(0xFF94A3B8),
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      SliderTheme(
-                                        data: SliderTheme.of(context).copyWith(
-                                          trackHeight: 3,
-                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
-                                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
-                                          activeTrackColor:
-                                              session.muted ? const Color(0xFF475569) : accent,
-                                          inactiveTrackColor: const Color(0xFF23262F),
-                                          thumbColor:
-                                              session.muted ? const Color(0xFF64748B) : accent,
-                                        ),
-                                        child: Slider(
-                                          value: session.volumePercent.clamp(0, 100).toDouble(),
-                                          min: 0,
-                                          max: 100,
-                                          onChanged: (v) => _onAppVolumeChanged(session, v),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                          ],
+                          ),
                         ),
-                      ),
+
+                        const SizedBox(width: 8),
+
+                        // Compact Right Rail: Vertical Scroll Strip + Mini Text Zoom (+ / 0 / −)
+                        SizedBox(
+                          width: 34,
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: Tooltip(
+                                  message: 'Scroll Strip',
+                                  child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onVerticalDragStart: (_) {
+                                        _stripScrollAccum = 0;
+                                        _stripHapticAccum = 0;
+                                      },
+                                      onVerticalDragUpdate: (details) {
+                                        _stripScrollAccum += details.delta.dy * 4.5;
+                                        _stripHapticAccum += details.delta.dy.abs();
+                                        if (_stripHapticAccum >= 28.0) {
+                                          _stripHapticAccum = 0;
+                                          HapticFeedback.selectionClick();
+                                        }
+                                        final dy = _stripScrollAccum.round();
+                                        if (dy.abs() >= 18) {
+                                          final sendDy = dy.clamp(-480, 480);
+                                          _stripScrollAccum -= dy;
+                                          _sendCursorAction('scroll', dy: sendDy);
+                                        }
+                                      },
+                                      child: Container(
+                                        width: double.infinity,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF191C24),
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: [
+                                            const Icon(
+                                              Icons.keyboard_arrow_up_rounded,
+                                              size: 12,
+                                              color: Color(0xFF64748B),
+                                            ),
+                                            for (int i = 0; i < 3; i++)
+                                              Container(
+                                                margin: const EdgeInsets.symmetric(vertical: 2),
+                                                width: 12,
+                                                height: 2,
+                                                decoration: BoxDecoration(
+                                                  color: Colors.white.withValues(alpha: 0.32),
+                                                  borderRadius: BorderRadius.circular(2),
+                                                ),
+                                              ),
+                                            const Icon(
+                                              Icons.keyboard_arrow_down_rounded,
+                                              size: 12,
+                                              color: Color(0xFF64748B),
+                                            ),
+                                          ],
+                                        ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Container(
+                                width: 34,
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF191C24),
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _MiniZoomBtn(
+                                      label: '+',
+                                      onTap: () => _sendAppTextZoom('PLUS'),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      thickness: 1,
+                                      color: Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    _MiniZoomBtn(
+                                      label: '0',
+                                      onTap: () => _sendAppTextZoom('0'),
+                                    ),
+                                    Divider(
+                                      height: 1,
+                                      thickness: 1,
+                                      color: Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                    _MiniZoomBtn(
+                                      label: '−',
+                                      onTap: () => _sendAppTextZoom('MINUS'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-
-                // Compact Right Strip: Audio Mixer Toggle + Scroll Strip + App Text Zoom (+ / 0 / -)
-                SizedBox(
-                  width: 38,
-                  child: Column(
-                    children: [
-                      Tooltip(
-                        message: 'Audio Mixer PC & Routing',
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            final willExpand = !_audioSectionExpanded;
-                            setState(() => _audioSectionExpanded = willExpand);
-                            if (willExpand) {
-                              _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
-                            }
-                          },
-                          child: Container(
-                            width: 38,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: _audioSectionExpanded
-                                  ? accent.withValues(alpha: 0.16)
-                                  : const Color(0xFF0A0B0E),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: _audioSectionExpanded ? accent : const Color(0xFF23262F),
-                              ),
-                            ),
-                            child: Icon(
-                              _pcMicMuted
-                                  ? Icons.mic_off_rounded
-                                  : (_pcVolumePercent == 0
-                                      ? Icons.volume_off_rounded
-                                      : Icons.volume_up_rounded),
-                              size: 16,
-                              color: _audioSectionExpanded
-                                  ? accent
-                                  : (_pcMicMuted ? const Color(0xFFF87171) : Colors.white70),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Expanded(
-                        child: Tooltip(
-                          message: 'Scroll Strip (geser atas/bawah)',
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragStart: (_) {
-                              _stripScrollAccum = 0;
-                              _stripHapticAccum = 0;
-                            },
-                            onVerticalDragUpdate: (details) {
-                              _stripScrollAccum += details.delta.dy * 4.5;
-                              _stripHapticAccum += details.delta.dy.abs();
-                              if (_stripHapticAccum >= 28.0) {
-                                _stripHapticAccum = 0;
-                                HapticFeedback.selectionClick();
-                              }
-                              final dy = _stripScrollAccum.round();
-                              if (dy.abs() >= 18) {
-                                final sendDy = dy.clamp(-480, 480);
-                                _stripScrollAccum -= dy;
-                                _sendCursorAction('scroll', dy: sendDy);
-                              }
-                            },
-                            child: Container(
-                              width: double.infinity,
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF0A0B0E),
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(color: const Color(0xFF23262F)),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(Icons.keyboard_arrow_up_rounded, size: 12, color: Color(0xFF64748B)),
-                                  for (int i = 0; i < 3; i++)
-                                    Container(
-                                      margin: const EdgeInsets.symmetric(vertical: 2),
-                                      width: 14,
-                                      height: 2,
-                                      decoration: BoxDecoration(
-                                        color: accent.withValues(alpha: 0.5),
-                                        borderRadius: BorderRadius.circular(2),
-                                      ),
-                                    ),
-                                  const Icon(Icons.keyboard_arrow_down_rounded, size: 12, color: Color(0xFF64748B)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Container(
-                        width: 38,
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0A0B0E),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF23262F)),
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _MiniZoomBtn(label: '+', onTap: () => _sendAppTextZoom('PLUS')),
-                            const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
-                            _MiniZoomBtn(label: '0', onTap: () => _sendAppTextZoom('0')),
-                            const Divider(height: 1, thickness: 1, color: Color(0xFF23262F)),
-                            _MiniZoomBtn(label: '−', onTap: () => _sendAppTextZoom('MINUS')),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-              ],
+              ),
             ),
           ),
         ),
+      );
+  }
+
+  Widget _buildQuickTogglePill({
+    required IconData icon,
+    required String label,
+    required bool active,
+    required bool busy,
+    required Color activeColor,
+    required String tooltip,
+    required VoidCallback? onTap,
+    VoidCallback? onLongPress,
+  }) {
+    final bool enabled = onTap != null;
+    final fg = active
+        ? activeColor
+        : (enabled ? const Color(0xFFE2E8F0) : const Color(0xFF64748B));
+    return Tooltip(
+      message: tooltip,
+      child: TactilePress(
+        enabled: enabled,
+        pressedScale: 0.96,
+        haptic: TactileHaptic.selection,
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: active ? activeColor.withValues(alpha: 0.16) : const Color(0xFF191C24),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active ? activeColor.withValues(alpha: 0.6) : Colors.transparent,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (busy)
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 1.7, color: activeColor),
+                )
+              else
+                Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 10.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    letterSpacing: -0.1,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpandablePerAppMixer(Color accent, Color mutedRed) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151820),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Mixer Per-Aplikasi',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xFF94A3B8),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (_loadingAudioSessions)
+                SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(strokeWidth: 1.6, color: accent),
+                )
+              else ...[
+                Tooltip(
+                  message: _pcMicMuted ? 'Unmute Mic PC' : 'Mute Mic PC',
+                  child: TactilePress(
+                    pressedScale: 0.92,
+                    haptic: TactileHaptic.none,
+                    onTap: _toggleSideMicMute,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      child: Icon(
+                        _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                        size: 13,
+                        color: _pcMicMuted ? mutedRed : const Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ),
+                ),
+                Tooltip(
+                  message: 'Muat ulang sesi audio',
+                  child: TactilePress(
+                    pressedScale: 0.92,
+                    onTap: () => _loadAudioQuickState(showLoading: true),
+                    child: const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: Icon(Icons.refresh_rounded, size: 13, color: Color(0xFF94A3B8)),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_audioSessions.isEmpty)
+            Text(
+              _loadingAudioSessions ? 'Memuat sesi audio...' : 'Tidak ada aplikasi aktif.',
+              style: const TextStyle(color: Color(0xFF64748B), fontSize: 10.5),
+            )
+          else
+            for (final session in _audioSessions)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        TactilePress(
+                          pressedScale: 0.9,
+                          haptic: TactileHaptic.none,
+                          onTap: () => _toggleAppMute(session),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              session.muted || session.volumePercent == 0
+                                  ? Icons.volume_off_rounded
+                                  : Icons.volume_up_rounded,
+                              size: 13,
+                              color: session.muted || session.volumePercent == 0
+                                  ? mutedRed
+                                  : accent,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            session.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: session.muted ? const Color(0xFF94A3B8) : Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          session.muted ? 'Off' : '${session.volumePercent}%',
+                          style: TextStyle(
+                            color: session.muted ? mutedRed : const Color(0xFF94A3B8),
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(
+                      height: 22,
+                      child: SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 2.8,
+                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
+                          activeTrackColor:
+                              session.muted ? const Color(0xFF475569) : accent,
+                          inactiveTrackColor: Colors.white.withValues(alpha: 0.1),
+                          thumbColor: session.muted ? const Color(0xFF64748B) : Colors.white,
+                        ),
+                        child: Slider(
+                          value: session.volumePercent.clamp(0, 100).toDouble(),
+                          min: 0,
+                          max: 100,
+                          onChanged: (v) => _onAppVolumeChanged(session, v),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
       ),
     );
   }
@@ -2458,6 +2954,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           return;
         }
         if (_rightUtilityOpen) {
+          _endMonitorAltTab();
           setState(() {
             _rightUtilityOpen = false;
             _audioSectionExpanded = false;
@@ -2816,12 +3313,72 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
+                      // Subtle dark frosted corner pill during display switch / reconnect / FPS / Eco↔Turbo
+                      // while holding the last valid rendered frame (Anti White-Screen!)
+                      if (_transitionMessage != null && _hasRenderedFrame && !_pausedForGame)
+                        Positioned(
+                          left: safeVideo.left + 8,
+                          bottom: (boxSize.height - safeVideo.bottom) + 8,
+                          child: IgnorePointer(
+                            child: RepaintBoundary(
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: BackdropFilter(
+                                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xCC111318),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.12),
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 10,
+                                          height: 10,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.6,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 7),
+                                        ConstrainedBox(
+                                          constraints: const BoxConstraints(maxWidth: 220),
+                                          child: Text(
+                                            _transitionMessage!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Color(0xFFE2E8F0),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+
                       // Dismiss scrim when unified right popover is open
                       if (_rightUtilityOpen)
                         Positioned.fill(
                           child: GestureDetector(
                             behavior: HitTestBehavior.translucent,
                             onTap: () {
+                              _endMonitorAltTab();
                               setState(() {
                                 _rightUtilityOpen = false;
                                 _audioSectionExpanded = false;
@@ -3241,6 +3798,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 controller: _kbController,
                                 focusNode: _kbFocusNode,
                                 autofocus: true,
+                                maxLength: null,
+                                minLines: 1,
+                                maxLines: 3,
                                 style: const TextStyle(color: Colors.white, fontSize: 13.5),
                                 textInputAction: TextInputAction.send,
                                 decoration: InputDecoration(

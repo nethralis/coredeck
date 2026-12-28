@@ -409,6 +409,8 @@ public sealed class MediaModuleRouter
             : (fps >= 45 ? 12000 : 5500);
         var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
         var requestedGpuMode = (ctx.Request.Query["gpuMode"].FirstOrDefault() ?? "eco").Trim().ToLowerInvariant();
+        var transportMode = IntelQsvStreamRunner.NormalizeTransport(ctx.Request.Query["transport"].FirstOrDefault());
+        bool isUsbTransport = transportMode == IntelQsvStreamRunner.TransportUsb;
         bool wantTurboNvenc = requestedGpuMode == "turbo";
         bool wantH264 = requestedCodec == "h264";
         bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
@@ -416,7 +418,7 @@ public sealed class MediaModuleRouter
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-        using var h264Queue = new IntelQsvStreamRunner.LowLatencyH264FrameQueue(maxBufferedFrames: 10, maxFrameAgeMs: 250.0);
+        using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode);
         var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
         var wsSendLock = new SemaphoreSlim(1, 1);
 
@@ -506,6 +508,9 @@ public sealed class MediaModuleRouter
                         : (hasDdaOut ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv");
                     perfTracker.SetEngine(engineName);
 
+                    var profile = IntelQsvStreamRunner.ResolveEncodingProfile(fps, bitrateKbps, transportMode, wantTurboNvenc);
+                    h264Queue.ResetForStreamTransition();
+
                     await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                     {
                         type = "display_info",
@@ -514,8 +519,9 @@ public sealed class MediaModuleRouter
                         height = targetDisplay.Height,
                         streamWidth = outW,
                         streamHeight = outH,
-                        fps,
-                        bitrateKbps,
+                        fps = profile.Fps,
+                        bitrateKbps = profile.BitrateKbps,
+                        transport = transportMode,
                         gpuMode = wantTurboNvenc ? "turbo" : "eco",
                         codec = "h264",
                         colorRange = "tv",
@@ -535,7 +541,8 @@ public sealed class MediaModuleRouter
                         h264Queue,
                         perfTracker,
                         runCts.Token,
-                        turboNvenc: wantTurboNvenc);
+                        turboNvenc: wantTurboNvenc,
+                        transport: transportMode);
 
                     runCts.Cancel();
                     if (gameWatcher is not null) { try { await gameWatcher; } catch { } }
@@ -637,7 +644,8 @@ public sealed class MediaModuleRouter
                     var queueWaitMs = Stopwatch.GetElapsedTime(packet.Value.EnqueuedTicks, nowTicks).TotalMilliseconds;
 
                     // If a non-keyframe waited too long in queue, discard and resync cleanly on next IDR
-                    if (!packet.Value.IsKeyFrame && queueWaitMs > 260.0)
+                    var maxAllowedQueueMs = isUsbTransport ? 90.0 : 160.0;
+                    if (!packet.Value.IsKeyFrame && queueWaitMs > maxAllowedQueueMs)
                     {
                         var dropped = 1 + h264Queue.DropToNextKeyFrame();
                         perfTracker.RecordSent(queueWaitMs, 0, dropped);
@@ -711,17 +719,27 @@ public sealed class MediaModuleRouter
         // Receiver loop (touch & display control commands <- phone)
         var recvTask = Task.Run(async () =>
         {
-            var buf = new byte[4096];
+            var buf = new byte[8192];
+            using var msgMs = new MemoryStream(8192);
             CancellationTokenSource? tapCursorCheckCts = null;
             try
             {
                 while (socket.State == WebSocketState.Open && !linkedCts.Token.IsCancellationRequested)
                 {
-                    var res = await socket.ReceiveAsync(buf, linkedCts.Token);
-                    if (res.MessageType == WebSocketMessageType.Close) break;
-                    if (res.MessageType != WebSocketMessageType.Text) continue;
+                    msgMs.SetLength(0);
+                    WebSocketReceiveResult res;
+                    do
+                    {
+                        res = await socket.ReceiveAsync(buf, linkedCts.Token);
+                        if (res.MessageType == WebSocketMessageType.Close) return;
+                        if (msgMs.Length + res.Count > 64 * 1024) break;
+                        msgMs.Write(buf, 0, res.Count);
+                    }
+                    while (!res.EndOfMessage);
 
-                    var text = Encoding.UTF8.GetString(buf, 0, res.Count);
+                    if (res.MessageType != WebSocketMessageType.Text || msgMs.Length == 0) continue;
+
+                    var text = Encoding.UTF8.GetString(msgMs.GetBuffer(), 0, (int)msgMs.Length);
                     using var doc = JsonDocument.Parse(text);
                     var root = doc.RootElement;
                     if (!root.TryGetProperty("type", out var typeEl)) continue;
@@ -814,6 +832,7 @@ public sealed class MediaModuleRouter
                             oldCts = displaySwitchCts;
                             displaySwitchCts = new CancellationTokenSource();
                         }
+                        h264Queue.ResetForStreamTransition();
                         try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
                     }
                 }

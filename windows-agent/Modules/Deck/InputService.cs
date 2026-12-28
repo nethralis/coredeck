@@ -25,6 +25,10 @@ public sealed class InputService
     private const uint KeyEventfKeyUp = 0x0002;
     private const uint KeyEventfUnicode = 0x0004;
 
+    public const int MaxTypeTextLength = 16384;
+    public const int DefaultTypeTextBatchChars = 64;
+    public const int InterBatchDelayMs = 4;
+
     private static readonly Dictionary<string, ushort> KeyMap = new(StringComparer.OrdinalIgnoreCase)
     {
         ["CTRL"] = 0x11, ["CONTROL"] = 0x11,
@@ -261,15 +265,87 @@ public sealed class InputService
         return true;
     }
 
+    /// <summary>
+    /// Normalizes line endings, caps safely at <paramref name="maxTotalLength"/> without cutting
+    /// surrogate pairs, and splits text into small Win32 SendInput-safe batches.
+    /// </summary>
+    public static IReadOnlyList<string> SplitTextIntoSafeBatches(
+        string? text,
+        int maxTotalLength = MaxTypeTextLength,
+        int maxBatchChars = DefaultTypeTextBatchChars)
+    {
+        if (string.IsNullOrEmpty(text)) return Array.Empty<string>();
+
+        int safeCap = Math.Max(1, maxTotalLength);
+        int safeBatch = Math.Max(2, maxBatchChars);
+
+        // Normalize CRLF and stray CR into LF cleanly so every newline becomes one Enter press.
+        var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        if (normalized.Length > safeCap)
+        {
+            int cut = safeCap;
+            if (cut > 0 && char.IsHighSurrogate(normalized[cut - 1]))
+            {
+                cut--;
+            }
+            normalized = normalized[..cut];
+        }
+
+        if (normalized.Length == 0) return Array.Empty<string>();
+
+        var batches = new List<string>((normalized.Length + safeBatch - 1) / safeBatch);
+        int offset = 0;
+        while (offset < normalized.Length)
+        {
+            int len = Math.Min(safeBatch, normalized.Length - offset);
+            // Never split a UTF-16 surrogate pair across two SendInput batches
+            if (offset + len < normalized.Length &&
+                len > 1 &&
+                char.IsHighSurrogate(normalized[offset + len - 1]) &&
+                char.IsLowSurrogate(normalized[offset + len]))
+            {
+                len--;
+            }
+
+            batches.Add(normalized.Substring(offset, len));
+            offset += len;
+        }
+
+        return batches;
+    }
+
+    public static void TypeTextWithDispatcher(
+        string? text,
+        Action<string> batchDispatcher,
+        Action<int>? delayAction = null,
+        int maxTotalLength = MaxTypeTextLength,
+        int maxBatchChars = DefaultTypeTextBatchChars,
+        int interBatchDelayMs = InterBatchDelayMs)
+    {
+        var batches = SplitTextIntoSafeBatches(text, maxTotalLength, maxBatchChars);
+        for (int i = 0; i < batches.Count; i++)
+        {
+            batchDispatcher(batches[i]);
+            if (i + 1 < batches.Count && interBatchDelayMs > 0)
+            {
+                (delayAction ?? Thread.Sleep)(interBatchDelayMs);
+            }
+        }
+    }
+
     public void TypeText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var capped = text.Length > 256 ? text[..256] : text;
-        var inputs = new List<INPUT>(capped.Length * 2);
+        TypeTextWithDispatcher(text, SendTextBatch, Thread.Sleep);
+    }
 
-        foreach (var ch in capped)
+    private void SendTextBatch(string batch)
+    {
+        if (string.IsNullOrEmpty(batch)) return;
+        var inputs = new List<INPUT>(batch.Length * 2);
+
+        foreach (var ch in batch)
         {
-            if (ch == '\r') continue;
             if (ch == '\n')
             {
                 inputs.Add(new INPUT { type = InputKeyboard, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x0D } } });

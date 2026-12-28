@@ -237,7 +237,7 @@ class _GuardScreenState extends State<GuardScreen> {
     return RefreshIndicator(
       onRefresh: _refreshStatus,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
         children: [
           // 1. Hero Guard Mode Card
           Card(

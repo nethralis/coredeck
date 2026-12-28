@@ -249,9 +249,85 @@ class DeckService {
     connectionManager.sendWsEvent({'type': 'touchpad_scroll', 'dy': dy, 'dx': dx});
   }
 
-  void sendKeyboardText(String text) {
+  static List<String> _splitTextSafely(String text, {int maxChunkLength = 200}) {
+    if (text.length <= maxChunkLength) return [text];
+    final chunks = <String>[];
+    int start = 0;
+    while (start < text.length) {
+      int end = start + maxChunkLength;
+      if (end >= text.length) {
+        chunks.add(text.substring(start));
+        break;
+      }
+      // Avoid splitting in the middle of a UTF-16 surrogate pair
+      final lastUnit = text.codeUnitAt(end - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF && end > start + 1) {
+        end -= 1;
+      }
+      chunks.add(text.substring(start, end));
+      start = end;
+    }
+    return chunks;
+  }
+
+  Future<void> sendKeyboardText(String text) async {
     if (text.isEmpty) return;
-    connectionManager.sendWsEvent({'type': 'keyboard_text', 'text': text});
+
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    final isWsOnline = connectionManager.status.isOnline;
+    final canHttp = baseUrl != null && creds != null;
+
+    // Long text (> 400 chars) or when WebSocket is disconnected:
+    // send over signed HTTP POST /api/v1/deck/input/text so paragraphs are never cut off by WS frame limits.
+    if ((text.length > 400 || !isWsOnline) && canHttp) {
+      try {
+        await connectionManager.apiClient.signedPost(
+          baseUrl: baseUrl,
+          pathAndQuery: '/api/v1/deck/input/text',
+          creds: creds,
+          payload: {'text': text},
+          timeout: const Duration(seconds: 15),
+        );
+        return;
+      } catch (_) {
+        if (!isWsOnline) return;
+      }
+    }
+
+    // Short text with active WS: ultra-low-latency direct event
+    if (text.length <= 400) {
+      try {
+        connectionManager.sendWsEvent({'type': 'keyboard_text', 'text': text});
+        return;
+      } catch (_) {
+        if (canHttp) {
+          try {
+            await connectionManager.apiClient.signedPost(
+              baseUrl: baseUrl,
+              pathAndQuery: '/api/v1/deck/input/text',
+              creds: creds,
+              payload: {'text': text},
+              timeout: const Duration(seconds: 10),
+            );
+          } catch (_) {}
+        }
+        return;
+      }
+    }
+
+    // Safety fallback if HTTP failed for long text: ordered surrogate-safe chunks over WS
+    final chunks = _splitTextSafely(text, maxChunkLength: 200);
+    for (int i = 0; i < chunks.length; i++) {
+      try {
+        connectionManager.sendWsEvent({'type': 'keyboard_text', 'text': chunks[i]});
+      } catch (_) {
+        break;
+      }
+      if (i + 1 < chunks.length) {
+        await Future<void>.delayed(const Duration(milliseconds: 14));
+      }
+    }
   }
 
   void sendKeyboardCombo(List<String> keys) {

@@ -28,13 +28,15 @@ class MainActivity : FlutterActivity() {
         private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
         private const val H264_FRAME_CHANNEL = "dev.coredeck/h264_frame"
         private const val AUDIO_PCM_CHANNEL = "dev.coredeck/audio_pcm"
+        private const val NARA_AUDIO_PCM_CHANNEL = "dev.coredeck/nara_audio_pcm"
         private const val MIC_PCM_CHANNEL = "dev.coredeck/mic_pcm"
         private const val REQ_RECORD_AUDIO = 4401
     }
 
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
-    private val pcmAudioPlayer = PcmAudioPlayer()
+    private val musicAudioPlayer = PcmAudioPlayer()
+    private val naraAudioPlayer = PcmAudioPlayer()
     @Volatile
     private var phoneMicStreamer: PhoneMicStreamer? = null
     @Volatile
@@ -102,7 +104,7 @@ class MainActivity : FlutterActivity() {
             reply.reply(null)
         }
 
-        // Zero-copy raw PCM16 binary channel on a background TaskQueue for low-latency AudioTrack
+        // Zero-copy raw PCM16 binary channel for 48kHz stereo Laptop -> HP audio routing
         val audioTaskQueue = messenger.makeBackgroundTaskQueue()
         val audioPcmChannel = BasicMessageChannel(
             messenger,
@@ -116,7 +118,27 @@ class MainActivity : FlutterActivity() {
                 if (len > 0) {
                     val bytes = ByteArray(len)
                     message.get(bytes)
-                    pcmAudioPlayer.enqueuePcm(bytes)
+                    musicAudioPlayer.enqueuePcm(bytes)
+                }
+            }
+            reply.reply(null)
+        }
+
+        // Dedicated isolated PCM16 binary channel for 24kHz mono Nara Live voice (ZERO conflict with laptop audio!)
+        val naraAudioTaskQueue = messenger.makeBackgroundTaskQueue()
+        val naraAudioPcmChannel = BasicMessageChannel(
+            messenger,
+            NARA_AUDIO_PCM_CHANNEL,
+            BinaryCodec.INSTANCE,
+            naraAudioTaskQueue,
+        )
+        naraAudioPcmChannel.setMessageHandler { message, reply ->
+            if (message != null) {
+                val len = message.remaining()
+                if (len > 0) {
+                    val bytes = ByteArray(len)
+                    message.get(bytes)
+                    naraAudioPlayer.enqueuePcm(bytes)
                 }
             }
             reply.reply(null)
@@ -241,28 +263,43 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "audioStart" -> {
-                    val speechMode = call.argument<Boolean>("speechMode") ?: false
-                    val sampleRate = if (speechMode) {
-                        24000
-                    } else {
-                        call.argument<Int>("sampleRate") ?: 48000
-                    }
-                    val channels = if (speechMode) {
-                        1
-                    } else {
-                        call.argument<Int>("channels") ?: 2
-                    }
-                    val ok = pcmAudioPlayer.start(sampleRate, channels, speechMode)
+                    val sampleRate = call.argument<Int>("sampleRate") ?: 48000
+                    val channels = call.argument<Int>("channels") ?: 2
+                    val ok = musicAudioPlayer.start(sampleRate, channels, speechMode = false)
                     result.success(ok)
                 }
 
                 "audioStop" -> {
-                    pcmAudioPlayer.stop()
+                    musicAudioPlayer.stop()
                     result.success(true)
                 }
 
                 "audioFlush" -> {
-                    pcmAudioPlayer.flush()
+                    musicAudioPlayer.flush()
+                    result.success(true)
+                }
+
+                "audioSetDuck" -> {
+                    val gain = (call.argument<Double>("gain") ?: 1.0).toFloat().coerceIn(0.0f, 1.0f)
+                    val rampMs = (call.argument<Int>("rampMs") ?: 120).coerceIn(0, 600)
+                    musicAudioPlayer.setVolume(gain, rampMs)
+                    result.success(true)
+                }
+
+                "naraAudioStart" -> {
+                    val sampleRate = call.argument<Int>("sampleRate") ?: 24000
+                    val channels = call.argument<Int>("channels") ?: 1
+                    val ok = naraAudioPlayer.start(sampleRate, channels, speechMode = true)
+                    result.success(ok)
+                }
+
+                "naraAudioStop" -> {
+                    naraAudioPlayer.stop()
+                    result.success(true)
+                }
+
+                "naraAudioFlush" -> {
+                    naraAudioPlayer.flush()
                     result.success(true)
                 }
 
@@ -483,7 +520,8 @@ class MainActivity : FlutterActivity() {
         phoneMicStreamer?.stop()
         phoneMicStreamer = null
         stopTtsMediaPlayer()
-        pcmAudioPlayer.stop()
+        musicAudioPlayer.stop()
+        naraAudioPlayer.stop()
         activeDecoder?.dispose()
         activeDecoder = null
         super.onDestroy()

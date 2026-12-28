@@ -10,6 +10,8 @@ class NativeMediaBridge {
       BasicMessageChannel<ByteData?>('dev.coredeck/h264_frame', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _audioPcmChannel =
       BasicMessageChannel<ByteData?>('dev.coredeck/audio_pcm', BinaryCodec());
+  static const BasicMessageChannel<ByteData?> _naraAudioPcmChannel =
+      BasicMessageChannel<ByteData?>('dev.coredeck/nara_audio_pcm', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _micPcmChannel =
       BasicMessageChannel<ByteData?>('dev.coredeck/mic_pcm', BinaryCodec());
 
@@ -200,6 +202,51 @@ class NativeMediaBridge {
   static Future<void> flushAudioPlayback() async {
     try {
       await _channel.invokeMethod<bool>('audioFlush');
+    } catch (_) {}
+  }
+
+  /// Smoothly ducks/restores Laptop -> HP `musicAudioPlayer` gain (`0.0`..`1.0`)
+  /// without ever stopping or interfering with its 48kHz stereo AudioTrack.
+  static Future<void> setMusicAudioDuck(double gain, {int rampMs = 120}) async {
+    try {
+      await _channel.invokeMethod<bool>('audioSetDuck', {
+        'gain': gain.clamp(0.0, 1.0),
+        'rampMs': rampMs.clamp(0, 600),
+      });
+    } catch (_) {}
+  }
+
+  /// Dedicated isolated 24kHz mono speech player for Nara Live (`/ws/nara-live`).
+  static Future<bool> startNaraAudioPlayback({
+    int sampleRate = 24000,
+    int channels = 1,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('naraAudioStart', {
+        'sampleRate': sampleRate,
+        'channels': channels,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> enqueueNaraAudioPcm(Uint8List bytes) async {
+    try {
+      await _naraAudioPcmChannel.send(ByteData.sublistView(bytes));
+    } catch (_) {}
+  }
+
+  static Future<void> flushNaraAudioPlayback() async {
+    try {
+      await _channel.invokeMethod<bool>('naraAudioFlush');
+    } catch (_) {}
+  }
+
+  static Future<void> stopNaraAudioPlayback() async {
+    try {
+      await _channel.invokeMethod<bool>('naraAudioStop');
     } catch (_) {}
   }
 

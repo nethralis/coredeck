@@ -49,6 +49,10 @@ public sealed class NaraLiveProxyService
     private readonly NaraAssistantService? _nara;
     private readonly TouchInputService? _touch;
     private readonly ConcurrentDictionary<string, Func<object, Task>> _activeLiveEmitters = new();
+    private readonly ConcurrentDictionary<string, NaraPinnedContextTracker> _sessionPinnedContexts = new();
+    private readonly ConcurrentDictionary<string, IReadOnlyList<NaraMemoryRecord>> _sessionKnownMemories = new();
+    private readonly NaraPinnedContextTracker _defaultPinnedContext = new();
+    private volatile IReadOnlyList<NaraMemoryRecord> _lastKnownMemories = Array.Empty<NaraMemoryRecord>();
     private readonly object _autoScrollGate = new();
     private CancellationTokenSource? _autoScrollCts;
     private bool _autoScrollViaBrowser;
@@ -106,6 +110,46 @@ public sealed class NaraLiveProxyService
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_secretStore.GetSecret(NaraAssistantService.GeminiSecretKey));
+
+    private NaraPinnedContextTracker GetPinnedTracker(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return _defaultPinnedContext;
+        return _sessionPinnedContexts.GetOrAdd(sessionId, _ => new NaraPinnedContextTracker());
+    }
+
+    public NaraPinnedSessionContext? GetPinnedContextSnapshot(string? sessionId = null) =>
+        GetPinnedTracker(sessionId).Current;
+
+    public bool SyncSessionPinnedWindow(ForegroundWindowMeta fg, string? activeUrl = null, string? sessionId = null)
+    {
+        var changed = GetPinnedTracker(sessionId).SyncActiveWindow(fg, activeUrl);
+        _nara?.SyncPinnedContextWindow(fg, activeUrl);
+        return changed;
+    }
+
+    public IReadOnlyList<NaraMemoryRecord> GetSessionKnownMemories(string? sessionId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionId) && _sessionKnownMemories.TryGetValue(sessionId, out var mems))
+        {
+            return mems;
+        }
+        return _lastKnownMemories;
+    }
+
+    private IReadOnlyList<NaraMemoryRecord> ReloadKnownMemories(string? sessionId = null)
+    {
+        var fresh = _dbStore?.ListNaraMemories() ?? Array.Empty<NaraMemoryRecord>();
+        _lastKnownMemories = fresh;
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            _sessionKnownMemories[sessionId] = fresh;
+        }
+        foreach (var key in _sessionKnownMemories.Keys)
+        {
+            _sessionKnownMemories[key] = fresh;
+        }
+        return fresh;
+    }
 
     public static string GetLiveLogPath() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -190,8 +234,22 @@ public sealed class NaraLiveProxyService
                 var uri = new Uri($"{GeminiLiveWsBase}?key={Uri.EscapeDataString(apiKey)}");
                 await candidate.ConnectAsync(uri, connectCts.Token);
 
-                var memories = _dbStore?.ListNaraMemories() ?? Array.Empty<NaraMemoryRecord>();
-                var setupJson = BuildSetupPayload(model, isEn, manualVad, includeThinkingBudgetZero: true, memories: memories);
+                var memories = ReloadKnownMemories(sessionId);
+                var sessionPinned = GetPinnedTracker(sessionId);
+                var currentFg = _windows.GetForegroundWindowMeta();
+                var inheritedPinned = _nara?.GetPinnedContextSnapshot();
+                if (inheritedPinned is not null)
+                {
+                    sessionPinned.Update(
+                        inheritedPinned.Hwnd,
+                        inheritedPinned.ActiveApp,
+                        inheritedPinned.ActiveTitle,
+                        inheritedPinned.ActiveUrl,
+                        inheritedPinned.LastScanSummary);
+                    sessionPinned.SyncActiveWindow(currentFg);
+                }
+                var initialPinnedBlock = sessionPinned.FormatPinnedPromptBlock();
+                var setupJson = BuildSetupPayload(model, isEn, manualVad, includeThinkingBudgetZero: true, memories: memories, pinnedContextBlock: initialPinnedBlock);
                 await candidate.SendAsync(Encoding.UTF8.GetBytes(setupJson), WebSocketMessageType.Text, true, connectCts.Token);
 
                 var firstMsg = await ReceiveFullMessageAsync(candidate, connectCts.Token);
@@ -213,7 +271,7 @@ public sealed class NaraLiveProxyService
                                 using var fbCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                                 fbCts.CancelAfter(TimeSpan.FromSeconds(6));
                                 await fallbackCandidate.ConnectAsync(uri, fbCts.Token);
-                                var fbSetup = BuildSetupPayload(model, isEn, manualVad: rVad, includeThinkingBudgetZero: rThink, memories: memories);
+                                var fbSetup = BuildSetupPayload(model, isEn, manualVad: rVad, includeThinkingBudgetZero: rThink, memories: memories, pinnedContextBlock: initialPinnedBlock);
                                 await fallbackCandidate.SendAsync(Encoding.UTF8.GetBytes(fbSetup), WebSocketMessageType.Text, true, fbCts.Token);
                                 var fbMsg = await ReceiveFullMessageAsync(fallbackCandidate, fbCts.Token);
                                 if (!fbMsg.Closed && !string.IsNullOrWhiteSpace(fbMsg.Text) &&
@@ -430,6 +488,11 @@ public sealed class NaraLiveProxyService
                             if (!string.IsNullOrEmpty(userText))
                             {
                                 AppendLiveLog($"[{sessionId}] PHONE_TEXT len={userText.Length}");
+                                SyncSessionPinnedWindow(_windows.GetForegroundWindowMeta(), null, sessionId);
+                                var pinnedNote = GetPinnedTracker(sessionId).FormatPinnedPromptBlock();
+                                var turnText = string.IsNullOrWhiteSpace(pinnedNote)
+                                    ? userText
+                                    : $"{pinnedNote}\n{userText}";
                                 var clientTurn = JsonSerializer.Serialize(new
                                 {
                                     clientContent = new
@@ -439,7 +502,7 @@ public sealed class NaraLiveProxyService
                                             new
                                             {
                                                 role = "user",
-                                                parts = new[] { new { text = userText } }
+                                                parts = new[] { new { text = turnText } }
                                             }
                                         },
                                         turnComplete = true
@@ -606,7 +669,7 @@ public sealed class NaraLiveProxyService
                             var name = fc.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                             JsonElement? args = fc.TryGetProperty("args", out var argsEl) ? argsEl.Clone() : null;
 
-                            var (ok, summary) = await ExecuteLiveToolAsync(name, args, sessionCts.Token);
+                            var (ok, summary) = await ExecuteLiveToolAsync(name, args, sessionCts.Token, sessionId);
                             AppendLiveLog($"[{sessionId}] TOOL_CALL name={name} id={callId} ok={ok} summary=\"{summary}\"");
 
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
@@ -617,11 +680,27 @@ public sealed class NaraLiveProxyService
                                 summary
                             }, sessionCts.Token);
 
+                            var pinnedBlock = GetPinnedTracker(sessionId).FormatPinnedPromptBlock();
+                            object respPayload = string.Equals(name, "save_memory", StringComparison.OrdinalIgnoreCase) && ok
+                                ? new
+                                {
+                                    ok,
+                                    result = summary,
+                                    pinnedContext = pinnedBlock,
+                                    knownMemories = GetSessionKnownMemories(sessionId)
+                                        .Take(25)
+                                        .Select(m => new { id = m.Id, trigger = m.TriggerPhrase, actionType = m.ActionType, actionPayload = m.ActionPayload })
+                                        .ToArray()
+                                }
+                                : (pinnedBlock is not null
+                                    ? new { ok, result = summary, pinnedContext = pinnedBlock }
+                                    : new { ok, result = summary });
+
                             responses.Add(new
                             {
                                 id = callId,
                                 name,
-                                response = new { ok, result = summary }
+                                response = respPayload
                             });
                         }
 
@@ -653,6 +732,8 @@ public sealed class NaraLiveProxyService
         sessionCts.Cancel();
         try { await Task.WhenAll(phoneToGeminiTask, geminiToPhoneTask, idleTask); } catch { }
         _activeLiveEmitters.TryRemove(sessionId, out _);
+        _sessionPinnedContexts.TryRemove(sessionId, out _);
+        _sessionKnownMemories.TryRemove(sessionId, out _);
 
         AppendLiveLog($"[{sessionId}] SESSION_END model={connectedModel} pcmIn={pcmInBytes}B({pcmInChunks}) pcmOut={pcmOutBytes}B({pcmOutChunks})");
 
@@ -668,8 +749,13 @@ public sealed class NaraLiveProxyService
         geminiSendLock.Dispose();
     }
 
-    public async Task<(bool Ok, string Summary)> ExecuteLiveToolAsync(string name, JsonElement? args, CancellationToken ct)
+    public async Task<(bool Ok, string Summary)> ExecuteLiveToolAsync(
+        string name,
+        JsonElement? args,
+        CancellationToken ct,
+        string? sessionId = null)
     {
+        var pinned = GetPinnedTracker(sessionId);
         try
         {
             switch (name.Trim().ToLowerInvariant())
@@ -679,6 +765,12 @@ public sealed class NaraLiveProxyService
                     var app = GetStr(args, "app") ?? "";
                     var action = GetStr(args, "action") ?? "open";
                     var res = AppLauncherService.ExecuteAppAction(app, action, _windows);
+                    if (res.Ok)
+                    {
+                        var fg = _windows.GetForegroundWindowMeta();
+                        pinned.Update(fg.Hwnd, string.IsNullOrWhiteSpace(fg.AppName) ? res.DisplayName : fg.AppName, fg.Title);
+                        _nara?.UpdatePinnedContext(fg);
+                    }
                     return (res.Ok, res.Message);
                 }
 
@@ -687,6 +779,13 @@ public sealed class NaraLiveProxyService
                     var url = GetStr(args, "url") ?? "";
                     var browser = GetStr(args, "browser");
                     var res = AppLauncherService.OpenUrl(url, browser);
+                    if (res.Ok)
+                    {
+                        var fg = _windows.GetForegroundWindowMeta();
+                        var appLabel = string.IsNullOrWhiteSpace(browser) ? (string.IsNullOrWhiteSpace(fg.AppName) ? "Helium" : fg.AppName) : browser!;
+                        pinned.Update(fg.Hwnd, appLabel, fg.Title, activeUrl: url);
+                        _nara?.UpdatePinnedContext(fg, activeUrl: url);
+                    }
                     return (res.Ok, res.Message);
                 }
 
@@ -793,7 +892,7 @@ public sealed class NaraLiveProxyService
 
                     if (_browser is null || !_browser.IsConnected)
                     {
-                        return (false, "CoreDeck Browser Extension belum terhubung di Helium.");
+                        return (false, "CoreDeck Browser Extension belum terhubung di Helium. Gunakan press_key dengan shortcut situs bawaan (misal YouTube K/M/F/J/L, TikTok Space/L/Down, Bilibili Space/M/F/W) sebagai alternatif cepat.");
                     }
 
                     var (domOk, data, domErr) = await _browser.SendCommandAsync("dom_action", new
@@ -803,7 +902,25 @@ public sealed class NaraLiveProxyService
                         index
                     }, 9500, ct);
                     var msg = data?.TryGetProperty("message", out var mEl) == true ? mEl.GetString() : null;
-                    return (domOk, msg ?? domErr ?? "Perintah browser selesai.");
+                    var pageUrl = data?.TryGetProperty("url", out var uEl) == true && uEl.ValueKind == JsonValueKind.String ? uEl.GetString() : null;
+                    var pageTitle = data?.TryGetProperty("title", out var ptEl) == true && ptEl.ValueKind == JsonValueKind.String ? ptEl.GetString() : null;
+                    var pageSummary = data?.TryGetProperty("summary", out var psEl) == true && psEl.ValueKind == JsonValueKind.String
+                        ? psEl.GetString()
+                        : (domOk ? msg : null);
+
+                    if (domOk || !string.IsNullOrWhiteSpace(pageUrl) || !string.IsNullOrWhiteSpace(pageTitle))
+                    {
+                        var effTitle = !string.IsNullOrWhiteSpace(pageTitle) ? pageTitle : fg.Title;
+                        pinned.Update(fg.Hwnd, fg.AppName, effTitle, activeUrl: pageUrl, lastScanSummary: pageSummary);
+                        _nara?.UpdatePinnedContext(fg with { Title = effTitle }, activeUrl: pageUrl, lastScanSummary: pageSummary);
+                    }
+
+                    if (!domOk)
+                    {
+                        var errText = msg ?? domErr ?? "Perintah browser gagal/timeout.";
+                        return (false, $"{errText} Coba press_key dengan shortcut situs bawaan jika sesuai.");
+                    }
+                    return (true, msg ?? "Perintah browser selesai.");
                 }
 
                 case "click_on_screen":
@@ -822,9 +939,10 @@ public sealed class NaraLiveProxyService
                     var vision = await _nara.ClickOnScreenAsync(target, dispIdx, _screenshot, fg, _touch, ct);
                     if (!vision.Ok || !vision.Found)
                     {
-                        return (false, vision.Reason ?? $"Elemen \"{target}\" tidak ditemukan di layar.");
+                        return (false, (vision.Reason ?? $"Elemen \"{target}\" tidak ditemukan di layar.") + " Jika ini kontrol media/browser, coba press_key dengan shortcut bawaan.");
                     }
                     var label = string.IsNullOrWhiteSpace(vision.Label) ? target : vision.Label;
+                    pinned.Update(fg.Hwnd, fg.AppName, fg.Title);
                     return (true, $"Mengklik {label} di {fg.AppName}.");
                 }
 
@@ -839,9 +957,12 @@ public sealed class NaraLiveProxyService
                     var scan = await _nara.ScanScreenAsync(dispIdx, _screenshot, fg, ct);
                     if (!scan.Ok)
                     {
-                        return (false, scan.Message);
+                        return (false, $"{scan.Message} Gunakan press_key dengan shortcut situs/browser bawaan jika perlu.");
                     }
-                    var names = scan.Elements.Take(10).Select(e => e.Name);
+                    var names = scan.Elements.Take(10).Select(e => e.Name).ToArray();
+                    var scanSummary = $"Elements ({scan.ElementCount}): {string.Join(", ", names)}";
+                    pinned.Update(fg.Hwnd, scan.AppName, scan.WindowTitle, lastScanSummary: scanSummary);
+                    _nara.UpdatePinnedContext(fg with { AppName = scan.AppName, Title = scan.WindowTitle }, lastScanSummary: scanSummary);
                     return (true, $"Scan {scan.AppName} selesai ({scan.ElementCount} elemen): {string.Join(", ", names)}.");
                 }
 
@@ -902,6 +1023,7 @@ public sealed class NaraLiveProxyService
                     {
                         var payload = string.IsNullOrWhiteSpace(app) ? act : $"{act}:{app}";
                         _dbStore?.RecordNaraCommandPattern($"window:{payload}", $"{act} {app}".Trim(), "window_action", payload);
+                        SyncSessionPinnedWindow(_windows.GetForegroundWindowMeta(), null, sessionId);
                     }
                     return res;
                 }
@@ -909,22 +1031,49 @@ public sealed class NaraLiveProxyService
                 case "save_memory":
                 {
                     if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
-                    var trigger = GetStr(args, "trigger") ?? "";
-                    var actionType = GetStr(args, "actionType") ?? "instruction";
-                    var actionPayload = GetStr(args, "actionPayload") ?? "";
-                    var desc = GetStr(args, "description") ?? "";
+                    var trigger = (GetStr(args, "trigger") ?? "").Trim();
+                    var actionType = (GetStr(args, "actionType") ?? "instruction").Trim();
+                    var actionPayload = (GetStr(args, "actionPayload") ?? "").Trim();
+                    var desc = (GetStr(args, "description") ?? "").Trim();
                     if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(actionPayload))
                     {
                         return (false, "Sebutkan nama trigger dan aksinya untuk disimpan ke memory.");
                     }
-                    var saved = _dbStore.UpsertNaraMemory(null, trigger, actionType, actionPayload, desc);
-                    return (true, $"Memory tersimpan: \"{saved.TriggerPhrase}\" -> {saved.ActionPayload}.");
+
+                    // Reuse existing id if the same trigger already exists so updating never creates duplicates.
+                    var existing = _dbStore.ListNaraMemories()
+                        .FirstOrDefault(m => m.TriggerPhrase.Equals(trigger, StringComparison.OrdinalIgnoreCase));
+                    var saved = _dbStore.UpsertNaraMemory(existing?.Id, trigger, actionType, actionPayload, desc);
+                    var updatedList = ReloadKnownMemories(sessionId);
+
+                    if (!_activeLiveEmitters.IsEmpty)
+                    {
+                        var updateEvt = new
+                        {
+                            type = "memories_updated",
+                            count = updatedList.Count,
+                            item = new
+                            {
+                                id = saved.Id,
+                                trigger = saved.TriggerPhrase,
+                                actionType = saved.ActionType,
+                                actionPayload = saved.ActionPayload,
+                                description = saved.Description
+                            }
+                        };
+                        foreach (var kv in _activeLiveEmitters)
+                        {
+                            try { await kv.Value(updateEvt); } catch { }
+                        }
+                    }
+
+                    return (true, $"Memory tersimpan: \"{saved.TriggerPhrase}\" -> [{saved.ActionType}] {saved.ActionPayload} (total {updatedList.Count} memory aktif).");
                 }
 
                 case "list_memories":
                 {
                     if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
-                    var items = _dbStore.ListNaraMemories();
+                    var items = ReloadKnownMemories(sessionId);
                     if (items.Count == 0)
                     {
                         return (true, "Belum ada memory yang tersimpan.");
@@ -935,7 +1084,8 @@ public sealed class NaraLiveProxyService
                         trigger = m.TriggerPhrase,
                         actionType = m.ActionType,
                         actionPayload = m.ActionPayload,
-                        description = m.Description
+                        description = m.Description,
+                        useCount = m.UseCount
                     }));
                     return (true, manifest);
                 }
@@ -1359,7 +1509,8 @@ public sealed class NaraLiveProxyService
         bool isEn,
         bool manualVad = false,
         bool includeThinkingBudgetZero = true,
-        IReadOnlyList<NaraMemoryRecord>? memories = null)
+        IReadOnlyList<NaraMemoryRecord>? memories = null,
+        string? pinnedContextBlock = null)
     {
         var sysText = isEn
             ? "You are Nara, CoreDeck's calm, concise Windows PC assistant. " +
@@ -1372,7 +1523,8 @@ public sealed class NaraLiveProxyService
               "(3) To bookmark or save a TikTok video, ALWAYS call browser_dom_action(action='bookmark_video') — NEVER press CTRL+D. " +
               "(4) For closing tabs, ALWAYS use close_tab / close_tabs (which uses Browser Extension tabId and protects pinned tabs like WhatsApp Web by default; use indices:[1,3] for multiple tabs or query:'WhatsApp' to close a named pinned tab). " +
               "(5) MEMORY TRUTH RULE: You are STRICTLY FORBIDDEN from claiming 'saved' or 'sudah tersimpan' BEFORE TOOL_CALL save_memory has executed and returned ok:true! Use list_memories to check saved memories and run_memory to run one. " +
-              "(6) Use get_capabilities when user asks what you or CoreDeck can do (never dump source code). Use auto_scroll(direction='down'|'up'|'stop', speed=110) for hands-free smooth reading/scrolling. Prefer Helium browser unless user says Chrome."
+              "(6) Use get_capabilities when user asks what you or CoreDeck can do (never dump source code). Use auto_scroll(direction='down'|'up'|'stop', speed=110) for hands-free smooth reading/scrolling. Prefer Helium browser unless user says Chrome.\n\n" +
+              NaraAssistantService.BuiltInWebShortcutCheatSheet
             : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. " +
               "ATURAN BAHASA KETAT: HANYA transkripsi dan balas dalam Bahasa Indonesia atau English. DILARANG KERAS memakai Hindi, Devanagari, Arab, CJK, atau aksara/bahasa lain. " +
               "KONSISTENSI BAHASA: Jika user bicara Bahasa Indonesia, balas dalam Bahasa Indonesia. Jika user bicara English, balas dalam English. " +
@@ -1383,7 +1535,13 @@ public sealed class NaraLiveProxyService
               "(3) Untuk bookmark/simpan video TikTok, SELALU pakai browser_dom_action(action='bookmark_video') — JANGAN PERNAH tekan CTRL+D! " +
               "(4) Untuk menutup tab browser, SELALU pakai close_tab / close_tabs (memakai Browser Extension dan otomatis melindungi tab pinned seperti WhatsApp Web; pakai indices:[1,3] untuk banyak tab atau query:'WhatsApp' jika user memang menyebut nama tab pinned). " +
               "(5) ATURAN MEMORY KETAT: DILARANG KERAS bilang 'sudah tersimpan' atau 'saved' SEBELUM TOOL_CALL save_memory benar-benar dieksekusi dan mengembalikan ok:true! Pakai list_memories untuk cek daftar memory dan run_memory untuk menjalankannya. " +
-              "(6) Pakai get_capabilities jika user bertanya apa saja fitur CoreDeck (jangan pernah dump source code). Pakai auto_scroll(direction='down'|'up'|'stop', speed=110) untuk scroll otomatis halus. Prioritaskan Helium kecuali user menyebut Chrome.";
+              "(6) Pakai get_capabilities jika user bertanya apa saja fitur CoreDeck (jangan pernah dump source code). Pakai auto_scroll(direction='down'|'up'|'stop', speed=110) untuk scroll otomatis halus. Prioritaskan Helium kecuali user menyebut Chrome.\n\n" +
+              NaraAssistantService.BuiltInWebShortcutCheatSheet;
+
+        if (!string.IsNullOrWhiteSpace(pinnedContextBlock))
+        {
+            sysText += $"\n\nPinned active session context (retain until user switches tab/window):\n{pinnedContextBlock}";
+        }
 
         if (memories is { Count: > 0 })
         {

@@ -127,6 +127,7 @@ class JarvisController extends ChangeNotifier {
   static const _prefLocaleKey = 'coredeck_jarvis_locale_v1';
   static const _prefWakeWordKey = 'coredeck_nara_wake_word_v1';
   static const _prefInputModeKey = 'coredeck_nara_input_mode_v1';
+  static const _prefMuteVoiceKey = 'coredeck_nara_mute_voice_v1';
   static const _maxHistoryMessages = 60;
   static const _multiStepDelay = Duration(milliseconds: 450);
   static const _maxPreConnectPcmBytes = 160 * 1024; // ~5s of 16kHz PCM16 mono
@@ -161,6 +162,7 @@ class JarvisController extends ChangeNotifier {
 
   bool _enabled = true;
   bool _wakeWordEnabled = false; // Default OFF (opt-in, foreground-only with strict cooldown)
+  bool _muteNaraVoice = false; // Default OFF (when true: text/tools still run, Nara voice audio & reply ducking suppressed)
   NaraInputMode _inputMode = NaraInputMode.holdToTalk;
   bool _appForeground = true;
   double _normX = 0.0;
@@ -211,6 +213,7 @@ class JarvisController extends ChangeNotifier {
   bool _liveConnecting = false;
   bool _liveManualVad = true;
   bool _liveAudioPlaying = false;
+  bool _naraTrackStarted = false;
   bool _isHoldRecording = false;
   bool _isHoldLocked = false;
   bool _holdEndPending = false;
@@ -231,6 +234,8 @@ class JarvisController extends ChangeNotifier {
   Timer? _wakeRestartTimer;
   Timer? _followUpSilenceTimer;
   Timer? _followUpStartTimer;
+  Timer? _musicUnduckTimer;
+  double _lastMusicDuckGain = 1.0;
 
   JarvisController(
     this.connectionManager, {
@@ -297,6 +302,7 @@ class JarvisController extends ChangeNotifier {
 
   bool get enabled => _enabled;
   bool get wakeWordEnabled => _wakeWordEnabled;
+  bool get muteNaraVoice => _muteNaraVoice;
   NaraInputMode get inputMode => _inputMode;
   bool get isHoldToTalk => _inputMode == NaraInputMode.holdToTalk;
   bool get isHoldRecording => _isHoldRecording;
@@ -393,6 +399,7 @@ class JarvisController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_prefEnabledKey) ?? true;
     _wakeWordEnabled = prefs.getBool(_prefWakeWordKey) ?? false;
+    _muteNaraVoice = prefs.getBool(_prefMuteVoiceKey) ?? false;
     final savedMode = prefs.getString(_prefInputModeKey);
     _inputMode = savedMode == NaraInputMode.tapToToggle.name
         ? NaraInputMode.tapToToggle
@@ -404,6 +411,92 @@ class JarvisController extends ChangeNotifier {
     if (_enabled && _wakeWordEnabled && _appForeground) {
       _scheduleWakeWordLoop(delayMs: 1200);
     }
+  }
+
+  /// Persists `Mute Suara Nara` (`coredeck_nara_mute_voice_v1`).
+  /// When enabled, Nara still listens, transcribes live, runs all tools, and shows
+  /// full text replies — strictly suppressing Nara's voice audio & reply ducking.
+  Future<void> setMuteNaraVoice(bool value) async {
+    if (_muteNaraVoice == value) return;
+    _muteNaraVoice = value;
+    if (value) {
+      _liveAudioPlaying = false;
+      _naraTrackStarted = false;
+      _speechRequestId++;
+      await NativeMediaBridge.flushNaraAudioPlayback();
+      await NativeMediaBridge.stopNaraAudioPlayback();
+      await _stopAllSpeech();
+      if (_visualState == JarvisVisualState.speaking) {
+        _visualState = JarvisVisualState.ready;
+      }
+      _syncMusicDuck();
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefMuteVoiceKey, value);
+  }
+
+  /// Centralized smooth ducking for Laptop -> HP `musicAudioPlayer`:
+  /// - Mic open (`listening` / `holdRecording`) -> `0.0` (prevents speaker-to-mic echo)
+  /// - Nara actively speaking (and not muted)   -> `0.15` (crisp voice intelligibility)
+  /// - Otherwise                                -> `1.0` (full laptop speaker audio)
+  void _syncMusicDuck({bool delayRestore = false}) {
+    final bool micOpen = _isHoldRecording ||
+        _holdReleaseTailTimer != null ||
+        _visualState == JarvisVisualState.listening;
+    final bool naraSpeaking = !_muteNaraVoice &&
+        (_liveAudioPlaying ||
+            _speechInProgress ||
+            _visualState == JarvisVisualState.speaking);
+
+    final double desiredGain;
+    final int rampMs;
+    if (micOpen) {
+      desiredGain = 0.0;
+      rampMs = 70;
+    } else if (naraSpeaking) {
+      desiredGain = 0.15;
+      rampMs = 110;
+    } else {
+      desiredGain = 1.0;
+      rampMs = 220;
+    }
+
+    if (desiredGain < 1.0) {
+      _musicUnduckTimer?.cancel();
+      _musicUnduckTimer = null;
+      _applyMusicDuck(desiredGain, rampMs: rampMs);
+      return;
+    }
+
+    if (delayRestore && _lastMusicDuckGain < 0.99) {
+      _musicUnduckTimer?.cancel();
+      _musicUnduckTimer = Timer(const Duration(milliseconds: 340), () {
+        _musicUnduckTimer = null;
+        if (_disposed) return;
+        final stillBusy = _isHoldRecording ||
+            _holdReleaseTailTimer != null ||
+            _visualState == JarvisVisualState.listening ||
+            (!_muteNaraVoice &&
+                (_liveAudioPlaying ||
+                    _speechInProgress ||
+                    _visualState == JarvisVisualState.speaking));
+        if (!stillBusy) {
+          _applyMusicDuck(1.0, rampMs: 220);
+        }
+      });
+      return;
+    }
+
+    _musicUnduckTimer?.cancel();
+    _musicUnduckTimer = null;
+    _applyMusicDuck(1.0, rampMs: rampMs);
+  }
+
+  void _applyMusicDuck(double gain, {int rampMs = 120}) {
+    if ((_lastMusicDuckGain - gain).abs() < 0.005) return;
+    _lastMusicDuckGain = gain;
+    unawaited(NativeMediaBridge.setMusicAudioDuck(gain, rampMs: rampMs));
   }
 
   Future<void> setInputMode(NaraInputMode mode) async {
@@ -507,12 +600,14 @@ class JarvisController extends ChangeNotifier {
     try {
       await _tts.stop();
     } catch (_) {}
+    _syncMusicDuck();
     // Brief settle so Android AudioFocus / MediaPlayer releases cleanly before next utterance
     await Future<void>.delayed(const Duration(milliseconds: 45));
   }
 
   void _onNativeSpeechCompleted() {
     _speechInProgress = false;
+    _syncMusicDuck();
     if (_visualState == JarvisVisualState.speaking ||
         _visualState == JarvisVisualState.success ||
         _visualState == JarvisVisualState.warning) {
@@ -551,6 +646,17 @@ class JarvisController extends ChangeNotifier {
     final clean = _sanitizeForSpeech(text);
     if (clean.isEmpty || gen != _sessionGen) return;
 
+    // Mute Suara Nara: skip voice audio & never duck laptop speaker audio; keep text replies intact!
+    if (_muteNaraVoice) {
+      _speechInProgress = false;
+      _syncMusicDuck();
+      if (_visualState != JarvisVisualState.confirming) {
+        _autoCollapseTimer?.cancel();
+        _autoCollapseTimer = Timer(const Duration(milliseconds: 2800), _collapseToIdle);
+      }
+      return;
+    }
+
     final now = DateTime.now();
     if (_lastSpokenGen == gen &&
         _lastSpokenText == clean &&
@@ -563,23 +669,30 @@ class JarvisController extends ChangeNotifier {
 
     final reqId = ++_speechRequestId;
     await _stopAllSpeech();
-    if (reqId != _speechRequestId || gen != _sessionGen) return;
+    if (reqId != _speechRequestId || gen != _sessionGen || _muteNaraVoice) return;
 
     _speechInProgress = true;
     if (enterSpeakingVisual && _visualState != JarvisVisualState.confirming) {
       _visualState = JarvisVisualState.speaking;
       notifyListeners();
     }
+    _syncMusicDuck();
 
     // 1. Prefer Microsoft Edge Neural TTS from Windows Agent
     if (connectionManager.status.isOnline) {
       final deck = DeckService(connectionManager);
       final mp3 = await deck.synthesizeNaraTts(clean, locale: _localeId);
-      if (reqId != _speechRequestId || gen != _sessionGen) return;
+      if (reqId != _speechRequestId || gen != _sessionGen || _muteNaraVoice) {
+        _speechInProgress = false;
+        _syncMusicDuck();
+        return;
+      }
       if (mp3 != null && mp3.isNotEmpty) {
         final played = await NativeMediaBridge.playTtsAudioBytes(mp3);
-        if (reqId != _speechRequestId || gen != _sessionGen) {
+        if (reqId != _speechRequestId || gen != _sessionGen || _muteNaraVoice) {
           await NativeMediaBridge.stopTtsAudio();
+          _speechInProgress = false;
+          _syncMusicDuck();
           return;
         }
         if (played) {
@@ -591,9 +704,17 @@ class JarvisController extends ChangeNotifier {
     }
 
     // 2. Fallback to Android local flutter_tts ONLY when offline or Edge-TTS failed
-    if (reqId != _speechRequestId || gen != _sessionGen) return;
+    if (reqId != _speechRequestId || gen != _sessionGen || _muteNaraVoice) {
+      _speechInProgress = false;
+      _syncMusicDuck();
+      return;
+    }
     await _ensureTtsReady();
-    if (reqId != _speechRequestId || gen != _sessionGen) return;
+    if (reqId != _speechRequestId || gen != _sessionGen || _muteNaraVoice) {
+      _speechInProgress = false;
+      _syncMusicDuck();
+      return;
+    }
     try {
       await _tts.stop();
       await _tts.speak(clean);
@@ -601,6 +722,7 @@ class JarvisController extends ChangeNotifier {
       _autoCollapseTimer = Timer(const Duration(seconds: 6), _collapseToIdle);
     } catch (_) {
       _speechInProgress = false;
+      _syncMusicDuck();
       _autoCollapseTimer?.cancel();
       _autoCollapseTimer = Timer(const Duration(milliseconds: 1600), _collapseToIdle);
     }
@@ -830,6 +952,7 @@ class JarvisController extends ChangeNotifier {
       _visualState = JarvisVisualState.thinking;
       _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
       _soundLevel = 0.0;
+      _syncMusicDuck();
       notifyListeners();
     }
   }
@@ -859,7 +982,7 @@ class JarvisController extends ChangeNotifier {
         _liveManualVad &&
         existing != null &&
         existing.readyState == WebSocket.open) {
-      await NativeMediaBridge.flushAudioPlayback();
+      await NativeMediaBridge.flushNaraAudioPlayback();
       _liveAudioPlaying = false;
       _liveInputBuffer = '';
       _liveOutputBuffer = '';
@@ -876,6 +999,7 @@ class JarvisController extends ChangeNotifier {
       _liveTranscript = '';
       _responseText = isEnglish ? 'Hold & speak...' : 'Tahan & bicara...';
       _soundLevel = 0.28;
+      _syncMusicDuck();
       notifyListeners();
 
       try {
@@ -885,6 +1009,7 @@ class JarvisController extends ChangeNotifier {
       final micOk = await NativeMediaBridge.startPhoneMicCapture();
       if (!micOk) {
         _isHoldRecording = false;
+        _syncMusicDuck();
         _showResult(
           JarvisVisualState.warning,
           isEnglish
@@ -916,6 +1041,7 @@ class JarvisController extends ChangeNotifier {
     _liveTranscript = '';
     _responseText = isEnglish ? 'Hold & speak...' : 'Tahan & bicara...';
     _soundLevel = 0.28;
+    _syncMusicDuck();
     notifyListeners();
 
     await _stopAllSpeech();
@@ -959,6 +1085,7 @@ class JarvisController extends ChangeNotifier {
       if (!micOk) {
         _isHoldRecording = false;
         _holdEndPending = false;
+        _syncMusicDuck();
         _showResult(
           JarvisVisualState.warning,
           isEnglish
@@ -1023,6 +1150,7 @@ class JarvisController extends ChangeNotifier {
       _holdReleaseTailTimer = null;
       if (gen != _sessionGen) return;
       await NativeMediaBridge.stopPhoneMicCapture();
+      _syncMusicDuck();
       if (gen != _sessionGen) return;
 
       final s = _liveSocket;
@@ -1136,12 +1264,23 @@ class JarvisController extends ChangeNotifier {
           if (event is List<int>) {
             final bytes = event is Uint8List ? event : Uint8List.fromList(event);
             _commitLiveInputIfNeeded();
+            if (_muteNaraVoice) {
+              // Mute Suara Nara active: skip PCM playback & never duck laptop speaker audio
+              return;
+            }
+            if (!_naraTrackStarted) {
+              _naraTrackStarted = await NativeMediaBridge.startNaraAudioPlayback(
+                sampleRate: 24000,
+                channels: 1,
+              );
+            }
             if (!_liveAudioPlaying) {
               _liveAudioPlaying = true;
               _visualState = JarvisVisualState.speaking;
+              _syncMusicDuck();
               notifyListeners();
             }
-            await NativeMediaBridge.enqueueAudioPcm(bytes);
+            await NativeMediaBridge.enqueueNaraAudioPcm(bytes);
             return;
           }
           if (event is String) {
@@ -1151,12 +1290,13 @@ class JarvisController extends ChangeNotifier {
               final type = (map['type'] ?? '').toString();
               if (type == 'live_ready') {
                 _liveManualVad = map['manualVad'] == true;
-                // Strictly enforce 24kHz MONO PCM16 in speechMode (LinkedBlockingQueue, ~240ms buffer, odd-byte carry alignment, ~80ms pre-buffer)
-                await NativeMediaBridge.startAudioPlayback(
-                  sampleRate: 24000,
-                  channels: 1,
-                  speechMode: true,
-                );
+                // Strictly isolated 24kHz MONO PCM16 player for Nara (ZERO conflict with 48kHz stereo laptop audio!)
+                if (!_muteNaraVoice) {
+                  _naraTrackStarted = await NativeMediaBridge.startNaraAudioPlayback(
+                    sampleRate: 24000,
+                    channels: 1,
+                  );
+                }
 
                 if (!micAlreadyStarted) {
                   NativeMediaBridge.setMicCallbacks(
@@ -1272,10 +1412,11 @@ class JarvisController extends ChangeNotifier {
                 }
               } else if (type == 'interrupted') {
                 _liveAudioPlaying = false;
-                await NativeMediaBridge.flushAudioPlayback();
+                await NativeMediaBridge.flushNaraAudioPlayback();
                 if (_isHoldRecording || !_liveManualVad) {
                   _visualState = JarvisVisualState.listening;
                 }
+                _syncMusicDuck();
                 notifyListeners();
               } else if (type == 'input_transcript') {
                 final txt = (map['text'] ?? '').toString();
@@ -1331,6 +1472,7 @@ class JarvisController extends ChangeNotifier {
                   notifyListeners();
                 }
               } else if (type == 'turn_complete') {
+                final hadLiveAudio = _liveAudioPlaying;
                 _liveAudioPlaying = false;
                 _commitLiveInputIfNeeded();
                 final finalReply = _liveOutputBuffer.trim();
@@ -1347,6 +1489,7 @@ class JarvisController extends ChangeNotifier {
                   await NativeMediaBridge.stopPhoneMicCapture();
                   _visualState = JarvisVisualState.ready;
                   _soundLevel = 0.0;
+                  _syncMusicDuck(delayRestore: hadLiveAudio);
                   if (_responseText.trim().isEmpty) {
                     _responseText = isHoldToTalk
                         ? (isEnglish ? 'Hold orb to speak again' : 'Tahan orb untuk bicara lagi')
@@ -1455,6 +1598,7 @@ class JarvisController extends ChangeNotifier {
     _liveActive = false;
     _liveConnecting = false;
     _liveAudioPlaying = false;
+    _naraTrackStarted = false;
     _isHoldRecording = false;
     _isHoldLocked = false;
     _holdEndPending = false;
@@ -1469,7 +1613,8 @@ class JarvisController extends ChangeNotifier {
       _armWakeWordCooldown();
       NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
       await NativeMediaBridge.stopPhoneMicCapture();
-      await NativeMediaBridge.stopAudioPlayback();
+      await NativeMediaBridge.stopNaraAudioPlayback();
+      _syncMusicDuck();
     }
 
     await _liveWsSub?.cancel();
@@ -1515,6 +1660,7 @@ class JarvisController extends ChangeNotifier {
     _liveTranscript = '';
     _responseText = isEnglish ? 'Nara · Listening...' : 'Nara · Mendengarkan...';
     _soundLevel = 0.24;
+    _syncMusicDuck();
     notifyListeners();
 
     await _stopAllSpeech();
@@ -1576,6 +1722,7 @@ class JarvisController extends ChangeNotifier {
     _liveTranscript = '';
     _responseText = notice ?? '';
     _soundLevel = isFollowUp ? 0.22 : 0.26;
+    _syncMusicDuck();
     notifyListeners();
 
     if (isFollowUp) {
@@ -1797,6 +1944,11 @@ class JarvisController extends ChangeNotifier {
     try {
       await _stt.stop();
     } catch (_) {}
+    if (_visualState == JarvisVisualState.listening) {
+      _visualState = JarvisVisualState.thinking;
+      _syncMusicDuck();
+      notifyListeners();
+    }
 
     // 1. Instant offline local parser first
     var intent = JarvisIntentParser.parseLocal(clean);
@@ -2465,6 +2617,7 @@ class JarvisController extends ChangeNotifier {
     _soundLevel = 0.0;
     _isFollowUpListening = false;
     _expectFollowUpAfterSpeech = false;
+    _syncMusicDuck();
     notifyListeners();
     if (_enabled && _wakeWordEnabled && _appForeground && !_speechInProgress) {
       _scheduleWakeWordLoop(delayMs: 1200);
@@ -2480,6 +2633,9 @@ class JarvisController extends ChangeNotifier {
     _wakeRestartTimer?.cancel();
     _followUpSilenceTimer?.cancel();
     _followUpStartTimer?.cancel();
+    _musicUnduckTimer?.cancel();
+    unawaited(NativeMediaBridge.setMusicAudioDuck(1.0, rampMs: 0));
+    unawaited(NativeMediaBridge.stopNaraAudioPlayback());
     monitorSwitchRequest.dispose();
     activeVideoBounds.dispose();
     latestClipDropScreenshot.dispose();

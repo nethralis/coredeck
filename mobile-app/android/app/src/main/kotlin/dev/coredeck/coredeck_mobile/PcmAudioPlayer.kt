@@ -10,11 +10,13 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 /**
  * Dual-mode PCM16 AudioTrack player:
  * - Music / PC Audio Routing (`speechMode = false`, `allowDrop = true`):
- *   48kHz stereo, bounded drop-oldest queue (48 chunks) + ~40ms low-latency buffer.
+ *   48kHz stereo, bounded drop-oldest queue (48 chunks) + ~40ms low-latency buffer,
+ *   plus smooth gain ducking (`setVolume`) so Nara voice never conflicts with laptop audio.
  * - Nara Voice Speech (`speechMode = true`, `allowDrop = false`):
  *   Strictly 24kHz MONO PCM16, unbounded LinkedBlockingQueue (0 chunk drops),
  *   ~240ms AudioTrack buffer (no low-latency underrun glitches), odd-byte carry alignment
@@ -29,14 +31,18 @@ class PcmAudioPlayer {
         private const val SPEECH_PREBUFFER_BYTES = 3840 // ~80ms at 24kHz mono PCM16
         private const val SPEECH_PREBUFFER_WAIT_MS = 45L
         private const val SPEECH_IDLE_REARM_MS = 260L
+        private const val VOLUME_STEP_MS = 18L
     }
 
     private val running = AtomicBoolean(false)
     private val flushGeneration = AtomicInteger(0)
+    private val volumeGeneration = AtomicInteger(0)
     private val carryLock = Any()
     private var hasCarryByte: Boolean = false
     private var carryByte: Byte = 0
 
+    @Volatile
+    private var currentVolume: Float = 1.0f
     @Volatile
     private var isSpeechMode: Boolean = false
     @Volatile
@@ -47,6 +53,63 @@ class PcmAudioPlayer {
     private var audioTrack: AudioTrack? = null
     @Volatile
     private var playbackThread: Thread? = null
+    @Volatile
+    private var volumeFadeThread: Thread? = null
+
+    /**
+     * Smoothly ramps AudioTrack gain to [gain] in `[0.0f, 1.0f]` over [rampMs] milliseconds
+     * so ducking/unducking laptop speaker audio during Nara mic/speech has zero clicks or pops.
+     */
+    fun setVolume(gain: Float, rampMs: Int = 120) {
+        val target = gain.coerceIn(0.0f, 1.0f)
+        val gen = volumeGeneration.incrementAndGet()
+        volumeFadeThread?.interrupt()
+        volumeFadeThread = null
+
+        val startVol = currentVolume
+        val track = audioTrack
+        if (track == null || rampMs <= 0 || abs(target - startVol) < 0.01f) {
+            currentVolume = target
+            applyTrackVolume(track, target)
+            return
+        }
+
+        val steps = (rampMs / VOLUME_STEP_MS.toInt()).coerceIn(2, 16)
+        val thread = Thread({
+            for (i in 1..steps) {
+                if (volumeGeneration.get() != gen) return@Thread
+                val frac = i.toFloat() / steps.toFloat()
+                // Ease-out curve for crisp initial duck and silky smooth restore
+                val eased = 1.0f - (1.0f - frac) * (1.0f - frac)
+                val v = (startVol + (target - startVol) * eased).coerceIn(0.0f, 1.0f)
+                currentVolume = v
+                applyTrackVolume(audioTrack, v)
+                if (i < steps) {
+                    try {
+                        Thread.sleep(VOLUME_STEP_MS)
+                    } catch (_: InterruptedException) {
+                        return@Thread
+                    }
+                }
+            }
+            if (volumeGeneration.get() == gen) {
+                currentVolume = target
+                applyTrackVolume(audioTrack, target)
+            }
+        }, "CoreDeck-AudioDuckRamp")
+        thread.isDaemon = true
+        volumeFadeThread = thread
+        thread.start()
+    }
+
+    private fun applyTrackVolume(track: AudioTrack?, gain: Float) {
+        if (track == null) return
+        try {
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                track.setVolume(gain.coerceIn(0.0f, 1.0f))
+            }
+        } catch (_: Exception) {}
+    }
 
     @Synchronized
     fun start(sampleRate: Int = 48000, channels: Int = 2, speechMode: Boolean = false): Boolean {
@@ -140,6 +203,7 @@ class PcmAudioPlayer {
         }
         queue = activeQueue
         audioTrack = track
+        applyTrackVolume(track, currentVolume)
         running.set(true)
 
         if (!speechMode) {
@@ -355,6 +419,9 @@ class PcmAudioPlayer {
     fun stop() {
         running.set(false)
         flushGeneration.incrementAndGet()
+        volumeGeneration.incrementAndGet()
+        volumeFadeThread?.interrupt()
+        volumeFadeThread = null
         resetCarryByte()
         queue.clear()
         playbackThread?.interrupt()
