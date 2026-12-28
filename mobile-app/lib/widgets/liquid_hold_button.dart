@@ -62,8 +62,8 @@ class LiquidHoldButton extends StatefulWidget {
 
 class _LiquidHoldButtonState extends State<LiquidHoldButton>
     with TickerProviderStateMixin {
-  static const double _scrollCancelSlopPx = 10.0;
-  static const Duration _holdIntentDelay = Duration(milliseconds: 42);
+  static const double _scrollCancelSlopPx = 9.0;
+  static const Duration _holdIntentDelay = Duration(milliseconds: 80);
   static const Duration _riseDuration = Duration(milliseconds: 380);
   static const Duration _drainDuration = Duration(milliseconds: 180);
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
@@ -337,12 +337,14 @@ class _LiquidHoldButtonState extends State<LiquidHoldButton>
                   builder: (_, __) {
                     final fill = _fillController.value;
                     if (fill <= 0.001) return const SizedBox.shrink();
-                    return CustomPaint(
-                      painter: _LiquidWavePainter(
-                        fillProgress: fill,
-                        wavePhase: _waveController.value * math.pi * 2.0,
-                        color: liquidColor,
-                        isDark: isDark,
+                    return RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _LiquidWavePainter(
+                          fillProgress: fill,
+                          wavePhase: _waveController.value * math.pi * 2.0,
+                          color: liquidColor,
+                          isDark: isDark,
+                        ),
                       ),
                     );
                   },

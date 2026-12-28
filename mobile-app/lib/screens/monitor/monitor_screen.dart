@@ -277,7 +277,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     final st = _runtimeStatus;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
       children: [
         if (_alertBanner != null) ...[
           Card(

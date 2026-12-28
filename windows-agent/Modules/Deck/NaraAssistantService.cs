@@ -50,6 +50,169 @@ public sealed record NaraScanScreenResult(
     string? Provider,
     string Message);
 
+public sealed record NaraPinnedSessionContext(
+    long Hwnd,
+    string ActiveApp,
+    string ActiveTitle,
+    string? ActiveUrl,
+    string? LastScanSummary,
+    DateTimeOffset UpdatedAtUtc);
+
+/// <summary>
+/// Thread-safe tracker for Nara's pinned active window/tab context.
+/// Retains activeUrl, activeTitle, activeApp, and lastScanSummary across turns while the user
+/// stays on the same window/tab, and automatically invalidates/replaces stale page/scan data
+/// when the active tab or window changes.
+/// </summary>
+public sealed class NaraPinnedContextTracker
+{
+    private readonly object _gate = new();
+    private NaraPinnedSessionContext? _current;
+
+    public NaraPinnedSessionContext? Current
+    {
+        get { lock (_gate) return _current; }
+    }
+
+    public NaraPinnedSessionContext Update(
+        long hwnd,
+        string? activeApp,
+        string? activeTitle,
+        string? activeUrl = null,
+        string? lastScanSummary = null)
+    {
+        var cleanApp = (activeApp ?? string.Empty).Trim();
+        var cleanTitle = (activeTitle ?? string.Empty).Trim();
+        var cleanUrl = string.IsNullOrWhiteSpace(activeUrl) ? null : activeUrl.Trim();
+        var cleanScan = string.IsNullOrWhiteSpace(lastScanSummary) ? null : TrimSummary(lastScanSummary.Trim(), 300);
+
+        lock (_gate)
+        {
+            bool changed = IsWindowOrTabChanged(_current, hwnd, cleanApp, cleanTitle, cleanUrl);
+            if (_current is null || changed)
+            {
+                _current = new NaraPinnedSessionContext(
+                    Hwnd: hwnd,
+                    ActiveApp: cleanApp,
+                    ActiveTitle: cleanTitle,
+                    ActiveUrl: cleanUrl,
+                    LastScanSummary: cleanScan,
+                    UpdatedAtUtc: DateTimeOffset.UtcNow);
+            }
+            else
+            {
+                _current = _current with
+                {
+                    Hwnd = hwnd != 0 ? hwnd : _current.Hwnd,
+                    ActiveApp = !string.IsNullOrEmpty(cleanApp) ? cleanApp : _current.ActiveApp,
+                    ActiveTitle = !string.IsNullOrEmpty(cleanTitle) ? cleanTitle : _current.ActiveTitle,
+                    ActiveUrl = cleanUrl ?? _current.ActiveUrl,
+                    LastScanSummary = cleanScan ?? _current.LastScanSummary,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow
+                };
+            }
+            return _current;
+        }
+    }
+
+    /// <summary>
+    /// Synchronizes pinned context with the currently active OS foreground window/tab.
+    /// Returns true if the window/tab changed (invalidating any stale scan/page summary).
+    /// </summary>
+    public bool SyncActiveWindow(ForegroundWindowMeta fg, string? activeUrl = null)
+    {
+        var cleanApp = (fg.AppName ?? string.Empty).Trim();
+        var cleanTitle = (fg.Title ?? string.Empty).Trim();
+        var cleanUrl = string.IsNullOrWhiteSpace(activeUrl) ? null : activeUrl.Trim();
+
+        if (fg.Hwnd == 0 && string.IsNullOrEmpty(cleanApp) && string.IsNullOrEmpty(cleanTitle) && cleanUrl is null)
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_current is null)
+            {
+                return false;
+            }
+
+            bool changed = IsWindowOrTabChanged(_current, fg.Hwnd, cleanApp, cleanTitle, cleanUrl);
+            if (!changed)
+            {
+                if (cleanUrl is not null && string.IsNullOrEmpty(_current.ActiveUrl))
+                {
+                    _current = _current with { ActiveUrl = cleanUrl, UpdatedAtUtc = DateTimeOffset.UtcNow };
+                }
+                return false;
+            }
+
+            _current = new NaraPinnedSessionContext(
+                Hwnd: fg.Hwnd,
+                ActiveApp: cleanApp,
+                ActiveTitle: cleanTitle,
+                ActiveUrl: cleanUrl,
+                LastScanSummary: null,
+                UpdatedAtUtc: DateTimeOffset.UtcNow);
+            return true;
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_gate) _current = null;
+    }
+
+    public string? FormatPinnedPromptBlock()
+    {
+        NaraPinnedSessionContext? snap;
+        lock (_gate) snap = _current;
+        if (snap is null) return null;
+
+        bool hasUsefulInfo =
+            !string.IsNullOrWhiteSpace(snap.ActiveUrl) ||
+            !string.IsNullOrWhiteSpace(snap.LastScanSummary) ||
+            !string.IsNullOrWhiteSpace(snap.ActiveTitle) ||
+            !string.IsNullOrWhiteSpace(snap.ActiveApp);
+        if (!hasUsefulInfo) return null;
+
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(snap.ActiveApp)) parts.Add($"App: {snap.ActiveApp}");
+        if (!string.IsNullOrWhiteSpace(snap.ActiveTitle)) parts.Add($"Title: {TrimSummary(snap.ActiveTitle, 110)}");
+        if (!string.IsNullOrWhiteSpace(snap.ActiveUrl)) parts.Add($"URL: {TrimSummary(snap.ActiveUrl, 160)}");
+        if (!string.IsNullOrWhiteSpace(snap.LastScanSummary)) parts.Add($"Page/Elements: {TrimSummary(snap.LastScanSummary, 260)}");
+
+        return "[Pinned Active Context] " + string.Join(" | ", parts);
+    }
+
+    private static bool IsWindowOrTabChanged(
+        NaraPinnedSessionContext? existing,
+        long hwnd,
+        string activeApp,
+        string activeTitle,
+        string? activeUrl)
+    {
+        if (existing is null) return true;
+        if (hwnd != 0 && existing.Hwnd != 0 && hwnd != existing.Hwnd) return true;
+        if (!string.IsNullOrEmpty(activeApp) && !string.IsNullOrEmpty(existing.ActiveApp) &&
+            !string.Equals(existing.ActiveApp, activeApp, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(activeTitle) && !string.IsNullOrEmpty(existing.ActiveTitle) &&
+            !string.Equals(existing.ActiveTitle, activeTitle, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrEmpty(activeUrl) && !string.IsNullOrEmpty(existing.ActiveUrl) &&
+            !string.Equals(existing.ActiveUrl, activeUrl, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static string TrimSummary(string text, int maxLen)
+    {
+        var singleLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return singleLine.Length > maxLen ? singleLine[..(maxLen - 3)] + "..." : singleLine;
+    }
+}
+
 public sealed record NaraHistoryTurn(
     string? Role,
     string? Text);
@@ -120,6 +283,18 @@ public sealed class NaraAssistantService
     public const string GroqSecretKey = "nara.groq_api_key";
     public const string ProviderSecretKey = "nara.provider";
 
+    /// <summary>
+    /// Compact, token-efficient built-in keyboard shortcut knowledge embedded in Nara's systemInstruction
+    /// (both NaraLiveProxyService and NaraAssistantService) so Nara can proactively fall back to press_key
+    /// if browser_dom_action or Vision scan fails or times out.
+    /// </summary>
+    public const string BuiltInWebShortcutCheatSheet =
+        "BUILT-IN WEB SHORTCUT CHEAT-SHEET (if browser_dom_action or Vision scan fails/times out, proactively use press_key with the matching site shortcut or suggest it cleanly): " +
+        "YouTube: K/Space (play/pause), M (mute), F (fullscreen), T (theater), J/L (-10s/+10s), Left/Right (-5s/+5s), Shift+N (next video), C (captions), 0-9 (seek %). " +
+        "TikTok: Space (play/pause), M (mute), L (like), Down/Up (next/prev video). " +
+        "Bilibili: Space (play/pause), M (mute), F (fullscreen), W (widescreen), D (danmaku), Left/Right (seek). " +
+        "General Browser: Ctrl+T (new tab), Ctrl+Shift+T (reopen tab), Ctrl+L (address bar), Alt+Left/Alt+Right (back/forward), F11 (fullscreen).";
+
     private const string GeminiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/models";
     private const string OpenRouterChatCompletionsUrl = "https://openrouter.ai/api/v1/chat/completions";
     private const string OpenRouterAuthKeyUrl = "https://openrouter.ai/api/v1/auth/key";
@@ -186,6 +361,7 @@ public sealed class NaraAssistantService
     private readonly object _scanCacheGate = new();
     private NaraScreenScanCache? _scanCache;
     private int _accumulatedScrollSinceScan;
+    private readonly NaraPinnedContextTracker _pinnedContext = new();
 
     // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
     private readonly object _usageGate = new();
@@ -643,7 +819,8 @@ public sealed class NaraAssistantService
         }
 
         var cleanHistory = NormalizeHistory(history);
-        var systemPrompt = BuildIntentSystemPrompt(isEn);
+        var pinnedBlock = _pinnedContext.FormatPinnedPromptBlock();
+        var systemPrompt = BuildIntentSystemPrompt(isEn, pinnedBlock);
 
         AppendAiLog($"RESOLVE start pref={providerPref} hasGemini={hasGemini} hasOpenRouter={hasOpenRouter} hasGroq={hasGroq} hist={cleanHistory.Count} locale={locale}");
 
@@ -1382,14 +1559,19 @@ public sealed class NaraAssistantService
         return new NaraActionStep(matchedIntent, target, secondary, num);
     }
 
-    private static string BuildIntentSystemPrompt(bool isEnglish)
+    public static string BuildIntentSystemPrompt(bool isEnglish, string? pinnedContextBlock = null)
     {
         var defaultLang = isEnglish ? "concise, natural English" : "natural casual Indonesian (friendly, relaxed, mixed ID/EN ok)";
+        var pinnedSection = string.IsNullOrWhiteSpace(pinnedContextBlock)
+            ? string.Empty
+            : $"\n            Pinned session context (keep using this across turns while user stays on this page/window):\n            {pinnedContextBlock}\n";
         return $$"""
             You are Nara, a friendly, concise AI assistant inside CoreDeck for Windows.
             STRICT LANGUAGE RULE: You MUST ONLY understand, transcribe, and respond in Bahasa Indonesia or English.
             NEVER output Hindi, Devanagari, Arabic, CJK, Cyrillic, or any other language/script under any circumstance.
             LANGUAGE CONSISTENCY: If the user speaks English, reply strictly in English. If the user speaks Bahasa Indonesia (including casual Indonesian/Jaksel), reply strictly in Bahasa Indonesia.
+
+            {{BuiltInWebShortcutCheatSheet}}{{pinnedSection}}
 
             Respond with STRICTLY ONE valid JSON object:
             {
@@ -1441,6 +1623,19 @@ public sealed class NaraAssistantService
     {
         lock (_scanCacheGate) return _scanCache;
     }
+
+    public NaraPinnedSessionContext? GetPinnedContextSnapshot() => _pinnedContext.Current;
+
+    public NaraPinnedSessionContext UpdatePinnedContext(
+        ForegroundWindowMeta window,
+        string? activeUrl = null,
+        string? lastScanSummary = null) =>
+        _pinnedContext.Update(window.Hwnd, window.AppName, window.Title, activeUrl, lastScanSummary);
+
+    public bool SyncPinnedContextWindow(ForegroundWindowMeta currentWindow, string? activeUrl = null) =>
+        _pinnedContext.SyncActiveWindow(currentWindow, activeUrl);
+
+    public void ClearPinnedContext() => _pinnedContext.Clear();
 
     public void ClearScanCache(string reason = "manual")
     {
@@ -1512,6 +1707,10 @@ public sealed class NaraAssistantService
                 AppendAiLog($"SCAN_CACHE invalidated expired={expired} winChanged={windowChanged} cachedApp={cache.AppName} curApp={currentWindow.AppName}");
                 _scanCache = null;
                 _accumulatedScrollSinceScan = 0;
+                if (windowChanged)
+                {
+                    _pinnedContext.SyncActiveWindow(currentWindow);
+                }
                 return null;
             }
         }
@@ -1770,6 +1969,14 @@ public sealed class NaraAssistantService
                     _scanCache = cache;
                     _accumulatedScrollSinceScan = 0;
                 }
+                var summaryNames = string.Join(", ", elements.Take(12).Select(e => e.Name));
+                _pinnedContext.Update(
+                    activeWindow.Hwnd,
+                    activeWindow.AppName,
+                    activeWindow.Title,
+                    lastScanSummary: elements.Count > 0
+                        ? $"Scanned {elements.Count} elements: {summaryNames}"
+                        : "Scanned screen (0 clickable elements)");
                 _visionCooldownUntil.TryRemove(model, out _);
 
                 AppendAiLog($"SCAN ok model={model} app=\"{activeWindow.AppName}\" count={elements.Count}");

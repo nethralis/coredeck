@@ -52,6 +52,8 @@ class AudioRoutingController extends ChangeNotifier {
   WebSocketChannel? _ws;
   StreamSubscription? _wsSub;
   bool _audioTrackActive = false;
+  int? _activeSampleRate;
+  int? _activeChannels;
 
   AudioRoutingController(this.connectionManager) {
     connectionManager.addListener(_onConnectionChanged);
@@ -150,6 +152,8 @@ class AudioRoutingController extends ChangeNotifier {
             final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
             if (bytes.isEmpty) return;
             if (!_audioTrackActive) {
+              _activeSampleRate = 48000;
+              _activeChannels = 2;
               _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: 48000, channels: 2);
             }
             if (_audioTrackActive) {
@@ -163,7 +167,11 @@ class AudioRoutingController extends ChangeNotifier {
                 if (type == 'audio_config') {
                   final sr = (map['sampleRate'] is int) ? map['sampleRate'] as int : 48000;
                   final ch = (map['channels'] is int) ? map['channels'] as int : 2;
-                  _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: sr, channels: ch);
+                  if (!_audioTrackActive || _activeSampleRate != sr || _activeChannels != ch) {
+                    _activeSampleRate = sr;
+                    _activeChannels = ch;
+                    _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: sr, channels: ch);
+                  }
                   _mode = AudioRoutingModeExt.parse(map['mode']?.toString());
                   _isStreaming = true;
                   notifyListeners();
@@ -221,6 +229,8 @@ class AudioRoutingController extends ChangeNotifier {
 
     if (_audioTrackActive) {
       _audioTrackActive = false;
+      _activeSampleRate = null;
+      _activeChannels = null;
       await NativeMediaBridge.stopAudioPlayback();
     }
 

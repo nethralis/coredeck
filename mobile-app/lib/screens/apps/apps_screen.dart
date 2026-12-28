@@ -94,7 +94,7 @@ class _AppsScreenState extends State<AppsScreen> {
     return RefreshIndicator(
       onRefresh: _loadQuickBadges,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
         children: [
           Text(
             'Integrasi Aplikasi PC',

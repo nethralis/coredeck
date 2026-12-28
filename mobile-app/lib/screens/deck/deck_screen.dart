@@ -206,8 +206,21 @@ class _DeckScreenState extends State<DeckScreen> {
         'focus' => Icons.center_focus_strong_rounded,
         'code' => Icons.code_rounded,
         'bolt' => Icons.bolt_rounded,
-        _ => Icons.auto_awesome_rounded,
+        _ => Icons.tune_rounded,
       };
+
+  void _openSecondScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SecondScreenPage(
+          connectionManager: widget.connectionManager,
+          audioRoutingController: widget.audioRoutingController,
+          jarvisController: widget.jarvisController,
+          phoneMicController: widget.phoneMicController,
+        ),
+      ),
+    );
+  }
 
   Future<void> _applyQuickProfile(DeckQuickProfile profile) async {
     if (_applyingProfileId != null) return;
@@ -216,7 +229,6 @@ class _DeckScreenState extends State<DeckScreen> {
 
     final summaryParts = <String>[];
     try {
-      // 1. Switch audio output (matched by saved deviceId or smart keyword)
       try {
         final audio = await _deckService.getAudioSnapshot();
         final target = profile.resolveAudioOutput(audio.outputDevices);
@@ -228,14 +240,12 @@ class _DeckScreenState extends State<DeckScreen> {
         }
       } catch (_) {}
 
-      // 2. Set mic mute state explicitly
       try {
         final muted = await _deckService.toggleMicMute(mute: profile.muteMic, toggle: false);
         if (mounted) setState(() => _micMuted = muted);
         summaryParts.add(muted ? 'Mic Mute' : 'Mic On');
       } catch (_) {}
 
-      // 3. Apply optional master volume
       if (profile.masterVolume != null) {
         try {
           await _deckService.setMasterAudio(volumePercent: profile.masterVolume, mute: false);
@@ -243,7 +253,6 @@ class _DeckScreenState extends State<DeckScreen> {
         } catch (_) {}
       }
 
-      // 4. Fire linked hotkey shortcut if configured
       final keys = profile.parseHotkeyTokens();
       if (keys.isNotEmpty) {
         _deckService.sendKeyboardCombo(keys);
@@ -255,7 +264,7 @@ class _DeckScreenState extends State<DeckScreen> {
         _activeProfileId = profile.id;
         _applyingProfileId = null;
       });
-      final detail = summaryParts.isEmpty ? 'Diterapkan' : summaryParts.join(' · ');
+      final detail = summaryParts.isEmpty ? 'Diterapkan' : summaryParts.join(', ');
       _showSnack('${profile.name} aktif ($detail)');
     } catch (e) {
       if (!mounted) return;
@@ -350,133 +359,140 @@ class _DeckScreenState extends State<DeckScreen> {
                   ? theme.scaffoldBackgroundColor.withValues(alpha: 0.84)
                   : theme.scaffoldBackgroundColor,
               child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                  child: Row(
-                    children: [
-                      Icon(Icons.tune_rounded, size: 19, color: accent),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text(
-                          'Kelola Quick Profiles',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                    child: Row(
+                      children: [
+                        Icon(Icons.tune_rounded, size: 19, color: accent),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Kelola Quick Profiles',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
                         ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () async {
-                          final defaults = await QuickProfilesStore.resetToDefaults();
-                          if (!mounted) return;
-                          setState(() => _profiles = defaults);
-                          setSheetState(() {});
-                          _showSnack('Quick Profiles dikembalikan ke default.');
-                        },
-                        icon: const Icon(Icons.restart_alt_rounded, size: 17),
-                        label: const Text('Reset', style: TextStyle(fontSize: 12)),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                      ),
-                    ],
-                  ),
-                ),
-                SwitchListTile(
-                  dense: true,
-                  title: const Text(
-                    'Tampilkan Quick Profiles di Deck',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                  ),
-                  value: !_isSectionHidden(_secQuickProfiles),
-                  onChanged: (_) async {
-                    await _toggleSectionHidden(_secQuickProfiles);
-                    setSheetState(() {});
-                  },
-                ),
-                Divider(height: 1, color: theme.dividerColor),
-                Expanded(
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(14),
-                    itemCount: _profiles.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
-                    itemBuilder: (_, idx) {
-                      final p = _profiles[idx];
-                      return Card(
-                        child: ListTile(
-                          dense: true,
-                          leading: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                            child: Icon(_resolveProfileIcon(p.iconKey), size: 18, color: accent),
-                          ),
-                          title: Text(
-                            p.name,
-                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            p.audioDeviceName != null
-                                ? p.audioDeviceName!.split('(').first.trim()
-                                : (p.subtitle.isNotEmpty ? p.subtitle : p.autoSummarySubtitle()),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.5, color: muted),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Edit Profile',
-                                visualDensity: VisualDensity.compact,
-                                icon: Icon(Icons.edit_outlined, size: 18, color: accent),
-                                onPressed: () async {
-                                  await _editQuickProfile(p);
-                                  if (ctx.mounted) setSheetState(() {});
-                                },
-                              ),
-                              if (_profiles.length > 1)
-                                IconButton(
-                                  tooltip: 'Hapus Profile',
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(Icons.delete_outline_rounded, size: 18, color: errorColor),
-                                  onPressed: () async {
-                                    final next = _profiles.where((item) => item.id != p.id).toList();
-                                    setState(() => _profiles = next);
-                                    setSheetState(() {});
-                                    await QuickProfilesStore.saveProfiles(next);
-                                    _showSnack('${p.name} dihapus.');
-                                  },
-                                ),
-                            ],
-                          ),
-                          onTap: () async {
-                            await _editQuickProfile(p);
-                            if (ctx.mounted) setSheetState(() {});
+                        TextButton.icon(
+                          onPressed: () async {
+                            final defaults = await QuickProfilesStore.resetToDefaults();
+                            if (!mounted) return;
+                            setState(() => _profiles = defaults);
+                            setSheetState(() {});
+                            _showSnack('Quick Profiles dikembalikan ke default.');
                           },
+                          icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                          label: const Text('Reset', style: TextStyle(fontSize: 12)),
                         ),
-                      );
-                    },
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () async {
-                        await _editQuickProfile(null);
-                        if (ctx.mounted) setSheetState(() {});
-                      },
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('Tambah Profile Baru'),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              ],
-            ),
+                  SwitchListTile(
+                    dense: true,
+                    title: const Text(
+                      'Tampilkan Quick Profiles di Deck',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    value: !_isSectionHidden(_secQuickProfiles),
+                    onChanged: (_) async {
+                      await _toggleSectionHidden(_secQuickProfiles);
+                      setSheetState(() {});
+                    },
+                  ),
+                  Divider(height: 1, color: theme.dividerColor),
+                  Expanded(
+                    child: ListView.separated(
+                      padding: const EdgeInsets.all(14),
+                      itemCount: _profiles.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (_, idx) {
+                        final p = _profiles[idx];
+                        return Card(
+                          child: ListTile(
+                            dense: true,
+                            leading: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                              child: Icon(_resolveProfileIcon(p.iconKey), size: 18, color: accent),
+                            ),
+                            title: Text(
+                              p.name,
+                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              p.audioDeviceName != null
+                                  ? p.audioDeviceName!.split('(').first.trim()
+                                  : (p.subtitle.isNotEmpty
+                                      ? p.subtitle
+                                      : p.autoSummarySubtitle()),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: muted),
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Edit Profile',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(Icons.edit_outlined, size: 18, color: accent),
+                                  onPressed: () async {
+                                    await _editQuickProfile(p);
+                                    if (ctx.mounted) setSheetState(() {});
+                                  },
+                                ),
+                                if (_profiles.length > 1)
+                                  IconButton(
+                                    tooltip: 'Hapus Profile',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 18,
+                                      color: errorColor,
+                                    ),
+                                    onPressed: () async {
+                                      final next =
+                                          _profiles.where((item) => item.id != p.id).toList();
+                                      setState(() => _profiles = next);
+                                      setSheetState(() {});
+                                      await QuickProfilesStore.saveProfiles(next);
+                                      _showSnack('${p.name} dihapus.');
+                                    },
+                                  ),
+                              ],
+                            ),
+                            onTap: () async {
+                              await _editQuickProfile(p);
+                              if (ctx.mounted) setSheetState(() {});
+                            },
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          await _editQuickProfile(null);
+                          if (ctx.mounted) setSheetState(() {});
+                        },
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('Tambah Profile Baru'),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         },
@@ -537,258 +553,269 @@ class _DeckScreenState extends State<DeckScreen> {
                   ? theme.scaffoldBackgroundColor.withValues(alpha: 0.86)
                   : theme.scaffoldBackgroundColor,
               child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                14,
-                16,
-                MediaQuery.of(ctx).viewInsets.bottom + 18,
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Icon(_resolveProfileIcon(selectedIconKey), color: accent, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          isNew ? 'Tambah Quick Profile' : 'Atur ${baseProfile.name}',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  14,
+                  16,
+                  MediaQuery.of(ctx).viewInsets.bottom + 18,
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Icon(_resolveProfileIcon(selectedIconKey), color: accent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            isNew ? 'Tambah Quick Profile' : 'Atur ${baseProfile.name}',
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          TextField(
-                            controller: nameCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Nama Profile (mis. Meeting, Belajar, Musik)',
-                              isDense: true,
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            TextField(
+                              controller: nameCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Nama Profile (mis. Meeting, Belajar, Musik)',
+                                isDense: true,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Pilih ikon',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: muted,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final choice in _profileIconChoices)
-                                InkWell(
-                                  borderRadius: BorderRadius.circular(10),
-                                  onTap: () => setSheetState(() => selectedIconKey = choice.key),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                                    decoration: BoxDecoration(
-                                      color: selectedIconKey == choice.key
-                                          ? accent.withValues(alpha: 0.16)
-                                          : theme.colorScheme.surface,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: selectedIconKey == choice.key
-                                            ? accent
-                                            : theme.dividerColor,
-                                        width: selectedIconKey == choice.key ? 1.3 : 1,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          choice.icon,
-                                          size: 16,
-                                          color: selectedIconKey == choice.key ? accent : muted,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          choice.label,
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: selectedIconKey == choice.key
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                            color: selectedIconKey == choice.key ? accent : null,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          if (outputs.isNotEmpty) ...[
+                            const SizedBox(height: 12),
                             Text(
-                              'Audio Output PC',
+                              'Pilih ikon',
                               style: TextStyle(
                                 fontSize: 12,
-                                color: muted,
                                 fontWeight: FontWeight.w600,
+                                color: muted,
                               ),
                             ),
                             const SizedBox(height: 6),
-                            DropdownButtonFormField<String>(
-                              initialValue: outputs.any((o) => o.id == selectedDevId)
-                                  ? selectedDevId
-                                  : '',
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              ),
-                              items: [
-                                const DropdownMenuItem(
-                                  value: '',
-                                  child: Text('Otomatis (sesuai kata kunci di bawah)'),
-                                ),
-                                for (final o in outputs)
-                                  DropdownMenuItem(
-                                    value: o.id,
-                                    child: Text(o.name, overflow: TextOverflow.ellipsis),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final choice in _profileIconChoices)
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () =>
+                                        setSheetState(() => selectedIconKey = choice.key),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: selectedIconKey == choice.key
+                                            ? accent.withValues(alpha: 0.16)
+                                            : theme.colorScheme.surface,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: selectedIconKey == choice.key
+                                              ? accent
+                                              : theme.dividerColor,
+                                          width: selectedIconKey == choice.key ? 1.3 : 1,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            choice.icon,
+                                            size: 16,
+                                            color:
+                                                selectedIconKey == choice.key ? accent : muted,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            choice.label,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: selectedIconKey == choice.key
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color:
+                                                  selectedIconKey == choice.key ? accent : null,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                               ],
-                              onChanged: (v) {
-                                setSheetState(() {
-                                  if (v == null || v.isEmpty) {
-                                    selectedDevId = null;
-                                    selectedDevName = null;
-                                  } else {
-                                    selectedDevId = v;
-                                    selectedDevName = outputs.firstWhere((o) => o.id == v).name;
-                                  }
-                                });
-                              },
                             ),
-                            const SizedBox(height: 10),
-                          ],
-                          TextField(
-                            controller: keywordCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Kata Kunci Audio Output (pisahkan koma)',
-                              hintText: 'mis. headset, speaker, bluetooth',
-                              isDense: true,
+                            const SizedBox(height: 12),
+                            if (outputs.isNotEmpty) ...[
+                              Text(
+                                'Audio Output PC',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: muted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              DropdownButtonFormField<String>(
+                                initialValue: outputs.any((o) => o.id == selectedDevId)
+                                    ? selectedDevId
+                                    : '',
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  contentPadding:
+                                      EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                ),
+                                items: [
+                                  const DropdownMenuItem(
+                                    value: '',
+                                    child: Text('Otomatis (sesuai kata kunci di bawah)'),
+                                  ),
+                                  for (final o in outputs)
+                                    DropdownMenuItem(
+                                      value: o.id,
+                                      child: Text(o.name, overflow: TextOverflow.ellipsis),
+                                    ),
+                                ],
+                                onChanged: (v) {
+                                  setSheetState(() {
+                                    if (v == null || v.isEmpty) {
+                                      selectedDevId = null;
+                                      selectedDevName = null;
+                                    } else {
+                                      selectedDevId = v;
+                                      selectedDevName =
+                                          outputs.firstWhere((o) => o.id == v).name;
+                                    }
+                                  });
+                                },
+                              ),
+                              const SizedBox(height: 10),
+                            ],
+                            TextField(
+                              controller: keywordCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Kata Kunci Audio Output (pisahkan koma)',
+                                hintText: 'mis. headset, speaker, bluetooth',
+                                isDense: true,
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text(
-                              'Mute Mikrofon',
-                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                            ),
-                            subtitle: Text(
-                              muteMic
-                                  ? 'Mic akan di-mute saat profile aktif'
-                                  : 'Mic akan dinyalakan saat profile aktif',
-                              style: TextStyle(fontSize: 11.5, color: muted),
-                            ),
-                            value: muteMic,
-                            onChanged: (v) => setSheetState(() => muteMic = v),
-                          ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              useVolume
-                                  ? 'Atur Volume Master (${volume.round()}%)'
-                                  : 'Jangan ubah Volume Master',
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                            ),
-                            value: useVolume,
-                            onChanged: (v) => setSheetState(() => useVolume = v),
-                          ),
-                          if (useVolume)
-                            Slider(
-                              value: volume,
-                              min: 5,
-                              max: 100,
-                              divisions: 19,
-                              label: '${volume.round()}%',
-                              onChanged: (v) => setSheetState(() => volume = v),
-                            ),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text(
-                              'Jalankan Hotkey Otomatis (Opsional)',
-                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                            ),
-                            subtitle: Text(
-                              hotkeyTokens.isEmpty
-                                  ? 'Tidak ada hotkey otomatis'
-                                  : hotkeyTokens.join(' + '),
-                              style: TextStyle(fontSize: 11.5, color: muted),
-                            ),
-                            value: showHotkeyPicker,
-                            onChanged: (v) => setSheetState(() {
-                              showHotkeyPicker = v;
-                              if (!v) hotkeyTokens = [];
-                            }),
-                          ),
-                          if (showHotkeyPicker) ...[
                             const SizedBox(height: 6),
-                            _VisualHotkeyBuilder(
-                              tokens: hotkeyTokens,
-                              onChanged: (next) => setSheetState(() => hotkeyTokens = next),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Mute Mikrofon',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                muteMic
+                                    ? 'Mic akan di-mute saat profile aktif'
+                                    : 'Mic akan dinyalakan saat profile aktif',
+                                style: TextStyle(fontSize: 11.5, color: muted),
+                              ),
+                              value: muteMic,
+                              onChanged: (v) => setSheetState(() => muteMic = v),
                             ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(
+                                useVolume
+                                    ? 'Atur Volume Master (${volume.round()}%)'
+                                    : 'Jangan ubah Volume Master',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              value: useVolume,
+                              onChanged: (v) => setSheetState(() => useVolume = v),
+                            ),
+                            if (useVolume)
+                              Slider(
+                                value: volume,
+                                min: 5,
+                                max: 100,
+                                divisions: 19,
+                                label: '${volume.round()}%',
+                                onChanged: (v) => setSheetState(() => volume = v),
+                              ),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text(
+                                'Jalankan Hotkey Otomatis (Opsional)',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text(
+                                hotkeyTokens.isEmpty
+                                    ? 'Tidak ada hotkey otomatis'
+                                    : hotkeyTokens.join(' + '),
+                                style: TextStyle(fontSize: 11.5, color: muted),
+                              ),
+                              value: showHotkeyPicker,
+                              onChanged: (v) => setSheetState(() {
+                                showHotkeyPicker = v;
+                                if (!v) hotkeyTokens = [];
+                              }),
+                            ),
+                            if (showHotkeyPicker) ...[
+                              const SizedBox(height: 6),
+                              _VisualHotkeyBuilder(
+                                tokens: hotkeyTokens,
+                                onChanged: (next) => setSheetState(() => hotkeyTokens = next),
+                              ),
+                            ],
+                            const SizedBox(height: 16),
                           ],
-                          const SizedBox(height: 16),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () {
-                        final cleanName = nameCtrl.text.trim();
-                        if (cleanName.isEmpty) {
-                          _showSnack('Nama profile wajib diisi.');
-                          return;
-                        }
-                        final parsedKeywords = keywordCtrl.text
-                            .split(',')
-                            .map((s) => s.trim().toLowerCase())
-                            .where((s) => s.isNotEmpty)
-                            .toList();
-                        final hk = hotkeyTokens.isEmpty ? null : hotkeyTokens.join('+');
-                        final draft = baseProfile.copyWith(
-                          name: cleanName,
-                          iconKey: selectedIconKey,
-                          audioKeywords: parsedKeywords,
-                          audioDeviceId: selectedDevId,
-                          audioDeviceName: selectedDevName,
-                          clearAudioDevice: selectedDevId == null,
-                          muteMic: muteMic,
-                          masterVolume: useVolume ? volume.round() : null,
-                          clearMasterVolume: !useVolume,
-                          hotkeyPayload: hk,
-                          clearHotkey: hk == null,
-                        );
-                        final updated = draft.copyWith(
-                          subtitle: draft.autoSummarySubtitle(),
-                        );
-                        Navigator.of(ctx).pop(updated);
-                      },
-                      icon: const Icon(Icons.save_rounded, size: 18),
-                      label: Text(isNew ? 'Tambah Profile' : 'Simpan Profile'),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          final cleanName = nameCtrl.text.trim();
+                          if (cleanName.isEmpty) {
+                            _showSnack('Nama profile wajib diisi.');
+                            return;
+                          }
+                          final parsedKeywords = keywordCtrl.text
+                              .split(',')
+                              .map((s) => s.trim().toLowerCase())
+                              .where((s) => s.isNotEmpty)
+                              .toList();
+                          final hk = hotkeyTokens.isEmpty ? null : hotkeyTokens.join('+');
+                          final draft = baseProfile.copyWith(
+                            name: cleanName,
+                            iconKey: selectedIconKey,
+                            audioKeywords: parsedKeywords,
+                            audioDeviceId: selectedDevId,
+                            audioDeviceName: selectedDevName,
+                            clearAudioDevice: selectedDevId == null,
+                            muteMic: muteMic,
+                            masterVolume: useVolume ? volume.round() : null,
+                            clearMasterVolume: !useVolume,
+                            hotkeyPayload: hk,
+                            clearHotkey: hk == null,
+                          );
+                          final updated = draft.copyWith(
+                            subtitle: draft.autoSummarySubtitle(),
+                          );
+                          Navigator.of(ctx).pop(updated);
+                        },
+                        icon: const Icon(Icons.save_rounded, size: 18),
+                        label: Text(isNew ? 'Tambah Profile' : 'Simpan Profile'),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
             ),
           );
         },
@@ -880,7 +907,6 @@ class _DeckScreenState extends State<DeckScreen> {
         _isRefreshing = false;
       });
     } catch (_) {
-      // Keep current cached UI if transient error occurs.
       if (mounted) setState(() => _isRefreshing = false);
     }
   }
@@ -892,7 +918,11 @@ class _DeckScreenState extends State<DeckScreen> {
     );
   }
 
-  Future<void> _handlePowerAction(String action, {bool confirm = false, int delaySeconds = 0}) async {
+  Future<void> _handlePowerAction(
+    String action, {
+    bool confirm = false,
+    int delaySeconds = 0,
+  }) async {
     if (confirm) {
       final label = switch (action) {
         'sleep' => 'Sleep (Tidurkan PC)',
@@ -908,8 +938,14 @@ class _DeckScreenState extends State<DeckScreen> {
           title: Text('Konfirmasi $label'),
           content: Text('Yakin mau jalankan $label di PC sekarang?'),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Lanjut')),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Lanjut'),
+            ),
           ],
         ),
       );
@@ -918,7 +954,8 @@ class _DeckScreenState extends State<DeckScreen> {
 
     try {
       HapticFeedback.mediumImpact();
-      final (msg, status) = await _deckService.sendPowerAction(action, delaySeconds: delaySeconds);
+      final (msg, status) =
+          await _deckService.sendPowerAction(action, delaySeconds: delaySeconds);
       if (!mounted) return;
       setState(() => _powerStatus = status);
       _showSnack(msg);
@@ -974,7 +1011,11 @@ class _DeckScreenState extends State<DeckScreen> {
     );
 
     if (chosenMinutes != null) {
-      await _handlePowerAction('shutdown', confirm: true, delaySeconds: chosenMinutes * 60);
+      await _handlePowerAction(
+        'shutdown',
+        confirm: true,
+        delaySeconds: chosenMinutes * 60,
+      );
     }
   }
 
@@ -1016,7 +1057,8 @@ class _DeckScreenState extends State<DeckScreen> {
     }
   }
 
-  static const List<({String label, String icon, String payload, String hint})> _shortcutPresets = [
+  static const List<({String label, String icon, String payload, String hint})>
+      _shortcutPresets = [
     (label: 'Copy', icon: 'content_copy', payload: 'CTRL+C', hint: 'Ctrl+C'),
     (label: 'Paste', icon: 'content_paste', payload: 'CTRL+V', hint: 'Ctrl+V'),
     (label: 'Undo', icon: 'undo', payload: 'CTRL+Z', hint: 'Ctrl+Z'),
@@ -1065,256 +1107,262 @@ class _DeckScreenState extends State<DeckScreen> {
                   ? theme.scaffoldBackgroundColor.withValues(alpha: 0.86)
                   : theme.scaffoldBackgroundColor,
               child: Padding(
-              padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                    child: Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Tambah Shortcut',
-                            style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600),
+                padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Tambah Shortcut',
+                              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600),
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          onPressed: () => Navigator.of(ctx).pop(false),
-                          icon: const Icon(Icons.close_rounded, size: 20),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(
-                            value: 'preset',
-                            icon: Icon(Icons.grid_view_rounded, size: 16),
-                            label: Text('Preset (1-Tap)'),
-                          ),
-                          ButtonSegment(
-                            value: 'custom',
-                            icon: Icon(Icons.keyboard_alt_outlined, size: 16),
-                            label: Text('Visual Builder'),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            icon: const Icon(Icons.close_rounded, size: 20),
                           ),
                         ],
-                        selected: {tabMode},
-                        onSelectionChanged: (s) => setSheetState(() => tabMode = s.first),
                       ),
                     ),
-                  ),
-                  Divider(height: 1, color: theme.dividerColor),
-                  Expanded(
-                    child: tabMode == 'preset'
-                        ? GridView.builder(
-                            padding: const EdgeInsets.all(14),
-                            itemCount: _shortcutPresets.length,
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              mainAxisSpacing: 8,
-                              crossAxisSpacing: 8,
-                              childAspectRatio: 1.15,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: SegmentedButton<String>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 'preset',
+                              icon: Icon(Icons.grid_view_rounded, size: 16),
+                              label: Text('Preset (1-Tap)'),
                             ),
-                            itemBuilder: (_, idx) {
-                              final p = _shortcutPresets[idx];
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: saving
-                                    ? null
-                                    : () async {
-                                        setSheetState(() => saving = true);
-                                        try {
-                                          HapticFeedback.selectionClick();
-                                          await _deckService.createShortcut(
-                                            label: p.label,
-                                            icon: p.icon,
-                                            actionType: 'hotkey',
-                                            payload: p.payload,
-                                          );
-                                          if (ctx.mounted) Navigator.of(ctx).pop(true);
-                                        } catch (e) {
-                                          setSheetState(() => saving = false);
-                                          _showSnack('Gagal menambah preset: $e');
-                                        }
-                                      },
-                                child: Card(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(8),
-                                    child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Icon(_resolveShortcutIcon(p.icon), color: accent, size: 21),
-                                        const SizedBox(height: 5),
-                                        Text(
-                                          p.label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
+                            ButtonSegment(
+                              value: 'custom',
+                              icon: Icon(Icons.keyboard_alt_outlined, size: 16),
+                              label: Text('Visual Builder'),
+                            ),
+                          ],
+                          selected: {tabMode},
+                          onSelectionChanged: (s) => setSheetState(() => tabMode = s.first),
+                        ),
+                      ),
+                    ),
+                    Divider(height: 1, color: theme.dividerColor),
+                    Expanded(
+                      child: tabMode == 'preset'
+                          ? GridView.builder(
+                              padding: const EdgeInsets.all(14),
+                              itemCount: _shortcutPresets.length,
+                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                mainAxisSpacing: 8,
+                                crossAxisSpacing: 8,
+                                childAspectRatio: 1.15,
+                              ),
+                              itemBuilder: (_, idx) {
+                                final p = _shortcutPresets[idx];
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: saving
+                                      ? null
+                                      : () async {
+                                          setSheetState(() => saving = true);
+                                          try {
+                                            HapticFeedback.selectionClick();
+                                            await _deckService.createShortcut(
+                                              label: p.label,
+                                              icon: p.icon,
+                                              actionType: 'hotkey',
+                                              payload: p.payload,
+                                            );
+                                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                          } catch (e) {
+                                            setSheetState(() => saving = false);
+                                            _showSnack('Gagal menambah preset: $e');
+                                          }
+                                        },
+                                  child: Card(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            _resolveShortcutIcon(p.icon),
+                                            color: accent,
+                                            size: 21,
                                           ),
-                                        ),
-                                        Text(
-                                          p.hint,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(fontSize: 10, color: muted),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          )
-                        : ListView(
-                            padding: const EdgeInsets.all(16),
-                            children: [
-                              TextField(
-                                controller: labelCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Nama Tombol (mis. Mute Meet)',
-                                  isDense: true,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: SegmentedButton<String>(
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: 'hotkey',
-                                      icon: Icon(Icons.keyboard_rounded, size: 16),
-                                      label: Text('Kombinasi Tombol'),
-                                    ),
-                                    ButtonSegment(
-                                      value: 'url',
-                                      icon: Icon(Icons.link_rounded, size: 16),
-                                      label: Text('Buka URL'),
-                                    ),
-                                  ],
-                                  selected: {actionType},
-                                  onSelectionChanged: (s) =>
-                                      setSheetState(() => actionType = s.first),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              if (actionType == 'hotkey') ...[
-                                _VisualHotkeyBuilder(
-                                  tokens: comboTokens,
-                                  onChanged: (next) => setSheetState(() => comboTokens = next),
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  'Ikon tombol',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: muted,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final ic in _shortcutIconChoices)
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(10),
-                                        onTap: () => setSheetState(() => selectedIcon = ic.key),
-                                        child: Container(
-                                          width: 38,
-                                          height: 38,
-                                          decoration: BoxDecoration(
-                                            color: selectedIcon == ic.key
-                                                ? accent.withValues(alpha: 0.16)
-                                                : theme.colorScheme.surface,
-                                            borderRadius: BorderRadius.circular(10),
-                                            border: Border.all(
-                                              color: selectedIcon == ic.key
-                                                  ? accent
-                                                  : theme.dividerColor,
-                                              width: selectedIcon == ic.key ? 1.4 : 1,
+                                          const SizedBox(height: 5),
+                                          Text(
+                                            p.label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
                                             ),
                                           ),
-                                          child: Icon(
-                                            ic.icon,
-                                            size: 19,
-                                            color: selectedIcon == ic.key ? accent : muted,
+                                          Text(
+                                            p.hint,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(fontSize: 10, color: muted),
                                           ),
-                                        ),
+                                        ],
                                       ),
-                                  ],
-                                ),
-                              ] else
+                                    ),
+                                  ),
+                                );
+                              },
+                            )
+                          : ListView(
+                              padding: const EdgeInsets.all(16),
+                              children: [
                                 TextField(
-                                  controller: urlCtrl,
+                                  controller: labelCtrl,
                                   decoration: const InputDecoration(
-                                    labelText: 'URL (https://...)',
+                                    labelText: 'Nama Tombol (mis. Mute Meet)',
                                     isDense: true,
                                   ),
                                 ),
-                              const SizedBox(height: 18),
-                              FilledButton.icon(
-                                onPressed: saving
-                                    ? null
-                                    : () async {
-                                        final payload = actionType == 'hotkey'
-                                            ? comboTokens.join('+')
-                                            : urlCtrl.text.trim();
-                                        final label = labelCtrl.text.trim().isNotEmpty
-                                            ? labelCtrl.text.trim()
-                                            : (actionType == 'hotkey'
-                                                ? comboTokens
-                                                    .map(_VisualHotkeyBuilder.displayLabel)
-                                                    .join('+')
-                                                : 'Link');
-
-                                        if (payload.isEmpty) {
-                                          _showSnack(
-                                            actionType == 'hotkey'
-                                                ? 'Pilih minimal 1 tombol dulu.'
-                                                : 'Isi URL terlebih dahulu.',
-                                          );
-                                          return;
-                                        }
-
-                                        setSheetState(() => saving = true);
-                                        try {
-                                          await _deckService.createShortcut(
-                                            label: label,
-                                            icon: actionType == 'url' ? 'link' : selectedIcon,
-                                            actionType: actionType,
-                                            payload: payload,
-                                          );
-                                          if (ctx.mounted) Navigator.of(ctx).pop(true);
-                                        } catch (e) {
-                                          setSheetState(() => saving = false);
-                                          _showSnack('Format tidak valid: $e');
-                                        }
-                                      },
-                                icon: saving
-                                    ? SizedBox(
-                                        width: 15,
-                                        height: 15,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: theme.colorScheme.onPrimary,
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: SegmentedButton<String>(
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: 'hotkey',
+                                        icon: Icon(Icons.keyboard_rounded, size: 16),
+                                        label: Text('Kombinasi Tombol'),
+                                      ),
+                                      ButtonSegment(
+                                        value: 'url',
+                                        icon: Icon(Icons.link_rounded, size: 16),
+                                        label: Text('Buka URL'),
+                                      ),
+                                    ],
+                                    selected: {actionType},
+                                    onSelectionChanged: (s) =>
+                                        setSheetState(() => actionType = s.first),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                if (actionType == 'hotkey') ...[
+                                  _VisualHotkeyBuilder(
+                                    tokens: comboTokens,
+                                    onChanged: (next) =>
+                                        setSheetState(() => comboTokens = next),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    'Ikon tombol',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: muted,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (final ic in _shortcutIconChoices)
+                                        InkWell(
+                                          borderRadius: BorderRadius.circular(10),
+                                          onTap: () =>
+                                              setSheetState(() => selectedIcon = ic.key),
+                                          child: Container(
+                                            width: 38,
+                                            height: 38,
+                                            decoration: BoxDecoration(
+                                              color: selectedIcon == ic.key
+                                                  ? accent.withValues(alpha: 0.16)
+                                                  : theme.colorScheme.surface,
+                                              borderRadius: BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: selectedIcon == ic.key
+                                                    ? accent
+                                                    : theme.dividerColor,
+                                                width: selectedIcon == ic.key ? 1.4 : 1,
+                                              ),
+                                            ),
+                                            child: Icon(
+                                              ic.icon,
+                                              size: 19,
+                                              color: selectedIcon == ic.key ? accent : muted,
+                                            ),
+                                          ),
                                         ),
-                                      )
-                                    : const Icon(Icons.save_rounded, size: 18),
-                                label: const Text('Simpan Shortcut'),
-                              ),
-                            ],
-                          ),
-                  ),
-                ],
+                                    ],
+                                  ),
+                                ] else
+                                  TextField(
+                                    controller: urlCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'URL (https://...)',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                const SizedBox(height: 18),
+                                FilledButton.icon(
+                                  onPressed: saving
+                                      ? null
+                                      : () async {
+                                          final payload = actionType == 'hotkey'
+                                              ? comboTokens.join('+')
+                                              : urlCtrl.text.trim();
+                                          final label = labelCtrl.text.trim().isNotEmpty
+                                              ? labelCtrl.text.trim()
+                                              : (actionType == 'hotkey'
+                                                  ? comboTokens
+                                                      .map(_VisualHotkeyBuilder.displayLabel)
+                                                      .join('+')
+                                                  : 'Link');
+
+                                          if (payload.isEmpty) {
+                                            _showSnack(
+                                              actionType == 'hotkey'
+                                                  ? 'Pilih minimal 1 tombol dulu.'
+                                                  : 'Isi URL terlebih dahulu.',
+                                            );
+                                            return;
+                                          }
+
+                                          setSheetState(() => saving = true);
+                                          try {
+                                            await _deckService.createShortcut(
+                                              label: label,
+                                              icon: actionType == 'url' ? 'link' : selectedIcon,
+                                              actionType: actionType,
+                                              payload: payload,
+                                            );
+                                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                                          } catch (e) {
+                                            setSheetState(() => saving = false);
+                                            _showSnack('Format tidak valid: $e');
+                                          }
+                                        },
+                                  icon: saving
+                                      ? SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: theme.colorScheme.onPrimary,
+                                          ),
+                                        )
+                                      : const Icon(Icons.save_rounded, size: 18),
+                                  label: const Text('Simpan Shortcut'),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ],
+                ),
               ),
-            ),
             ),
           );
         },
@@ -1339,8 +1387,14 @@ class _DeckScreenState extends State<DeckScreen> {
       builder: (ctx) => AlertDialog(
         title: Text('Hapus "${shortcut.label}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Hapus')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Hapus'),
+          ),
         ],
       ),
     );
@@ -1403,15 +1457,20 @@ class _DeckScreenState extends State<DeckScreen> {
     final status = widget.connectionManager.status;
     final creds = widget.connectionManager.credentials;
     final online = status.isOnline;
+    final bottomPad = math.max(108.0, MediaQuery.paddingOf(context).bottom + 24.0);
+    final hairline = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : theme.dividerColor.withValues(alpha: 0.65))
+        : theme.dividerColor;
 
     if (!widget.connectionManager.isPaired) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: EdgeInsets.fromLTRB(16, 16, 16, bottomPad),
         children: [
           GlassSurface(
-            enableBlur: isGlass,
-            blurSigma: 16,
-            borderRadius: BorderRadius.circular(20),
+            enableBlur: false,
+            borderRadius: BorderRadius.circular(22),
             padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1432,11 +1491,15 @@ class _DeckScreenState extends State<DeckScreen> {
                 const SizedBox(height: 16),
                 const Text(
                   'Hubungkan ke Windows PC',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.25),
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.25,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Scan QR sekali pakai dari CoreDeck Agent di System Tray laptop untuk autentikasi aman (DPAPI + Android Keystore + HMAC-SHA256).',
+                  'Scan QR sekali pakai dari CoreDeck Agent di System Tray laptop untuk autentikasi aman.',
                   style: TextStyle(fontSize: 13, color: muted, height: 1.45),
                 ),
                 const SizedBox(height: 18),
@@ -1463,160 +1526,255 @@ class _DeckScreenState extends State<DeckScreen> {
         }
       },
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
-          // Host Status Capsule + Edit & In-Place Refresh Controls
+          // =================================================================
+          // Host Hero Card + Integrated 2nd Monitor Primary CTA
+          // =================================================================
           GlassSurface(
-            enableBlur: isGlass,
-            blurSigma: 16,
-            borderRadius: BorderRadius.circular(18),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
+            enableBlur: false,
+            borderRadius: BorderRadius.circular(22),
+            padding: const EdgeInsets.all(14),
+            child: Column(
               children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: (online ? accent : muted).withValues(alpha: isDark ? 0.16 : 0.11),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: (online ? accent : muted).withValues(alpha: isDark ? 0.28 : 0.20),
-                      width: 0.85,
-                    ),
-                  ),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Icon(
-                        Icons.desktop_windows_rounded,
-                        size: 19,
-                        color: online ? accent : muted,
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: (online ? accent : muted)
+                            .withValues(alpha: isDark ? 0.16 : 0.11),
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(
+                          color: (online ? accent : muted)
+                              .withValues(alpha: isDark ? 0.28 : 0.20),
+                          width: 0.85,
+                        ),
                       ),
-                      Positioned(
-                        right: 6,
-                        bottom: 6,
-                        child: Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: online ? accent : muted.withValues(alpha: 0.65),
-                            border: Border.all(
-                              color: isDark ? const Color(0xFF0E131B) : Colors.white,
-                              width: 1.2,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Icon(
+                            Icons.desktop_windows_rounded,
+                            size: 20,
+                            color: online ? accent : muted,
+                          ),
+                          Positioned(
+                            right: 6,
+                            bottom: 6,
+                            child: Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: online ? accent : muted.withValues(alpha: 0.65),
+                                border: Border.all(
+                                  color: isDark ? const Color(0xFF0E131B) : Colors.white,
+                                  width: 1.2,
+                                ),
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            status.hostName ?? creds?.hostName ?? 'Windows PC',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            status.message ?? 'Siap terhubung',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TactilePress(
+                      onTap: _toggleDeckEditMode,
+                      pressedScale: 0.94,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: _deckEditMode
+                              ? accent
+                              : (isGlass
+                                  ? Colors.white.withValues(alpha: isDark ? 0.07 : 0.56)
+                                  : theme.colorScheme.surfaceContainerHighest),
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: _deckEditMode
+                                ? accent
+                                : (isGlass
+                                    ? Colors.white.withValues(alpha: isDark ? 0.14 : 0.72)
+                                    : theme.dividerColor.withValues(alpha: 0.8)),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
+                              size: 14,
+                              color: _deckEditMode
+                                  ? theme.colorScheme.onPrimary
+                                  : theme.colorScheme.onSurface,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _deckEditMode ? 'Selesai' : 'Edit',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: _deckEditMode
+                                    ? theme.colorScheme.onPrimary
+                                    : theme.colorScheme.onSurface,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        status.hostName ?? creds?.hostName ?? 'Windows PC',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.25,
-                        ),
+                    ),
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: IconButton(
+                        tooltip: 'Refresh',
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: (widget.connectionManager.isConnecting || _isRefreshing)
+                            ? null
+                            : () async {
+                                await widget.connectionManager.reconnect();
+                                if (widget.connectionManager.status.isOnline) {
+                                  await _refreshDeckData();
+                                }
+                              },
+                        icon: _isRefreshing
+                            ? SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: accent,
+                                ),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 19),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        status.message ?? 'Siap terhubung',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: muted),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(height: 12),
+                Divider(height: 1, color: hairline),
+                const SizedBox(height: 12),
+                // Primary 2nd Monitor Hero CTA
                 TactilePress(
-                  onTap: _toggleDeckEditMode,
-                  pressedScale: 0.94,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                  enabled: online,
+                  onTap: _openSecondScreen,
+                  pressedScale: 0.975,
+                  haptic: TactileHaptic.light,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: _deckEditMode
-                          ? accent
+                      color: online
+                          ? accent.withValues(alpha: isDark ? 0.16 : 0.12)
                           : (isGlass
-                              ? Colors.white.withValues(alpha: isDark ? 0.07 : 0.55)
-                              : theme.colorScheme.surfaceContainerHighest),
-                      borderRadius: BorderRadius.circular(11),
+                              ? Colors.white.withValues(alpha: isDark ? 0.04 : 0.45)
+                              : theme.scaffoldBackgroundColor),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: _deckEditMode
-                            ? accent
-                            : (isGlass
-                                ? Colors.white.withValues(alpha: isDark ? 0.14 : 0.72)
-                                : theme.dividerColor.withValues(alpha: 0.8)),
-                        width: 0.9,
+                        color: online
+                            ? accent.withValues(alpha: isDark ? 0.36 : 0.28)
+                            : hairline,
+                        width: 0.95,
                       ),
                     ),
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
-                          size: 14,
-                          color: _deckEditMode
-                              ? theme.colorScheme.onPrimary
-                              : theme.colorScheme.onSurface,
+                          Icons.cast_connected_rounded,
+                          size: 20,
+                          color: online ? accent : muted,
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          _deckEditMode ? 'Selesai' : 'Edit',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: _deckEditMode
-                                ? theme.colorScheme.onPrimary
-                                : theme.colorScheme.onSurface,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '2nd Monitor',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: online
+                                      ? theme.colorScheme.onSurface
+                                      : muted,
+                                ),
+                              ),
+                              Text(
+                                online
+                                    ? 'Layar tambahan, sentuh & audio PC'
+                                    : 'Hubungkan ke PC untuk memulai',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: online
+                                ? accent
+                                : muted.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            'Buka',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: online
+                                  ? theme.colorScheme.onPrimary
+                                  : muted,
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: IconButton(
-                    tooltip: 'Refresh',
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    onPressed: (widget.connectionManager.isConnecting || _isRefreshing)
-                        ? null
-                        : () async {
-                            await widget.connectionManager.reconnect();
-                            if (widget.connectionManager.status.isOnline) {
-                              await _refreshDeckData();
-                            }
-                          },
-                    icon: _isRefreshing
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: accent,
-                            ),
-                          )
-                        : const Icon(Icons.refresh_rounded, size: 19),
-                  ),
-                ),
               ],
             ),
           ),
 
+          // Edit Mode Banner
           AnimatedSize(
             duration: const Duration(milliseconds: 200),
             curve: const Cubic(0.23, 1.0, 0.32, 1.0),
@@ -1624,8 +1782,7 @@ class _DeckScreenState extends State<DeckScreen> {
                 ? Padding(
                     padding: const EdgeInsets.only(top: 10),
                     child: GlassSurface(
-                      enableBlur: isGlass,
-                      blurSigma: 12,
+                      enableBlur: false,
                       showShadow: false,
                       borderRadius: BorderRadius.circular(14),
                       highlightColor: accent,
@@ -1637,9 +1794,9 @@ class _DeckScreenState extends State<DeckScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Sembunyikan section yang tidak dipakai atau seret shortcut untuk mengurutkan.',
+                              'Sembunyikan section atau seret shortcut untuk mengurutkan.',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12,
                                 color: theme.colorScheme.onSurface,
                                 height: 1.35,
                               ),
@@ -1652,11 +1809,11 @@ class _DeckScreenState extends State<DeckScreen> {
                 : const SizedBox.shrink(),
           ),
 
+          // Active Power Timer Banner
           if (_powerStatus.hasActiveTimer) ...[
             const SizedBox(height: 12),
             GlassSurface(
-              enableBlur: isGlass,
-              blurSigma: 14,
+              enableBlur: false,
               borderRadius: BorderRadius.circular(16),
               highlightColor: const Color(0xFFF59E0B),
               child: ListTile(
@@ -1672,7 +1829,11 @@ class _DeckScreenState extends State<DeckScreen> {
                   '~${(_powerStatus.remainingSeconds / 60).ceil()} menit tersisa',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: muted),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: muted,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
                 trailing: TextButton(
                   onPressed: online ? () => _handlePowerAction('cancel') : null,
@@ -1682,7 +1843,9 @@ class _DeckScreenState extends State<DeckScreen> {
             ),
           ],
 
-          // 1. Remote Power Hero Dock (Unified Frosted Glass Capsule)
+          // =================================================================
+          // 1. Remote Power Dock (Unified Tactile Glass Capsule)
+          // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secRemotePower)) ...[
             const SizedBox(height: 22),
             _DeckSectionHeader(
@@ -1694,10 +1857,9 @@ class _DeckScreenState extends State<DeckScreen> {
             if (!_isSectionHidden(_secRemotePower)) ...[
               const SizedBox(height: 10),
               GlassSurface(
-                enableBlur: isGlass,
-                blurSigma: 16,
+                enableBlur: false,
                 borderRadius: BorderRadius.circular(20),
-                padding: const EdgeInsets.all(8),
+                padding: const EdgeInsets.all(6),
                 child: Row(
                   children: [
                     _PowerTile(
@@ -1706,21 +1868,21 @@ class _DeckScreenState extends State<DeckScreen> {
                       enabled: online,
                       onTap: () => _handlePowerAction('lock'),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     _PowerTile(
                       icon: Icons.bedtime_outlined,
                       label: 'Sleep',
                       enabled: online,
                       onTap: () => _handlePowerAction('sleep', confirm: true),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     _PowerTile(
                       icon: Icons.restart_alt_rounded,
                       label: 'Restart',
                       enabled: online,
                       onTap: () => _handlePowerAction('restart', confirm: true),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     _PowerTile(
                       icon: Icons.power_settings_new_rounded,
                       label: 'Off',
@@ -1728,7 +1890,7 @@ class _DeckScreenState extends State<DeckScreen> {
                       enabled: online,
                       onTap: () => _handlePowerAction('shutdown', confirm: true),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4),
                     _PowerTile(
                       icon: Icons.timer_outlined,
                       label: 'Timer',
@@ -1741,9 +1903,11 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
 
-          // 2. Quick Profiles Glass Strip
+          // =================================================================
+          // 2. Quick Profiles Horizontal Pills
+          // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secQuickProfiles)) ...[
-            const SizedBox(height: 24),
+            const SizedBox(height: 22),
             _DeckSectionHeader(
               title: 'Quick Profiles',
               editMode: _deckEditMode,
@@ -1762,58 +1926,211 @@ class _DeckScreenState extends State<DeckScreen> {
             ),
             if (!_isSectionHidden(_secQuickProfiles)) ...[
               const SizedBox(height: 10),
-              if (_profiles.length <= 3)
-                Row(
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                child: Row(
                   children: [
                     for (int idx = 0; idx < _profiles.length; idx++) ...[
-                      if (idx > 0) const SizedBox(width: 10),
-                      Expanded(
-                        child: _QuickProfileCard(
-                          profile: _profiles[idx],
-                          icon: _resolveProfileIcon(_profiles[idx].iconKey),
-                          accent: accent,
-                          enabled: online,
-                          isActive: _activeProfileId == _profiles[idx].id,
-                          isLoading: _applyingProfileId == _profiles[idx].id,
-                          onTap: () => _applyQuickProfile(_profiles[idx]),
-                          onLongPress: () => _editQuickProfile(_profiles[idx]),
-                        ),
+                      if (idx > 0) const SizedBox(width: 8),
+                      _QuickProfilePill(
+                        profile: _profiles[idx],
+                        icon: _resolveProfileIcon(_profiles[idx].iconKey),
+                        accent: accent,
+                        enabled: online,
+                        isActive: _activeProfileId == _profiles[idx].id,
+                        isLoading: _applyingProfileId == _profiles[idx].id,
+                        onTap: () => _applyQuickProfile(_profiles[idx]),
+                        onLongPress: () => _editQuickProfile(_profiles[idx]),
                       ),
                     ],
                   ],
-                )
-              else
-                GridView.builder(
-                  itemCount: _profiles.length,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 10,
-                    crossAxisSpacing: 10,
-                    childAspectRatio: 0.94,
-                  ),
-                  itemBuilder: (_, idx) {
-                    final p = _profiles[idx];
-                    return _QuickProfileCard(
-                      profile: p,
-                      icon: _resolveProfileIcon(p.iconKey),
-                      accent: accent,
-                      enabled: online,
-                      isActive: _activeProfileId == p.id,
-                      isLoading: _applyingProfileId == p.id,
-                      onTap: () => _applyQuickProfile(p),
-                      onLongPress: () => _editQuickProfile(p),
-                    );
-                  },
                 ),
+              ),
             ],
           ],
 
-          // 3. Game Stream Frosted Bar
+          // =================================================================
+          // 3. Kontrol Cepat (Bento Command Grid + Phone-as-Mic)
+          // =================================================================
+          if (_deckEditMode || !_isSectionHidden(_secQuickControls)) ...[
+            const SizedBox(height: 22),
+            _DeckSectionHeader(
+              title: 'Kontrol Cepat',
+              editMode: _deckEditMode,
+              hidden: _isSectionHidden(_secQuickControls),
+              onToggleVisibility: () => _toggleSectionHidden(_secQuickControls),
+            ),
+            if (!_isSectionHidden(_secQuickControls)) ...[
+              const SizedBox(height: 10),
+              // Top Featured Bento Row (Audio Mixer & Touchpad)
+              Row(
+                children: [
+                  Expanded(
+                    child: widget.audioRoutingController != null
+                        ? AnimatedBuilder(
+                            animation: widget.audioRoutingController!,
+                            builder: (_, __) {
+                              final routed = widget.audioRoutingController!.mode !=
+                                  AudioRoutingMode.pc;
+                              return _BentoFeatureTile(
+                                icon: Icons.graphic_eq_rounded,
+                                title: 'Audio Mixer',
+                                subtitle: routed
+                                    ? 'Route: ${widget.audioRoutingController!.mode.shortLabel}'
+                                    : 'Per-app & Output',
+                                accent: accent,
+                                enabled: online,
+                                highlighted: routed,
+                                onTap: () => showAudioMixerSheet(
+                                  context,
+                                  _deckService,
+                                  audioRoutingController:
+                                      widget.audioRoutingController,
+                                ),
+                              );
+                            },
+                          )
+                        : _BentoFeatureTile(
+                            icon: Icons.graphic_eq_rounded,
+                            title: 'Audio Mixer',
+                            subtitle: 'Per-app & Output',
+                            accent: accent,
+                            enabled: online,
+                            onTap: () => showAudioMixerSheet(
+                              context,
+                              _deckService,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _BentoFeatureTile(
+                      icon: Icons.touch_app_rounded,
+                      title: 'Touchpad',
+                      subtitle: 'Kursor & Keyboard',
+                      accent: accent,
+                      enabled: online,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => TouchpadScreen(deckService: _deckService),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Middle 3-Up Compact Tactical Bento Row
+              Row(
+                children: [
+                  Expanded(
+                    child: _BentoCompactTile(
+                      icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                      label: _micMuted ? 'Mic Muted' : 'Mute Mic',
+                      accent: _micMuted ? errorColor : accent,
+                      highlighted: _micMuted,
+                      enabled: online,
+                      onTap: _toggleMicQuick,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _BentoCompactTile(
+                      icon: Icons.tab_rounded,
+                      label: 'Windows',
+                      accent: accent,
+                      enabled: online,
+                      onTap: () => showWindowManagerSheet(context, _deckService),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _BentoCompactTile(
+                      icon: Icons.videocam_outlined,
+                      label: 'Webcam',
+                      accent: accent,
+                      enabled: online,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              PhoneWebcamScreen(connectionManager: widget.connectionManager),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // Phone-as-Mic Integrated Strip
+              if (widget.phoneMicController != null) ...[
+                const SizedBox(height: 10),
+                AnimatedBuilder(
+                  animation: widget.phoneMicController!,
+                  builder: (ctx, _) {
+                    final mic = widget.phoneMicController!;
+                    final active = mic.isActive;
+                    return GlassSurface(
+                      enableBlur: false,
+                      borderRadius: BorderRadius.circular(18),
+                      highlightColor: active ? accent : null,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            active ? Icons.mic_rounded : Icons.mic_none_rounded,
+                            size: 20,
+                            color: active ? accent : (online ? accent : muted),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Phone-as-Mic',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  active
+                                      ? 'Aktif di ${mic.deviceName}'
+                                      : 'Mic HP sebagai input laptop',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: active ? accent : muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: active,
+                            onChanged: (!online || mic.isConnecting)
+                                ? null
+                                : (_) async {
+                                    HapticFeedback.mediumImpact();
+                                    await mic.toggle();
+                                    if (mic.error != null) _showSnack(mic.error!);
+                                  },
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ],
+
+          // =================================================================
+          // 4. Game Stream Strip
+          // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secGameStream)) ...[
             if (_deckEditMode) ...[
-              const SizedBox(height: 20),
+              const SizedBox(height: 22),
               _DeckSectionHeader(
                 title: 'Game Stream',
                 editMode: _deckEditMode,
@@ -1824,35 +2141,26 @@ class _DeckScreenState extends State<DeckScreen> {
             if (!_isSectionHidden(_secGameStream)) ...[
               const SizedBox(height: 12),
               GlassSurface(
-                enableBlur: isGlass,
-                blurSigma: 14,
+                enableBlur: false,
                 borderRadius: BorderRadius.circular(18),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                 child: Row(
                   children: [
                     Expanded(
                       child: TactilePress(
                         enabled: !_launchingGameStream,
                         onTap: _launchGameStream,
-                        pressedScale: 0.97,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: accent.withValues(alpha: isDark ? 0.16 : 0.12),
-                                  borderRadius: BorderRadius.circular(11),
-                                  border: Border.all(
-                                    color: accent.withValues(alpha: 0.22),
-                                    width: 0.8,
-                                  ),
-                                ),
+                        pressedScale: 0.975,
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: Center(
                                 child: _launchingGameStream
-                                    ? Padding(
-                                        padding: const EdgeInsets.all(8),
+                                    ? SizedBox(
+                                        width: 17,
+                                        height: 17,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2,
                                           color: accent,
@@ -1860,35 +2168,35 @@ class _DeckScreenState extends State<DeckScreen> {
                                       )
                                     : Icon(
                                         Icons.videogame_asset_rounded,
-                                        size: 18,
+                                        size: 20,
                                         color: accent,
                                       ),
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Game Stream',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Game Stream',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
                                     ),
-                                    Text(
-                                      'Sunshine PC & Moonlight',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 11.5, color: muted),
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                  Text(
+                                    'Sunshine PC & Moonlight',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 11.5, color: muted),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -1978,174 +2286,11 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
 
-          // 4. Kontrol Cepat (Frosted Glass 2-Column Tiles + Phone-as-Mic)
-          if (_deckEditMode || !_isSectionHidden(_secQuickControls)) ...[
-            const SizedBox(height: 24),
-            _DeckSectionHeader(
-              title: 'Kontrol Cepat',
-              editMode: _deckEditMode,
-              hidden: _isSectionHidden(_secQuickControls),
-              onToggleVisibility: () => _toggleSectionHidden(_secQuickControls),
-            ),
-            if (!_isSectionHidden(_secQuickControls)) ...[
-              const SizedBox(height: 10),
-              GridView.count(
-                crossAxisCount: 2,
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 2.22,
-                children: [
-                  _ToolCard(
-                    icon: Icons.graphic_eq_rounded,
-                    title: 'Audio Mixer',
-                    subtitle: widget.audioRoutingController != null &&
-                            widget.audioRoutingController!.mode != AudioRoutingMode.pc
-                        ? 'Route: ${widget.audioRoutingController!.mode.shortLabel}'
-                        : 'Per-app & Output',
-                    accent: accent,
-                    enabled: online,
-                    onTap: () => showAudioMixerSheet(
-                      context,
-                      _deckService,
-                      audioRoutingController: widget.audioRoutingController,
-                    ),
-                  ),
-                  _ToolCard(
-                    icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    title: _micMuted ? 'Mic Muted' : 'Mute Mic',
-                    subtitle: _micMuted ? 'Tap untuk nyalakan' : 'Tap untuk bisukan',
-                    accent: _micMuted ? errorColor : accent,
-                    highlighted: _micMuted,
-                    enabled: online,
-                    onTap: _toggleMicQuick,
-                  ),
-                  _ToolCard(
-                    icon: Icons.touch_app_rounded,
-                    title: 'Touchpad',
-                    subtitle: 'Kursor & Keyboard',
-                    accent: accent,
-                    enabled: online,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => TouchpadScreen(deckService: _deckService)),
-                    ),
-                  ),
-                  _ToolCard(
-                    icon: Icons.tab_rounded,
-                    title: 'Windows',
-                    subtitle: 'Alt+Tab & Close All',
-                    accent: accent,
-                    enabled: online,
-                    onTap: () => showWindowManagerSheet(context, _deckService),
-                  ),
-                  _ToolCard(
-                    icon: Icons.videocam_outlined,
-                    title: 'Phone Webcam',
-                    subtitle: 'OBS Virtual Cam',
-                    accent: accent,
-                    enabled: online,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            PhoneWebcamScreen(connectionManager: widget.connectionManager),
-                      ),
-                    ),
-                  ),
-                  _ToolCard(
-                    icon: Icons.cast_connected_rounded,
-                    title: 'Monitor',
-                    subtitle: 'Display & Touch',
-                    accent: accent,
-                    enabled: online,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => SecondScreenPage(
-                          connectionManager: widget.connectionManager,
-                          audioRoutingController: widget.audioRoutingController,
-                          jarvisController: widget.jarvisController,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (widget.phoneMicController != null) ...[
-                const SizedBox(height: 10),
-                AnimatedBuilder(
-                  animation: widget.phoneMicController!,
-                  builder: (ctx, _) {
-                    final mic = widget.phoneMicController!;
-                    final active = mic.isActive;
-                    return GlassSurface(
-                      enableBlur: isGlass,
-                      blurSigma: 14,
-                      borderRadius: BorderRadius.circular(16),
-                      highlightColor: active ? accent : null,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: accent.withValues(alpha: active ? 0.20 : 0.12),
-                              borderRadius: BorderRadius.circular(11),
-                              border: Border.all(
-                                color: accent.withValues(alpha: active ? 0.36 : 0.18),
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Icon(
-                              active ? Icons.mic_rounded : Icons.mic_none_rounded,
-                              size: 18,
-                              color: accent,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Phone-as-Mic',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                                ),
-                                Text(
-                                  active
-                                      ? 'Aktif di ${mic.deviceName}'
-                                      : 'Mic HP sebagai input laptop',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Switch(
-                            value: active,
-                            onChanged: (!online || mic.isConnecting)
-                                ? null
-                                : (_) async {
-                                    HapticFeedback.mediumImpact();
-                                    await mic.toggle();
-                                    if (mic.error != null) _showSnack(mic.error!);
-                                  },
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ],
-            ],
-          ],
-
-          // 5. Shortcut Pad (3-Column Frosted Glass Tactile Grid)
+          // =================================================================
+          // 5. Shortcut Pad (3-Column Grid — Hold-Only Liquid on Alt+Tab!)
+          // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secShortcutPad)) ...[
-            const SizedBox(height: 24),
+            const SizedBox(height: 22),
             _DeckSectionHeader(
               title: 'Shortcut Pad',
               editMode: _deckEditMode,
@@ -2187,9 +2332,8 @@ class _DeckScreenState extends State<DeckScreen> {
               const SizedBox(height: 10),
               if (_shortcuts.isEmpty)
                 GlassSurface(
-                  enableBlur: isGlass,
-                  blurSigma: 14,
-                  borderRadius: BorderRadius.circular(16),
+                  enableBlur: false,
+                  borderRadius: BorderRadius.circular(18),
                   padding: const EdgeInsets.all(16),
                   child: Text(
                     online
@@ -2228,9 +2372,8 @@ class _DeckScreenState extends State<DeckScreen> {
               _isSectionHidden(_secShortcutPad)) ...[
             const SizedBox(height: 20),
             GlassSurface(
-              enableBlur: isGlass,
-              blurSigma: 14,
-              borderRadius: BorderRadius.circular(16),
+              enableBlur: false,
+              borderRadius: BorderRadius.circular(18),
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
@@ -2339,7 +2482,6 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
     if (next.contains(token)) {
       next.remove(token);
     } else {
-      // Keep modifiers cleanly ordered before regular keys
       final nonMods = next.where((t) => !_VisualHotkeyBuilder._modifierSet.contains(t)).toList();
       final mods = <String>[
         for (final m in _VisualHotkeyBuilder.modifiers)
@@ -2386,7 +2528,6 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. Live Combo Preview Bar
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
@@ -2394,7 +2535,9 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
             color: theme.colorScheme.surface,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: widget.tokens.isNotEmpty ? accent.withValues(alpha: 0.5) : theme.dividerColor,
+              color: widget.tokens.isNotEmpty
+                  ? accent.withValues(alpha: 0.5)
+                  : theme.dividerColor,
             ),
           ),
           child: Row(
@@ -2416,7 +2559,7 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
                                 '+',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                                  fontWeight: FontWeight.w600,
                                   color: muted,
                                 ),
                               ),
@@ -2434,7 +2577,7 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
                                   _VisualHotkeyBuilder.displayLabel(widget.tokens[i]),
                                   style: TextStyle(
                                     fontSize: 12,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w600,
                                     color: accent,
                                   ),
                                 ),
@@ -2460,8 +2603,6 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
           ),
         ),
         const SizedBox(height: 12),
-
-        // 2. Toggleable Modifier Buttons
         Text(
           'Modifier',
           style: TextStyle(
@@ -2501,7 +2642,7 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
                           mod.label,
                           style: TextStyle(
                             fontSize: 12.5,
-                            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                            fontWeight: FontWeight.w600,
                             color: active ? accent : null,
                           ),
                         ),
@@ -2514,8 +2655,6 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
           ],
         ),
         const SizedBox(height: 12),
-
-        // 3. Categorized Tappable Key Selector
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -2565,7 +2704,7 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12,
-                          fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                          fontWeight: FontWeight.w600,
                           color: active ? accent : null,
                         ),
                       ),
@@ -2580,6 +2719,7 @@ class _VisualHotkeyBuilderState extends State<_VisualHotkeyBuilder> {
   }
 }
 
+/// Crisp tap-only Remote Power dock button using TactilePress (zero liquid overhead).
 class _PowerTile extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -2603,31 +2743,29 @@ class _PowerTile extends StatelessWidget {
     final accentColor = danger ? theme.colorScheme.error : theme.colorScheme.primary;
     final iconColor = !enabled
         ? theme.colorScheme.secondary.withValues(alpha: 0.42)
-        : accentColor;
+        : (danger ? theme.colorScheme.error : theme.colorScheme.onSurface);
     final radius = BorderRadius.circular(14);
 
     final bgColor = danger
         ? theme.colorScheme.error.withValues(alpha: enabled ? (isDark ? 0.14 : 0.10) : 0.04)
         : (isGlass
-            ? Colors.white.withValues(alpha: isDark ? 0.055 : 0.58)
-            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65));
+            ? Colors.white.withValues(alpha: isDark ? 0.045 : 0.56)
+            : theme.scaffoldBackgroundColor);
 
     final borderColor = danger
         ? theme.colorScheme.error.withValues(alpha: enabled ? 0.30 : 0.10)
         : (isGlass
-            ? Colors.white.withValues(alpha: isDark ? 0.11 : 0.78)
-            : theme.dividerColor.withValues(alpha: 0.65));
+            ? Colors.transparent
+            : theme.dividerColor.withValues(alpha: 0.55));
 
     return Expanded(
-      child: LiquidHoldButton(
+      child: TactilePress(
         enabled: enabled,
         onTap: onTap,
-        liquidColor: accentColor,
-        borderRadius: radius,
-        holdScale: 1.035,
+        pressedScale: 0.94,
         haptic: danger ? TactileHaptic.medium : TactileHaptic.light,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: radius,
@@ -2636,8 +2774,12 @@ class _PowerTile extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 20, color: iconColor),
-              const SizedBox(height: 6),
+              Icon(
+                icon,
+                size: 19,
+                color: enabled && !danger ? accentColor : iconColor,
+              ),
+              const SizedBox(height: 5),
               Text(
                 label,
                 maxLines: 1,
@@ -2658,100 +2800,8 @@ class _PowerTile extends StatelessWidget {
   }
 }
 
-class _ToolCard extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color accent;
-  final bool enabled;
-  final bool highlighted;
-  final VoidCallback onTap;
-
-  const _ToolCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.accent,
-    required this.enabled,
-    this.highlighted = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
-    final radius = BorderRadius.circular(16);
-
-    return LiquidHoldButton(
-      enabled: enabled,
-      onTap: onTap,
-      liquidColor: accent,
-      borderRadius: radius,
-      holdScale: 1.035,
-      haptic: TactileHaptic.selection,
-      child: GlassSurface(
-        enableBlur: isGlass,
-        blurSigma: 14,
-        borderRadius: radius,
-        highlightColor: highlighted ? accent : null,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: (enabled ? accent : theme.colorScheme.secondary)
-                    .withValues(alpha: highlighted ? 0.20 : (isDark ? 0.14 : 0.11)),
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(
-                  color: (enabled ? accent : theme.colorScheme.secondary)
-                      .withValues(alpha: highlighted ? 0.36 : 0.18),
-                  width: 0.8,
-                ),
-              ),
-              child: Icon(
-                icon,
-                size: 18,
-                color: enabled ? accent : theme.colorScheme.secondary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: highlighted ? accent : null,
-                    ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickProfileCard extends StatelessWidget {
+/// Clean horizontal Quick Profile pill using TactilePress (supports 1-tap apply & long-press edit).
+class _QuickProfilePill extends StatelessWidget {
   final DeckQuickProfile profile;
   final IconData icon;
   final Color accent;
@@ -2761,7 +2811,7 @@ class _QuickProfileCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
-  const _QuickProfileCard({
+  const _QuickProfilePill({
     required this.profile,
     required this.icon,
     required this.accent,
@@ -2776,71 +2826,228 @@ class _QuickProfileCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
-    final radius = BorderRadius.circular(16);
     final subLabel = profile.audioDeviceName != null
         ? profile.audioDeviceName!.split('(').first.trim()
         : (profile.subtitle.isNotEmpty ? profile.subtitle : profile.autoSummarySubtitle());
 
-    return LiquidHoldButton(
+    return TactilePress(
       enabled: enabled,
       onTap: onTap,
       onLongPress: onLongPress,
-      liquidColor: accent,
-      borderRadius: radius,
-      holdScale: 1.035,
+      pressedScale: 0.955,
       haptic: TactileHaptic.light,
-      child: GlassSurface(
-        enableBlur: isGlass,
-        blurSigma: 14,
-        borderRadius: radius,
-        highlightColor: isActive ? accent : null,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: (isActive ? accent : (enabled ? accent : theme.colorScheme.secondary))
-                    .withValues(alpha: isActive ? 0.22 : (isDark ? 0.14 : 0.11)),
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 118, maxWidth: 168),
+        child: GlassSurface(
+          enableBlur: false,
+          borderRadius: BorderRadius.circular(16),
+          highlightColor: isActive ? accent : null,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
                   color: (isActive ? accent : (enabled ? accent : theme.colorScheme.secondary))
-                      .withValues(alpha: isActive ? 0.42 : 0.18),
-                  width: 0.85,
+                      .withValues(alpha: isActive ? 0.22 : (isDark ? 0.14 : 0.11)),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: isLoading
+                    ? Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                      )
+                    : Icon(
+                        icon,
+                        size: 16,
+                        color: enabled ? accent : theme.colorScheme.secondary,
+                      ),
+              ),
+              const SizedBox(width: 9),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      profile.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: isActive ? accent : null,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      subLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: theme.colorScheme.secondary,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: isLoading
-                  ? Padding(
-                      padding: const EdgeInsets.all(7),
-                      child: CircularProgressIndicator(strokeWidth: 2, color: accent),
-                    )
-                  : Icon(
-                      icon,
-                      size: 17,
-                      color: enabled ? accent : theme.colorScheme.secondary,
-                    ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Top featured Bento control card (Audio Mixer / Touchpad) — crisp TactilePress, zero BackdropFilter.
+class _BentoFeatureTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color accent;
+  final bool enabled;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _BentoFeatureTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.accent,
+    required this.enabled,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return TactilePress(
+      enabled: enabled,
+      onTap: onTap,
+      pressedScale: 0.96,
+      haptic: TactileHaptic.selection,
+      child: GlassSurface(
+        enableBlur: false,
+        borderRadius: BorderRadius.circular(18),
+        highlightColor: highlighted ? accent : null,
+        padding: const EdgeInsets.all(13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: (enabled ? accent : theme.colorScheme.secondary)
+                        .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.14 : 0.11)),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 18,
+                    color: enabled ? accent : theme.colorScheme.secondary,
+                  ),
+                ),
+                const Spacer(),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: theme.colorScheme.secondary.withValues(alpha: 0.65),
+                ),
+              ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 12),
             Text(
-              profile.name,
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: isActive ? accent : null,
+                color: highlighted ? accent : null,
               ),
             ),
             const SizedBox(height: 2),
             Text(
-              subLabel,
+              subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 10.5, color: theme.colorScheme.secondary),
+              style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact 3-up tactical Bento control button (Mute Mic / Windows / Webcam) — crisp TactilePress.
+class _BentoCompactTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final bool enabled;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _BentoCompactTile({
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.enabled,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return TactilePress(
+      enabled: enabled,
+      onTap: onTap,
+      pressedScale: 0.95,
+      haptic: TactileHaptic.selection,
+      child: GlassSurface(
+        enableBlur: false,
+        borderRadius: BorderRadius.circular(16),
+        highlightColor: highlighted ? accent : null,
+        tintColor: highlighted
+            ? accent.withValues(alpha: isDark ? 0.16 : 0.11)
+            : null,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: enabled ? accent : theme.colorScheme.secondary,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: highlighted
+                    ? accent
+                    : (enabled
+                        ? theme.colorScheme.onSurface
+                        : theme.colorScheme.secondary),
+              ),
             ),
           ],
         ),
@@ -2875,13 +3082,18 @@ class _DeckSectionHeader extends StatelessWidget {
     return Row(
       children: [
         Expanded(
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.1,
-              color: hidden ? muted.withValues(alpha: 0.55) : muted,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.1,
+                color: hidden ? muted.withValues(alpha: 0.55) : muted,
+              ),
             ),
           ),
         ),
@@ -2933,8 +3145,9 @@ class _DeckSectionHeader extends StatelessWidget {
 
 /// Android-launcher style 3-column shortcut grid:
 /// - In Edit mode: drag any shortcut and all neighboring tiles smoothly glide into place via
-///   direct-child AnimatedPositioned (zero conflict with Alt+Tab hold gesture, which is disabled in Edit mode).
-/// - In Normal mode: Alt+Tab preserves native hold-and-slide gesture; all other tiles use TactilePress.
+///   direct-child AnimatedPositioned.
+/// - In Normal mode: ONLY hold-type shortcuts (`Alt+Tab` hold+slide) use [LiquidHoldButton];
+///   all regular tap shortcuts use crisp [TactilePress] for instant feedback & 0% liquid overhead.
 class _ReorderableShortcutGrid extends StatelessWidget {
   final List<DeckShortcut> shortcuts;
   final bool editMode;
@@ -2974,7 +3187,7 @@ class _ReorderableShortcutGrid extends StatelessWidget {
 
   static const int _columns = 3;
   static const double _gap = 10.0;
-  static const double _aspectRatio = 1.04;
+  static const double _aspectRatio = 1.06;
 
   Widget _buildTileVisual(
     BuildContext context,
@@ -2989,8 +3202,7 @@ class _ReorderableShortcutGrid extends StatelessWidget {
     final radius = BorderRadius.circular(16);
 
     return GlassSurface(
-      enableBlur: isGlass && !isDraggingFeedback,
-      blurSigma: 14,
+      enableBlur: false,
       borderRadius: radius,
       highlightColor: (highlightAltTab || isDraggingFeedback) ? accent : null,
       borderColor: editMode && !isDraggingFeedback
@@ -3012,11 +3224,6 @@ class _ReorderableShortcutGrid extends StatelessWidget {
                     color: (online ? accent : muted)
                         .withValues(alpha: highlightAltTab ? 0.22 : (isDark ? 0.13 : 0.10)),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: (online ? accent : muted)
-                          .withValues(alpha: highlightAltTab ? 0.42 : 0.16),
-                      width: 0.8,
-                    ),
                   ),
                   child: Icon(
                     resolveIcon(sc.icon),
@@ -3024,18 +3231,22 @@ class _ReorderableShortcutGrid extends StatelessWidget {
                     size: 18,
                   ),
                 ),
-                const SizedBox(height: 5),
+                const SizedBox(height: 6),
                 Text(
                   sc.label,
                   maxLines: altTab && !editMode ? 1 : 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, height: 1.2),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
                 ),
                 if (altTab && !editMode) ...[
                   const SizedBox(height: 2),
                   Text(
-                    altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold & Slide',
+                    altTabHoldActive ? 'Geser kiri / kanan' : 'Tahan & geser',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 9.5, color: accent),
@@ -3098,10 +3309,10 @@ class _ReorderableShortcutGrid extends StatelessWidget {
                   width: tileW,
                   height: tileH,
                   child: _WiggleTile(
-            active: editMode,
-            seed: i,
-            child: _buildSlotChild(context, shortcuts[i], tileW, tileH),
-          ),
+                    active: editMode,
+                    seed: i,
+                    child: _buildSlotChild(context, shortcuts[i], tileW, tileH),
+                  ),
                 ),
             ],
           ),
@@ -3175,6 +3386,7 @@ class _ReorderableShortcutGrid extends StatelessWidget {
       isDraggingFeedback: false,
     );
 
+    // Hold-Only Liquid: strictly reserved for Alt+Tab hold+slide shortcut!
     if (online && altTab) {
       return LiquidHoldButton(
         enabled: true,
@@ -3192,11 +3404,10 @@ class _ReorderableShortcutGrid extends StatelessWidget {
       );
     }
 
-    return LiquidHoldButton(
+    // All regular tap shortcuts use crisp TactilePress (0% liquid animation overhead)
+    return TactilePress(
       enabled: online,
-      liquidColor: accent,
-      borderRadius: BorderRadius.circular(16),
-      holdScale: 1.035,
+      pressedScale: 0.955,
       haptic: TactileHaptic.light,
       onTap: () => onRunShortcut(sc),
       onLongPress: () => onDeleteShortcut(sc),

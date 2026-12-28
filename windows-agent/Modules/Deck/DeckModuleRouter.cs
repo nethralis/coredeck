@@ -298,12 +298,19 @@ public sealed class DeckModuleRouter : IDisposable
             });
         });
 
-        app.MapPost("/api/v1/deck/input/text", (TypeTextRequest req) =>
+        IResult HandleTypeText(TypeTextRequest req)
         {
             if (string.IsNullOrEmpty(req.Text)) return Results.BadRequest(new { error = "empty_text" });
             _input.TypeText(req.Text);
-            return Results.Ok(new { ok = true });
-        });
+            return Results.Ok(new
+            {
+                ok = true,
+                length = Math.Min(req.Text.Length, InputService.MaxTypeTextLength)
+            });
+        }
+
+        app.MapPost("/api/v1/deck/input/text", HandleTypeText);
+        app.MapPost("/api/v1/deck/keyboard/text", HandleTypeText);
 
         // --- Window Manager (Alt+Tab) ---
         app.MapGet("/api/v1/deck/windows", () => Results.Ok(new { windows = _windows.ListActiveWindows() }));

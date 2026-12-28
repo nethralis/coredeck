@@ -494,7 +494,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                           )
                         : ListView.separated(
                             controller: _scrollCtrl,
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                             itemCount: _entries.length + (_hasMore ? 1 : 0),
                             separatorBuilder: (_, __) => const SizedBox(height: 6),
                             itemBuilder: (_, i) {

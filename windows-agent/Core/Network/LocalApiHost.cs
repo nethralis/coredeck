@@ -14,6 +14,8 @@ using CoreDeck.Agent.Modules.Monitor;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace CoreDeck.Agent.Core.Network;
@@ -23,7 +25,8 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.16.1";
+    public const string AgentVersion = "0.16.2";
+    public const int MaxControlMessageBytes = 64 * 1024;
 
     private readonly DpapiSecretStore _secretStore;
     private readonly PairingService _pairingService;
@@ -86,6 +89,11 @@ public sealed class LocalApiHost : IAsyncDisposable
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
+
+        builder.Services.Configure<SocketTransportOptions>(options =>
+        {
+            options.NoDelay = true;
+        });
 
         builder.WebHost.UseKestrel(options =>
         {
@@ -293,7 +301,7 @@ public sealed class LocalApiHost : IAsyncDisposable
                 {
                     result = await conn.Socket.ReceiveAsync(buffer, ct);
                     if (result.MessageType == WebSocketMessageType.Close) return;
-                    if (messageBuffer.Length + result.Count > 64 * 1024)
+                    if (messageBuffer.Length + result.Count > MaxControlMessageBytes)
                     {
                         // Guard against oversized WS frames in control channel.
                         await conn.Socket.CloseAsync(

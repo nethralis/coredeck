@@ -198,14 +198,14 @@ class CoreDeckTheme {
     final scaffoldBg = isGlass ? glassCanvasColor(preset) : m.bg;
     final cardSurface = isGlass
         ? (isDark
-            ? Color.lerp(m.surface, const Color(0xFF151C26), 0.30)!.withValues(alpha: 0.62)
-            : Colors.white.withValues(alpha: 0.78))
+            ? Color.lerp(m.surface, const Color(0xFF162030), 0.32)!.withValues(alpha: 0.66)
+            : Colors.white.withValues(alpha: 0.80))
         : m.surface;
     final cardBorder = isGlass
         ? (isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.white.withValues(alpha: 0.85))
-        : m.border.withValues(alpha: isDark ? 0.72 : 0.85);
+            ? Colors.white.withValues(alpha: 0.15)
+            : Colors.white.withValues(alpha: 0.88))
+        : m.border.withValues(alpha: isDark ? 0.88 : 0.94);
     final cardRadius = isGlass ? 18.0 : 14.0;
 
     final colorScheme = ColorScheme(
@@ -404,17 +404,26 @@ class CoreDeckTheme {
         style: ButtonStyle(
           backgroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) {
-              return m.primary.withValues(alpha: isDark ? 0.18 : 0.14);
+              return m.primary.withValues(alpha: isGlass ? (isDark ? 0.22 : 0.16) : (isDark ? 0.18 : 0.14));
             }
-            return m.bg;
+            return isGlass
+                ? (isDark ? Colors.white.withValues(alpha: 0.04) : Colors.white.withValues(alpha: 0.55))
+                : m.bg;
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return m.primary;
             return m.secondary;
           }),
-          side: WidgetStatePropertyAll(BorderSide(color: m.border, width: 1)),
+          side: WidgetStatePropertyAll(
+            BorderSide(
+              color: isGlass
+                  ? (isDark ? Colors.white.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.85))
+                  : m.border,
+              width: 1,
+            ),
+          ),
           shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(isGlass ? 12 : 10)),
           ),
         ),
       ),

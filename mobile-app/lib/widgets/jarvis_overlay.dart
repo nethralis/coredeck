@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../core/auto_hide_tab_prefs.dart';
@@ -33,14 +34,24 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   static const double _orbCanvasSize = 104.0;
   static const double _edgeMargin = 0.0;
   static const double _navClearance = 82.0;
+  static const double _holdScaleTarget = 1.22;
+  static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
+  static const SpringDescription _orbHoldSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 360.0,
+    damping: 22.0,
+  );
 
   late final AnimationController _snapCtrl;
   late final AnimationController _auraCtrl;
+  late final AnimationController _holdFillCtrl;
+  late final AnimationController _holdScaleCtrl;
   final ValueNotifier<Offset?> _liveDragPos = ValueNotifier<Offset?>(null);
   Animation<Offset>? _snapAnim;
   bool _isDragging = false;
   bool _idleDimmed = false;
   bool _inlineChatOpen = false;
+  bool _lastHoldVisual = false;
   Timer? _idleDimTimer;
   Size _lastViewport = Size.zero;
   EdgeInsets _lastSafePadding = EdgeInsets.zero;
@@ -80,9 +91,31 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         final dtSec = ((now - _lastTick).inMicroseconds / 1e6).clamp(0.0, 0.05);
         _lastTick = now;
         final state = widget.controller.visualState;
-        final radPerSec = state == JarvisVisualState.listening ? 5.1 : 3.0;
+        final radPerSec = (state == JarvisVisualState.listening || widget.controller.isHoldRecording)
+            ? 5.2
+            : 3.0;
         _phaseT += radPerSec * dtSec;
       });
+
+    // Hold-only internal liquid rise + drain controller (strictly 0% idle CPU)
+    _holdFillCtrl = AnimationController(
+      vsync: this,
+      value: 0.0,
+      duration: const Duration(milliseconds: 360),
+      reverseDuration: const Duration(milliseconds: 180),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed) {
+          _syncAuraAnimation();
+        }
+      });
+
+    // Subtle spring scale-up (1.22x) strictly while holding the Nara Orb
+    _holdScaleCtrl = AnimationController(
+      vsync: this,
+      value: 1.0,
+      lowerBound: 0.85,
+      upperBound: 1.35,
+    );
 
     widget.controller.addListener(_onControllerUpdated);
     widget.controller.activeVideoBounds.addListener(_onBoundsChanged);
@@ -98,6 +131,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     widget.controller.activeVideoBounds.removeListener(_onBoundsChanged);
     _snapCtrl.dispose();
     _auraCtrl.dispose();
+    _holdFillCtrl.dispose();
+    _holdScaleCtrl.dispose();
     _liveDragPos.dispose();
     super.dispose();
   }
@@ -130,8 +165,44 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     });
   }
 
+  void _syncHoldLiquid(bool holding) {
+    if (holding == _lastHoldVisual) return;
+    _lastHoldVisual = holding;
+    if (mounted && MediaQuery.disableAnimationsOf(context)) {
+      _holdFillCtrl.value = holding ? 1.0 : 0.0;
+      _holdScaleCtrl.value = 1.0;
+      return;
+    }
+    if (holding) {
+      _holdFillCtrl.animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 360),
+        curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+      );
+      _holdScaleCtrl.animateWith(
+        SpringSimulation(_orbHoldSpring, _holdScaleCtrl.value, _holdScaleTarget, 0.4),
+      );
+    } else {
+      _holdFillCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 180),
+        curve: _emilEaseOut,
+      );
+      _holdScaleCtrl.animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 180),
+        curve: _emilEaseOut,
+      );
+    }
+  }
+
   void _syncAuraAnimation() {
-    final active = widget.controller.isActive && !widget.controller.isChatSheetOpen;
+    final ctrl = widget.controller;
+    final holding = ctrl.isHoldRecording && !ctrl.isChatSheetOpen;
+    _syncHoldLiquid(holding);
+
+    final active = (ctrl.isActive || holding || _holdFillCtrl.value > 0.001) &&
+        !ctrl.isChatSheetOpen;
     if (active) {
       _idleDimTimer?.cancel();
       if (_idleDimmed && mounted) setState(() => _idleDimmed = false);
@@ -143,7 +214,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       if (_auraCtrl.isAnimating) {
         _auraCtrl.stop();
       }
-      if (!widget.controller.isChatSheetOpen) {
+      if (!ctrl.isChatSheetOpen) {
         _armIdleDimTimer();
       }
     }
@@ -263,85 +334,87 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     ({String id, String label, bool canStop}) activity,
     Color accent,
   ) {
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 5, 6, 5),
-        decoration: BoxDecoration(
-          color: const Color(0xF214161B),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: accent.withValues(alpha: 0.48),
-            width: 1.0,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.42),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
+    return RepaintBoundary(
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+          decoration: BoxDecoration(
+            color: const Color(0xF20F1218),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.42),
+              width: 1.0,
             ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 13,
-              height: 13,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.9,
-                valueColor: AlwaysStoppedAnimation<Color>(accent),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                activity.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            if (activity.canStop) ...[
-              const SizedBox(width: 8),
-              InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  ctrl.stopLiveActivity();
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEF4444).withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: const Color(0xFFEF4444).withValues(alpha: 0.55),
-                    ),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
-                      SizedBox(width: 3),
-                      Text(
-                        'Stop',
-                        style: TextStyle(
-                          color: Color(0xFFFCA5A5),
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.46),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
               ),
             ],
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.9,
+                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  activity.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFF1F5F9),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (activity.canStop) ...[
+                const SizedBox(width: 8),
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    ctrl.stopLiveActivity();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.50),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                        SizedBox(width: 4),
+                        Text(
+                          'Stop',
+                          style: TextStyle(
+                            color: Color(0xFFFCA5A5),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -588,31 +661,32 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   _buildLiveActivityPill(context, ctrl, liveActivity, themePrimary),
                                   const SizedBox(height: 6),
                                 ],
-                                Material(
-                                  color: Colors.transparent,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 200),
-                                    curve: Curves.easeOutCubic,
-                                    padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xF414161B),
-                                      borderRadius: BorderRadius.circular(
-                                        state == JarvisVisualState.confirming ? 16 : 22,
-                                      ),
-                                      border: Border.all(
-                                        color: isAmber
-                                            ? const Color(0xFFF59E0B).withValues(alpha: 0.6)
-                                            : accent.withValues(alpha: 0.35),
-                                        width: 1.1,
-                                      ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(alpha: 0.50),
-                                          blurRadius: 18,
-                                          offset: const Offset(0, 6),
+                                RepaintBoundary(
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 180),
+                                      curve: _emilEaseOut,
+                                      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xF50E1117),
+                                        borderRadius: BorderRadius.circular(
+                                          state == JarvisVisualState.confirming ? 18 : 22,
                                         ),
-                                      ],
-                                    ),
+                                        border: Border.all(
+                                          color: isAmber
+                                              ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                              : Colors.white.withValues(alpha: 0.13),
+                                          width: 1.0,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(alpha: 0.52),
+                                            blurRadius: 20,
+                                            offset: const Offset(0, 8),
+                                          ),
+                                        ],
+                                      ),
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -788,7 +862,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                       'Ya (${ctrl.confirmCountdownSec}s)',
                                                       style: const TextStyle(
                                                         fontSize: 12.5,
-                                                        fontWeight: FontWeight.w700,
+                                                        fontWeight: FontWeight.w600,
                                                       ),
                                                     ),
                                                   ),
@@ -801,6 +875,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                     ),
                                   ),
                                 ),
+                              ),
                               ],
                             ),
                           ),
@@ -986,21 +1061,33 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               : AnimatedOpacity(
                                   duration: const Duration(milliseconds: 180),
                                   opacity: isActive || _isDragging ? 1.0 : orbOpacity,
-                                  child: AnimatedScale(
-                                    scale: _isDragging ? 1.12 : (ctrl.isHoldRecording ? 1.06 : 1.0),
-                                    duration: const Duration(milliseconds: 160),
-                                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                                  child: AnimatedBuilder(
+                                    animation: _holdScaleCtrl,
+                                    builder: (_, child) {
+                                      final scale = _isDragging
+                                          ? 1.12
+                                          : _holdScaleCtrl.value;
+                                      return Transform.scale(
+                                        scale: scale,
+                                        alignment: Alignment.center,
+                                        child: child,
+                                      );
+                                    },
                                     child: Stack(
                                       alignment: Alignment.center,
                                       children: [
                                         Positioned.fill(
-                                          child: isActive
+                                          child: (isActive || _holdFillCtrl.value > 0.001)
                                               ? AnimatedBuilder(
-                                                  animation: _auraCtrl,
+                                                  animation: Listenable.merge([
+                                                    _auraCtrl,
+                                                    _holdFillCtrl,
+                                                  ]),
                                                   builder: (_, __) => _buildOrbCanvas(
                                                     t: _phaseT,
                                                     state: state,
                                                     soundLevel: ctrl.soundLevel,
+                                                    holdProgress: _holdFillCtrl.value,
                                                     isAmber: isAmber,
                                                     primaryColor: themePrimary,
                                                   ),
@@ -1009,6 +1096,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                   t: 0.4,
                                                   state: JarvisVisualState.idle,
                                                   soundLevel: 0.0,
+                                                  holdProgress: 0.0,
                                                   isAmber: false,
                                                   primaryColor: themePrimary,
                                                 ),
@@ -1034,14 +1122,17 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     required double t,
     required JarvisVisualState state,
     required double soundLevel,
+    required double holdProgress,
     required bool isAmber,
     required Color primaryColor,
   }) {
-    final isIdle = state == JarvisVisualState.idle;
-    final isListen = state == JarvisVisualState.listening;
+    final isIdle = state == JarvisVisualState.idle && holdProgress <= 0.001;
+    final isListen = state == JarvisVisualState.listening || holdProgress > 0.001;
     final ampScale = isIdle
         ? 0.22
-        : (isListen ? (0.65 + soundLevel * 0.65).clamp(0.65, 1.35) : 0.60);
+        : (isListen
+            ? (0.65 + soundLevel * 0.65 + holdProgress * 0.22).clamp(0.65, 1.48)
+            : 0.60);
     final speakPulse = (state == JarvisVisualState.speaking || state == JarvisVisualState.success)
         ? 1.0 + 0.035 * math.sin(t * 2.2)
         : 1.0;
@@ -1052,6 +1143,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         painter: NaraOrbPainter(
           t: t,
           ampScale: ampScale,
+          holdProgress: holdProgress,
+          soundLevel: soundLevel,
           isIdle: isIdle,
           isAmber: isAmber,
           primaryColor: primaryColor,
@@ -1063,12 +1156,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
 /// Signature Nara Orb painter (shared by `JarvisOverlay` and `NaraChatSheet`):
 /// - Soft radial outer halo driven by theme primary
-/// - Dark glass center core (#1B2430 -> #0C0F14)
+/// - Dark glass center core (#1B2430 -> #0A0D13) with subtle top-lens specular reflection
 /// - 2 breathing aurora blobs clipped inside the glass core
+/// - **Hold-Only Liquid Wave Core (`holdProgress > 0`)**: dual-crest rising liquid fill
+///   with luminous meniscus highlight + breathing outer liquid halo ring (0% CPU when idle!)
 /// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (96 steps, glow + crisp stroke)
 class NaraOrbPainter extends CustomPainter {
   final double t;
   final double ampScale;
+  final double holdProgress;
+  final double soundLevel;
   final bool isIdle;
   final bool isAmber;
   final Color primaryColor;
@@ -1076,6 +1173,8 @@ class NaraOrbPainter extends CustomPainter {
   const NaraOrbPainter({
     required this.t,
     required this.ampScale,
+    this.holdProgress = 0.0,
+    this.soundLevel = 0.0,
     required this.isIdle,
     required this.isAmber,
     required this.primaryColor,
@@ -1089,40 +1188,48 @@ class NaraOrbPainter extends CustomPainter {
     final cy = h / 2.0;
     final s = math.min(w, h) / 128.0;
     final r = 42.0 * s;
+    final hold = holdProgress.clamp(0.0, 1.0);
 
     final c1 = isAmber ? const Color(0xFFF59E0B) : primaryColor;
-    final c2 = isAmber ? const Color(0xFFFBBF24) : Color.lerp(primaryColor, const Color(0xFF22D3EE), 0.35)!;
-    final c3 = isAmber ? const Color(0xFFFDE68A) : Color.lerp(primaryColor, Colors.white, 0.55)!;
+    final c2 = isAmber
+        ? const Color(0xFFFBBF24)
+        : Color.lerp(primaryColor, const Color(0xFF22D3EE), 0.38)!;
+    final c3 = isAmber
+        ? const Color(0xFFFDE68A)
+        : Color.lerp(primaryColor, Colors.white, 0.58)!;
 
-    // 1. Outer ambient radial glow
-    final glowOpacity = isIdle ? 0.35 : 1.0;
-    final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: (isIdle ? 52.0 : 68.0) * s);
+    // 1. Outer ambient radial glow (expands organically while actively holding)
+    final glowOpacity = isIdle ? 0.32 : (0.92 + 0.16 * hold);
+    final glowRadius = (isIdle ? 52.0 : (66.0 + 10.0 * hold)) * s;
+    final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: glowRadius);
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: [
-          c1.withValues(alpha: 0.28 * glowOpacity),
-          c2.withValues(alpha: 0.12 * glowOpacity),
+          c1.withValues(alpha: (0.28 * glowOpacity).clamp(0.0, 0.45)),
+          c2.withValues(alpha: (0.14 * glowOpacity).clamp(0.0, 0.25)),
           Colors.transparent,
         ],
-        stops: const [0.0, 0.45, 0.72],
+        stops: const [0.0, 0.46, 0.78],
       ).createShader(glowRect);
-    canvas.drawCircle(Offset(cx, cy), (isIdle ? 52.0 : 68.0) * s, glowPaint);
+    canvas.drawCircle(Offset(cx, cy), glowRadius, glowPaint);
 
-    // 2. Soft dark glass center core (#1B2430 -> #0C0F14) + 2 breathing aurora blobs
+    // 2. Soft dark glass center core (#1B2430 -> #0A0D13) + aurora blobs + Hold-Only Rising Liquid
     canvas.save();
-    final corePath = Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r - 2.0 * s));
+    final innerR = r - 2.0 * s;
+    final coreRect = Rect.fromCircle(center: Offset(cx, cy), radius: innerR);
+    final corePath = Path()..addOval(coreRect);
     canvas.clipPath(corePath);
 
     final bgShader = RadialGradient(
-      center: const Alignment(0.0, -0.24),
-      radius: 1.05,
-      colors: const [Color(0xFF1B2430), Color(0xFF0C0F14)],
+      center: const Alignment(0.0, -0.26),
+      radius: 1.08,
+      colors: const [Color(0xFF1D2736), Color(0xFF0A0D13)],
     ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r));
     canvas.drawCircle(Offset(cx, cy), r, Paint()..shader = bgShader);
 
     // Aurora blob 1
     final b1 = Offset(cx + math.cos(t * 0.7) * 12.0 * s, cy + math.sin(t * 0.9) * 10.0 * s);
-    final b1Alpha = (0.38 * ampScale + 0.08).clamp(0.0, 0.85);
+    final b1Alpha = (0.36 * ampScale + 0.08).clamp(0.0, 0.85);
     canvas.drawCircle(
       b1,
       34.0 * s,
@@ -1133,8 +1240,11 @@ class NaraOrbPainter extends CustomPainter {
     );
 
     // Aurora blob 2
-    final b2 = Offset(cx + math.cos(-t * 0.6 + 2.2) * 14.0 * s, cy + math.sin(-t * 0.8 + 1.1) * 10.0 * s);
-    final b2Alpha = (0.32 * ampScale + 0.05).clamp(0.0, 0.80);
+    final b2 = Offset(
+      cx + math.cos(-t * 0.6 + 2.2) * 14.0 * s,
+      cy + math.sin(-t * 0.8 + 1.1) * 10.0 * s,
+    );
+    final b2Alpha = (0.30 * ampScale + 0.05).clamp(0.0, 0.78);
     canvas.drawCircle(
       b2,
       30.0 * s,
@@ -1143,9 +1253,61 @@ class NaraOrbPainter extends CustomPainter {
           colors: [c2.withValues(alpha: b2Alpha), c2.withValues(alpha: 0.0)],
         ).createShader(Rect.fromCircle(center: b2, radius: 30.0 * s)),
     );
+
+    // Hold-Only Internal Rising Liquid Fill (strictly 0 draw cost when hold == 0)
+    if (hold > 0.001) {
+      _drawInternalRisingLiquid(
+        canvas,
+        cx: cx,
+        cy: cy,
+        innerR: innerR,
+        s: s,
+        hold: hold,
+        c1: c1,
+        c2: c2,
+        c3: c3,
+      );
+    }
+
+    // Subtle top-crescent glass lens specular sheen
+    final sheenRect = Rect.fromCenter(
+      center: Offset(cx, cy - innerR * 0.56),
+      width: innerR * 1.38,
+      height: innerR * 0.72,
+    );
+    canvas.drawOval(
+      sheenRect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: isIdle ? 0.12 : 0.18),
+            Colors.transparent,
+          ],
+        ).createShader(sheenRect),
+    );
     canvas.restore();
 
-    // 3. 3 organic perimeter wave rings
+    // 3. Breathing outer liquid halo ring (ONLY while actively holding)
+    if (hold > 0.001) {
+      final breath = 0.5 + 0.5 * math.sin(t * 2.4);
+      _drawEdgeWaveRing(
+        canvas,
+        cx: cx,
+        cy: cy,
+        baseR: r + (7.5 + 4.5 * breath) * hold * s,
+        phase: -t * 1.7,
+        amp: (4.8 + 2.4 * soundLevel) * hold * s,
+        lobes: 4,
+        color: c2,
+        alpha: (0.44 * hold * (0.72 + 0.28 * breath)).clamp(0.0, 0.55),
+        lineWidth: 1.8 * s,
+        blurSigma: 7.0 * s,
+      );
+    }
+
+    // 4. 3 organic perimeter wave rings
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
@@ -1155,8 +1317,8 @@ class NaraOrbPainter extends CustomPainter {
       amp: 5.2 * ampScale * s,
       lobes: 3,
       color: c1,
-      alpha: isIdle ? 0.45 : 0.92,
-      lineWidth: 2.4 * s,
+      alpha: isIdle ? 0.45 : 0.94,
+      lineWidth: (2.3 + 0.4 * hold) * s,
       blurSigma: 6.0 * s,
     );
     _drawEdgeWaveRing(
@@ -1168,7 +1330,7 @@ class NaraOrbPainter extends CustomPainter {
       amp: 4.4 * ampScale * s,
       lobes: 4,
       color: c2,
-      alpha: isIdle ? 0.30 : 0.78,
+      alpha: isIdle ? 0.30 : 0.80,
       lineWidth: 2.0 * s,
       blurSigma: 5.5 * s,
     );
@@ -1181,9 +1343,111 @@ class NaraOrbPainter extends CustomPainter {
       amp: 3.0 * ampScale * s,
       lobes: 5,
       color: c3,
-      alpha: isIdle ? 0.20 : 0.60,
+      alpha: isIdle ? 0.20 : 0.62,
       lineWidth: 1.4 * s,
       blurSigma: 4.5 * s,
+    );
+  }
+
+  void _drawInternalRisingLiquid(
+    Canvas canvas, {
+    required double cx,
+    required double cy,
+    required double innerR,
+    required double s,
+    required double hold,
+    required Color c1,
+    required Color c2,
+    required Color c3,
+  }) {
+    final left = cx - innerR - 2.0 * s;
+    final right = cx + innerR + 2.0 * s;
+    final bottom = cy + innerR + 2.0 * s;
+    final span = right - left;
+
+    // Smoothly rises from bottom edge to ~72% full (+ subtle reactive lift from voice level)
+    final fillRatio = (hold * 0.72 + soundLevel * 0.14 * hold).clamp(0.0, 0.88);
+    final baseY = (cy + innerR) - (innerR * 2.0) * fillRatio;
+    final waveAmp = (3.4 + soundLevel * 3.8) * s * (0.45 + 0.55 * hold);
+    const steps = 36;
+
+    // Back translucent liquid wave
+    final backPath = Path()..moveTo(left, bottom);
+    for (int i = 0; i <= steps; i++) {
+      final frac = i / steps;
+      final x = left + frac * span;
+      final y = baseY -
+          1.6 * s +
+          math.sin(frac * math.pi * 2.2 - t * 2.3 + 1.1) * (waveAmp * 0.72);
+      backPath.lineTo(x, y);
+    }
+    backPath
+      ..lineTo(right, bottom)
+      ..close();
+
+    canvas.drawPath(
+      backPath,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            c2.withValues(alpha: 0.34 * hold),
+            c1.withValues(alpha: 0.18 * hold),
+          ],
+        ).createShader(Rect.fromLTRB(left, baseY - waveAmp, right, bottom)),
+    );
+
+    // Front rich liquid wave + specular meniscus crest
+    final frontPath = Path()..moveTo(left, bottom);
+    final crestPath = Path();
+    for (int i = 0; i <= steps; i++) {
+      final frac = i / steps;
+      final x = left + frac * span;
+      final y = baseY +
+          math.sin(frac * math.pi * 2.4 + t * 2.9) * waveAmp +
+          math.cos(frac * math.pi * 3.8 - t * 1.9) * (waveAmp * 0.28);
+      frontPath.lineTo(x, y);
+      if (i == 0) {
+        crestPath.moveTo(x, y);
+      } else {
+        crestPath.lineTo(x, y);
+      }
+    }
+    frontPath
+      ..lineTo(right, bottom)
+      ..close();
+
+    canvas.drawPath(
+      frontPath,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            c1.withValues(alpha: 0.52 * hold),
+            c2.withValues(alpha: 0.28 * hold),
+          ],
+        ).createShader(Rect.fromLTRB(left, baseY - waveAmp, right, bottom)),
+    );
+
+    // Crisp luminous meniscus highlight along the rising liquid crest
+    canvas.drawPath(
+      crestPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6 * s
+        ..strokeCap = StrokeCap.round
+        ..shader = LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [
+            c2.withValues(alpha: 0.15 * hold),
+            c3.withValues(alpha: 0.85 * hold),
+            Colors.white.withValues(alpha: 0.78 * hold),
+            c2.withValues(alpha: 0.20 * hold),
+          ],
+        ).createShader(Rect.fromLTWH(left, baseY - waveAmp, span, waveAmp * 2 + 2)),
     );
   }
 
@@ -1235,6 +1499,8 @@ class NaraOrbPainter extends CustomPainter {
   bool shouldRepaint(covariant NaraOrbPainter oldDelegate) {
     return oldDelegate.t != t ||
         oldDelegate.ampScale != ampScale ||
+        oldDelegate.holdProgress != holdProgress ||
+        oldDelegate.soundLevel != soundLevel ||
         oldDelegate.isIdle != isIdle ||
         oldDelegate.isAmber != isAmber ||
         oldDelegate.primaryColor != primaryColor;

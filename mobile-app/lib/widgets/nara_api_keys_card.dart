@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
+import '../core/ui_style_prefs.dart';
+import 'glass_surface.dart';
+import 'tactile_press.dart';
 
 /// Multi-provider AI configuration & live quota/usage card for Nara:
 /// Gemini (Live Voice + Text/Vision), OpenRouter (:free models), and Groq (fast text/routing),
@@ -102,9 +105,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       List<NaraProviderUsageModel> usage = _usage;
       try {
         usage = await _deckService.getNaraUsage();
-      } catch (_) {
-        // Older agent builds may not expose /api/v1/nara/usage yet; fail softly.
-      }
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _config = cfg;
@@ -152,25 +153,19 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     required String groq,
   }) {
     if (gemini.isNotEmpty) {
-      if (gemini.length < 16) {
-        return 'Gemini API Key terlalu pendek.';
-      }
+      if (gemini.length < 16) return 'Gemini API Key terlalu pendek.';
       if (!gemini.startsWith('AQ') && !gemini.startsWith('AIza')) {
         return 'Format Gemini API Key umumnya diawali AQ... atau AIza...';
       }
     }
     if (openRouter.isNotEmpty) {
-      if (openRouter.length < 16) {
-        return 'OpenRouter API Key terlalu pendek.';
-      }
+      if (openRouter.length < 16) return 'OpenRouter API Key terlalu pendek.';
       if (!openRouter.startsWith('sk-or-')) {
         return 'Format OpenRouter API Key umumnya diawali sk-or-...';
       }
     }
     if (groq.isNotEmpty) {
-      if (groq.length < 16) {
-        return 'Groq API Key terlalu pendek.';
-      }
+      if (groq.length < 16) return 'Groq API Key terlalu pendek.';
       if (!groq.startsWith('gsk_')) {
         return 'Format Groq API Key umumnya diawali gsk_...';
       }
@@ -302,12 +297,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
   }
 
   static String _formatTokens(int tokens) {
-    if (tokens >= 1000000) {
-      return '${(tokens / 1000000).toStringAsFixed(1)}M';
-    }
-    if (tokens >= 1000) {
-      return '${(tokens / 1000).toStringAsFixed(1)}K';
-    }
+    if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(1)}M';
+    if (tokens >= 1000) return '${(tokens / 1000).toStringAsFixed(1)}K';
     return '$tokens';
   }
 
@@ -324,6 +315,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
     final online = widget.connectionManager.status.isOnline;
     final cfg = _config;
 
@@ -343,319 +336,318 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         : (configuredCount > 0 ? cs.primary : const Color(0xFFF59E0B));
 
     final visibleUsage = _usage.where((u) => u.configured).toList();
+    final innerSurface = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.045)
+            : Colors.white.withValues(alpha: 0.56))
+        : theme.scaffoldBackgroundColor;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Header
-            Row(
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(Icons.key_rounded, size: 18, color: cs.primary),
+    return GlassSurface(
+      enableBlur: false,
+      borderRadius: BorderRadius.circular(20),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          Row(
+            children: [
+              Icon(Icons.key_rounded, size: 18, color: cs.primary),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'API Keys & Kuota AI',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Nara AI Providers',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        'Gemini, OpenRouter (:free), dan Groq tersimpan via DPAPI',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.secondary,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: badgeColor.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: badgeColor.withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Text(
-                    badgeText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: badgeColor,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            // Live Usage & Countdown Reset Section
-            if (online && visibleUsage.isNotEmpty) ...[
-              const SizedBox(height: 14),
+              ),
+              const SizedBox(width: 8),
               Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
-                  color: theme.scaffoldBackgroundColor,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.dividerColor),
+                  color: badgeColor.withValues(alpha: isDark ? 0.16 : 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: badgeColor.withValues(alpha: 0.36),
+                    width: 0.85,
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.data_usage_rounded,
-                            size: 14, color: cs.primary),
-                        const SizedBox(width: 6),
-                        const Expanded(
-                          child: Text(
-                            'Pemakaian Kuota Harian',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
+                child: Text(
+                  badgeText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: badgeColor,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // Live Daily Quota Usage Panel
+          if (online && visibleUsage.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: innerSurface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isGlass
+                      ? (isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.white.withValues(alpha: 0.72))
+                      : theme.dividerColor,
+                  width: 0.85,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.data_usage_rounded, size: 14, color: cs.primary),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          'Kuota Harian',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    for (int i = 0; i < visibleUsage.length; i++) ...[
-                      if (i > 0) ...[
-                        const SizedBox(height: 10),
-                        Divider(height: 1, color: theme.dividerColor),
-                        const SizedBox(height: 10),
-                      ],
-                      _buildUsageRow(context, visibleUsage[i]),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-
-            const SizedBox(height: 14),
-
-            // Provider preference selector (2x2 clean grid -> zero overflow on 360dp!)
-            Text(
-              'Prioritas Provider',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: cs.secondary,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                _ProviderOptionChip(
-                  label: 'Auto',
-                  selected: _selectedProvider == 'auto',
-                  enabled: online && !_saving,
-                  onTap: () => setState(() => _selectedProvider = 'auto'),
-                ),
-                const SizedBox(width: 6),
-                _ProviderOptionChip(
-                  label: 'Gemini',
-                  selected: _selectedProvider == 'gemini',
-                  enabled: online && !_saving,
-                  onTap: () => setState(() => _selectedProvider = 'gemini'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                _ProviderOptionChip(
-                  label: 'OpenRouter',
-                  selected: _selectedProvider == 'openrouter',
-                  enabled: online && !_saving,
-                  onTap: () => setState(() => _selectedProvider = 'openrouter'),
-                ),
-                const SizedBox(width: 6),
-                _ProviderOptionChip(
-                  label: 'Groq',
-                  selected: _selectedProvider == 'groq',
-                  enabled: online && !_saving,
-                  onTap: () => setState(() => _selectedProvider = 'groq'),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 14),
-
-            // 1. Gemini API Key (Primary Live Voice + Text/Vision)
-            _buildKeyField(
-              context,
-              title: 'Gemini API Key (Live Voice & Vision)',
-              controller: _geminiCtrl,
-              configured: cfg?.geminiConfigured == true,
-              hint: cfg?.geminiKeyHint,
-              placeholder: 'Masukkan key AQ... atau AIza...',
-              icon: Icons.auto_awesome_rounded,
-              obscure: _obscureGemini,
-              enabled: online && !_saving,
-              onToggleObscure: () =>
-                  setState(() => _obscureGemini = !_obscureGemini),
-              onClearKey: online && !_saving && cfg?.geminiConfigured == true
-                  ? () => _clearKey('gemini')
-                  : null,
-            ),
-
-            const SizedBox(height: 12),
-
-            // 2. OpenRouter API Key (:free models)
-            _buildKeyField(
-              context,
-              title: 'OpenRouter API Key (Model :free)',
-              controller: _openRouterCtrl,
-              configured: cfg?.openRouterConfigured == true,
-              hint: cfg?.openRouterKeyHint,
-              placeholder: 'Masukkan key sk-or-...',
-              icon: Icons.hub_outlined,
-              obscure: _obscureOpenRouter,
-              enabled: online && !_saving,
-              onToggleObscure: () =>
-                  setState(() => _obscureOpenRouter = !_obscureOpenRouter),
-              onClearKey:
-                  online && !_saving && cfg?.openRouterConfigured == true
-                      ? () => _clearKey('openrouter')
-                      : null,
-            ),
-
-            const SizedBox(height: 12),
-
-            // 3. Groq API Key (Fast text/routing)
-            _buildKeyField(
-              context,
-              title: 'Groq API Key (Fast Text & Routing)',
-              controller: _groqCtrl,
-              configured: cfg?.groqConfigured == true,
-              hint: cfg?.groqKeyHint,
-              placeholder: 'Masukkan key gsk_...',
-              icon: Icons.bolt_rounded,
-              obscure: _obscureGroq,
-              enabled: online && !_saving,
-              onToggleObscure: () =>
-                  setState(() => _obscureGroq = !_obscureGroq),
-              onClearKey: online && !_saving && cfg?.groqConfigured == true
-                  ? () => _clearKey('groq')
-                  : null,
-            ),
-
-            if (_statusMessage != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: (_statusIsError ? const Color(0xFFF87171) : cs.primary)
-                      .withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color:
-                        (_statusIsError ? const Color(0xFFF87171) : cs.primary)
-                            .withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      _statusIsError
-                          ? Icons.error_outline_rounded
-                          : Icons.check_circle_outline_rounded,
-                      size: 15,
-                      color:
-                          _statusIsError ? const Color(0xFFF87171) : cs.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _statusMessage!,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: _statusIsError
-                              ? const Color(0xFFF87171)
-                              : cs.onSurface,
-                        ),
                       ),
-                    ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  for (int i = 0; i < visibleUsage.length; i++) ...[
+                    if (i > 0) ...[
+                      const SizedBox(height: 10),
+                      Divider(
+                        height: 1,
+                        color: theme.dividerColor.withValues(alpha: 0.55),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    _buildUsageRow(context, visibleUsage[i]),
                   ],
-                ),
+                ],
               ),
-            ],
-
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(Icons.lock_outline_rounded, size: 14, color: cs.secondary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Dikirim terenkripsi via HMAC dan disimpan lokal di Windows DPAPI.',
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(color: cs.secondary, fontSize: 11),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                IconButton(
-                  tooltip: 'Segarkan status dan kuota dari PC',
-                  onPressed: online && !_loading && !_saving ? _loadAll : null,
-                  icon: const Icon(Icons.refresh_rounded, size: 19),
-                ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: online && !_saving ? _saveConfig : null,
-                    icon: _saving
-                        ? SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: cs.onPrimary,
-                            ),
-                          )
-                        : const Icon(Icons.save_rounded, size: 17),
-                    label: Text(
-                      _saving ? 'Menyimpan...' : 'Simpan Pengaturan AI',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ],
             ),
           ],
-        ),
+
+          const SizedBox(height: 16),
+
+          // Provider Priority Selector (2x2 clean grid)
+          Text(
+            'Prioritas provider',
+            style: TextStyle(
+              fontSize: 12,
+              color: cs.secondary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _ProviderOptionChip(
+                label: 'Auto',
+                selected: _selectedProvider == 'auto',
+                enabled: online && !_saving,
+                onTap: () => setState(() => _selectedProvider = 'auto'),
+              ),
+              const SizedBox(width: 8),
+              _ProviderOptionChip(
+                label: 'Gemini',
+                selected: _selectedProvider == 'gemini',
+                enabled: online && !_saving,
+                onTap: () => setState(() => _selectedProvider = 'gemini'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _ProviderOptionChip(
+                label: 'OpenRouter',
+                selected: _selectedProvider == 'openrouter',
+                enabled: online && !_saving,
+                onTap: () => setState(() => _selectedProvider = 'openrouter'),
+              ),
+              const SizedBox(width: 8),
+              _ProviderOptionChip(
+                label: 'Groq',
+                selected: _selectedProvider == 'groq',
+                enabled: online && !_saving,
+                onTap: () => setState(() => _selectedProvider = 'groq'),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          // 1. Gemini API Key
+          _buildKeyField(
+            context,
+            title: 'Gemini (Live Voice & Vision)',
+            controller: _geminiCtrl,
+            configured: cfg?.geminiConfigured == true,
+            hint: cfg?.geminiKeyHint,
+            placeholder: 'Key AQ... atau AIza...',
+            icon: Icons.graphic_eq_rounded,
+            obscure: _obscureGemini,
+            enabled: online && !_saving,
+            onToggleObscure: () =>
+                setState(() => _obscureGemini = !_obscureGemini),
+            onClearKey: online && !_saving && cfg?.geminiConfigured == true
+                ? () => _clearKey('gemini')
+                : null,
+          ),
+
+          const SizedBox(height: 12),
+
+          // 2. OpenRouter API Key
+          _buildKeyField(
+            context,
+            title: 'OpenRouter (Model :free)',
+            controller: _openRouterCtrl,
+            configured: cfg?.openRouterConfigured == true,
+            hint: cfg?.openRouterKeyHint,
+            placeholder: 'Key sk-or-...',
+            icon: Icons.hub_outlined,
+            obscure: _obscureOpenRouter,
+            enabled: online && !_saving,
+            onToggleObscure: () =>
+                setState(() => _obscureOpenRouter = !_obscureOpenRouter),
+            onClearKey:
+                online && !_saving && cfg?.openRouterConfigured == true
+                    ? () => _clearKey('openrouter')
+                    : null,
+          ),
+
+          const SizedBox(height: 12),
+
+          // 3. Groq API Key
+          _buildKeyField(
+            context,
+            title: 'Groq (Fast Text & Routing)',
+            controller: _groqCtrl,
+            configured: cfg?.groqConfigured == true,
+            hint: cfg?.groqKeyHint,
+            placeholder: 'Key gsk_...',
+            icon: Icons.bolt_rounded,
+            obscure: _obscureGroq,
+            enabled: online && !_saving,
+            onToggleObscure: () =>
+                setState(() => _obscureGroq = !_obscureGroq),
+            onClearKey: online && !_saving && cfg?.groqConfigured == true
+                ? () => _clearKey('groq')
+                : null,
+          ),
+
+          if (_statusMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: (_statusIsError ? cs.error : cs.primary)
+                    .withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (_statusIsError ? cs.error : cs.primary)
+                      .withValues(alpha: 0.34),
+                  width: 0.9,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    _statusIsError
+                        ? Icons.error_outline_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 15,
+                    color: _statusIsError ? cs.error : cs.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _statusMessage!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _statusIsError ? cs.error : cs.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(Icons.lock_outline_rounded, size: 13.5, color: cs.secondary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Terenkripsi HMAC, tersimpan lokal di Windows DPAPI.',
+                  style: TextStyle(color: cs.secondary, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              SizedBox(
+                width: 40,
+                height: 42,
+                child: IconButton(
+                  tooltip: 'Segarkan status dan kuota',
+                  onPressed: online && !_loading && !_saving ? _loadAll : null,
+                  icon: _loading
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: cs.primary,
+                          ),
+                        )
+                      : const Icon(Icons.refresh_rounded, size: 19),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: online && !_saving ? _saveConfig : null,
+                  icon: _saving
+                      ? SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: cs.onPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.save_rounded, size: 17),
+                  label: Text(
+                    _saving ? 'Menyimpan...' : 'Simpan Pengaturan AI',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -669,8 +661,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         : (pct >= 75 ? const Color(0xFFF59E0B) : cs.primary);
     final resetSec = _remainingResetSeconds(item);
     final tokenStats = item.limitLabel.isNotEmpty
-        ? '${_formatTokens(item.tokensUsed)} tok (${item.requestsUsed} req) · ${item.limitLabel}'
-        : '${_formatTokens(item.tokensUsed)} tok · ${item.requestsUsed} req';
+        ? '${_formatTokens(item.tokensUsed)} tok (${item.requestsUsed} req) / ${item.limitLabel}'
+        : '${_formatTokens(item.tokensUsed)} tok, ${item.requestsUsed} req';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -693,7 +685,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
               '${pct.round()}%',
               style: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 color: barColor,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -706,7 +698,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           child: LinearProgressIndicator(
             value: (pct / 100.0).clamp(0.0, 1.0),
             minHeight: 5,
-            backgroundColor: theme.dividerColor.withValues(alpha: 0.6),
+            backgroundColor: theme.dividerColor.withValues(alpha: 0.5),
             valueColor: AlwaysStoppedAnimation<Color>(barColor),
           ),
         ),
@@ -739,7 +731,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
-                      color: cs.onSurface.withValues(alpha: 0.78),
+                      color: cs.onSurface.withValues(alpha: 0.80),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -809,7 +801,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           decoration: InputDecoration(
             isDense: true,
             hintText: configured
-                ? 'Isi untuk mengganti key (${hint ?? "tersimpan"})'
+                ? 'Ganti key (${hint ?? "tersimpan"})'
                 : placeholder,
             hintStyle: TextStyle(color: cs.secondary, fontSize: 12),
             prefixIcon: Icon(icon, size: 17, color: cs.secondary),
@@ -868,7 +860,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
             decoration: BoxDecoration(
-              color: cs.primary.withValues(alpha: 0.12),
+              color: cs.primary.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Text(
@@ -886,13 +878,12 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         ],
         if (onClear != null) ...[
           const SizedBox(width: 4),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
+          TactilePress(
             onTap: onClear,
+            pressedScale: 0.90,
             child: Padding(
               padding: const EdgeInsets.all(4),
-              child:
-                  Icon(Icons.delete_outline_rounded, size: 16, color: cs.error),
+              child: Icon(Icons.delete_outline_rounded, size: 16, color: cs.error),
             ),
           ),
         ],
@@ -918,23 +909,37 @@ class _ProviderOptionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+
     return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(9),
-        onTap: enabled ? onTap : null,
+      child: TactilePress(
+        enabled: enabled,
+        onTap: onTap,
+        pressedScale: 0.96,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: selected
-                ? cs.primary.withValues(alpha: 0.16)
-                : theme.scaffoldBackgroundColor,
-            borderRadius: BorderRadius.circular(9),
+                ? cs.primary.withValues(alpha: isDark ? 0.20 : 0.14)
+                : (isGlass
+                    ? (isDark
+                        ? Colors.white.withValues(alpha: 0.045)
+                        : Colors.white.withValues(alpha: 0.56))
+                    : theme.scaffoldBackgroundColor),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(
-              color: selected ? cs.primary : theme.dividerColor,
-              width: selected ? 1.2 : 1.0,
+              color: selected
+                  ? cs.primary.withValues(alpha: 0.65)
+                  : (isGlass
+                      ? (isDark
+                          ? Colors.white.withValues(alpha: 0.10)
+                          : Colors.white.withValues(alpha: 0.78))
+                      : theme.dividerColor),
+              width: selected ? 1.2 : 0.9,
             ),
           ),
           child: Text(
@@ -943,8 +948,8 @@ class _ProviderOptionChip extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               color: selected
                   ? cs.primary
                   : cs.onSurface.withValues(alpha: enabled ? 0.85 : 0.45),
