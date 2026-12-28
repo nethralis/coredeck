@@ -26,19 +26,20 @@ Future<void> showNaraChatSheet(BuildContext context, JarvisController controller
   });
 }
 
-/// CoreDeck v0.16.2 Unified Dark Glass Nara Chat Sheet:
-/// - `RepaintBoundary`-wrapped frosted dark glass chrome & static header (60fps locked;
+/// CoreDeck v0.17.0 Unified Translucent Dark Glass Nara Chat Sheet:
+/// - `RepaintBoundary`-wrapped frosted dark glass chrome & static header (120fps locked;
 ///   ZERO `BackdropFilter` inside scrolling message bubbles).
-/// - Clean header (`Nara`, real-state `USB·Xms`/`LAN·Xms` latency badge, Mute Suara Nara toggle,
-///   `ID/EN`, Memory, Clear, `44×44` Close).
-/// - Slim live activity bar directly under the header (spinner + label + Stop, zero chat spam).
-/// - `ShaderMask` soft fade shade (~16px top edge, ~48px bottom edge) over the scrollable chat
-///   list so scrolled messages melt smoothly into the dark glass backdrop behind the floating orb.
-/// - Hold-Only Liquid Wave Halo on the centered floating Nara Orb (internal rising liquid fill +
-///   breathing organic edge wave rings + spring scale-up `1.22x` ONLY while held; 0% idle CPU).
-/// - Vertical Hold gestures: Swipe UP (`↑ Kunci`) hands-free lock, Swipe DOWN (`↓ Buang`) into
-///   animated trash bin.
-/// - Standalone clean pill text field at the very bottom (NO side icons inside the input).
+/// - Clean header (`Nara`, real-state `USB·Xms`/`LAN·Xms` latency badge, active Provider/Model pill,
+///   Mute Suara Nara toggle, `ID/EN`, Memory, Clear, `44×44` Close).
+/// - Slim live activity strip directly under the header (spinner + label + Stop, zero chat spam).
+/// - Smooth multi-stop Top & Bottom `ShaderMask` (`BlendMode.dstIn`) fade over the scrollable chat
+///   list so messages melt seamlessly under the header and above the floating orb (ZERO hard edges).
+/// - Per-bubble mini provider/model label in the bottom corner of every Nara reply bubble.
+/// - Clean compact left `Thinking...` pill (Bug #5: NEVER echoes user text!) and locked assistant
+///   bubbles across hold-to-talk barge-in (Bug #6).
+/// - Separate centered iPhone-like translucent glass Nara Orb above the standalone bottom pill input,
+///   with Hold -> Swipe Up (`↑ Kunci`) / Swipe Down (`↓ Buang`) + haptics (0% idle CPU).
+/// - Strict Zero Emoji Policy (monochrome Material icons only).
 class NaraChatSheet extends StatefulWidget {
   final JarvisController controller;
   final VoidCallback onClose;
@@ -462,10 +463,15 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           final messages = ctrl.messages;
 
           final isListening = state == JarvisVisualState.listening;
-          final isThinking = state == JarvisVisualState.thinking;
+          final isThinking = state == JarvisVisualState.thinking || state == JarvisVisualState.scanning;
           final isSpeaking = state == JarvisVisualState.speaking;
           final isConfirming = state == JarvisVisualState.confirming;
-          final hasLiveBubble = isListening || isThinking || isSpeaking || isConfirming;
+          final lastMsgMatchesSpoken = messages.isNotEmpty &&
+              messages.last.role == NaraMessageRole.assistant &&
+              messages.last.text == ctrl.responseText.trim();
+          final showLiveSpeakingBubble =
+              isSpeaking && (ctrl.liveOutputText.isNotEmpty || !lastMsgMatchesSpoken);
+          final hasLiveBubble = isListening || isThinking || isConfirming || showLiveSpeakingBubble;
 
           final dotColor = switch (state) {
             JarvisVisualState.warning || JarvisVisualState.confirming => const Color(0xFFF59E0B),
@@ -535,31 +541,41 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                   : _buildLiveActivityBar(context, ctrl, liveActivity),
                             ),
 
-                            // 3. Scrollable Chat List wrapped in ShaderMask Soft Fade (~16px top, ~48px bottom)
+                            // 3. Scrollable Chat List wrapped in smooth multi-stop Top & Bottom ShaderMask Fade
                             Expanded(
                               child: messages.isEmpty && !hasLiveBubble
                                   ? _buildEmptyState(context, ctrl, isDark: isDark)
                                   : ShaderMask(
+                                      key: const ValueKey('nara_chat_scroll_shader_mask'),
                                       blendMode: BlendMode.dstIn,
                                       shaderCallback: (Rect bounds) {
                                         final h = bounds.height;
-                                        if (h <= 72) {
+                                        if (h <= 96) {
                                           return const LinearGradient(
                                             colors: [Colors.white, Colors.white],
                                           ).createShader(bounds);
                                         }
-                                        final topStop = (16.0 / h).clamp(0.0, 0.14);
-                                        final bottomStop = (1.0 - 48.0 / h).clamp(0.65, 1.0);
+                                        final topFade = (28.0 / h).clamp(0.0, 0.14);
+                                        final bottomFade = (56.0 / h).clamp(0.0, 0.24);
                                         return LinearGradient(
                                           begin: Alignment.topCenter,
                                           end: Alignment.bottomCenter,
                                           colors: const [
                                             Colors.transparent,
+                                            Color(0x88FFFFFF),
                                             Colors.white,
                                             Colors.white,
+                                            Color(0x88FFFFFF),
                                             Colors.transparent,
                                           ],
-                                          stops: [0.0, topStop, bottomStop, 1.0],
+                                          stops: [
+                                            0.0,
+                                            topFade * 0.45,
+                                            topFade,
+                                            1.0 - bottomFade,
+                                            1.0 - bottomFade * 0.45,
+                                            1.0,
+                                          ],
                                         ).createShader(bounds);
                                       },
                                       child: ListView.builder(
@@ -567,7 +583,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                         physics: const BouncingScrollPhysics(
                                           parent: AlwaysScrollableScrollPhysics(),
                                         ),
-                                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 48),
+                                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 56),
                                         itemCount: messages.length + (hasLiveBubble ? 1 : 0),
                                         itemBuilder: (context, index) {
                                           if (index < messages.length) {
@@ -576,6 +592,10 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                               ctrl,
                                               messages,
                                               index,
+                                              isSpeakingThisBubble: isSpeaking &&
+                                                  !showLiveSpeakingBubble &&
+                                                  index == messages.length - 1 &&
+                                                  lastMsgMatchesSpoken,
                                             );
                                           }
                                           return _buildLiveTurnBubble(context, ctrl);
@@ -604,6 +624,13 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
   }
 
+  IconData _providerIconFor(String label) {
+    final lower = label.toLowerCase();
+    if (lower.contains('live')) return Icons.graphic_eq_rounded;
+    if (lower.contains('groq') || lower == 'local') return Icons.bolt_rounded;
+    return Icons.hub_outlined;
+  }
+
   Widget _buildHeader(
     BuildContext context, {
     required JarvisController ctrl,
@@ -618,6 +645,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final mutedVoice = ctrl.muteNaraVoice;
+    final providerLabel = ctrl.activeProviderLabel;
+    final isLiveBadge = (providerLabel ?? '').toLowerCase().contains('live');
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 6, 8),
@@ -778,6 +807,61 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
               ),
             ],
           ),
+          // Active Provider / Model Badge (bound to real live/REST provider state, overflow-proof)
+          if (providerLabel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 2, 10, 2),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  key: const ValueKey('nara_header_provider_badge'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: isLiveBadge
+                        ? cs.primary.withValues(alpha: isDark ? 0.14 : 0.10)
+                        : (isDark
+                            ? Colors.white.withValues(alpha: 0.06)
+                            : Colors.black.withValues(alpha: 0.045)),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isLiveBadge
+                          ? cs.primary.withValues(alpha: 0.36)
+                          : (isDark
+                              ? Colors.white.withValues(alpha: 0.11)
+                              : theme.dividerColor),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _providerIconFor(providerLabel),
+                        size: 11.5,
+                        color: isLiveBadge ? cs.primary : cs.secondary,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          providerLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.1,
+                            color: isLiveBadge
+                                ? cs.primary
+                                : (isDark
+                                    ? Colors.white.withValues(alpha: 0.78)
+                                    : cs.onSurface.withValues(alpha: 0.78)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -1193,7 +1277,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final isIdle = state == JarvisVisualState.idle && holdProgress <= 0.001;
     final isListen = state == JarvisVisualState.listening || holdProgress > 0.001;
     final ampScale = isIdle
-        ? 0.26
+        ? 0.22
         : (isListen
             ? (0.68 + soundLevel * 0.68 + holdProgress * 0.22).clamp(0.68, 1.50)
             : 0.60);
@@ -1201,19 +1285,15 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
         ? 1.0 + 0.035 * math.sin(t * 2.2)
         : 1.0;
 
-    return Transform.scale(
-      scale: speakPulse,
-      child: CustomPaint(
-        painter: NaraOrbPainter(
-          t: t,
-          ampScale: ampScale,
-          holdProgress: holdProgress,
-          soundLevel: soundLevel,
-          isIdle: isIdle,
-          isAmber: isAmber,
-          primaryColor: primaryColor,
-        ),
-      ),
+    return NaraGlassOrb(
+      t: t,
+      ampScale: ampScale,
+      holdProgress: holdProgress,
+      soundLevel: soundLevel,
+      isIdle: isIdle,
+      isAmber: isAmber,
+      primaryColor: primaryColor,
+      speakPulse: speakPulse,
     );
   }
 
@@ -1364,13 +1444,14 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
   }
 
-  /// Scrolling message bubble (strictly ZERO `BackdropFilter` inside scrolling list for 60fps!).
+  /// Scrolling message bubble (strictly ZERO `BackdropFilter` inside scrolling list for 120fps!).
   Widget _buildMessageBubble(
     BuildContext context,
     JarvisController ctrl,
     List<NaraChatMessage> messages,
-    int index,
-  ) {
+    int index, {
+    bool isSpeakingThisBubble = false,
+  }) {
     final msg = messages[index];
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
@@ -1395,6 +1476,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final isSelected = !isUser && _selectedReplyId == msg.id;
     final isCopied = !isUser && _copiedReplyId == msg.id;
     final precedingPrompt = !isUser ? _findPrecedingUserPrompt(messages, index) : null;
+    final bubbleProviderLabel = !isUser ? msg.providerBadgeLabel : null;
 
     final bubbleContent = Container(
       constraints: const BoxConstraints(maxWidth: 324),
@@ -1408,7 +1490,9 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           bottomRight: const Radius.circular(18),
         ),
         border: Border.all(
-          color: isSelected ? cs.primary.withValues(alpha: 0.60) : borderColor,
+          color: isSelected
+              ? cs.primary.withValues(alpha: 0.60)
+              : (isSpeakingThisBubble ? cs.primary.withValues(alpha: 0.45) : borderColor),
           width: 1,
         ),
         boxShadow: isDark
@@ -1462,18 +1546,54 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
               height: 1.42,
             ),
           ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.bottomRight,
-            child: Text(
-              _formatTime(msg.timestamp),
-              style: TextStyle(
-                fontSize: 10,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                color: isUser ? textColor.withValues(alpha: 0.60) : cs.secondary,
+          const SizedBox(height: 5),
+          if (isUser)
+            Align(
+              alignment: Alignment.bottomRight,
+              child: Text(
+                _formatTime(msg.timestamp),
+                style: TextStyle(
+                  fontSize: 10,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: textColor.withValues(alpha: 0.60),
+                ),
               ),
+            )
+          else
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (isSpeakingThisBubble) ...[
+                  Icon(Icons.volume_up_rounded, size: 12.5, color: cs.primary),
+                  const SizedBox(width: 5),
+                ],
+                if (bubbleProviderLabel != null) ...[
+                  Flexible(
+                    child: Text(
+                      bubbleProviderLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: 0.15,
+                        color: cs.secondary.withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Text(
+                  _formatTime(msg.timestamp),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: cs.secondary.withValues(alpha: 0.85),
+                  ),
+                ),
+              ],
             ),
-          ),
         ],
       ),
     );
@@ -1611,56 +1731,153 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
 
     final isListening = state == JarvisVisualState.listening;
     final isSpeaking = state == JarvisVisualState.speaking;
-    final liveText = isSpeaking
-        ? (ctrl.responseText.isEmpty
-            ? (ctrl.isEnglish ? 'Nara is speaking...' : 'Nara menjawab...')
-            : ctrl.responseText)
-        : (isListening
-            ? (ctrl.liveTranscript.isEmpty
-                ? (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...')
-                : ctrl.liveTranscript)
-            : (ctrl.liveTranscript.isNotEmpty
-                ? ctrl.liveTranscript
-                : (ctrl.isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...')));
+    final isScanning = state == JarvisVisualState.scanning;
+
+    // 1. Clean compact left Thinking/Scanning pill (Bug #5: NEVER echoes user transcript!)
+    if (!isListening && !isSpeaking) {
+      final thinkingLabel = isScanning && ctrl.scanningAppName.isNotEmpty
+          ? (ctrl.isEnglish
+              ? 'Scanning ${ctrl.scanningAppName}...'
+              : 'Memindai ${ctrl.scanningAppName}...')
+          : (ctrl.isEnglish ? 'Thinking...' : 'Memproses...');
+
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          key: const ValueKey('nara_thinking_pill'),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: isDark
+                ? Color.lerp(cs.surface, const Color(0xFF1A2230), 0.36)!.withValues(alpha: 0.88)
+                : cs.surface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: isDark ? Colors.white.withValues(alpha: 0.12) : theme.dividerColor,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: cs.primary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                thinkingLabel,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: cs.secondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 2. Right-aligned live user speech bubble while actively listening
+    if (isListening) {
+      final userLiveText = ctrl.liveTranscript.isEmpty
+          ? (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...')
+          : ctrl.liveTranscript;
+
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          key: const ValueKey('nara_listening_bubble'),
+          margin: const EdgeInsets.only(bottom: 10),
+          constraints: const BoxConstraints(maxWidth: 324),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: cs.primary.withValues(alpha: 0.14),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(18),
+              topRight: Radius.circular(6),
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(18),
+            ),
+            border: Border.all(color: cs.primary.withValues(alpha: 0.42)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.graphic_eq_rounded, size: 15, color: cs.primary),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  userLiveText,
+                  style: TextStyle(fontSize: 13, color: cs.onSurface, height: 1.38),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // 3. Left-aligned streaming live Nara reply bubble (locked permanently into history on barge-in!)
+    final liveReplyText = ctrl.liveOutputText.trim().isNotEmpty
+        ? ctrl.liveOutputText.trim()
+        : (ctrl.isEnglish ? 'Speaking...' : 'Berbicara...');
+    final liveProviderLabel = ctrl.activeProviderLabel ?? 'Gemini Live';
 
     return Align(
-      alignment: isListening ? Alignment.centerRight : Alignment.centerLeft,
+      alignment: Alignment.centerLeft,
       child: Container(
+        key: const ValueKey('nara_speaking_live_bubble'),
         margin: const EdgeInsets.only(bottom: 10),
         constraints: const BoxConstraints(maxWidth: 324),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: isListening
-              ? cs.primary.withValues(alpha: 0.14)
-              : (isDark
-                  ? Color.lerp(cs.surface, const Color(0xFF1A2230), 0.36)!.withValues(alpha: 0.88)
-                  : cs.surface),
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(isListening ? 18 : 6),
-            topRight: Radius.circular(isListening ? 6 : 18),
-            bottomLeft: const Radius.circular(18),
-            bottomRight: const Radius.circular(18),
+          color: isDark
+              ? Color.lerp(cs.surface, const Color(0xFF1A2230), 0.36)!.withValues(alpha: 0.88)
+              : cs.surface,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(6),
+            topRight: Radius.circular(18),
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
           ),
           border: Border.all(color: cs.primary.withValues(alpha: 0.42)),
         ),
-        child: Row(
+        child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isListening)
-              Icon(Icons.graphic_eq_rounded, size: 15, color: cs.primary)
-            else if (isSpeaking)
-              Icon(Icons.volume_up_rounded, size: 15, color: cs.primary)
-            else
-              SizedBox(
-                width: 13,
-                height: 13,
-                child: CircularProgressIndicator(strokeWidth: 2, color: cs.primary),
-              ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                liveText,
-                style: TextStyle(fontSize: 13, color: cs.onSurface, height: 1.38),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(Icons.volume_up_rounded, size: 15, color: cs.primary),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    liveReplyText,
+                    style: TextStyle(fontSize: 13.5, color: cs.onSurface, height: 1.42),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              liveProviderLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 0.15,
+                color: cs.secondary.withValues(alpha: 0.78),
               ),
             ),
           ],

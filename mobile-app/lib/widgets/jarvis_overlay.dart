@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -9,21 +10,26 @@ import '../core/auto_hide_tab_prefs.dart';
 import '../core/jarvis_controller.dart';
 import '../screens/nara/nara_chat_sheet.dart';
 
-/// Global Nara Floating Orb Overlay:
-/// - `NaraOrbPainter`: 3 organic multi-lobe perimeter wave rings with soft glow + dark glass radial core + 2 breathing aurora blobs.
-/// - Idle: stops AnimationController completely (0% CPU/GPU), respects `AutoHideTabController.instance.orbOpacity`, `orbSize`, and `customOrbNormPos`.
-/// - Stays strictly inside active 16:9 2nd Monitor `activeVideoBounds` (BOTH active orb AND collapsed edge tab never leak into black bars) and respects punch-hole SafeArea.
-/// - Suppresses BOTH floating live text pill AND floating overlay orb whenever `controller.isChatSheetOpen == true` (ZERO duplicate orb!).
-/// - Renders ONE sleek live status pill (e.g. `auto_scroll`) with tiny spinner + label + Stop button right above the floating Nara pill (or bottom-center when orb is idle).
+/// Global Nara Floating Orb Overlay (CoreDeck v0.17.0):
+/// - **iPhone-like Translucent Frosted Glass Orb**: subtle `BackdropFilter` + `Colors.white.withOpacity(0.10)`
+///   frosted body + inner specular white top-edge ring `rgba(255,255,255,0.42)` + soft emerald-cyan internal
+///   core glow so the underlying PC Monitor display / HD wallpaper remains faintly visible through the orb.
+/// - Idle: stops AnimationController completely (0% CPU/GPU), respects `AutoHideTabController.instance.orbOpacity`,
+///   `orbSize`, and `customOrbNormPos`.
+/// - Stays strictly inside active 16:9 Monitor `displayBounds` / `activeVideoBounds` (BOTH expanded orb AND
+///   collapsed edge tab NEVER spill into the right/left black bars) and respects punch-hole SafeArea.
+/// - Suppresses BOTH floating live text pill AND floating overlay orb whenever `controller.isChatSheetOpen == true`.
 /// - Auto-hides smoothly (`viewInsets.bottom > 0`) whenever soft keyboard is open.
 class JarvisOverlay extends StatefulWidget {
   final JarvisController controller;
   final GlobalKey<NavigatorState>? navigatorKey;
+  final Rect? displayBounds;
 
   const JarvisOverlay({
     super.key,
     required this.controller,
     this.navigatorKey,
+    this.displayBounds,
   });
 
   @override
@@ -254,10 +260,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     );
   }
 
-  /// Intersects [activeVideoBounds] with the physical safe viewport so display switches
-  /// or transient layout frames NEVER produce inverted bounds or leak into black bars.
+  /// Intersects [widget.displayBounds] or [activeVideoBounds] with the physical safe viewport
+  /// so display switches or transient layout frames NEVER produce inverted bounds or spill into black bars.
   Rect? _effectiveVideoRect(Size viewport, EdgeInsets safePadding, double minDim) {
-    final raw = widget.controller.activeVideoBounds.value;
+    final raw = widget.displayBounds ?? widget.controller.activeVideoBounds.value;
     if (raw == null || !raw.isFinite || raw.isEmpty) return null;
 
     final left = _safeClamp(math.max(raw.left, safePadding.left), 0.0, viewport.width);
@@ -286,12 +292,13 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     double minY = safePadding.top + 8.0;
     double maxY = math.max(minY, viewport.height - safePadding.bottom - bottomClear - orbSize);
 
-    // Stay strictly inside the active 16:9 2nd Monitor video display area (never in black bars)
+    // Stay strictly inside the active 16:9 Monitor video display area (never spill into black bars)
     if (videoRect != null) {
-      minX = videoRect.left;
-      maxX = math.max(minX, videoRect.right - orbSize);
-      minY = videoRect.top;
-      maxY = math.max(minY, videoRect.bottom - orbSize);
+      final inset = videoRect.width > orbSize + 8.0 ? 2.0 : 0.0;
+      minX = videoRect.left + inset;
+      maxX = math.max(minX, videoRect.right - orbSize - inset);
+      minY = videoRect.top + inset;
+      maxY = math.max(minY, videoRect.bottom - orbSize - inset);
     }
 
     return Rect.fromLTRB(minX, minY, maxX, maxY);
@@ -566,10 +573,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   hiddenMaxTop,
                 );
 
-                final double targetLeft = isActive
+                final double rawTargetLeft = isActive
                     ? activeLeft
                     : (hiddenToEdgeStrip ? hiddenStripLeft : clampedIdle.dx);
-                final double targetTop = isActive
+                final double rawTargetTop = isActive
                     ? activeTop
                     : (hiddenToEdgeStrip ? hiddenStripTop : clampedIdle.dy);
                 final double targetWidth = isActive
@@ -579,7 +586,41 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     ? activeSize
                     : (hiddenToEdgeStrip ? hiddenTabH : orbSize);
 
-                // Live transcript & response text for pill
+                // Final hard invariant: in Monitor mode, NEVER allow either the expanded orb or
+                // collapsed edge tab to cross outside the 16:9 video display bounds into black bars.
+                final double targetLeft = videoRect != null
+                    ? _safeClamp(
+                        rawTargetLeft,
+                        videoRect.left,
+                        math.max(videoRect.left, videoRect.right - targetWidth),
+                      )
+                    : rawTargetLeft;
+                final double targetTop = videoRect != null
+                    ? _safeClamp(
+                        rawTargetTop,
+                        videoRect.top,
+                        math.max(videoRect.top, videoRect.bottom - targetHeight),
+                      )
+                    : rawTargetTop;
+
+                // Origin-aware scale anchor so 1.22x hold bloom / 1.12x drag scale stays strictly
+                // inside the 16:9 display edge rather than overflowing into the right/left black bar.
+                final Alignment orbScaleAlignment;
+                if (videoRect != null && !isActive) {
+                  final nearRight = (videoRect.right - (targetLeft + targetWidth)) < 14.0;
+                  final nearLeft = (targetLeft - videoRect.left) < 14.0;
+                  if (nearRight && !nearLeft) {
+                    orbScaleAlignment = Alignment.centerRight;
+                  } else if (nearLeft && !nearRight) {
+                    orbScaleAlignment = Alignment.centerLeft;
+                  } else {
+                    orbScaleAlignment = Alignment.center;
+                  }
+                } else {
+                  orbScaleAlignment = Alignment.center;
+                }
+
+                // Live transcript & response text for pill (Bug #5: never echo user text while thinking)
                 final String pillPrimaryText = switch (state) {
                   JarvisVisualState.listening => ctrl.liveTranscript.isNotEmpty
                       ? ctrl.liveTranscript
@@ -590,9 +631,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   ? 'Hold & speak · release to send'
                                   : 'Tahan & bicara · lepas untuk kirim')
                               : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...'))),
-                  JarvisVisualState.thinking => ctrl.liveTranscript.isNotEmpty
-                      ? ctrl.liveTranscript
-                      : (ctrl.isEnglish ? 'Thinking...' : 'Memproses...'),
+                  JarvisVisualState.thinking =>
+                    ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
                   JarvisVisualState.scanning => ctrl.scanningAppName.isNotEmpty
                       ? 'Scan · ${ctrl.scanningAppName}...'
                       : (ctrl.responseText.isNotEmpty ? ctrl.responseText : 'Scan layar...'),
@@ -612,10 +652,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 final String? pillSubHint = switch (state) {
                   JarvisVisualState.listening when ctrl.isHoldRecording =>
                     '${ctrl.formattedRecordingTime} · ${ctrl.isEnglish ? "Release to send" : "Lepas untuk kirim"}',
-                  JarvisVisualState.thinking when ctrl.liveTranscript.isNotEmpty =>
-                    ctrl.isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...',
-                  JarvisVisualState.speaking when ctrl.liveTranscript.isNotEmpty =>
-                    ctrl.liveTranscript,
+                  JarvisVisualState.speaking || JarvisVisualState.success
+                      when ctrl.activeProviderLabel != null =>
+                    ctrl.activeProviderLabel,
                   _ => null,
                 };
 
@@ -726,7 +765,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                             JarvisVisualState.thinking ||
                                                             JarvisVisualState.scanning ||
                                                             JarvisVisualState.idle =>
-                                                              Icons.auto_awesome_rounded,
+                                                              Icons.graphic_eq_rounded,
                                                           },
                                                           size: 16,
                                                           color: accent,
@@ -737,20 +776,6 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                           mainAxisSize: MainAxisSize.min,
                                                           crossAxisAlignment: CrossAxisAlignment.start,
                                                           children: [
-                                                            if (pillSubHint != null &&
-                                                                state == JarvisVisualState.speaking) ...[
-                                                              Text(
-                                                                pillSubHint,
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
-                                                                style: const TextStyle(
-                                                                  color: Color(0xFF94A3B8),
-                                                                  fontSize: 10.5,
-                                                                  fontWeight: FontWeight.w500,
-                                                                ),
-                                                              ),
-                                                              const SizedBox(height: 1),
-                                                            ],
                                                             Text(
                                                               pillPrimaryText,
                                                               maxLines: 3,
@@ -762,17 +787,18 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                                 height: 1.35,
                                                               ),
                                                             ),
-                                                            if (pillSubHint != null &&
-                                                                state != JarvisVisualState.speaking) ...[
+                                                            if (pillSubHint != null) ...[
                                                               const SizedBox(height: 2),
                                                               Text(
                                                                 pillSubHint,
                                                                 maxLines: 1,
                                                                 overflow: TextOverflow.ellipsis,
                                                                 style: TextStyle(
-                                                                  color: accent.withValues(alpha: 0.85),
+                                                                  color: state == JarvisVisualState.listening
+                                                                      ? accent.withValues(alpha: 0.88)
+                                                                      : const Color(0xFF94A3B8),
                                                                   fontSize: 10.5,
-                                                                  fontWeight: FontWeight.w600,
+                                                                  fontWeight: FontWeight.w500,
                                                                 ),
                                                               ),
                                                             ],
@@ -1026,32 +1052,61 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   opacity: hiddenTabOpacity,
                                   child: Align(
                                     alignment: snappedLeft ? Alignment.centerLeft : Alignment.centerRight,
-                                    child: Container(
-                                      width: hiddenTabW,
-                                      height: hiddenTabH,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF14161B),
+                                    child: RepaintBoundary(
+                                      child: ClipRRect(
                                         borderRadius: snappedLeft
                                             ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
                                             : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
-                                        border: Border(
-                                          top: BorderSide(color: themePrimary.withValues(alpha: 0.72), width: 1),
-                                          bottom: BorderSide(color: themePrimary.withValues(alpha: 0.72), width: 1),
-                                          right: snappedLeft
-                                              ? BorderSide(color: themePrimary.withValues(alpha: 0.72), width: 1)
-                                              : BorderSide.none,
-                                          left: snappedLeft
-                                              ? BorderSide.none
-                                              : BorderSide(color: themePrimary.withValues(alpha: 0.72), width: 1),
-                                        ),
-                                      ),
-                                      child: Center(
-                                        child: Container(
-                                          width: (hiddenTabW * 0.24).clamp(2.2, 4.0),
-                                          height: (hiddenTabH * 0.44).clamp(14.0, 32.0),
-                                          decoration: BoxDecoration(
-                                            color: themePrimary,
-                                            borderRadius: BorderRadius.circular(999),
+                                        child: BackdropFilter(
+                                          filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
+                                          child: Container(
+                                            width: hiddenTabW,
+                                            height: hiddenTabH,
+                                            decoration: BoxDecoration(
+                                              color: Colors.white.withValues(alpha: 0.10),
+                                              borderRadius: snappedLeft
+                                                  ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
+                                                  : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
+                                              border: Border(
+                                                top: const BorderSide(
+                                                  color: Color.fromRGBO(255, 255, 255, 0.34),
+                                                  width: 0.9,
+                                                ),
+                                                bottom: const BorderSide(
+                                                  color: Color.fromRGBO(255, 255, 255, 0.34),
+                                                  width: 0.9,
+                                                ),
+                                                right: snappedLeft
+                                                    ? const BorderSide(
+                                                        color: Color.fromRGBO(255, 255, 255, 0.34),
+                                                        width: 0.9,
+                                                      )
+                                                    : BorderSide.none,
+                                                left: snappedLeft
+                                                    ? BorderSide.none
+                                                    : const BorderSide(
+                                                        color: Color.fromRGBO(255, 255, 255, 0.34),
+                                                        width: 0.9,
+                                                      ),
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Container(
+                                                width: (hiddenTabW * 0.24).clamp(2.2, 4.0),
+                                                height: (hiddenTabH * 0.44).clamp(14.0, 32.0),
+                                                decoration: BoxDecoration(
+                                                  gradient: LinearGradient(
+                                                    begin: Alignment.topCenter,
+                                                    end: Alignment.bottomCenter,
+                                                    colors: [
+                                                      const Color(0xFF22D3EE).withValues(alpha: 0.90),
+                                                      themePrimary.withValues(alpha: 0.92),
+                                                    ],
+                                                  ),
+                                                  borderRadius: BorderRadius.circular(999),
+                                                ),
+                                              ),
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -1069,7 +1124,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                           : _holdScaleCtrl.value;
                                       return Transform.scale(
                                         scale: scale,
-                                        alignment: Alignment.center,
+                                        alignment: orbScaleAlignment,
                                         child: child,
                                       );
                                     },
@@ -1129,7 +1184,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     final isIdle = state == JarvisVisualState.idle && holdProgress <= 0.001;
     final isListen = state == JarvisVisualState.listening || holdProgress > 0.001;
     final ampScale = isIdle
-        ? 0.22
+        ? 0.20
         : (isListen
             ? (0.65 + soundLevel * 0.65 + holdProgress * 0.22).clamp(0.65, 1.48)
             : 0.60);
@@ -1137,30 +1192,107 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         ? 1.0 + 0.035 * math.sin(t * 2.2)
         : 1.0;
 
-    return Transform.scale(
-      scale: speakPulse,
-      child: CustomPaint(
-        painter: NaraOrbPainter(
-          t: t,
-          ampScale: ampScale,
-          holdProgress: holdProgress,
-          soundLevel: soundLevel,
-          isIdle: isIdle,
-          isAmber: isAmber,
-          primaryColor: primaryColor,
+    return NaraGlassOrb(
+      t: t,
+      ampScale: ampScale,
+      holdProgress: holdProgress,
+      soundLevel: soundLevel,
+      isIdle: isIdle,
+      isAmber: isAmber,
+      primaryColor: primaryColor,
+      speakPulse: speakPulse,
+    );
+  }
+}
+
+/// iPhone-like Translucent Frosted Glass Nara Orb widget (shared by `JarvisOverlay` and `NaraChatSheet`):
+/// - Clipped circular `BackdropFilter` (`sigma: 10`) + `Colors.white.withValues(alpha: 0.10)` frosted body
+///   wrapped in `RepaintBoundary` so underlying PC Monitor content / HD wallpaper stays faintly visible.
+/// - Layered with [NaraOrbPainter] for inner specular white top-edge ring `rgba(255,255,255,0.42)`,
+///   soft emerald-cyan internal core glow, and hold-only liquid wave halo (0% idle animation CPU).
+class NaraGlassOrb extends StatelessWidget {
+  final double t;
+  final double ampScale;
+  final double holdProgress;
+  final double soundLevel;
+  final bool isIdle;
+  final bool isAmber;
+  final Color primaryColor;
+  final double speakPulse;
+  final bool enableBackdropBlur;
+
+  const NaraGlassOrb({
+    super.key,
+    required this.t,
+    required this.ampScale,
+    this.holdProgress = 0.0,
+    this.soundLevel = 0.0,
+    required this.isIdle,
+    required this.isAmber,
+    required this.primaryColor,
+    this.speakPulse = 1.0,
+    this.enableBackdropBlur = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: Transform.scale(
+        scale: speakPulse,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final minSide = math.min(
+              constraints.maxWidth.isFinite ? constraints.maxWidth : 74.0,
+              constraints.maxHeight.isFinite ? constraints.maxHeight : 74.0,
+            );
+            // Matches NaraOrbPainter's core diameter (2 * 41 * s where s = minSide / 128)
+            final coreDiameter = (minSide * (82.0 / 128.0)).clamp(16.0, minSide);
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                if (enableBackdropBlur)
+                  SizedBox(
+                    width: coreDiameter,
+                    height: coreDiameter,
+                    child: ClipOval(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
+                        child: ColoredBox(
+                          color: Colors.white.withValues(alpha: 0.10),
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: NaraOrbPainter(
+                      t: t,
+                      ampScale: ampScale,
+                      holdProgress: holdProgress,
+                      soundLevel: soundLevel,
+                      isIdle: isIdle,
+                      isAmber: isAmber,
+                      primaryColor: primaryColor,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 }
 
-/// Signature Nara Orb painter (shared by `JarvisOverlay` and `NaraChatSheet`):
-/// - Soft radial outer halo driven by theme primary
-/// - Dark glass center core (#1B2430 -> #0A0D13) with subtle top-lens specular reflection
-/// - 2 breathing aurora blobs clipped inside the glass core
-/// - **Hold-Only Liquid Wave Core (`holdProgress > 0`)**: dual-crest rising liquid fill
-///   with luminous meniscus highlight + breathing outer liquid halo ring (0% CPU when idle!)
-/// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (96 steps, glow + crisp stroke)
+/// Signature iPhone-Like Translucent Glass Nara Orb painter (shared by `JarvisOverlay` and `NaraChatSheet`):
+/// - Translucent frosted glass core (`Colors.white.withValues(alpha: 0.10)` veil — NEVER an opaque dark slab)
+///   so the underlying PC Monitor display / HD wallpaper remains faintly visible through the orb.
+/// - Soft emerald-cyan internal core glow + subtle breathing aurora wisps.
+/// - Inner specular white top-edge ring (`rgba(255, 255, 255, 0.42)`) + curved upper glass lens highlight.
+/// - **Hold-Only Liquid Wave Core (`holdProgress > 0`)**: dual-crest rising liquid fill with luminous
+///   meniscus highlight + breathing outer liquid halo ring (0% CPU when idle!).
+/// - 3 organic multi-lobe `drawEdgeWaveRing` perimeter waves (subtle glass shimmer at idle, expressive when active).
 class NaraOrbPainter extends CustomPainter {
   final double t;
   final double ampScale;
@@ -1190,68 +1322,97 @@ class NaraOrbPainter extends CustomPainter {
     final r = 42.0 * s;
     final hold = holdProgress.clamp(0.0, 1.0);
 
-    final c1 = isAmber ? const Color(0xFFF59E0B) : primaryColor;
+    // Emerald-cyan internal core palette harmonized with active theme primary (amber for warnings)
+    final c1 = isAmber
+        ? const Color(0xFFF59E0B)
+        : Color.lerp(const Color(0xFF10B981), primaryColor, 0.50)!;
     final c2 = isAmber
         ? const Color(0xFFFBBF24)
-        : Color.lerp(primaryColor, const Color(0xFF22D3EE), 0.38)!;
+        : Color.lerp(const Color(0xFF22D3EE), primaryColor, 0.22)!;
     final c3 = isAmber
         ? const Color(0xFFFDE68A)
-        : Color.lerp(primaryColor, Colors.white, 0.58)!;
+        : Color.lerp(c2, Colors.white, 0.62)!;
 
-    // 1. Outer ambient radial glow (expands organically while actively holding)
-    final glowOpacity = isIdle ? 0.32 : (0.92 + 0.16 * hold);
-    final glowRadius = (isIdle ? 52.0 : (66.0 + 10.0 * hold)) * s;
+    // 1. Subtle outer ambient halo (restrained when idle, expands smoothly while active/held)
+    final glowOpacity = isIdle ? 0.24 : (0.82 + 0.18 * hold);
+    final glowRadius = (isIdle ? 49.0 : (63.0 + 9.0 * hold)) * s;
     final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: glowRadius);
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: [
-          c1.withValues(alpha: (0.28 * glowOpacity).clamp(0.0, 0.45)),
-          c2.withValues(alpha: (0.14 * glowOpacity).clamp(0.0, 0.25)),
+          c1.withValues(alpha: (0.22 * glowOpacity).clamp(0.0, 0.36)),
+          c2.withValues(alpha: (0.12 * glowOpacity).clamp(0.0, 0.22)),
           Colors.transparent,
         ],
-        stops: const [0.0, 0.46, 0.78],
+        stops: const [0.0, 0.50, 0.84],
       ).createShader(glowRect);
     canvas.drawCircle(Offset(cx, cy), glowRadius, glowPaint);
 
-    // 2. Soft dark glass center core (#1B2430 -> #0A0D13) + aurora blobs + Hold-Only Rising Liquid
+    // 2. Translucent frosted glass core + soft emerald-cyan internal glow + hold-only rising liquid
     canvas.save();
-    final innerR = r - 2.0 * s;
+    final innerR = r - 1.5 * s;
     final coreRect = Rect.fromCircle(center: Offset(cx, cy), radius: innerR);
     final corePath = Path()..addOval(coreRect);
     canvas.clipPath(corePath);
 
-    final bgShader = RadialGradient(
-      center: const Alignment(0.0, -0.26),
-      radius: 1.08,
-      colors: const [Color(0xFF1D2736), Color(0xFF0A0D13)],
-    ).createShader(Rect.fromCircle(center: Offset(cx, cy), radius: r));
-    canvas.drawCircle(Offset(cx, cy), r, Paint()..shader = bgShader);
+    // Translucent iOS frosted glass fill (lets underlying wallpaper / PC screen remain faintly visible!)
+    final glassBaseShader = RadialGradient(
+      center: const Alignment(0.0, -0.35),
+      radius: 1.12,
+      colors: [
+        Colors.white.withValues(alpha: isIdle ? 0.16 : 0.20),
+        Colors.white.withValues(alpha: 0.08),
+        const Color(0xFF071117).withValues(alpha: isIdle ? 0.24 : 0.30),
+      ],
+      stops: const [0.0, 0.52, 1.0],
+    ).createShader(coreRect);
+    canvas.drawCircle(Offset(cx, cy), innerR, Paint()..shader = glassBaseShader);
 
-    // Aurora blob 1
-    final b1 = Offset(cx + math.cos(t * 0.7) * 12.0 * s, cy + math.sin(t * 0.9) * 10.0 * s);
-    final b1Alpha = (0.36 * ampScale + 0.08).clamp(0.0, 0.85);
+    // Soft emerald-cyan internal core glow floating gently inside the frosted sphere
+    final coreGlowCenter = Offset(
+      cx + (isIdle ? 0.0 : math.cos(t * 0.65) * 4.5 * s),
+      cy + 4.0 * s + (isIdle ? 0.0 : math.sin(t * 0.85) * 4.0 * s),
+    );
+    final coreGlowR = innerR * (isIdle ? 0.84 : 0.96);
     canvas.drawCircle(
-      b1,
-      34.0 * s,
+      coreGlowCenter,
+      coreGlowR,
       Paint()
         ..shader = RadialGradient(
-          colors: [c1.withValues(alpha: b1Alpha), c1.withValues(alpha: 0.0)],
-        ).createShader(Rect.fromCircle(center: b1, radius: 34.0 * s)),
+          colors: [
+            c2.withValues(alpha: isIdle ? 0.30 : (0.42 + 0.14 * hold)),
+            c1.withValues(alpha: isIdle ? 0.20 : (0.30 + 0.10 * hold)),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.52, 1.0],
+        ).createShader(Rect.fromCircle(center: coreGlowCenter, radius: coreGlowR)),
     );
 
-    // Aurora blob 2
-    final b2 = Offset(
-      cx + math.cos(-t * 0.6 + 2.2) * 14.0 * s,
-      cy + math.sin(-t * 0.8 + 1.1) * 10.0 * s,
-    );
-    final b2Alpha = (0.30 * ampScale + 0.05).clamp(0.0, 0.78);
+    // Aurora wisp 1 (emerald)
+    final b1 = Offset(cx + math.cos(t * 0.7) * 11.0 * s, cy + math.sin(t * 0.9) * 9.0 * s);
+    final b1Alpha = (isIdle ? 0.16 : (0.32 * ampScale + 0.08)).clamp(0.0, 0.58);
     canvas.drawCircle(
-      b2,
+      b1,
       30.0 * s,
       Paint()
         ..shader = RadialGradient(
+          colors: [c1.withValues(alpha: b1Alpha), c1.withValues(alpha: 0.0)],
+        ).createShader(Rect.fromCircle(center: b1, radius: 30.0 * s)),
+    );
+
+    // Aurora wisp 2 (cyan)
+    final b2 = Offset(
+      cx + math.cos(-t * 0.6 + 2.2) * 12.0 * s,
+      cy + math.sin(-t * 0.8 + 1.1) * 9.0 * s,
+    );
+    final b2Alpha = (isIdle ? 0.14 : (0.28 * ampScale + 0.06)).clamp(0.0, 0.52);
+    canvas.drawCircle(
+      b2,
+      27.0 * s,
+      Paint()
+        ..shader = RadialGradient(
           colors: [c2.withValues(alpha: b2Alpha), c2.withValues(alpha: 0.0)],
-        ).createShader(Rect.fromCircle(center: b2, radius: 30.0 * s)),
+        ).createShader(Rect.fromCircle(center: b2, radius: 27.0 * s)),
     );
 
     // Hold-Only Internal Rising Liquid Fill (strictly 0 draw cost when hold == 0)
@@ -1269,11 +1430,11 @@ class NaraOrbPainter extends CustomPainter {
       );
     }
 
-    // Subtle top-crescent glass lens specular sheen
+    // Crisp iPhone-like top-crescent glass lens specular reflection
     final sheenRect = Rect.fromCenter(
-      center: Offset(cx, cy - innerR * 0.56),
-      width: innerR * 1.38,
-      height: innerR * 0.72,
+      center: Offset(cx, cy - innerR * 0.55),
+      width: innerR * 1.42,
+      height: innerR * 0.68,
     );
     canvas.drawOval(
       sheenRect,
@@ -1282,12 +1443,45 @@ class NaraOrbPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Colors.white.withValues(alpha: isIdle ? 0.12 : 0.18),
+            Colors.white.withValues(alpha: isIdle ? 0.24 : 0.30),
+            Colors.white.withValues(alpha: 0.04),
             Colors.transparent,
           ],
+          stops: const [0.0, 0.55, 1.0],
         ).createShader(sheenRect),
     );
     canvas.restore();
+
+    // Subtle outer hairline contrast shadow so glass orb separates cleanly over bright PC windows
+    canvas.drawCircle(
+      Offset(cx, cy),
+      r - 0.3 * s,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9 * s
+        ..color = Colors.black.withValues(alpha: 0.20),
+    );
+
+    // Inner specular white top-edge ring: rgba(255, 255, 255, 0.42) fading softly around the rim
+    final rimRect = Rect.fromCircle(center: Offset(cx, cy), radius: r - 1.2 * s);
+    canvas.drawCircle(
+      Offset(cx, cy),
+      r - 1.2 * s,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.35 * s
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            const Color.fromRGBO(255, 255, 255, 0.42),
+            Colors.white.withValues(alpha: 0.16),
+            c2.withValues(alpha: isIdle ? 0.16 : 0.28),
+            Colors.white.withValues(alpha: 0.24),
+          ],
+          stops: const [0.0, 0.36, 0.72, 1.0],
+        ).createShader(rimRect),
+    );
 
     // 3. Breathing outer liquid halo ring (ONLY while actively holding)
     if (hold > 0.001) {
@@ -1307,46 +1501,48 @@ class NaraOrbPainter extends CustomPainter {
       );
     }
 
-    // 4. 3 organic perimeter wave rings
+    // 4. 3 organic perimeter wave rings (whisper-thin translucent shimmer when idle, vivid when active)
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
       cy: cy,
       baseR: r + 1.0 * s,
       phase: t * 1.4,
-      amp: 5.2 * ampScale * s,
+      amp: (isIdle ? 1.8 : 5.2 * ampScale) * s,
       lobes: 3,
       color: c1,
-      alpha: isIdle ? 0.45 : 0.94,
-      lineWidth: (2.3 + 0.4 * hold) * s,
-      blurSigma: 6.0 * s,
+      alpha: isIdle ? 0.28 : 0.90,
+      lineWidth: (isIdle ? 1.3 : (2.2 + 0.4 * hold)) * s,
+      blurSigma: (isIdle ? 3.5 : 6.0) * s,
     );
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
       cy: cy,
-      baseR: r + 2.0 * s,
+      baseR: r + 1.8 * s,
       phase: -t * 1.1 + 1.6,
-      amp: 4.4 * ampScale * s,
+      amp: (isIdle ? 1.4 : 4.4 * ampScale) * s,
       lobes: 4,
       color: c2,
-      alpha: isIdle ? 0.30 : 0.80,
-      lineWidth: 2.0 * s,
-      blurSigma: 5.5 * s,
+      alpha: isIdle ? 0.22 : 0.78,
+      lineWidth: (isIdle ? 1.1 : 1.9) * s,
+      blurSigma: (isIdle ? 3.0 : 5.5) * s,
     );
-    _drawEdgeWaveRing(
-      canvas,
-      cx: cx,
-      cy: cy,
-      baseR: r,
-      phase: t * 0.9 + 3.1,
-      amp: 3.0 * ampScale * s,
-      lobes: 5,
-      color: c3,
-      alpha: isIdle ? 0.20 : 0.62,
-      lineWidth: 1.4 * s,
-      blurSigma: 4.5 * s,
-    );
+    if (!isIdle) {
+      _drawEdgeWaveRing(
+        canvas,
+        cx: cx,
+        cy: cy,
+        baseR: r,
+        phase: t * 0.9 + 3.1,
+        amp: 3.0 * ampScale * s,
+        lobes: 5,
+        color: c3,
+        alpha: 0.60,
+        lineWidth: 1.4 * s,
+        blurSigma: 4.5 * s,
+      );
+    }
   }
 
   void _drawInternalRisingLiquid(

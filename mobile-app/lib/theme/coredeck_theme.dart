@@ -198,12 +198,12 @@ class CoreDeckTheme {
     final scaffoldBg = isGlass ? glassCanvasColor(preset) : m.bg;
     final cardSurface = isGlass
         ? (isDark
-            ? Color.lerp(m.surface, const Color(0xFF162030), 0.32)!.withValues(alpha: 0.66)
-            : Colors.white.withValues(alpha: 0.80))
+            ? Color.lerp(m.surface, const Color(0xFF141E2D), 0.30)!.withValues(alpha: 0.58)
+            : Colors.white.withValues(alpha: 0.76))
         : m.surface;
     final cardBorder = isGlass
         ? (isDark
-            ? Colors.white.withValues(alpha: 0.15)
+            ? Colors.white.withValues(alpha: 0.16)
             : Colors.white.withValues(alpha: 0.88))
         : m.border.withValues(alpha: isDark ? 0.88 : 0.94);
     final cardRadius = isGlass ? 18.0 : 14.0;

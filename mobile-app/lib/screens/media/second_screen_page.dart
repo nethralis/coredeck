@@ -431,6 +431,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   late final MediaService _mediaService;
   late final DeckService _deckService;
+  AudioRoutingController? _fallbackAudioRouting;
+  PhoneMicController? _fallbackPhoneMic;
   final GlobalKey _videoViewportKey = GlobalKey();
   final TransformationController _transformController = TransformationController();
   final ValueNotifier<({double scale, Offset pan})> _viewportZoomNotifier =
@@ -464,8 +466,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Timer? _volumeDebounce;
   final Map<int, Timer> _appVolumeDebounces = {};
   final Map<int, int> _appHapticSteps = {};
-  double _stripScrollAccum = 0;
-  double _stripHapticAccum = 0;
   bool _rightUtilityOpen = false;
   bool _audioSectionExpanded = false;
   bool _draggingToolbar = false;
@@ -554,7 +554,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         _lastDecodeMs = decMs;
         _lastDecodeDrop = drop;
         debugPrint(
-          '[CoreDeck 2ndMonitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
+          '[CoreDeck Monitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
           'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop',
         );
       },
@@ -707,6 +707,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
     _appVolumeDebounces.clear();
     _toolbarAutoHideTimer?.cancel();
+    if (_fallbackAudioRouting != null) {
+      final fbAudio = _fallbackAudioRouting!;
+      _fallbackAudioRouting = null;
+      fbAudio.setMode(AudioRoutingMode.pc);
+    }
+    if (_fallbackPhoneMic != null) {
+      final fbMic = _fallbackPhoneMic!;
+      _fallbackPhoneMic = null;
+      fbMic.stop();
+    }
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setErrorCallback(null);
     NativeMediaBridge.disposeH264Decoder();
@@ -1353,7 +1363,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final summary =
                       'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
                       'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
-                  debugPrint('[CoreDeck 2ndMonitor Perf] $_activeEngineName | $summary');
+                  debugPrint('[CoreDeck Monitor Perf] $_activeEngineName | $summary');
                   if (mounted) {
                     setState(() => _perfSummary = summary);
                   }
@@ -2076,47 +2086,131 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  /// Minimal thin grey handle strictly inside the right black bar (NO glow, NO accent tint).
-  /// Parent `Positioned` MUST stay a direct child of `Stack`.
-  Widget _buildVideoRightThinHandle() {
-    return Center(
-      child: Tooltip(
-        message: 'Kontrol Cepat Monitor',
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            _toolbarAutoHideTimer?.cancel();
-            final willOpen = !_rightUtilityOpen;
-            if (!willOpen) {
-              _endMonitorAltTab();
-            }
-            setState(() {
-              _rightUtilityOpen = willOpen;
-              if (!willOpen) _audioSectionExpanded = false;
-            });
-            if (willOpen) {
-              _loadAudioQuickState();
-            } else {
-              _scheduleToolbarAutoHide();
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 16),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-              width: _rightUtilityOpen ? 5 : 4,
-              height: _rightUtilityOpen ? 60 : 52,
-              decoration: BoxDecoration(
-                color: _rightUtilityOpen
-                    ? Colors.white.withValues(alpha: 0.78)
-                    : Colors.white.withValues(alpha: 0.36),
-                borderRadius: BorderRadius.circular(999),
+  /// Right black bar vertical cluster: `+` (Ctrl+), 3-dot vertical `More` handle, and `−` (Ctrl-).
+  /// Exact match to `monitor_drawer_preview.html`. Parent `Positioned` stays a direct child of `Stack`.
+  Widget _buildRightBlackBarControls({
+    required double scale,
+    required double opacity,
+    required Color accent,
+  }) {
+    final btnSize = (28.0 * scale).clamp(22.0, 38.0);
+    final handleW = (26.0 * scale).clamp(20.0, 36.0);
+    final handleH = (48.0 * scale).clamp(36.0, 64.0);
+    final gap = (8.0 * scale).clamp(6.0, 12.0);
+    final dotSize = (4.0 * scale).clamp(3.0, 5.5);
+
+    Widget zoomBtn({
+      required String symbol,
+      required String tooltip,
+      required VoidCallback onTap,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: TactilePress(
+          pressedScale: 0.92,
+          haptic: TactileHaptic.selection,
+          onTap: onTap,
+          child: Container(
+            width: btnSize,
+            height: btnSize,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+                width: 1,
+              ),
+            ),
+            child: Text(
+              symbol,
+              style: TextStyle(
+                color: const Color(0xFFCBD5E1),
+                fontSize: (14.0 * scale).clamp(11.0, 18.0),
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.w600,
+                height: 1.0,
               ),
             ),
           ),
         ),
+      );
+    }
+
+    return Opacity(
+      opacity: opacity.clamp(0.25, 1.0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          zoomBtn(
+            symbol: '+',
+            tooltip: 'Perbesar Teks (Ctrl +)',
+            onTap: () => _sendAppTextZoom('PLUS'),
+          ),
+          SizedBox(height: gap),
+          Tooltip(
+            message: _rightUtilityOpen ? 'Tutup Quick Controls' : 'Buka Quick Controls',
+            child: TactilePress(
+              pressedScale: 0.94,
+              haptic: TactileHaptic.selection,
+              onTap: () {
+                _toolbarAutoHideTimer?.cancel();
+                final willOpen = !_rightUtilityOpen;
+                if (!willOpen) {
+                  _endMonitorAltTab();
+                }
+                setState(() {
+                  _rightUtilityOpen = willOpen;
+                  if (!willOpen) _audioSectionExpanded = false;
+                });
+                if (willOpen) {
+                  _loadAudioQuickState();
+                } else {
+                  _scheduleToolbarAutoHide();
+                }
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                width: handleW,
+                height: handleH,
+                decoration: BoxDecoration(
+                  color: _rightUtilityOpen
+                      ? accent.withValues(alpha: 0.22)
+                      : const Color(0xFF1C2029),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _rightUtilityOpen
+                        ? accent.withValues(alpha: 0.72)
+                        : Colors.white.withValues(alpha: 0.16),
+                    width: 1,
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (int i = 0; i < 3; i++)
+                      Container(
+                        width: dotSize,
+                        height: dotSize,
+                        margin: EdgeInsets.symmetric(vertical: (2.2 * scale).clamp(1.6, 3.2)),
+                        decoration: BoxDecoration(
+                          color: _rightUtilityOpen ? accent : const Color(0xFFCBD5E1),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: gap),
+          zoomBtn(
+            symbol: '−',
+            tooltip: 'Perkecil Teks (Ctrl -)',
+            onTap: () => _sendAppTextZoom('MINUS'),
+          ),
+        ],
       ),
     );
   }
@@ -2177,27 +2271,47 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     };
   }
 
-  /// Compact, uncluttered dark-glass Monitor Quick Controls popover opened from the right
-  /// black-bar grey handle. Strictly positioned inside punch-hole-safe video bounds:
-  /// 1. Quick Volume + Mute PC (+ expandable Per-App Mixer toggle)
-  /// 2. Mini Media Controls (Prev / Play-Pause / Next, icon-only)
-  /// 3. Lower-middle thumb zone: Alt+Tab Hold+Slide App Switcher (LiquidHoldButton)
-  /// 4. Bottom compact side-by-side pills: Speaker HP (emerald) + Use Phone Mic
-  /// Plus slim right rail (Scroll Strip + mini +/0/− text zoom).
+  /// Compact, vertically centered `More` Drawer matching `monitor_drawer_preview.html`:
+  /// - Zero emoji, strictly monochrome Material Icons
+  /// - NO scroll wheel and NO +/- zoom inside the drawer
+  /// - Row 1: Output cycle pill (`PC` / `HP` / `PC+HP` via real AudioRoutingController)
+  ///          + `Mic` pill (via real PhoneMicController)
+  /// - Row 2: Thin Volume slider with integrated monochrome Mute button (real DeckService)
+  /// - Row 3: Mini media controls (Prev / Play-Pause / Next) + `Hold Alt+Tab` (LiquidHoldButton)
+  AudioRoutingController _ensureAudioRouting() {
+    final existing = widget.audioRoutingController ?? _fallbackAudioRouting;
+    if (existing != null) return existing;
+    final created = AudioRoutingController(widget.connectionManager);
+    _fallbackAudioRouting = created;
+    return created;
+  }
+
+  PhoneMicController _ensurePhoneMic() {
+    final existing = widget.phoneMicController ?? _fallbackPhoneMic;
+    if (existing != null) return existing;
+    final created = PhoneMicController(widget.connectionManager);
+    _fallbackPhoneMic = created;
+    return created;
+  }
+
   Widget _buildUnifiedRightPopover(Rect safeVideo, Size boxSize, Color accent) {
-    final routingCtrl = widget.audioRoutingController;
-    final phoneMicCtrl = widget.phoneMicController;
+    final routingCtrl = widget.audioRoutingController ?? _fallbackAudioRouting;
+    final phoneMicCtrl = widget.phoneMicController ?? _fallbackPhoneMic;
     const emerald = Color(0xFF10B981);
+    const cyan = Color(0xFF22D3EE);
     const mutedRed = Color(0xFFF87171);
 
-    final double targetW = _audioSectionExpanded ? 304.0 : 288.0;
-    final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 12.0));
-    final double panelRight = safeVideo.right - 6.0;
-    final double panelLeft = (panelRight - panelW).clamp(safeVideo.left, safeVideo.right);
-    final double panelTop = safeVideo.top + 8.0;
-    final double panelBottom = (boxSize.height - safeVideo.bottom) + 8.0;
-    final double panelMaxH = (safeVideo.height - 16.0).clamp(180.0, 360.0);
-    final double panelH = math.min(panelMaxH, _audioSectionExpanded ? 326.0 : 216.0);
+    final double targetW = _audioSectionExpanded ? 256.0 : 232.0;
+    final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
+    final double panelRight = safeVideo.right - 8.0;
+    final double panelLeft = (panelRight - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
+    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 340.0);
+    final double panelH = math.min(panelMaxH, _audioSectionExpanded ? 316.0 : 196.0);
+    final double panelTop =
+        (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
+      safeVideo.top + 6.0,
+      math.max(safeVideo.top + 6.0, safeVideo.bottom - panelH - 6.0),
+    );
     final bool isEffectiveMuted = _pcMasterMuted || _pcVolumePercent == 0;
 
     return AnimatedPositioned(
@@ -2205,519 +2319,420 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       curve: const Cubic(0.23, 1.0, 0.32, 1.0),
       left: panelLeft,
       top: panelTop,
-      bottom: panelBottom,
-      child: Align(
-        alignment: Alignment.bottomRight,
-        child: RepaintBoundary(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Material(
-                color: Colors.transparent,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                  width: panelW,
-                  height: panelH,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xD9111318),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.11),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.45),
-                        blurRadius: 20,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
+      width: panelW,
+      height: panelH,
+      child: RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Material(
+              color: Colors.transparent,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xE610131A),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    width: 1,
                   ),
-                  child: Row(
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.60),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
+                ),
+                child: SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Left main column: Volume -> Media -> Alt+Tab (thumb zone) -> Speaker HP / Phone Mic
-                      Expanded(
-                        child: SingleChildScrollView(
-                          physics: const ClampingScrollPhysics(),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              // 1. Quick Volume + Mute PC + Per-App Mixer toggle
-                              Container(
-                                height: 38,
-                                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF191C24),
-                                    borderRadius: BorderRadius.circular(10),
+                      // Mini Header
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Quick Controls',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Color(0xFFE2E8F0),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.1,
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: 'Mixer Per-Aplikasi',
+                            child: TactilePress(
+                              pressedScale: 0.92,
+                              onTap: () {
+                                final willExpand = !_audioSectionExpanded;
+                                setState(() => _audioSectionExpanded = willExpand);
+                                if (willExpand) {
+                                  _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                child: Icon(
+                                  Icons.tune_rounded,
+                                  size: 14,
+                                  color: _audioSectionExpanded
+                                      ? accent
+                                      : const Color(0xFF94A3B8),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          TactilePress(
+                            pressedScale: 0.94,
+                            onTap: () {
+                              _endMonitorAltTab();
+                              setState(() {
+                                _rightUtilityOpen = false;
+                                _audioSectionExpanded = false;
+                              });
+                              _scheduleToolbarAutoHide();
+                            },
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              child: Text(
+                                'Tutup',
+                                style: TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 10),
+
+                      // Row 1: Output cycle pill (PC / HP / PC+HP) + Mic pill
+                      Row(
+                        children: [
+                          Expanded(
+                            child: routingCtrl != null
+                                ? AnimatedBuilder(
+                                    animation: routingCtrl,
+                                    builder: (_, __) {
+                                      final mode = routingCtrl.mode;
+                                      final active = mode != AudioRoutingMode.pc;
+                                      final label = switch (mode) {
+                                        AudioRoutingMode.pc => 'PC',
+                                        AudioRoutingMode.phone => 'HP',
+                                        AudioRoutingMode.both => 'PC+HP',
+                                      };
+                                      final icon = switch (mode) {
+                                        AudioRoutingMode.pc => Icons.desktop_windows_rounded,
+                                        AudioRoutingMode.phone => Icons.smartphone_rounded,
+                                        AudioRoutingMode.both => Icons.devices_rounded,
+                                      };
+                                      return _buildQuickTogglePill(
+                                        icon: icon,
+                                        label: label,
+                                        active: active,
+                                        busy: routingCtrl.isBusy,
+                                        activeColor: emerald,
+                                        tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                        onTap: routingCtrl.isBusy
+                                            ? null
+                                            : () => routingCtrl.cycleMode(),
+                                      );
+                                    },
+                                  )
+                                : _buildQuickTogglePill(
+                                    icon: Icons.desktop_windows_rounded,
+                                    label: 'PC',
+                                    active: false,
+                                    busy: false,
+                                    activeColor: emerald,
+                                    tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                    onTap: () {
+                                      final ctrl = _ensureAudioRouting();
+                                      setState(() {});
+                                      ctrl.cycleMode();
+                                    },
                                   ),
-                                  child: Row(
-                                    children: [
-                                      Tooltip(
-                                        message: isEffectiveMuted ? 'Unmute PC' : 'Mute PC',
-                                        child: TactilePress(
-                                          pressedScale: 0.92,
-                                          haptic: TactileHaptic.none,
-                                          onTap: _toggleSideMasterMute,
-                                          child: SizedBox(
-                                            width: 28,
-                                            height: 28,
-                                            child: Center(
-                                              child: Icon(
-                                                isEffectiveMuted
-                                                    ? Icons.volume_off_rounded
-                                                    : Icons.volume_up_rounded,
-                                                size: 16,
-                                                color: isEffectiveMuted ? mutedRed : Colors.white,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: SliderTheme(
-                                          data: SliderTheme.of(context).copyWith(
-                                            trackHeight: 3.5,
-                                            thumbShape: const RoundSliderThumbShape(
-                                              enabledThumbRadius: 6,
-                                            ),
-                                            overlayShape: const RoundSliderOverlayShape(
-                                              overlayRadius: 11,
-                                            ),
-                                            activeTrackColor:
-                                                isEffectiveMuted ? const Color(0xFF475569) : accent,
-                                            inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
-                                            thumbColor: isEffectiveMuted ? mutedRed : Colors.white,
-                                          ),
-                                          child: Slider(
-                                            value: _pcVolumePercent.toDouble(),
-                                            min: 0,
-                                            max: 100,
-                                            onChanged: _onSideVolumeChanged,
-                                          ),
-                                        ),
-                                      ),
-                                      SizedBox(
-                                        width: 28,
-                                        child: Text(
-                                          isEffectiveMuted ? 'Off' : '$_pcVolumePercent',
-                                          textAlign: TextAlign.right,
-                                          style: TextStyle(
-                                            color: isEffectiveMuted
-                                                ? mutedRed
-                                                : const Color(0xFFCBD5E1),
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w600,
-                                            fontFeatures: const [FontFeature.tabularFigures()],
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Tooltip(
-                                        message: 'Mixer Per-Aplikasi',
-                                        child: TactilePress(
-                                          pressedScale: 0.92,
-                                          onTap: () {
-                                            final willExpand = !_audioSectionExpanded;
-                                            setState(() => _audioSectionExpanded = willExpand);
-                                            if (willExpand) {
-                                              _loadAudioQuickState(
-                                                showLoading: _audioSessions.isEmpty,
-                                              );
-                                            }
-                                          },
-                                          child: Container(
-                                            width: 26,
-                                            height: 26,
-                                            decoration: BoxDecoration(
-                                              color: _audioSectionExpanded
-                                                  ? accent.withValues(alpha: 0.18)
-                                                  : Colors.transparent,
-                                              borderRadius: BorderRadius.circular(7),
-                                            ),
-                                            child: Icon(
-                                              Icons.tune_rounded,
-                                              size: 14,
-                                              color: _audioSectionExpanded
-                                                  ? accent
-                                                  : const Color(0xFF94A3B8),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: phoneMicCtrl != null
+                                ? AnimatedBuilder(
+                                    animation: phoneMicCtrl,
+                                    builder: (_, __) {
+                                      final active = phoneMicCtrl.isActive;
+                                      final busy = phoneMicCtrl.isConnecting;
+                                      return _buildQuickTogglePill(
+                                        icon: active
+                                            ? Icons.mic_rounded
+                                            : Icons.mic_none_rounded,
+                                        label: 'Mic',
+                                        active: active || busy,
+                                        busy: busy,
+                                        activeColor: cyan,
+                                        tooltip: active
+                                            ? 'Matikan Mic HP'
+                                            : 'Aktifkan Mic HP ke PC',
+                                        onTap: () => phoneMicCtrl.toggle(),
+                                      );
+                                    },
+                                  )
+                                : _buildQuickTogglePill(
+                                    icon: Icons.mic_none_rounded,
+                                    label: 'Mic',
+                                    active: false,
+                                    busy: false,
+                                    activeColor: cyan,
+                                    tooltip: 'Aktifkan Mic HP ke PC',
+                                    onTap: () {
+                                      final ctrl = _ensurePhoneMic();
+                                      setState(() {});
+                                      ctrl.toggle();
+                                    },
+                                  ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 10),
+
+                      // Row 2: Thin Volume slider with integrated monochrome Mute button
+                      Row(
+                        children: [
+                          Tooltip(
+                            message: isEffectiveMuted ? 'Unmute PC' : 'Mute PC',
+                            child: TactilePress(
+                              pressedScale: 0.92,
+                              haptic: TactileHaptic.none,
+                              onTap: _toggleSideMasterMute,
+                              child: Container(
+                                width: 30,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  color: isEffectiveMuted
+                                      ? mutedRed.withValues(alpha: 0.16)
+                                      : Colors.white.withValues(alpha: 0.06),
+                                  borderRadius: BorderRadius.circular(9),
+                                  border: Border.all(
+                                    color: isEffectiveMuted
+                                        ? mutedRed.withValues(alpha: 0.45)
+                                        : Colors.white.withValues(alpha: 0.10),
+                                    width: 1,
                                   ),
                                 ),
-
-                                // Expandable Per-App Mixer (quiet, no BackdropFilter inside list!)
-                                if (_audioSectionExpanded) ...[
-                                  const SizedBox(height: 8),
-                                  _buildExpandablePerAppMixer(accent, mutedRed),
-                                ],
-
-                                const SizedBox(height: 8),
-
-                                // 2. Mini Media Control (icon-only compact row: Prev / Play-Pause / Next)
-                                Container(
-                                  height: 36,
-                                  padding: const EdgeInsets.all(3),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF191C24),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Tooltip(
-                                          message: 'Sebelumnya',
-                                          child: TactilePress(
-                                            pressedScale: 0.94,
-                                            onTap: () => _deckService
-                                                .sendKeyboardCombo(const ['MEDIA_PREV']),
-                                            child: const SizedBox(
-                                              height: 30,
-                                              child: Center(
-                                                child: Icon(
-                                                  Icons.skip_previous_rounded,
-                                                  size: 19,
-                                                  color: Color(0xFFE2E8F0),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Container(
-                                        width: 1,
-                                        height: 16,
-                                        color: Colors.white.withValues(alpha: 0.08),
-                                      ),
-                                      Expanded(
-                                        child: Tooltip(
-                                          message: 'Putar / Jeda',
-                                          child: TactilePress(
-                                            pressedScale: 0.94,
-                                            onTap: () {
-                                              setState(() => _mediaIsPlaying = !_mediaIsPlaying);
-                                              _deckService.sendKeyboardCombo(
-                                                const ['MEDIA_PLAY_PAUSE'],
-                                              );
-                                            },
-                                            child: SizedBox(
-                                              height: 30,
-                                              child: Center(
-                                                child: Icon(
-                                                  _mediaIsPlaying
-                                                      ? Icons.pause_rounded
-                                                      : Icons.play_arrow_rounded,
-                                                  size: 20,
-                                                  color: Colors.white,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Container(
-                                        width: 1,
-                                        height: 16,
-                                        color: Colors.white.withValues(alpha: 0.08),
-                                      ),
-                                      Expanded(
-                                        child: Tooltip(
-                                          message: 'Berikutnya',
-                                          child: TactilePress(
-                                            pressedScale: 0.94,
-                                            onTap: () => _deckService
-                                                .sendKeyboardCombo(const ['MEDIA_NEXT']),
-                                            child: const SizedBox(
-                                              height: 30,
-                                              child: Center(
-                                                child: Icon(
-                                                  Icons.skip_next_rounded,
-                                                  size: 19,
-                                                  color: Color(0xFFE2E8F0),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                                child: Center(
+                                  child: Icon(
+                                    isEffectiveMuted
+                                        ? Icons.volume_off_rounded
+                                        : Icons.volume_up_rounded,
+                                    size: 15,
+                                    color: isEffectiveMuted
+                                        ? const Color(0xFFFCA5A5)
+                                        : const Color(0xFFCBD5E1),
                                   ),
                                 ),
-
-                                const SizedBox(height: 10),
-
-                                // 3. Lower-Middle Thumb Zone: Quick Alt+Tab App Switcher
-                                //    Wrapped in LiquidHoldButton with exact Deck Hold + Slide gesture!
-                                LiquidHoldButton(
-                                  borderRadius: BorderRadius.circular(12),
-                                  liquidColor: accent,
-                                  holdScale: 1.035,
-                                  cancelOnHorizontalDrag: false,
-                                  haptic: TactileHaptic.selection,
-                                  onTap: () => _deckService.sendKeyboardCombo(const ['ALT', 'TAB']),
-                                  onLongPressStart: (details) =>
-                                      _startMonitorAltTab(details.globalPosition.dx),
-                                  onLongPressMoveUpdate: (details) =>
-                                      _updateMonitorAltTab(details.globalPosition.dx),
-                                  onLongPressEnd: (_) => _endMonitorAltTab(),
-                                  onLongPressCancel: _endMonitorAltTab,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 150),
-                                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                                    height: 50,
-                                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                                    decoration: BoxDecoration(
-                                      color: _altTabHoldActive
-                                          ? accent.withValues(alpha: 0.22)
-                                          : const Color(0xFF1E222D),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: _altTabHoldActive
-                                            ? accent
-                                            : Colors.white.withValues(alpha: 0.12),
-                                        width: 1,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          Icons.swap_horiz_rounded,
-                                          size: 19,
-                                          color: _altTabHoldActive ? accent : Colors.white,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Flexible(
-                                          child: Text(
-                                            _altTabHoldActive ? 'Geser kiri / kanan' : 'Alt+Tab',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: _altTabHoldActive ? accent : Colors.white,
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              letterSpacing: -0.1,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 4,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6,
                                 ),
+                                overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 11,
+                                ),
+                                activeTrackColor:
+                                    isEffectiveMuted ? const Color(0xFF475569) : emerald,
+                                inactiveTrackColor: Colors.white.withValues(alpha: 0.10),
+                                thumbColor: isEffectiveMuted ? mutedRed : Colors.white,
+                              ),
+                              child: Slider(
+                                value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
+                                min: 0,
+                                max: 100,
+                                onChanged: _onSideVolumeChanged,
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 32,
+                            child: Text(
+                              isEffectiveMuted ? '0%' : '$_pcVolumePercent%',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                color: isEffectiveMuted
+                                    ? const Color(0xFFFCA5A5)
+                                    : const Color(0xFFCBD5E1),
+                                fontSize: 10.5,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
 
-                                const SizedBox(height: 10),
+                      if (_audioSectionExpanded) ...[
+                        const SizedBox(height: 8),
+                        _buildExpandablePerAppMixer(accent, mutedRed),
+                      ],
 
-                                // 4. Two Compact Side-by-Side Pills: Speaker HP + Use Phone Mic
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: routingCtrl != null
-                                          ? AnimatedBuilder(
-                                              animation: routingCtrl,
-                                              builder: (_, __) {
-                                                final active =
-                                                    routingCtrl.mode == AudioRoutingMode.phone ||
-                                                        routingCtrl.mode == AudioRoutingMode.both;
-                                                final label = routingCtrl.mode == AudioRoutingMode.both
-                                                    ? 'PC + HP'
-                                                    : 'Speaker HP';
-                                                return _buildQuickTogglePill(
-                                                  icon: active
-                                                      ? Icons.headphones_rounded
-                                                      : Icons.smartphone_rounded,
-                                                  label: label,
-                                                  active: active,
-                                                  busy: routingCtrl.isBusy,
-                                                  activeColor: emerald,
-                                                  tooltip: active
-                                                      ? 'Audio ke HP aktif (tahan untuk ganti mode)'
-                                                      : 'Alihkan audio PC ke Speaker HP',
-                                                  onTap: routingCtrl.isBusy
-                                                      ? null
-                                                      : () {
-                                                          final next = active
-                                                              ? AudioRoutingMode.pc
-                                                              : AudioRoutingMode.phone;
-                                                          routingCtrl.setMode(next);
-                                                        },
-                                                  onLongPress: routingCtrl.isBusy
-                                                      ? null
-                                                      : () => routingCtrl.cycleMode(),
-                                                );
-                                              },
-                                            )
-                                          : _buildQuickTogglePill(
-                                              icon: Icons.smartphone_rounded,
-                                              label: 'Speaker HP',
-                                              active: false,
-                                              busy: false,
-                                              activeColor: emerald,
-                                              tooltip: 'Audio Speaker HP',
-                                              onTap: null,
-                                            ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: phoneMicCtrl != null
-                                          ? AnimatedBuilder(
-                                              animation: phoneMicCtrl,
-                                              builder: (_, __) {
-                                                final active = phoneMicCtrl.isActive;
-                                                final busy = phoneMicCtrl.isConnecting;
-                                                return _buildQuickTogglePill(
-                                                  icon: active
-                                                      ? Icons.mic_rounded
-                                                      : Icons.mic_none_rounded,
-                                                  label: 'Use Phone Mic',
-                                                  active: active || busy,
-                                                  busy: busy,
-                                                  activeColor: accent,
-                                                  tooltip: active
-                                                      ? 'Matikan mikrofon HP'
-                                                      : 'Gunakan HP sebagai mikrofon PC',
-                                                  onTap: () => phoneMicCtrl.toggle(),
-                                                );
-                                              },
-                                            )
-                                          : _buildQuickTogglePill(
-                                              icon: _pcMicMuted
-                                                  ? Icons.mic_off_rounded
-                                                  : Icons.mic_none_rounded,
-                                              label: 'Use Phone Mic',
-                                              active: false,
-                                              busy: false,
-                                              activeColor: accent,
-                                              tooltip: 'Gunakan mikrofon HP',
-                                              onTap: null,
-                                            ),
-                                    ),
-                                  ],
+                      const SizedBox(height: 8),
+                      Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                      const SizedBox(height: 8),
+
+                      // Row 3: Mini Media Controls (Prev / Play-Pause / Next) + Hold Alt+Tab
+                      Row(
+                        children: [
+                          Container(
+                            height: 36,
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.10),
+                                width: 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildMiniMediaIcon(
+                                  tooltip: 'Sebelumnya',
+                                  icon: Icons.skip_previous_rounded,
+                                  onTap: () =>
+                                      _deckService.sendKeyboardCombo(const ['MEDIA_PREV']),
+                                ),
+                                _buildMiniMediaIcon(
+                                  tooltip: 'Putar / Jeda',
+                                  icon: _mediaIsPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  highlighted: true,
+                                  onTap: () {
+                                    setState(() => _mediaIsPlaying = !_mediaIsPlaying);
+                                    _deckService.sendKeyboardCombo(
+                                      const ['MEDIA_PLAY_PAUSE'],
+                                    );
+                                  },
+                                ),
+                                _buildMiniMediaIcon(
+                                  tooltip: 'Berikutnya',
+                                  icon: Icons.skip_next_rounded,
+                                  onTap: () =>
+                                      _deckService.sendKeyboardCombo(const ['MEDIA_NEXT']),
                                 ),
                               ],
                             ),
                           ),
-                        ),
-
-                        const SizedBox(width: 8),
-
-                        // Compact Right Rail: Vertical Scroll Strip + Mini Text Zoom (+ / 0 / −)
-                        SizedBox(
-                          width: 34,
-                          child: Column(
-                            children: [
-                              Expanded(
-                                child: Tooltip(
-                                  message: 'Scroll Strip',
-                                  child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onVerticalDragStart: (_) {
-                                        _stripScrollAccum = 0;
-                                        _stripHapticAccum = 0;
-                                      },
-                                      onVerticalDragUpdate: (details) {
-                                        _stripScrollAccum += details.delta.dy * 4.5;
-                                        _stripHapticAccum += details.delta.dy.abs();
-                                        if (_stripHapticAccum >= 28.0) {
-                                          _stripHapticAccum = 0;
-                                          HapticFeedback.selectionClick();
-                                        }
-                                        final dy = _stripScrollAccum.round();
-                                        if (dy.abs() >= 18) {
-                                          final sendDy = dy.clamp(-480, 480);
-                                          _stripScrollAccum -= dy;
-                                          _sendCursorAction('scroll', dy: sendDy);
-                                        }
-                                      },
-                                      child: Container(
-                                        width: double.infinity,
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF191C24),
-                                          borderRadius: BorderRadius.circular(10),
-                                        ),
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            const Icon(
-                                              Icons.keyboard_arrow_up_rounded,
-                                              size: 12,
-                                              color: Color(0xFF64748B),
-                                            ),
-                                            for (int i = 0; i < 3; i++)
-                                              Container(
-                                                margin: const EdgeInsets.symmetric(vertical: 2),
-                                                width: 12,
-                                                height: 2,
-                                                decoration: BoxDecoration(
-                                                  color: Colors.white.withValues(alpha: 0.32),
-                                                  borderRadius: BorderRadius.circular(2),
-                                                ),
-                                              ),
-                                            const Icon(
-                                              Icons.keyboard_arrow_down_rounded,
-                                              size: 12,
-                                              color: Color(0xFF64748B),
-                                            ),
-                                          ],
-                                        ),
-                                    ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: LiquidHoldButton(
+                              borderRadius: BorderRadius.circular(11),
+                              liquidColor: emerald,
+                              holdScale: 1.035,
+                              cancelOnHorizontalDrag: false,
+                              haptic: TactileHaptic.selection,
+                              onTap: () =>
+                                  _deckService.sendKeyboardCombo(const ['ALT', 'TAB']),
+                              onLongPressStart: (details) =>
+                                  _startMonitorAltTab(details.globalPosition.dx),
+                              onLongPressMoveUpdate: (details) =>
+                                  _updateMonitorAltTab(details.globalPosition.dx),
+                              onLongPressEnd: (_) => _endMonitorAltTab(),
+                              onLongPressCancel: _endMonitorAltTab,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 150),
+                                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                                height: 36,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                                decoration: BoxDecoration(
+                                  color: _altTabHoldActive
+                                      ? emerald.withValues(alpha: 0.22)
+                                      : const Color(0xFF1A202C),
+                                  borderRadius: BorderRadius.circular(11),
+                                  border: Border.all(
+                                    color: _altTabHoldActive
+                                        ? emerald
+                                        : emerald.withValues(alpha: 0.38),
+                                    width: 1,
+                                  ),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  _altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold Alt+Tab',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _altTabHoldActive
+                                        ? emerald
+                                        : const Color(0xFFE2E8F0),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ),
-                              const SizedBox(height: 6),
-                              Container(
-                                width: 34,
-                                padding: const EdgeInsets.symmetric(vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF191C24),
-                                  borderRadius: BorderRadius.circular(9),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _MiniZoomBtn(
-                                      label: '+',
-                                      onTap: () => _sendAppTextZoom('PLUS'),
-                                    ),
-                                    Divider(
-                                      height: 1,
-                                      thickness: 1,
-                                      color: Colors.white.withValues(alpha: 0.08),
-                                    ),
-                                    _MiniZoomBtn(
-                                      label: '0',
-                                      onTap: () => _sendAppTextZoom('0'),
-                                    ),
-                                    Divider(
-                                      height: 1,
-                                      thickness: 1,
-                                      color: Colors.white.withValues(alpha: 0.08),
-                                    ),
-                                    _MiniZoomBtn(
-                                      label: '−',
-                                      onTap: () => _sendAppTextZoom('MINUS'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
+
+  Widget _buildMiniMediaIcon({
+    required String tooltip,
+    required IconData icon,
+    bool highlighted = false,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: TactilePress(
+        pressedScale: 0.92,
+        onTap: onTap,
+        child: Container(
+          width: 26,
+          height: 28,
+          decoration: BoxDecoration(
+            color: highlighted ? Colors.white.withValues(alpha: 0.10) : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Center(
+            child: Icon(
+              icon,
+              size: 16,
+              color: highlighted ? Colors.white : const Color(0xFFE2E8F0),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildQuickTogglePill({
@@ -3058,11 +3073,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
                   final pad = DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(ctx));
                   final safeVideo = _computeSafeVideoBounds(boxSize, pad);
-                  final safeScreen = Rect.fromLTRB(
-                    pad.left + 6.0,
-                    pad.top + 6.0,
-                    (boxSize.width - pad.right - 6.0).clamp(pad.left + 60.0, boxSize.width),
-                    (boxSize.height - pad.bottom - 6.0).clamp(pad.top + 60.0, boxSize.height),
+                  // Exit '×' bounds: top-right black bar clear of curved corner (22px top)
+                  final exitBounds = Rect.fromLTRB(
+                    12.0,
+                    22.0,
+                    (boxSize.width - 12.0).clamp(72.0, boxSize.width),
+                    (boxSize.height - 26.0).clamp(72.0, boxSize.height),
+                  );
+                  // Bottom-left latency pill bounds: ignore horizontal punch-hole inset,
+                  // nudged UP (bottom: 28px) so it NEVER clips on Xiaomi 15T's curved corner!
+                  final latencyBounds = Rect.fromLTRB(
+                    12.0,
+                    12.0,
+                    (boxSize.width - 12.0).clamp(72.0, boxSize.width),
+                    (boxSize.height - 28.0).clamp(72.0, boxSize.height),
                   );
 
                   if (_lastSafeVideoBounds != safeVideo ||
@@ -3138,40 +3162,58 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final double expandedBarMaxW = (safeVideo.right - barLeft - 4.0)
                       .clamp(120.0, safeVideo.width);
 
-                  // Compute raw 16:9 video rect for right black-bar thin grey handle (Fit 1.0x only)
+                  // Compute raw 16:9 video rect for right black-bar controls (+ / 3-dot More / -)
                   final rawVideoRect = DisplayTouchMapper.computeRenderRect(
                     boxSize: boxSize,
                     sourceSize: _sourceSize,
                     fitMode: _fitMode,
                   );
-                  const handleHitW = 26.0;
-                  final rightSafeEdge = boxSize.width - pad.right;
-                  final rightBlackBarW = rightSafeEdge - rawVideoRect.right;
-                  final double rightHandleLeft = rightBlackBarW >= handleHitW
-                      ? rawVideoRect.right + (rightBlackBarW - handleHitW) / 2.0
-                      : (rightSafeEdge - handleHitW).clamp(pad.left, rightSafeEdge);
+                  final double rScale = tabPrefs.rightBarScale;
+                  final double rightGroupW = (32.0 * rScale).clamp(24.0, 44.0);
+                  final double rightGroupH = (120.0 * rScale).clamp(92.0, 168.0);
+                  final double rightBlackBarW = (boxSize.width - rawVideoRect.right).clamp(0.0, boxSize.width);
+                  final double rightControlsLeft = rightBlackBarW >= rightGroupW
+                      ? rawVideoRect.right + (rightBlackBarW - rightGroupW) / 2.0
+                      : (boxSize.width - rightGroupW - 6.0).clamp(0.0, boxSize.width);
+                  final double rightControlsTop =
+                      (tabPrefs.rightBarNormY * boxSize.height - rightGroupH / 2.0).clamp(
+                    exitSize + 30.0,
+                    math.max(exitSize + 30.0, boxSize.height - rightGroupH - 22.0),
+                  );
 
-                  // Custom drag-mapped Exit 'x' position (defaults to top-right corner, clear of left punch-hole)
-                  final exitAvailW = (safeScreen.width - exitSize).clamp(0.0, safeScreen.width);
-                  final exitAvailH = (safeScreen.height - exitSize).clamp(0.0, safeScreen.height);
-                  final double exitLeft =
-                      safeScreen.left + tabPrefs.customExitNormPos.dx * exitAvailW;
+                  // Custom drag-mapped Exit '×' position (defaults to top-right black bar, safe from corner)
+                  final exitAvailW = (exitBounds.width - exitSize).clamp(0.0, exitBounds.width);
+                  final exitAvailH = (exitBounds.height - exitSize).clamp(0.0, exitBounds.height);
+                  final bool exitAtDefault =
+                      (tabPrefs.customExitNormPos - AutoHideTabController.defaultExitNormPos)
+                              .distance <
+                          0.005;
+                  final double exitLeft = (exitAtDefault && rightBlackBarW >= exitSize + 4.0)
+                      ? rawVideoRect.right + (rightBlackBarW - exitSize) / 2.0
+                      : exitBounds.left + tabPrefs.customExitNormPos.dx * exitAvailW;
                   final double exitTop =
-                      safeScreen.top + tabPrefs.customExitNormPos.dy * exitAvailH;
+                      exitBounds.top + tabPrefs.customExitNormPos.dy * exitAvailH;
 
-                  // Custom drag-mapped Latency badge position (defaults to bottom-left black bar in Fit 1.0x)
-                  const estBadgeW = 76.0;
-                  const estBadgeH = 22.0;
-                  final latAvailW = (safeScreen.width - estBadgeW).clamp(0.0, safeScreen.width);
-                  final latAvailH = (safeScreen.height - estBadgeH).clamp(0.0, safeScreen.height);
-                  final double latLeft =
-                      safeScreen.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
+                  // Custom drag-mapped Latency pill position (ignores horizontal punch-hole, nudged UP bottom: 28px!)
+                  final double latScale = tabPrefs.latencyScale;
+                  final double estBadgeW = (62.0 * latScale).clamp(44.0, 96.0);
+                  final double estBadgeH = (22.0 * latScale).clamp(16.0, 32.0);
+                  final latAvailW = (latencyBounds.width - estBadgeW).clamp(0.0, latencyBounds.width);
+                  final latAvailH = (latencyBounds.height - estBadgeH).clamp(0.0, latencyBounds.height);
+                  final bool latAtDefault =
+                      (tabPrefs.customLatencyNormPos - AutoHideTabController.defaultLatencyNormPos)
+                              .distance <
+                          0.005;
+                  final double leftBlackBarW = rawVideoRect.left.clamp(0.0, boxSize.width);
+                  final double latLeft = (latAtDefault && leftBlackBarW >= estBadgeW + 4.0)
+                      ? (leftBlackBarW - estBadgeW) / 2.0
+                      : latencyBounds.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
                   final double latTop =
-                      safeScreen.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
+                      latencyBounds.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
 
                   return Stack(
                     children: [
-                      // Static Exit 'x' button (defaults to top-right corner, clear of left punch-hole!)
+                      // Static Exit '×' button in top-right black bar (outside 16:9 display)
                       Positioned(
                         left: exitLeft,
                         top: exitTop,
@@ -3219,7 +3261,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                      // Mini dimmed latency badge (USB·Xms / LAN·Xms) in bottom-left black bar (Fit <= 1.05x)
+                      // Bottom-left latency pill: ignores horizontal punch-hole, nudged UP (bottom: 28px)
                       if (tabPrefs.showLatencyBadge)
                         Positioned(
                           left: latLeft,
@@ -3235,51 +3277,55 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 ignoring: !showBadge,
                                 child: AnimatedOpacity(
                                   duration: const Duration(milliseconds: 200),
-                                  opacity: showBadge ? 0.78 : 0.0,
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 108),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xCC14161B),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(
-                                          color: const Color(0xFF23262F),
-                                          width: 1,
+                                  opacity: showBadge ? tabPrefs.latencyOpacity : 0.0,
+                                  child: Transform.scale(
+                                    scale: latScale,
+                                    alignment: Alignment.bottomLeft,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 108),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3.5,
                                         ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Container(
-                                            width: 5.5,
-                                            height: 5.5,
-                                            decoration: BoxDecoration(
-                                              color: latColor,
-                                              shape: BoxShape.circle,
-                                            ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xE60B0F14),
+                                          borderRadius: BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: latColor.withValues(alpha: 0.42),
+                                            width: 1,
                                           ),
-                                          const SizedBox(width: 4),
-                                          Flexible(
-                                            child: Text(
-                                              ms != null
-                                                  ? '${connStatus.compactModeLabel}·${ms}ms'
-                                                  : connStatus.compactModeLabel,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: Color(0xFFCBD5E1),
-                                                fontSize: 9.5,
-                                                fontFamily: 'monospace',
-                                                fontWeight: FontWeight.w600,
-                                                letterSpacing: -0.2,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              width: 5.5,
+                                              height: 5.5,
+                                              decoration: BoxDecoration(
+                                                color: latColor,
+                                                shape: BoxShape.circle,
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                            const SizedBox(width: 4),
+                                            Flexible(
+                                              child: Text(
+                                                ms != null
+                                                    ? '${ms}ms'
+                                                    : connStatus.compactModeLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: latColor,
+                                                  fontSize: 9.5,
+                                                  fontFamily: 'monospace',
+                                                  fontWeight: FontWeight.w600,
+                                                  letterSpacing: -0.2,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -3289,11 +3335,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           ),
                         ),
 
-                      // Right black bar: strictly 1 thin grey handle (NO glow, NO extra widgets!)
+                      // Right black bar: centered vertically (+ / 3-dot More handle / -)
                       Positioned(
-                        left: rightHandleLeft,
-                        top: safeVideo.top,
-                        height: safeVideo.height,
+                        left: rightControlsLeft,
+                        top: rightControlsTop,
                         child: ValueListenableBuilder<({double scale, Offset pan})>(
                           valueListenable: _viewportZoomNotifier,
                           builder: (_, viewport, __) {
@@ -3306,7 +3351,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                               child: AnimatedOpacity(
                                 duration: const Duration(milliseconds: 200),
                                 opacity: showHandle ? 1.0 : 0.0,
-                                child: _buildVideoRightThinHandle(),
+                                child: _buildRightBlackBarControls(
+                                  scale: rScale,
+                                  opacity: tabPrefs.rightBarOpacity,
+                                  accent: accent,
+                                ),
                               ),
                             );
                           },
@@ -3540,17 +3589,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     : Align(
                                         key: const ValueKey('toolbar_full_bar'),
                                         alignment: Alignment.centerLeft,
-                                        child: SingleChildScrollView(
-                                          scrollDirection: Axis.horizontal,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 4,
-                                            ),
-                                            decoration: _toolbarDecorationFor(toolbarStyle),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
+                                        child: Opacity(
+                                          opacity: tabPrefs.toolbarOpacity,
+                                          child: Transform.scale(
+                                            scale: tabPrefs.toolbarScale,
+                                            alignment: Alignment.topLeft,
+                                            child: SingleChildScrollView(
+                                              scrollDirection: Axis.horizontal,
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: _toolbarDecorationFor(toolbarStyle),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
                                                 // Left collapse control -> collapses toolbar flush to edge tab
                                                 Tooltip(
                                                   message: 'Ciutkan Toolbar ke Tepi',
@@ -3679,7 +3733,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     }
                                                   },
                                                 ),
-                                              ],
+                                                  ],
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -4031,36 +4087,6 @@ class _QuickKeyButton extends StatelessWidget {
       ),
     );
     return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
-  }
-}
-
-class _MiniZoomBtn extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
-
-  const _MiniZoomBtn({required this.label, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(5),
-      onTap: onTap,
-      child: SizedBox(
-        width: 34,
-        height: 20,
-        child: Center(
-          child: Text(
-            label,
-            style: const TextStyle(
-              color: Colors.white70,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              height: 1.0,
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 

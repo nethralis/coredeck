@@ -146,6 +146,20 @@ public sealed class AppsModulesTests
         Assert.Contains("refryt_control", json);
         Assert.Contains("discord_voice", json);
         Assert.Contains("take_screenshot", json);
+        // Full v0.17.0 Deck tools in shared registry
+        Assert.Contains("set_audio_output", json);
+        Assert.Contains("toggle_phone_mic", json);
+        Assert.Contains("set_volume", json);
+        Assert.Contains("toggle_gaming_mode", json);
+        Assert.Contains("switch_display", json);
+        Assert.Contains("run_deck_shortcut", json);
+        Assert.Contains("list_deck_shortcuts", json);
+
+        // Shared tool registry produces identical tool count for Gemini Live & OpenAI (Groq/OpenRouter)
+        var geminiDecls = CoreDeck.Agent.Modules.Deck.NaraToolRegistry.BuildGeminiLiveFunctionDeclarations();
+        var openAiDecls = CoreDeck.Agent.Modules.Deck.NaraToolRegistry.BuildOpenAiToolSchemas();
+        Assert.Equal(CoreDeck.Agent.Modules.Deck.NaraToolRegistry.AllTools.Count, geminiDecls.Length);
+        Assert.Equal(geminiDecls.Length, openAiDecls.Length);
         // Strict ID & EN language constraint + built-in web shortcut cheat-sheet + pinned context
         using var doc = JsonDocument.Parse(json);
         var sysText = doc.RootElement
@@ -244,34 +258,77 @@ public sealed class AppsModulesTests
             Assert.Contains("Putar jazz malam", runMsg);
             Assert.Equal(1, db.ListNaraMemories()[0].UseCount);
 
-            // 3. get_capabilities returns concise JSON manifest with 0.16.2 version and zero source code
+            // 3. get_capabilities returns concise JSON manifest with 0.17.0 version, shared Deck tools, and zero source code
             var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None, sid);
             Assert.True(capOk);
-            Assert.Contains("0.16.2", capJson);
+            Assert.Contains("0.17.0", capJson);
+            Assert.Contains("set_audio_output", capJson);
+            Assert.Contains("toggle_phone_mic", capJson);
+            Assert.Contains("toggle_gaming_mode", capJson);
+            Assert.Contains("run_deck_shortcut", capJson);
             Assert.Contains("bookmark_video", capJson);
             Assert.Contains("type_text", capJson);
             Assert.DoesNotContain("using System", capJson);
 
-            // 4. press_key rejects sentences with clear guidance to use type_text
+            // 4. Bug #1 guard: browser_dom_action blocked when user asked to explain/translate previous text
+            using var domArgs = JsonDocument.Parse("""{"action":"click_text","text":"indonesia - wikipedia"}""");
+            var (guardOk, guardMsg) = await proxy.ExecuteLiveToolAsync(
+                "browser_dom_action", domArgs.RootElement, CancellationToken.None, sid,
+                isEn: true, lastUserUtterance: "explain it in English");
+            Assert.False(guardOk);
+            Assert.Contains("explain", guardMsg, StringComparison.OrdinalIgnoreCase);
+
+            // 5. Bug #3: tool execution summaries match user language (EN vs ID)
+            using var swArgs = JsonDocument.Parse("""{"displayIndex":1}""");
+            var (swEnOk, swEnMsg) = await proxy.ExecuteLiveToolAsync("switch_display", swArgs.RootElement, CancellationToken.None, sid, isEn: true);
+            Assert.True(swEnOk);
+            Assert.Contains("Switched target display to Monitor 2", swEnMsg);
+            var (swIdOk, swIdMsg) = await proxy.ExecuteLiveToolAsync("switch_display", swArgs.RootElement, CancellationToken.None, sid, isEn: false);
+            Assert.True(swIdOk);
+            Assert.Contains("Monitor 2", swIdMsg);
+
+            // 6. Full Deck tools: set_audio_output, toggle_phone_mic, list_deck_shortcuts
+            using var audioOutArgs = JsonDocument.Parse("""{"mode":"both"}""");
+            var (aoOk, aoMsg) = await proxy.ExecuteLiveToolAsync("set_audio_output", audioOutArgs.RootElement, CancellationToken.None, sid, isEn: true);
+            Assert.True(aoOk);
+            Assert.Contains("PC + Phone", aoMsg);
+
+            using var micArgs = JsonDocument.Parse("""{"state":"on"}""");
+            var (micOk, micMsg) = await proxy.ExecuteLiveToolAsync("toggle_phone_mic", micArgs.RootElement, CancellationToken.None, sid, isEn: true);
+            Assert.True(micOk);
+            Assert.Contains("Phone microphone turned on", micMsg);
+
+            var (scListOk, scListJson) = await proxy.ExecuteLiveToolAsync("list_deck_shortcuts", null, CancellationToken.None, sid, isEn: true);
+            Assert.True(scListOk);
+            Assert.Contains("label", scListJson);
+
+            // 7. Bug #7: auto_scroll "slower" halves speed down to min 15 px/s, "faster" increases speed
+            Assert.Equal(55, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "slower", null));
+            Assert.Equal(28, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(55, "slower", null));
+            Assert.Equal(15, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(20, "slower", null));
+            Assert.Equal(15, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(15, "slower", null));
+            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "faster", null) > 110);
+            Assert.Equal(600, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(500, "faster", null));
+
+            // 8. press_key rejects sentences with clear guidance to use type_text
             using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
             var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None, sid);
             Assert.False(badKeyOk);
             Assert.Contains("type_text", badKeyMsg);
 
-            // 5. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W
+            // 9. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W
             using var closeIdxArgs = JsonDocument.Parse("""{"indices":[1,3]}""");
             var (closeOk, closeMsg) = await proxy.ExecuteLiveToolAsync("close_tabs", closeIdxArgs.RootElement, CancellationToken.None, sid);
             Assert.False(closeOk);
             Assert.Contains("offline", closeMsg, StringComparison.OrdinalIgnoreCase);
 
-            // 6. Smooth auto_scroll start & stop toggles cleanly
+            // 10. Smooth auto_scroll start & stop toggles cleanly
             using var stopArgs = JsonDocument.Parse("""{"direction":"stop"}""");
             var (stopOk, _) = await proxy.ExecuteLiveToolAsync("auto_scroll", stopArgs.RootElement, CancellationToken.None, sid);
             Assert.True(stopOk);
             Assert.False(proxy.IsAutoScrollActive);
 
-            // 7. Agent version bumped to 0.16.2 & Control WS buffer limit is 64 KB
-            Assert.Equal("0.16.2", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+            // 11. Control WS buffer limit is 64 KB
             Assert.Equal(64 * 1024, CoreDeck.Agent.Core.Network.LocalApiHost.MaxControlMessageBytes);
         }
         finally

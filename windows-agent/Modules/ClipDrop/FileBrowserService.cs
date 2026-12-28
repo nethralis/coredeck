@@ -42,8 +42,9 @@ public sealed record EphemeralStreamEntry(
     DateTimeOffset ExpiresAtUtc);
 
 /// <summary>
-/// Strictly whitelisted PC folder browser (Downloads, Desktop, Documents, Pictures, CoreDeck)
-/// with canonical path-traversal defense and short-lived 256-bit ephemeral tokens for HTTP Range video streaming.
+/// Safe PC folder browser exposing user personal folders (Videos, Music, Pictures, Documents, Downloads, Desktop, CoreDeck)
+/// with strict system-directory blocking, canonical path-traversal defense, symlink escape protection,
+/// and short-lived 256-bit ephemeral tokens for HTTP Range video streaming.
 /// </summary>
 public sealed class FileBrowserService
 {
@@ -52,6 +53,23 @@ public sealed class FileBrowserService
     private const int MaxListEntries = 500;
     private const int MaxSearchEntries = 160;
     private const int MaxMemThumbs = 180;
+
+    private static readonly string[] BlockedTopLevelDirectoryNames =
+    {
+        "Windows",
+        "Program Files",
+        "Program Files (x86)",
+        "ProgramData",
+        "System32",
+        "SysWOW64",
+        "$Recycle.Bin",
+        "Recovery",
+        "System Volume Information",
+        "Boot",
+        "PerfLogs"
+    };
+
+    private static readonly string[] BlockedSpecialDirectories = BuildBlockedSpecialDirectories();
 
     private readonly Dictionary<string, (string Label, string FullPath)> _roots;
     private readonly ConcurrentDictionary<string, EphemeralStreamEntry> _streamTokens = new(StringComparer.Ordinal);
@@ -64,27 +82,147 @@ public sealed class FileBrowserService
         "cache",
         "thumbs");
 
+    private static string[] BuildBlockedSpecialDirectories()
+    {
+        var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void TryAdd(string? p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return;
+            try
+            {
+                var full = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!string.IsNullOrWhiteSpace(full)) dirs.Add(full);
+            }
+            catch { }
+        }
+
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.System));
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86));
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+
+        var sysDrive = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        if (!string.IsNullOrWhiteSpace(sysDrive))
+        {
+            foreach (var name in BlockedTopLevelDirectoryNames)
+            {
+                TryAdd(Path.Combine(sysDrive, name));
+            }
+        }
+        return dirs.ToArray();
+    }
+
+    /// <summary>
+    /// Returns true if the given full path points to a drive root or any blocked Windows system directory
+    /// (Windows, Program Files, Program Files (x86), ProgramData, System32, SysWOW64, $Recycle.Bin, Recovery).
+    /// </summary>
+    public static bool IsBlockedSystemPath(string? candidatePath)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath)) return true;
+        if (candidatePath.Contains('\0')) return true;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(candidatePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(full)) return true;
+
+        // Block bare drive root (e.g. "C:" or "C:\") and UNC shares
+        if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!string.IsNullOrEmpty(root) && full.Equals(root, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        foreach (var blocked in BlockedSpecialDirectories)
+        {
+            if (full.Equals(blocked, StringComparison.OrdinalIgnoreCase) ||
+                full.StartsWith(blocked + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        // Also block drive-relative system folder names on ANY drive (e.g. D:\Windows, E:\$Recycle.Bin, etc.)
+        if (!string.IsNullOrEmpty(root))
+        {
+            var relFromRoot = full.Length > root.Length + 1
+                ? full[(root.Length + 1)..]
+                : string.Empty;
+            var firstSeg = relFromRoot.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (!string.IsNullOrEmpty(firstSeg))
+            {
+                foreach (var name in BlockedTopLevelDirectoryNames)
+                {
+                    if (firstSeg.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Block System32 / SysWOW64 / $Recycle.Bin anywhere in path segments
+        var segments = full.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var seg in segments)
+        {
+            if (seg.Equals("System32", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("SysWOW64", StringComparison.OrdinalIgnoreCase) ||
+                seg.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public FileBrowserService(Dictionary<string, (string Label, string FullPath)>? customRoots = null)
     {
         if (customRoots is not null)
         {
-            _roots = new Dictionary<string, (string Label, string FullPath)>(customRoots, StringComparer.OrdinalIgnoreCase);
+            _roots = new Dictionary<string, (string Label, string FullPath)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in customRoots)
+            {
+                if (!IsBlockedSystemPath(kv.Value.FullPath))
+                {
+                    _roots[kv.Key] = (kv.Value.Label, Path.GetFullPath(kv.Value.FullPath));
+                }
+            }
             return;
         }
 
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var videos = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (string.IsNullOrWhiteSpace(videos)) videos = Path.Combine(userProfile, "Videos");
+        var music = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+        if (string.IsNullOrWhiteSpace(music)) music = Path.Combine(userProfile, "Music");
+        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (string.IsNullOrWhiteSpace(pictures)) pictures = Path.Combine(userProfile, "Pictures");
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(documents)) documents = Path.Combine(userProfile, "Documents");
         var downloads = Path.Combine(userProfile, "Downloads");
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (string.IsNullOrWhiteSpace(desktop)) desktop = Path.Combine(userProfile, "Desktop");
         var coreDeck = Path.Combine(downloads, "CoreDeck");
 
         _roots = new Dictionary<string, (string Label, string FullPath)>(StringComparer.OrdinalIgnoreCase)
         {
+            ["videos"] = ("Videos", Path.GetFullPath(videos)),
+            ["music"] = ("Music", Path.GetFullPath(music)),
+            ["pictures"] = ("Pictures", Path.GetFullPath(pictures)),
+            ["documents"] = ("Documents", Path.GetFullPath(documents)),
             ["downloads"] = ("Downloads", Path.GetFullPath(downloads)),
             ["desktop"] = ("Desktop", Path.GetFullPath(desktop)),
-            ["documents"] = ("Documents", Path.GetFullPath(documents)),
-            ["pictures"] = ("Pictures", Path.GetFullPath(pictures)),
             ["coredeck"] = ("CoreDeck", Path.GetFullPath(coreDeck)),
         };
     }
@@ -110,18 +248,25 @@ public sealed class FileBrowserService
         if (!_roots.TryGetValue(rootId.Trim(), out var root)) return null;
 
         rootFullPath = Path.GetFullPath(root.FullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var rel = (relativePath ?? string.Empty).Replace('\\', '/').Trim().TrimStart('/');
+        if (IsBlockedSystemPath(rootFullPath)) return null;
+
+        var rawRel = (relativePath ?? string.Empty).Trim();
+        if (rawRel.Contains('\0') || rawRel.Contains(':') || rawRel.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var rel = rawRel.Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(rel))
         {
             return rootFullPath;
         }
 
-        if (rel.Contains('\0') || rel.Contains(':')) return null;
-
         var segments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
         foreach (var seg in segments)
         {
             if (seg is "." or "..") return null;
+            if (seg.Contains("..", StringComparison.Ordinal)) return null;
         }
 
         try
@@ -133,6 +278,38 @@ public sealed class FileBrowserService
             {
                 return null;
             }
+            if (IsBlockedSystemPath(combined)) return null;
+
+            // Defend against symlinks/junctions escaping the root or targeting blocked system paths
+            if (File.Exists(combined))
+            {
+                var target = new FileInfo(combined).ResolveLinkTarget(returnFinalTarget: true);
+                if (target is not null)
+                {
+                    var targetFull = Path.GetFullPath(target.FullName);
+                    if (IsBlockedSystemPath(targetFull) ||
+                        (!targetFull.Equals(rootFullPath, StringComparison.OrdinalIgnoreCase) &&
+                         !targetFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return null;
+                    }
+                }
+            }
+            else if (Directory.Exists(combined))
+            {
+                var target = new DirectoryInfo(combined).ResolveLinkTarget(returnFinalTarget: true);
+                if (target is not null)
+                {
+                    var targetFull = Path.GetFullPath(target.FullName);
+                    if (IsBlockedSystemPath(targetFull) ||
+                        (!targetFull.Equals(rootFullPath, StringComparison.OrdinalIgnoreCase) &&
+                         !targetFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return null;
+                    }
+                }
+            }
+
             return combined;
         }
         catch

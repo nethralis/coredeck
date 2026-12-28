@@ -48,6 +48,8 @@ public sealed class NaraLiveProxyService
     private readonly AppDbStore? _dbStore;
     private readonly NaraAssistantService? _nara;
     private readonly TouchInputService? _touch;
+    private readonly AudioStreamService? _audioStream;
+    private readonly PhoneMicService? _phoneMic;
     private readonly ConcurrentDictionary<string, Func<object, Task>> _activeLiveEmitters = new();
     private readonly ConcurrentDictionary<string, NaraPinnedContextTracker> _sessionPinnedContexts = new();
     private readonly ConcurrentDictionary<string, IReadOnlyList<NaraMemoryRecord>> _sessionKnownMemories = new();
@@ -57,6 +59,12 @@ public sealed class NaraLiveProxyService
     private CancellationTokenSource? _autoScrollCts;
     private bool _autoScrollViaBrowser;
     private bool _autoScrollActive;
+    private string _autoScrollDirection = "down";
+    private int _autoScrollSpeed = 110;
+
+    public const int MinAutoScrollSpeed = 15;
+    public const int MaxAutoScrollSpeed = 600;
+    public const int DefaultAutoScrollSpeed = 110;
 
     private static readonly string[] KnownBrowserKeywords =
     {
@@ -76,7 +84,9 @@ public sealed class NaraLiveProxyService
         Func<int>? getScrollStep = null,
         AppDbStore? dbStore = null,
         NaraAssistantService? nara = null,
-        TouchInputService? touch = null)
+        TouchInputService? touch = null,
+        AudioStreamService? audioStream = null,
+        PhoneMicService? phoneMic = null)
     {
         _secretStore = secretStore;
         _audio = audio;
@@ -91,6 +101,8 @@ public sealed class NaraLiveProxyService
         _dbStore = dbStore;
         _nara = nara;
         _touch = touch;
+        _audioStream = audioStream;
+        _phoneMic = phoneMic;
     }
 
     public static bool IsBrowserWindow(ForegroundWindowMeta fg)
@@ -107,6 +119,16 @@ public sealed class NaraLiveProxyService
     public bool IsAutoScrollActive
     {
         get { lock (_autoScrollGate) return _autoScrollActive; }
+    }
+
+    public int CurrentAutoScrollSpeed
+    {
+        get { lock (_autoScrollGate) return _autoScrollSpeed; }
+    }
+
+    public string CurrentAutoScrollDirection
+    {
+        get { lock (_autoScrollGate) return _autoScrollDirection; }
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_secretStore.GetSecret(NaraAssistantService.GeminiSecretKey));
@@ -344,6 +366,13 @@ public sealed class NaraLiveProxyService
         long pcmOutChunks = 0;
         long pcmOutBytes = 0;
         long lastLiveTotalTokens = 0;
+        var displayModel = connectedModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? connectedModel[7..]
+            : connectedModel;
+        const string liveProvider = "gemini-live";
+        bool sessionIsEn = isEn;
+        string? lastUserUtterance = null;
+        int turnToolRounds = 0;
 
         _activeLiveEmitters[sessionId] = payload =>
             SendPhoneTextLockedAsync(phoneWs, phoneSendLock, payload, CancellationToken.None);
@@ -353,7 +382,8 @@ public sealed class NaraLiveProxyService
             type = "live_ready",
             sampleRate = 24000,
             channels = 1,
-            model = connectedModel,
+            provider = liveProvider,
+            model = displayModel,
             manualVad = activeManualVad
         }, sessionCts.Token);
 
@@ -487,7 +517,10 @@ public sealed class NaraLiveProxyService
                             var userText = txtEl.GetString()?.Trim();
                             if (!string.IsNullOrEmpty(userText))
                             {
-                                AppendLiveLog($"[{sessionId}] PHONE_TEXT len={userText.Length}");
+                                lastUserUtterance = userText;
+                                sessionIsEn = NaraAssistantService.DetectIsEnglish(userText, locale);
+                                Interlocked.Exchange(ref turnToolRounds, 0);
+                                AppendLiveLog($"[{sessionId}] PHONE_TEXT len={userText.Length} isEn={sessionIsEn}");
                                 SyncSessionPinnedWindow(_windows.GetForegroundWindowMeta(), null, sessionId);
                                 var pinnedNote = GetPinnedTracker(sessionId).FormatPinnedPromptBlock();
                                 var turnText = string.IsNullOrWhiteSpace(pinnedNote)
@@ -580,11 +613,19 @@ public sealed class NaraLiveProxyService
                             !string.IsNullOrWhiteSpace(inTxt.GetString()))
                         {
                             var tr = inTxt.GetString()!;
+                            lastUserUtterance = string.IsNullOrWhiteSpace(lastUserUtterance)
+                                ? tr
+                                : $"{lastUserUtterance} {tr}";
+                            if (lastUserUtterance.Length > 400) lastUserUtterance = lastUserUtterance[^400..];
+                            sessionIsEn = NaraAssistantService.DetectIsEnglish(lastUserUtterance, locale);
+                            Interlocked.Exchange(ref turnToolRounds, 0);
                             AppendLiveLog($"[{sessionId}] INPUT_TRANSCRIPT \"{tr}\"");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "input_transcript",
-                                text = tr
+                                text = tr,
+                                provider = liveProvider,
+                                model = displayModel
                             }, sessionCts.Token);
                         }
 
@@ -592,13 +633,18 @@ public sealed class NaraLiveProxyService
                             outTr.TryGetProperty("text", out var outTxt) &&
                             !string.IsNullOrWhiteSpace(outTxt.GetString()))
                         {
-                            var tr = outTxt.GetString()!;
-                            AppendLiveLog($"[{sessionId}] OUTPUT_TRANSCRIPT \"{tr}\"");
-                            await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                            var tr = NaraAssistantService.StripThinkingTags(outTxt.GetString()!);
+                            if (!string.IsNullOrWhiteSpace(tr))
                             {
-                                type = "output_transcript",
-                                text = tr
-                            }, sessionCts.Token);
+                                AppendLiveLog($"[{sessionId}] OUTPUT_TRANSCRIPT \"{tr}\"");
+                                await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                                {
+                                    type = "output_transcript",
+                                    text = tr,
+                                    provider = liveProvider,
+                                    model = displayModel
+                                }, sessionCts.Token);
+                            }
                         }
 
                         if (sc.TryGetProperty("modelTurn", out var mt) &&
@@ -635,7 +681,8 @@ public sealed class NaraLiveProxyService
                                 else if (part.TryGetProperty("text", out var textPart) &&
                                          !string.IsNullOrWhiteSpace(textPart.GetString()))
                                 {
-                                    var rawText = textPart.GetString()!;
+                                    var rawText = NaraAssistantService.StripThinkingTags(textPart.GetString()!);
+                                    if (string.IsNullOrWhiteSpace(rawText)) continue;
                                     // Extra guard: never forward markdown-bold internal reasoning headers like "**Confirming ...**"
                                     if (rawText.TrimStart().StartsWith("**", StringComparison.Ordinal) &&
                                         rawText.Contains("\n\n", StringComparison.Ordinal))
@@ -645,7 +692,9 @@ public sealed class NaraLiveProxyService
                                     await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                                     {
                                         type = "output_transcript",
-                                        text = rawText
+                                        text = rawText,
+                                        provider = liveProvider,
+                                        model = displayModel
                                     }, sessionCts.Token);
                                 }
                             }
@@ -653,8 +702,15 @@ public sealed class NaraLiveProxyService
 
                         if (sc.TryGetProperty("turnComplete", out var tcEl) && tcEl.ValueKind == JsonValueKind.True)
                         {
+                            lastUserUtterance = null;
+                            Interlocked.Exchange(ref turnToolRounds, 0);
                             AppendLiveLog($"[{sessionId}] TURN_COMPLETE");
-                            await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new { type = "turn_complete" }, sessionCts.Token);
+                            await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                            {
+                                type = "turn_complete",
+                                provider = liveProvider,
+                                model = displayModel
+                            }, sessionCts.Token);
                         }
                     }
 
@@ -662,6 +718,7 @@ public sealed class NaraLiveProxyService
                         toolCall.TryGetProperty("functionCalls", out var fcs) &&
                         fcs.ValueKind == JsonValueKind.Array)
                     {
+                        var round = Interlocked.Increment(ref turnToolRounds);
                         var responses = new List<object>();
                         foreach (var fc in fcs.EnumerateArray())
                         {
@@ -669,18 +726,43 @@ public sealed class NaraLiveProxyService
                             var name = fc.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                             JsonElement? args = fc.TryGetProperty("args", out var argsEl) ? argsEl.Clone() : null;
 
-                            var (ok, summary) = await ExecuteLiveToolAsync(name, args, sessionCts.Token, sessionId);
-                            AppendLiveLog($"[{sessionId}] TOOL_CALL name={name} id={callId} ok={ok} summary=\"{summary}\"");
+                            bool ok;
+                            string summary;
+                            if (round > NaraAssistantService.MaxAdaptiveSteps)
+                            {
+                                ok = false;
+                                summary = sessionIsEn
+                                    ? "Adaptive step limit reached (max 3 steps). Please summarize what happened honestly."
+                                    : "Batas langkah adaptif tercapai (maks 3 langkah). Jelaskan hasilnya dengan jujur.";
+                            }
+                            else
+                            {
+                                (ok, summary) = await ExecuteLiveToolAsync(
+                                    name,
+                                    args,
+                                    sessionCts.Token,
+                                    sessionId,
+                                    isEn: sessionIsEn,
+                                    lastUserUtterance: lastUserUtterance);
+                            }
+
+                            AppendLiveLog($"[{sessionId}] TOOL_CALL round={round} name={name} id={callId} ok={ok} summary=\"{summary}\"");
 
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "tool_executed",
                                 name,
                                 ok,
-                                summary
+                                summary,
+                                provider = liveProvider,
+                                model = displayModel
                             }, sessionCts.Token);
 
                             var pinnedBlock = GetPinnedTracker(sessionId).FormatPinnedPromptBlock();
+                            string? selfCheck = ok
+                                ? null
+                                : "HARD SELF-CHECK: Tool returned ok=false. NEVER claim saved, done, or executed. Report the failure honestly in the user's language or try at most 1 alternative.";
+
                             object respPayload = string.Equals(name, "save_memory", StringComparison.OrdinalIgnoreCase) && ok
                                 ? new
                                 {
@@ -692,9 +774,13 @@ public sealed class NaraLiveProxyService
                                         .Select(m => new { id = m.Id, trigger = m.TriggerPhrase, actionType = m.ActionType, actionPayload = m.ActionPayload })
                                         .ToArray()
                                 }
-                                : (pinnedBlock is not null
-                                    ? new { ok, result = summary, pinnedContext = pinnedBlock }
-                                    : new { ok, result = summary });
+                                : new
+                                {
+                                    ok,
+                                    result = summary,
+                                    pinnedContext = pinnedBlock,
+                                    selfCheck
+                                };
 
                             responses.Add(new
                             {
@@ -753,7 +839,9 @@ public sealed class NaraLiveProxyService
         string name,
         JsonElement? args,
         CancellationToken ct,
-        string? sessionId = null)
+        string? sessionId = null,
+        bool isEn = false,
+        string? lastUserUtterance = null)
     {
         var pinned = GetPinnedTracker(sessionId);
         try
@@ -764,7 +852,7 @@ public sealed class NaraLiveProxyService
                 {
                     var app = GetStr(args, "app") ?? "";
                     var action = GetStr(args, "action") ?? "open";
-                    var res = AppLauncherService.ExecuteAppAction(app, action, _windows);
+                    var res = AppLauncherService.ExecuteAppAction(app, action, _windows, isEn: isEn);
                     if (res.Ok)
                     {
                         var fg = _windows.GetForegroundWindowMeta();
@@ -778,7 +866,7 @@ public sealed class NaraLiveProxyService
                 {
                     var url = GetStr(args, "url") ?? "";
                     var browser = GetStr(args, "browser");
-                    var res = AppLauncherService.OpenUrl(url, browser);
+                    var res = AppLauncherService.OpenUrl(url, browser, isEn: isEn);
                     if (res.Ok)
                     {
                         var fg = _windows.GetForegroundWindowMeta();
@@ -792,7 +880,7 @@ public sealed class NaraLiveProxyService
                 case "close_tab":
                 case "close_tabs":
                 {
-                    return await ExecuteCloseTabsAsync(args, ct);
+                    return await ExecuteCloseTabsAsync(args, ct, isEn);
                 }
 
                 case "scroll_screen":
@@ -804,15 +892,217 @@ public sealed class NaraLiveProxyService
                     int dx = dir == "left" ? -step : (dir == "right" ? step : 0);
                     _input.MouseScroll(dy, dx);
                     _nara?.NotifyScrollActivity(Math.Abs(dy) + Math.Abs(dx));
-                    return (true, $"Scroll {dir} selesai.");
+                    return (true, isEn ? $"Scrolled {dir}." : $"Scroll {dir} selesai.");
                 }
 
                 case "auto_scroll":
                 {
-                    var dir = GetStr(args, "direction") ?? "down";
-                    var speed = GetInt(args, "speed") ?? 110;
-                    var (ok, _, message) = await ControlAutoScrollAsync(dir, speed, ct);
+                    var dir = GetStr(args, "direction");
+                    var speed = GetInt(args, "speed");
+                    var adjustment = GetStr(args, "adjustment") ?? GetStr(args, "speedMode");
+                    var (ok, _, message) = await ControlAutoScrollAsync(dir, speed, ct, adjustment, isEn);
                     return (ok, message);
+                }
+
+                case "set_audio_output":
+                {
+                    var rawMode = (GetStr(args, "mode") ?? "pc").Trim().ToLowerInvariant();
+                    var parsedMode = AudioStreamService.ParseMode(rawMode);
+                    var wireMode = AudioStreamService.ToWireMode(parsedMode);
+                    if (_audioStream is not null)
+                    {
+                        _audioStream.SetMode(parsedMode);
+                    }
+                    else
+                    {
+                        // Best-effort speaker mute sync when AudioStreamService is wired client-side
+                        if (parsedMode == AudioRoutingMode.PhoneOnly) _audio.SetMaster(null, true);
+                        else _audio.SetMaster(null, false);
+                    }
+
+                    await EmitDeckActionAsync(new
+                    {
+                        type = "deck_action",
+                        action = "set_audio_output",
+                        mode = wireMode
+                    });
+
+                    var label = wireMode switch
+                    {
+                        "phone" => isEn ? "Phone only" : "HP saja",
+                        "both" => isEn ? "PC + Phone" : "PC + HP",
+                        _ => isEn ? "PC only" : "PC saja"
+                    };
+                    return (true, isEn ? $"Audio output switched to {label}." : $"Output audio dipindah ke {label}.");
+                }
+
+                case "toggle_phone_mic":
+                {
+                    var rawState = (GetStr(args, "state") ?? "toggle").Trim().ToLowerInvariant();
+                    var normState = rawState switch
+                    {
+                        "on" or "start" or "enable" or "true" => "on",
+                        "off" or "stop" or "disable" or "false" => "off",
+                        _ => "toggle"
+                    };
+
+                    if (_phoneMic is not null)
+                    {
+                        bool currentlyStreaming = _phoneMic.GetStatus().Streaming;
+                        bool nextOn = normState == "on" || (normState == "toggle" && !currentlyStreaming);
+                        if (nextOn) _phoneMic.Start();
+                        else _phoneMic.Stop();
+                        normState = nextOn ? "on" : "off";
+                    }
+
+                    await EmitDeckActionAsync(new
+                    {
+                        type = "deck_action",
+                        action = "toggle_phone_mic",
+                        state = normState
+                    });
+
+                    return (true, normState switch
+                    {
+                        "on" => isEn ? "Phone microphone turned on." : "Mikrofon HP dinyalakan.",
+                        "off" => isEn ? "Phone microphone turned off." : "Mikrofon HP dimatikan.",
+                        _ => isEn ? "Toggled phone microphone." : "Status mikrofon HP diubah."
+                    });
+                }
+
+                case "set_volume":
+                {
+                    var vol = GetInt(args, "volumePercent") ?? GetInt(args, "volume");
+                    var delta = GetInt(args, "deltaPercent") ?? GetInt(args, "delta");
+                    if (vol.HasValue)
+                    {
+                        var clamped = Math.Clamp(vol.Value, 0, 100);
+                        var ok = _audio.SetMaster(clamped, false);
+                        return (ok, ok
+                            ? (isEn ? $"Volume set to {clamped}%." : $"Volume diatur ke {clamped}%.")
+                            : (isEn ? "Failed to set volume." : "Gagal mengatur volume."));
+                    }
+                    if (delta.HasValue)
+                    {
+                        var snap = _audio.GetSnapshot();
+                        var next = Math.Clamp(snap.MasterVolumePercent + delta.Value, 0, 100);
+                        var ok = _audio.SetMaster(next, false);
+                        return (ok, ok
+                            ? (isEn ? $"Volume adjusted to {next}%." : $"Volume diubah ke {next}%.")
+                            : (isEn ? "Failed to adjust volume." : "Gagal mengubah volume."));
+                    }
+                    return (false, isEn ? "Specify volumePercent (0-100) or deltaPercent." : "Sebutkan volumePercent (0-100) atau deltaPercent.");
+                }
+
+                case "mute":
+                {
+                    var target = (GetStr(args, "target") ?? "master").Trim().ToLowerInvariant();
+                    var muted = GetBool(args, "muted");
+                    if (target is "mic" or "microphone")
+                    {
+                        var (ok, isMuted) = _audio.SetMicMute(muted, toggle: !muted.HasValue);
+                        if (!ok) return (false, isEn ? "Microphone not found." : "Mikrofon tidak ditemukan.");
+                        return (true, isMuted
+                            ? (isEn ? "Microphone muted." : "Mikrofon dibisukan.")
+                            : (isEn ? "Microphone unmuted." : "Mikrofon dinyalakan."));
+                    }
+
+                    bool nextMute;
+                    if (muted.HasValue)
+                    {
+                        nextMute = muted.Value;
+                    }
+                    else
+                    {
+                        var snap = _audio.GetSnapshot();
+                        nextMute = !snap.MasterMuted;
+                    }
+                    var masterOk = _audio.SetMaster(null, nextMute);
+                    return (masterOk, masterOk
+                        ? (nextMute
+                            ? (isEn ? "Audio muted." : "Audio dibisukan.")
+                            : (isEn ? "Audio unmuted." : "Audio dinyalakan."))
+                        : (isEn ? "Failed to change mute state." : "Gagal mengubah status mute."));
+                }
+
+                case "toggle_gaming_mode":
+                {
+                    var act = (GetStr(args, "action") ?? "toggle").Trim().ToLowerInvariant();
+                    bool currentlyRunning = SunshineService.IsProcessRunning();
+                    bool shouldStart = act is "on" or "start" or "enable" ||
+                                       (act == "toggle" && !currentlyRunning);
+
+                    var res = shouldStart
+                        ? await SunshineService.EnsureRunningAsync(ct)
+                        : await SunshineService.StopAsync(ct);
+
+                    await EmitDeckActionAsync(new
+                    {
+                        type = "deck_action",
+                        action = "toggle_gaming_mode",
+                        running = res.Running,
+                        installed = res.Installed
+                    });
+
+                    if (isEn)
+                    {
+                        if (!res.Installed) return (false, "Sunshine is not installed on this PC.");
+                        if (shouldStart) return (res.Running, res.Running ? "Gaming Mode (Sunshine) started." : "Failed to start Sunshine.");
+                        return (!res.Running, !res.Running ? "Gaming Mode (Sunshine) stopped." : "Failed to stop Sunshine.");
+                    }
+                    return (shouldStart ? res.Running : !res.Running, res.Message);
+                }
+
+                case "list_deck_shortcuts":
+                {
+                    if (_dbStore is null)
+                    {
+                        return (false, isEn ? "Shortcut store is unavailable." : "Penyimpanan shortcut tidak tersedia.");
+                    }
+                    var list = _dbStore.ListShortcuts();
+                    var json = JsonSerializer.Serialize(list.Select(s => new
+                    {
+                        id = s.Id,
+                        label = s.Label,
+                        actionType = s.ActionType
+                    }));
+                    return (true, json);
+                }
+
+                case "run_deck_shortcut":
+                {
+                    if (_dbStore is null)
+                    {
+                        return (false, isEn ? "Shortcut store is unavailable." : "Penyimpanan shortcut tidak tersedia.");
+                    }
+                    var id = GetStr(args, "id");
+                    var label = GetStr(args, "label") ?? GetStr(args, "name");
+                    DeckShortcutRecord? shortcut = null;
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        shortcut = _dbStore.GetShortcut(id.Trim());
+                    }
+                    if (shortcut is null && !string.IsNullOrWhiteSpace(label))
+                    {
+                        var q = label.Trim();
+                        var all = _dbStore.ListShortcuts();
+                        shortcut = all.FirstOrDefault(s => s.Label.Equals(q, StringComparison.OrdinalIgnoreCase))
+                                   ?? all.FirstOrDefault(s => s.Label.Contains(q, StringComparison.OrdinalIgnoreCase) || q.Contains(s.Label, StringComparison.OrdinalIgnoreCase));
+                    }
+                    if (shortcut is null)
+                    {
+                        return (false, isEn ? "Requested Deck shortcut was not found." : "Shortcut Deck yang dimaksud tidak ditemukan.");
+                    }
+
+                    bool execOk = shortcut.ActionType switch
+                    {
+                        "hotkey" => _input.SendKeyCombo(DeckModuleRouter.ParseHotkeyPayload(shortcut.Payload)),
+                        "url" => InputService.TryOpenSafeUrl(shortcut.Payload),
+                        _ => false
+                    };
+                    return (execOk, execOk
+                        ? (isEn ? $"Executed Deck shortcut '{shortcut.Label}'." : $"Menjalankan shortcut Deck '{shortcut.Label}'.")
+                        : (isEn ? $"Failed to execute shortcut '{shortcut.Label}'." : $"Gagal menjalankan shortcut '{shortcut.Label}'."));
                 }
 
                 case "audio_control":
@@ -825,21 +1115,26 @@ public sealed class NaraLiveProxyService
                     if (muteMic.HasValue)
                     {
                         var (_, muted) = _audio.SetMicMute(muteMic.Value, toggle: false);
-                        return (true, muted ? "Mikrofon dibisukan." : "Mikrofon dinyalakan.");
+                        return (true, muted
+                            ? (isEn ? "Microphone muted." : "Mikrofon dibisukan.")
+                            : (isEn ? "Microphone unmuted." : "Mikrofon dinyalakan."));
                     }
                     if (vol.HasValue || muteMaster.HasValue)
                     {
                         _audio.SetMaster(vol, muteMaster);
-                        return (true, vol.HasValue ? $"Volume diatur ke {vol.Value}%." : (muteMaster == true ? "Audio dibisukan." : "Audio dinyalakan."));
+                        if (vol.HasValue) return (true, isEn ? $"Volume set to {vol.Value}%." : $"Volume diatur ke {vol.Value}%.");
+                        return (true, muteMaster == true
+                            ? (isEn ? "Audio muted." : "Audio dibisukan.")
+                            : (isEn ? "Audio unmuted." : "Audio dinyalakan."));
                     }
                     if (delta.HasValue)
                     {
                         var snap = _audio.GetSnapshot();
                         var next = Math.Clamp(snap.MasterVolumePercent + delta.Value, 0, 100);
                         _audio.SetMaster(next, false);
-                        return (true, $"Volume diubah ke {next}%.");
+                        return (true, isEn ? $"Volume adjusted to {next}%." : $"Volume diubah ke {next}%.");
                     }
-                    return (false, "Parameter audio tidak lengkap.");
+                    return (false, isEn ? "Missing audio control parameters." : "Parameter audio tidak lengkap.");
                 }
 
                 case "take_screenshot":
@@ -853,24 +1148,45 @@ public sealed class NaraLiveProxyService
                         : $"coredeck-screen-{cap.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
                     using var ms = new MemoryStream(cap.JpegBytes, writable: false);
                     var saved = await _files.SaveIncomingFileAsync(fname, ms, ct, autoSort: false);
-                    return (true, $"Screenshot tersimpan di Downloads\\CoreDeck\\{saved.Name}.");
+                    return (true, isEn
+                        ? $"Screenshot saved to Downloads\\CoreDeck\\{saved.Name}."
+                        : $"Screenshot tersimpan di Downloads\\CoreDeck\\{saved.Name}.");
                 }
 
+                case "switch_display":
                 case "switch_monitor":
                 {
-                    var idx = Math.Clamp(GetInt(args, "displayIndex") ?? 0, 0, 3);
-                    return (true, $"Monitor target dipilih: Monitor {idx + 1}.");
+                    var displays = SecondScreenService.ListDisplays();
+                    var maxIdx = Math.Max(0, displays.Count - 1);
+                    var requested = GetInt(args, "displayIndex") ?? 0;
+                    var idx = Math.Clamp(requested, 0, Math.Max(3, maxIdx));
+                    await EmitDeckActionAsync(new
+                    {
+                        type = "deck_action",
+                        action = "switch_display",
+                        displayIndex = idx
+                    });
+                    return (true, isEn
+                        ? $"Switched target display to Monitor {idx + 1}."
+                        : $"Monitor target dipilih: Monitor {idx + 1}.");
                 }
 
                 case "browser_dom_action":
                 {
+                    // Bug #1 Guard: NEVER allow browser_dom_action when user asked to explain/summarize/translate prior context!
+                    if (NaraAssistantService.IsDirectContextExplainRequest(lastUserUtterance))
+                    {
+                        return (false, isEn
+                            ? "Blocked browser_dom_action: the user asked to explain, summarize, or translate previous text. Answer directly from conversation and pinned context."
+                            : "Diblokir browser_dom_action: user meminta penjelasan/ringkasan/terjemahan dari konteks sebelumnya. Jawab langsung dari riwayat percakapan.");
+                    }
+
                     var action = (GetStr(args, "action") ?? "").Trim();
                     var text = GetStr(args, "text");
                     var index = GetInt(args, "index");
                     var fg = _windows.GetForegroundWindowMeta();
 
                     // Strict routing: Browser Extension is ONLY for browser windows (Helium, Chrome, Edge, Brave).
-                    // If foreground is a desktop app (e.g. Antigravity, VS Code, Discord), route UI clicks via Vision!
                     if (fg.Hwnd != 0 && !IsBrowserWindow(fg))
                     {
                         if (action.Equals("click_text", StringComparison.OrdinalIgnoreCase) &&
@@ -879,20 +1195,24 @@ public sealed class NaraLiveProxyService
                         {
                             var v = await _nara.ClickOnScreenAsync(text, 0, _screenshot, fg, _touch, ct);
                             return v.Ok && v.Found
-                                ? (true, $"Mengklik {v.Label ?? text} di {fg.AppName} via Vision.")
-                                : (false, v.Reason ?? $"Elemen \"{text}\" tidak ditemukan di {fg.AppName}.");
+                                ? (true, isEn ? $"Clicked {v.Label ?? text} in {fg.AppName} via Vision." : $"Mengklik {v.Label ?? text} di {fg.AppName} via Vision.")
+                                : (false, v.Reason ?? (isEn ? $"Element \"{text}\" was not found in {fg.AppName}." : $"Elemen \"{text}\" tidak ditemukan di {fg.AppName}."));
                         }
-                        return (false, $"Window aktif adalah desktop app ({fg.AppName}), bukan browser. Gunakan click_on_screen atau scan_screen untuk klik UI desktop app.");
+                        return (false, isEn
+                            ? $"Active window is a desktop app ({fg.AppName}), not a browser. Use click_on_screen or scan_screen instead."
+                            : $"Window aktif adalah desktop app ({fg.AppName}), bukan browser. Gunakan click_on_screen atau scan_screen untuk klik UI desktop app.");
                     }
 
                     if (action.Equals("close_tab", StringComparison.OrdinalIgnoreCase))
                     {
-                        return await ExecuteCloseTabsAsync(args, ct);
+                        return await ExecuteCloseTabsAsync(args, ct, isEn);
                     }
 
                     if (_browser is null || !_browser.IsConnected)
                     {
-                        return (false, "CoreDeck Browser Extension belum terhubung di Helium. Gunakan press_key dengan shortcut situs bawaan (misal YouTube K/M/F/J/L, TikTok Space/L/Down, Bilibili Space/M/F/W) sebagai alternatif cepat.");
+                        return (false, isEn
+                            ? "CoreDeck Browser Extension is not connected. Use press_key with built-in site shortcuts (e.g. YouTube K/M/F/J/L, TikTok Space/L/Down) as a fast fallback."
+                            : "CoreDeck Browser Extension belum terhubung di Helium. Gunakan press_key dengan shortcut situs bawaan (misal YouTube K/M/F/J/L, TikTok Space/L/Down) sebagai alternatif cepat.");
                     }
 
                     var (domOk, data, domErr) = await _browser.SendCommandAsync("dom_action", new
@@ -917,53 +1237,61 @@ public sealed class NaraLiveProxyService
 
                     if (!domOk)
                     {
-                        var errText = msg ?? domErr ?? "Perintah browser gagal/timeout.";
-                        return (false, $"{errText} Coba press_key dengan shortcut situs bawaan jika sesuai.");
+                        var errText = msg ?? domErr ?? (isEn ? "Browser command failed or timed out." : "Perintah browser gagal/timeout.");
+                        return (false, isEn
+                            ? $"{errText} Try press_key with a built-in site shortcut if applicable."
+                            : $"{errText} Coba press_key dengan shortcut situs bawaan jika sesuai.");
                     }
-                    return (true, msg ?? "Perintah browser selesai.");
+                    return (true, isEn ? $"Browser action '{action}' completed." : (msg ?? "Perintah browser selesai."));
                 }
 
                 case "click_on_screen":
                 {
                     if (_nara is null || _touch is null)
                     {
-                        return (false, "Vision click belum aktif di service ini.");
+                        return (false, isEn ? "Vision click is not enabled on this service." : "Vision click belum aktif di service ini.");
                     }
                     var target = GetStr(args, "target") ?? GetStr(args, "element") ?? "";
                     if (string.IsNullOrWhiteSpace(target))
                     {
-                        return (false, "Sebutkan elemen visual di layar yang ingin diklik.");
+                        return (false, isEn ? "Specify the visual UI element to click." : "Sebutkan elemen visual di layar yang ingin diklik.");
                     }
                     var dispIdx = Math.Clamp(GetInt(args, "displayIndex") ?? 0, 0, 3);
                     var fg = _windows.GetForegroundWindowMeta();
                     var vision = await _nara.ClickOnScreenAsync(target, dispIdx, _screenshot, fg, _touch, ct);
                     if (!vision.Ok || !vision.Found)
                     {
-                        return (false, (vision.Reason ?? $"Elemen \"{target}\" tidak ditemukan di layar.") + " Jika ini kontrol media/browser, coba press_key dengan shortcut bawaan.");
+                        return (false, isEn
+                            ? $"{vision.Reason ?? $"Element \"{target}\" was not found on screen."} If this is a media/browser control, try press_key."
+                            : $"{vision.Reason ?? $"Elemen \"{target}\" tidak ditemukan di layar."} Jika ini kontrol media/browser, coba press_key dengan shortcut bawaan.");
                     }
                     var label = string.IsNullOrWhiteSpace(vision.Label) ? target : vision.Label;
                     pinned.Update(fg.Hwnd, fg.AppName, fg.Title);
-                    return (true, $"Mengklik {label} di {fg.AppName}.");
+                    return (true, isEn ? $"Clicked {label} in {fg.AppName}." : $"Mengklik {label} di {fg.AppName}.");
                 }
 
                 case "scan_screen":
                 {
                     if (_nara is null)
                     {
-                        return (false, "Vision screen scanner belum aktif.");
+                        return (false, isEn ? "Vision screen scanner is not enabled." : "Vision screen scanner belum aktif.");
                     }
                     var dispIdx = Math.Clamp(GetInt(args, "displayIndex") ?? 0, 0, 3);
                     var fg = _windows.GetForegroundWindowMeta();
                     var scan = await _nara.ScanScreenAsync(dispIdx, _screenshot, fg, ct);
                     if (!scan.Ok)
                     {
-                        return (false, $"{scan.Message} Gunakan press_key dengan shortcut situs/browser bawaan jika perlu.");
+                        return (false, isEn
+                            ? $"{scan.Message} Use press_key with built-in shortcuts if needed."
+                            : $"{scan.Message} Gunakan press_key dengan shortcut situs/browser bawaan jika perlu.");
                     }
                     var names = scan.Elements.Take(10).Select(e => e.Name).ToArray();
                     var scanSummary = $"Elements ({scan.ElementCount}): {string.Join(", ", names)}";
                     pinned.Update(fg.Hwnd, scan.AppName, scan.WindowTitle, lastScanSummary: scanSummary);
                     _nara.UpdatePinnedContext(fg with { AppName = scan.AppName, Title = scan.WindowTitle }, lastScanSummary: scanSummary);
-                    return (true, $"Scan {scan.AppName} selesai ({scan.ElementCount} elemen): {string.Join(", ", names)}.");
+                    return (true, isEn
+                        ? $"Scanned {scan.AppName} ({scan.ElementCount} elements): {string.Join(", ", names)}."
+                        : $"Scan {scan.AppName} selesai ({scan.ElementCount} elemen): {string.Join(", ", names)}.");
                 }
 
                 case "type_text":
@@ -971,7 +1299,7 @@ public sealed class NaraLiveProxyService
                     var text = GetStr(args, "text") ?? "";
                     if (string.IsNullOrEmpty(text))
                     {
-                        return (false, "Teks yang akan diketik kosong.");
+                        return (false, isEn ? "Text to type is empty." : "Teks yang akan diketik kosong.");
                     }
                     var pressEnter = GetBool(args, "pressEnter") == true;
                     _input.TypeText(text);
@@ -981,7 +1309,9 @@ public sealed class NaraLiveProxyService
                         _input.SendKeyCombo(new[] { "ENTER" });
                     }
                     var preview = text.Length > 48 ? text[..48] + "..." : text;
-                    return (true, pressEnter ? $"Mengetik \"{preview}\" lalu tekan Enter." : $"Mengetik \"{preview}\".");
+                    return (true, pressEnter
+                        ? (isEn ? $"Typed \"{preview}\" and pressed Enter." : $"Mengetik \"{preview}\" lalu tekan Enter.")
+                        : (isEn ? $"Typed \"{preview}\"." : $"Mengetik \"{preview}\"."));
                 }
 
                 case "refryt_control":
@@ -997,21 +1327,29 @@ public sealed class NaraLiveProxyService
                     };
                     var ok = _input.SendKeyCombo(new[] { key });
                     var np = _refryt?.GetSnapshot().NowPlaying?.Title;
+                    if (isEn)
+                    {
+                        return (ok, np is not null ? $"Sent Refryt control ({act}). Now playing: {np}." : $"Sent media control ({act}).");
+                    }
                     return (ok, np is not null ? $"Kontrol Refryt ({act}) dikirim. Sekarang: {np}." : $"Kontrol media ({act}) dikirim.");
                 }
 
                 case "press_key":
                 {
                     var keyList = ParseKeyTokens(args);
-                    if (keyList.Count == 0) return (false, "Tombol keyboard tidak valid.");
+                    if (keyList.Count == 0) return (false, isEn ? "Invalid keyboard key." : "Tombol keyboard tidak valid.");
                     if (!keyList.All(k => InputService.TryResolveVirtualKey(k, out _)))
                     {
-                        return (false, "Token bukan shortcut/tombol valid. Gunakan tool type_text untuk mengetik kata atau kalimat.");
+                        return (false, isEn
+                            ? "Token is not a valid key/shortcut. Use type_text to type words or sentences."
+                            : "Token bukan shortcut/tombol valid. Gunakan tool type_text untuk mengetik kata atau kalimat.");
                     }
                     var ok = _input.SendKeyCombo(keyList);
                     var combo = string.Join("+", keyList);
-                    if (ok) _dbStore?.RecordNaraCommandPattern($"hotkey:{combo}", $"Tekan {combo}", "hotkey", combo);
-                    return (ok, ok ? $"Tombol {combo} ditekan." : $"Gagal menekan tombol {combo}.");
+                    if (ok) _dbStore?.RecordNaraCommandPattern($"hotkey:{combo}", $"Press {combo}", "hotkey", combo);
+                    return (ok, ok
+                        ? (isEn ? $"Pressed {combo}." : $"Tombol {combo} ditekan.")
+                        : (isEn ? $"Failed to press {combo}." : $"Gagal menekan tombol {combo}."));
                 }
 
                 case "window_action":
@@ -1025,22 +1363,29 @@ public sealed class NaraLiveProxyService
                         _dbStore?.RecordNaraCommandPattern($"window:{payload}", $"{act} {app}".Trim(), "window_action", payload);
                         SyncSessionPinnedWindow(_windows.GetForegroundWindowMeta(), null, sessionId);
                     }
+                    if (isEn)
+                    {
+                        return (res.Ok, res.Ok
+                            ? $"Window action '{act}' completed{(string.IsNullOrWhiteSpace(app) ? "" : $" on {app}")}."
+                            : $"Window action '{act}' failed.");
+                    }
                     return res;
                 }
 
                 case "save_memory":
                 {
-                    if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
+                    if (_dbStore is null) return (false, isEn ? "Memory storage is unavailable." : "Penyimpanan memory tidak tersedia.");
                     var trigger = (GetStr(args, "trigger") ?? "").Trim();
                     var actionType = (GetStr(args, "actionType") ?? "instruction").Trim();
                     var actionPayload = (GetStr(args, "actionPayload") ?? "").Trim();
                     var desc = (GetStr(args, "description") ?? "").Trim();
                     if (string.IsNullOrWhiteSpace(trigger) || string.IsNullOrWhiteSpace(actionPayload))
                     {
-                        return (false, "Sebutkan nama trigger dan aksinya untuk disimpan ke memory.");
+                        return (false, isEn
+                            ? "Specify both trigger phrase and action payload to save a memory."
+                            : "Sebutkan nama trigger dan aksinya untuk disimpan ke memory.");
                     }
 
-                    // Reuse existing id if the same trigger already exists so updating never creates duplicates.
                     var existing = _dbStore.ListNaraMemories()
                         .FirstOrDefault(m => m.TriggerPhrase.Equals(trigger, StringComparison.OrdinalIgnoreCase));
                     var saved = _dbStore.UpsertNaraMemory(existing?.Id, trigger, actionType, actionPayload, desc);
@@ -1067,16 +1412,18 @@ public sealed class NaraLiveProxyService
                         }
                     }
 
-                    return (true, $"Memory tersimpan: \"{saved.TriggerPhrase}\" -> [{saved.ActionType}] {saved.ActionPayload} (total {updatedList.Count} memory aktif).");
+                    return (true, isEn
+                        ? $"Memory saved: \"{saved.TriggerPhrase}\" -> [{saved.ActionType}] {saved.ActionPayload} ({updatedList.Count} total memories)."
+                        : $"Memory tersimpan: \"{saved.TriggerPhrase}\" -> [{saved.ActionType}] {saved.ActionPayload} (total {updatedList.Count} memory aktif).");
                 }
 
                 case "list_memories":
                 {
-                    if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
+                    if (_dbStore is null) return (false, isEn ? "Memory storage is unavailable." : "Penyimpanan memory tidak tersedia.");
                     var items = ReloadKnownMemories(sessionId);
                     if (items.Count == 0)
                     {
-                        return (true, "Belum ada memory yang tersimpan.");
+                        return (true, isEn ? "No saved memories yet." : "Belum ada memory yang tersimpan.");
                     }
                     var manifest = JsonSerializer.Serialize(items.Select(m => new
                     {
@@ -1097,7 +1444,7 @@ public sealed class NaraLiveProxyService
 
                 case "run_memory":
                 {
-                    if (_dbStore is null) return (false, "Penyimpanan memory tidak tersedia.");
+                    if (_dbStore is null) return (false, isEn ? "Memory storage is unavailable." : "Penyimpanan memory tidak tersedia.");
                     var id = GetStr(args, "id");
                     var trigger = GetStr(args, "trigger");
                     NaraMemoryRecord? mem = null;
@@ -1109,7 +1456,7 @@ public sealed class NaraLiveProxyService
                             m.TriggerPhrase.Equals(trigger, StringComparison.OrdinalIgnoreCase) ||
                             m.TriggerPhrase.Contains(trigger, StringComparison.OrdinalIgnoreCase));
                     }
-                    if (mem is null) return (false, "Memory yang dimaksud belum tersimpan.");
+                    if (mem is null) return (false, isEn ? "Requested memory is not saved." : "Memory yang dimaksud belum tersimpan.");
                     return await ExecuteMemoryAsync(mem, ct);
                 }
 
@@ -1138,16 +1485,25 @@ public sealed class NaraLiveProxyService
                 }
 
                 default:
-                    return (false, $"Tool '{name}' tidak dikenali.");
+                    return (false, isEn ? $"Unknown tool '{name}'." : $"Tool '{name}' tidak dikenali.");
             }
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal menjalankan {name}: {ex.Message}");
+            return (false, isEn ? $"Failed to run {name}: {ex.Message}" : $"Gagal menjalankan {name}: {ex.Message}");
         }
     }
 
-    private async Task<(bool Ok, string Summary)> ExecuteCloseTabsAsync(JsonElement? args, CancellationToken ct)
+    private async Task EmitDeckActionAsync(object payload)
+    {
+        if (_activeLiveEmitters.IsEmpty) return;
+        foreach (var kv in _activeLiveEmitters)
+        {
+            try { await kv.Value(payload); } catch { }
+        }
+    }
+
+    private async Task<(bool Ok, string Summary)> ExecuteCloseTabsAsync(JsonElement? args, CancellationToken ct, bool isEn = false)
     {
         var indices = ParseIndexList(args);
         var query = GetStr(args, "query") ?? GetStr(args, "titleMatch");
@@ -1167,17 +1523,25 @@ public sealed class NaraLiveProxyService
             };
             var (ok, data, err) = await _browser.SendCommandAsync("close_tabs", payload, 9500, ct);
             var msg = data?.TryGetProperty("message", out var mEl) == true ? mEl.GetString() : null;
+            if (isEn)
+            {
+                return (ok, ok ? "Closed browser tab(s)." : (err ?? "Failed to close browser tab(s)."));
+            }
             return (ok, msg ?? err ?? (ok ? "Tab browser ditutup." : "Gagal menutup tab browser."));
         }
 
         // Fallback to Ctrl+W ONLY when extension is offline and no multi-index/query was requested
         if (hasSpecificTarget)
         {
-            return (false, "Browser Extension sedang offline sehingga tidak bisa menutup tab spesifik. Pastikan extension CoreDeck aktif di Helium/Chrome.");
+            return (false, isEn
+                ? "Browser Extension is offline so specific tabs cannot be closed. Make sure the CoreDeck extension is active."
+                : "Browser Extension sedang offline sehingga tidak bisa menutup tab spesifik. Pastikan extension CoreDeck aktif di Helium/Chrome.");
         }
 
         var sent = _input.SendCloseTab();
-        return (sent, sent ? "Tab aktif ditutup (Ctrl+W, extension offline)." : "Gagal menutup tab.");
+        return (sent, sent
+            ? (isEn ? "Closed active tab (Ctrl+W, extension offline)." : "Tab aktif ditutup (Ctrl+W, extension offline).")
+            : (isEn ? "Failed to close tab." : "Gagal menutup tab."));
     }
 
     private static List<int> ParseIndexList(JsonElement? args)
@@ -1215,18 +1579,77 @@ public sealed class NaraLiveProxyService
         return result.Distinct().OrderBy(x => x).ToList();
     }
 
+    /// <summary>
+    /// Computes the next auto-scroll speed for Bug #7:
+    /// "slower" halves current speed down to MinAutoScrollSpeed (15 px/s);
+    /// "faster" boosts current speed up to MaxAutoScrollSpeed (600 px/s).
+    /// </summary>
+    public static int ComputeAdjustedAutoScrollSpeed(int currentSpeed, string? adjustment, int? explicitSpeed)
+    {
+        var cur = Math.Clamp(currentSpeed <= 0 ? DefaultAutoScrollSpeed : currentSpeed, MinAutoScrollSpeed, MaxAutoScrollSpeed);
+        var adj = (adjustment ?? string.Empty).Trim().ToLowerInvariant();
+        if (adj is "slower" or "slow" or "decrease" or "pelan" or "lambat")
+        {
+            return Math.Max(MinAutoScrollSpeed, (int)Math.Round(cur * 0.5));
+        }
+        if (adj is "faster" or "fast" or "increase" or "cepat")
+        {
+            return Math.Min(MaxAutoScrollSpeed, Math.Max(cur + 40, (int)Math.Round(cur * 1.6)));
+        }
+        if (explicitSpeed.HasValue)
+        {
+            return Math.Clamp(explicitSpeed.Value, MinAutoScrollSpeed, MaxAutoScrollSpeed);
+        }
+        return cur;
+    }
+
     public async Task<(bool Ok, bool Active, string Message)> ControlAutoScrollAsync(
         string? rawDirection,
         int? rawSpeed,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? rawAdjustment = null,
+        bool isEn = false)
     {
-        var dir = (rawDirection ?? "stop").Trim().ToLowerInvariant();
-        if (dir is not ("down" or "up" or "stop"))
+        var dirToken = (rawDirection ?? string.Empty).Trim().ToLowerInvariant();
+        var adjToken = (rawAdjustment ?? string.Empty).Trim().ToLowerInvariant();
+
+        string prevDir;
+        int prevSpeed;
+        lock (_autoScrollGate)
         {
-            return (false, IsAutoScrollActive, "Arah auto-scroll harus 'down', 'up', atau 'stop'.");
+            prevDir = string.IsNullOrWhiteSpace(_autoScrollDirection) ? "down" : _autoScrollDirection;
+            prevSpeed = _autoScrollSpeed <= 0 ? DefaultAutoScrollSpeed : _autoScrollSpeed;
         }
 
-        var speed = Math.Clamp(rawSpeed ?? 110, 20, 600);
+        // Allow "slower"/"faster" in direction field too so voice commands work seamlessly
+        string dir;
+        if (dirToken is "slower" or "slow" or "decrease" or "pelan" or "lambat")
+        {
+            adjToken = "slower";
+            dir = prevDir is "up" or "down" ? prevDir : "down";
+        }
+        else if (dirToken is "faster" or "fast" or "increase" or "cepat")
+        {
+            adjToken = "faster";
+            dir = prevDir is "up" or "down" ? prevDir : "down";
+        }
+        else if (string.IsNullOrEmpty(dirToken))
+        {
+            dir = !string.IsNullOrEmpty(adjToken) ? (prevDir is "up" or "down" ? prevDir : "down") : "stop";
+        }
+        else
+        {
+            dir = dirToken;
+        }
+
+        if (dir is not ("down" or "up" or "stop"))
+        {
+            return (false, IsAutoScrollActive, isEn
+                ? "Auto-scroll direction must be 'down', 'up', 'stop', 'slower', or 'faster'."
+                : "Arah auto-scroll harus 'down', 'up', 'stop', 'slower', atau 'faster'.");
+        }
+
+        var speed = ComputeAdjustedAutoScrollSpeed(prevSpeed, adjToken, rawSpeed);
 
         // Stop any existing local auto-scroll timer first
         CancellationTokenSource? prevCts;
@@ -1248,11 +1671,17 @@ public sealed class NaraLiveProxyService
             {
                 await _browser.SendCommandAsync("auto_scroll", new { direction = "stop" }, 4500, ct);
             }
-            await EmitLiveActivityAsync(active: false, id: "auto_scroll", label: "Auto-scroll berhenti", canStop: true);
-            return (true, false, "Auto-scroll dihentikan.");
+            await EmitLiveActivityAsync(active: false, id: "auto_scroll", label: isEn ? "Auto-scroll stopped" : "Auto-scroll berhenti", canStop: true);
+            return (true, false, isEn ? "Auto-scroll stopped." : "Auto-scroll dihentikan.");
         }
 
-        var dirLabel = dir == "up" ? "naik" : "turun";
+        lock (_autoScrollGate)
+        {
+            _autoScrollDirection = dir;
+            _autoScrollSpeed = speed;
+        }
+
+        var dirLabel = isEn ? dir : (dir == "up" ? "naik" : "turun");
         var fg = _windows.GetForegroundWindowMeta();
 
         // 1. Prefer silky browser requestAnimationFrame loop when foreground is a browser & extension connected (0 tokens!)
@@ -1261,7 +1690,8 @@ public sealed class NaraLiveProxyService
             var (ok, data, err) = await _browser.SendCommandAsync("auto_scroll", new
             {
                 direction = dir,
-                speed
+                speed,
+                adjustment = string.IsNullOrEmpty(adjToken) ? null : adjToken
             }, 6000, ct);
 
             if (ok)
@@ -1274,7 +1704,7 @@ public sealed class NaraLiveProxyService
                 var label = $"Auto-scroll {dirLabel} ({speed} px/s)";
                 await EmitLiveActivityAsync(active: true, id: "auto_scroll", label: label, canStop: true);
                 var msg = data?.TryGetProperty("message", out var mEl) == true ? mEl.GetString() : null;
-                return (true, true, msg ?? $"{label} aktif di browser.");
+                return (true, true, isEn ? $"{label} active." : (msg ?? $"{label} aktif di browser."));
             }
             AppendLiveLog($"AUTO_SCROLL browser_fallback err={err}");
         }
@@ -1293,8 +1723,8 @@ public sealed class NaraLiveProxyService
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
             double carry = 0;
-            // ~1.1 Win32 wheel units per pixel/sec -> smooth continuous motion at 20Hz
-            double unitsPerTick = speed * 1.1 * 0.05;
+            // Smooth continuous motion at 20Hz; scales linearly down to 15 px/s
+            double unitsPerTick = speed * 1.0 * 0.05;
             try
             {
                 while (await timer.WaitForNextTickAsync(cts.Token))
@@ -1315,7 +1745,7 @@ public sealed class NaraLiveProxyService
 
         var desktopLabel = $"Auto-scroll {dirLabel} ({speed} px/s)";
         await EmitLiveActivityAsync(active: true, id: "auto_scroll", label: desktopLabel, canStop: true);
-        return (true, true, $"{desktopLabel} aktif.");
+        return (true, true, isEn ? $"{desktopLabel} active." : $"{desktopLabel} aktif.");
     }
 
     public void StopAutoScrollSync()
@@ -1352,30 +1782,32 @@ public sealed class NaraLiveProxyService
     public string BuildCapabilitiesManifestJson()
     {
         var cfg = _nara?.GetPublicConfig();
+        var asmVer = typeof(NaraLiveProxyService).Assembly.GetName().Version;
+        var version = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : LocalApiHost.AgentVersion;
         var manifest = new
         {
             app = "CoreDeck Agent",
-            version = LocalApiHost.AgentVersion,
+            version,
             assistant = "Nara",
             languages = new[] { "id-ID", "en-US" },
             browserExtensionConnected = _browser?.IsConnected == true,
             autoScrollActive = IsAutoScrollActive,
+            autoScrollSpeed = CurrentAutoScrollSpeed,
             providers = new
             {
-                active = cfg?.Provider ?? "auto",
+                routingMode = cfg?.RoutingMode ?? "smart_hybrid",
+                preferredProvider = cfg?.PreferredProvider ?? "auto",
+                autoFallback = cfg?.AutoFallback ?? true,
                 gemini = cfg?.GeminiConfigured ?? IsConfigured,
+                geminiModel = cfg?.GeminiModel ?? NaraAssistantService.GeminiPrimaryModel,
+                geminiLiveModel = cfg?.GeminiLiveModel ?? NaraAssistantService.GeminiLivePrimaryModel,
                 openRouter = cfg?.OpenRouterConfigured ?? false,
-                groq = cfg?.GroqConfigured ?? false
+                openRouterModel = cfg?.OpenRouterModel ?? NaraAssistantService.OpenRouterPrimaryModel,
+                groq = cfg?.GroqConfigured ?? false,
+                groqModel = cfg?.GroqModel ?? NaraAssistantService.GroqDefaultModel
             },
-            capabilities = new object[]
-            {
-                new { category = "apps_windows", tools = new[] { "open_app", "open_url", "window_action", "switch_monitor", "take_screenshot" } },
-                new { category = "browser_extension", tools = new[] { "browser_dom_action", "close_tab", "close_tabs", "auto_scroll" }, notes = "Universal <video> play/pause/mute/volume, TikTok bookmark_video, precision multi-tab close skipping pinned tabs." },
-                new { category = "desktop_vision", tools = new[] { "click_on_screen", "scan_screen" }, notes = "Vision click & screen scan for desktop apps like Antigravity, VS Code, Discord." },
-                new { category = "input_scroll", tools = new[] { "type_text", "press_key", "scroll_screen", "auto_scroll" } },
-                new { category = "audio_media_discord", tools = new[] { "audio_control", "refryt_control", "discord_voice" } },
-                new { category = "memory", tools = new[] { "save_memory", "list_memories", "run_memory" } }
-            }
+            capabilities = NaraToolRegistry.BuildCapabilityGroups(),
+            notes = "Universal <video> controls, TikTok bookmark_video, precision multi-tab close skipping pinned tabs, full Deck controls (set_audio_output, toggle_phone_mic, set_volume, mute, toggle_gaming_mode, switch_display, run_deck_shortcut, list_deck_shortcuts), safe dynamic open_app."
         };
         return JsonSerializer.Serialize(manifest);
     }
@@ -1517,25 +1949,29 @@ public sealed class NaraLiveProxyService
               "STRICT LANGUAGE RULE: ONLY transcribe and respond in Bahasa Indonesia or English. STRICTLY FORBID Hindi, Devanagari, Arabic, CJK, Cyrillic, or any other language/script. " +
               "LANGUAGE CONSISTENCY: If the user speaks English, reply strictly in English. If the user speaks Bahasa Indonesia, reply strictly in Bahasa Indonesia. " +
               "Reply ONCE concisely in 1-2 short sentences with zero internal thinking narration. " +
+              "DIRECT CONTEXT RULE (CRITICAL): When the user asks to explain, summarize, translate, or elaborate on text just discussed in conversation or pinned context, answer DIRECTLY from conversation/pinned context — NEVER call browser_dom_action or search Wikipedia/Google! " +
               "STRICT TOOL ROUTING RULES: " +
-              "(1) browser_dom_action, close_tab, and close_tabs are ONLY for browser windows (Helium, Chrome, Edge, Brave). If the active foreground window is a desktop app (e.g. Antigravity, VS Code, Discord, Spotify, Explorer), NEVER call browser_dom_action — ALWAYS use click_on_screen or scan_screen (Vision) for UI clicks! " +
-              "(2) ALWAYS use type_text to type any text, words, messages, or sentences (optionally pressEnter=true). NEVER misuse press_key for typing text — press_key is ONLY for single keys or shortcuts (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(3) To bookmark or save a TikTok video, ALWAYS call browser_dom_action(action='bookmark_video') — NEVER press CTRL+D. " +
-              "(4) For closing tabs, ALWAYS use close_tab / close_tabs (which uses Browser Extension tabId and protects pinned tabs like WhatsApp Web by default; use indices:[1,3] for multiple tabs or query:'WhatsApp' to close a named pinned tab). " +
-              "(5) MEMORY TRUTH RULE: You are STRICTLY FORBIDDEN from claiming 'saved' or 'sudah tersimpan' BEFORE TOOL_CALL save_memory has executed and returned ok:true! Use list_memories to check saved memories and run_memory to run one. " +
-              "(6) Use get_capabilities when user asks what you or CoreDeck can do (never dump source code). Use auto_scroll(direction='down'|'up'|'stop', speed=110) for hands-free smooth reading/scrolling. Prefer Helium browser unless user says Chrome.\n\n" +
+              "(1) browser_dom_action, close_tab, and close_tabs are ONLY for browser windows (Helium, Chrome, Edge, Brave). For desktop apps, ALWAYS use click_on_screen or scan_screen. " +
+              "(2) ALWAYS use type_text to type words/sentences; press_key is ONLY for keys/shortcuts (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
+              "(3) For TikTok bookmark/save, call browser_dom_action(action='bookmark_video') — NEVER CTRL+D. " +
+              "(4) For closing tabs, use close_tab / close_tabs (protects pinned tabs unless named in query). " +
+              "(5) HARD SELF-CHECK: NEVER claim saved/done/executed if a tool returned ok:false or was not actually called! " +
+              "(6) Full Deck controls available: set_audio_output (pc/phone/both), toggle_phone_mic (on/off/toggle), set_volume, mute, toggle_gaming_mode, switch_display, run_deck_shortcut, list_deck_shortcuts. " +
+              "(7) Use auto_scroll(direction='down'|'up'|'stop'|'slower'|'faster', adjustment='slower'|'faster') for hands-free smooth scroll. Use get_capabilities for feature questions. Prefer Helium browser unless user says Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet
             : "Kamu adalah Nara, asisten PC Windows CoreDeck yang ramah, singkat, dan natural. " +
               "ATURAN BAHASA KETAT: HANYA transkripsi dan balas dalam Bahasa Indonesia atau English. DILARANG KERAS memakai Hindi, Devanagari, Arab, CJK, atau aksara/bahasa lain. " +
               "KONSISTENSI BAHASA: Jika user bicara Bahasa Indonesia, balas dalam Bahasa Indonesia. Jika user bicara English, balas dalam English. " +
               "Jawab 1-2 kalimat singkat satu kali saja tanpa narasi berpikir internal. " +
+              "ATURAN KONTEKS LANGSUNG (KRITIS): Jika user meminta menjelaskan, meringkas, atau menerjemahkan teks yang baru saja dibahas di percakapan/pinned context, jawab LANGSUNG dari percakapan — JANGAN PERNAH panggil browser_dom_action atau mencari di Wikipedia/Google! " +
               "ATURAN ROUTING TOOL KETAT: " +
-              "(1) browser_dom_action, close_tab, dan close_tabs HANYA untuk jendela browser (Helium, Chrome, Edge, Brave). Jika aplikasi aktif di layar adalah desktop app (misal Antigravity, VS Code, Discord, Spotify, Explorer), JANGAN pakai browser_dom_action — SELALU gunakan click_on_screen atau scan_screen (Vision) untuk klik UI! " +
-              "(2) SELALU gunakan type_text untuk mengetik teks/kata/kalimat (opsional pressEnter=true). JANGAN PERNAH menyalahgunakan press_key untuk mengetik kalimat — press_key HANYA untuk tombol/shortcut (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(3) Untuk bookmark/simpan video TikTok, SELALU pakai browser_dom_action(action='bookmark_video') — JANGAN PERNAH tekan CTRL+D! " +
-              "(4) Untuk menutup tab browser, SELALU pakai close_tab / close_tabs (memakai Browser Extension dan otomatis melindungi tab pinned seperti WhatsApp Web; pakai indices:[1,3] untuk banyak tab atau query:'WhatsApp' jika user memang menyebut nama tab pinned). " +
-              "(5) ATURAN MEMORY KETAT: DILARANG KERAS bilang 'sudah tersimpan' atau 'saved' SEBELUM TOOL_CALL save_memory benar-benar dieksekusi dan mengembalikan ok:true! Pakai list_memories untuk cek daftar memory dan run_memory untuk menjalankannya. " +
-              "(6) Pakai get_capabilities jika user bertanya apa saja fitur CoreDeck (jangan pernah dump source code). Pakai auto_scroll(direction='down'|'up'|'stop', speed=110) untuk scroll otomatis halus. Prioritaskan Helium kecuali user menyebut Chrome.\n\n" +
+              "(1) browser_dom_action, close_tab, dan close_tabs HANYA untuk jendela browser (Helium, Chrome, Edge, Brave). Untuk desktop app, SELALU pakai click_on_screen atau scan_screen. " +
+              "(2) SELALU pakai type_text untuk mengetik teks/kalimat; press_key HANYA untuk tombol/shortcut (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
+              "(3) Untuk bookmark/simpan video TikTok, pakai browser_dom_action(action='bookmark_video') — JANGAN CTRL+D! " +
+              "(4) Untuk menutup tab browser, pakai close_tab / close_tabs (otomatis melindungi tab pinned kecuali disebut namanya di query). " +
+              "(5) HARD SELF-CHECK: DILARANG KERAS bilang 'sudah tersimpan/selesai/dijalankan' jika tool mengembalikan ok:false atau belum benar-benar dipanggil! " +
+              "(6) Kontrol Deck lengkap tersedia: set_audio_output (pc/phone/both), toggle_phone_mic (on/off/toggle), set_volume, mute, toggle_gaming_mode, switch_display, run_deck_shortcut, list_deck_shortcuts. " +
+              "(7) Pakai auto_scroll(direction='down'|'up'|'stop'|'slower'|'faster', adjustment='slower'|'faster') untuk scroll halus otomatis. Pakai get_capabilities jika ditanya fitur CoreDeck. Prioritaskan Helium kecuali user menyebut Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet;
 
         if (!string.IsNullOrWhiteSpace(pinnedContextBlock))
@@ -1617,315 +2053,7 @@ public sealed class NaraLiveProxyService
                 {
                     new
                     {
-                        functionDeclarations = new object[]
-                        {
-                            new
-                            {
-                                name = "open_app",
-                                description = "Open, focus, or close an entire Windows desktop application (e.g. helium, chrome, discord, spotify, refryt, vscode, obs, explorer, settings).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        app = new { type = "STRING", description = "Application name such as helium, chrome, discord, spotify, vscode, obs." },
-                                        action = new { type = "STRING", description = "open, focus, or close" }
-                                    },
-                                    required = new[] { "app" }
-                                }
-                            },
-                            new
-                            {
-                                name = "open_url",
-                                description = "Open an https URL on PC (defaults to Helium browser unless browser='chrome').",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        url = new { type = "STRING", description = "Full https:// URL to open." },
-                                        browser = new { type = "STRING", description = "Optional: helium or chrome" }
-                                    },
-                                    required = new[] { "url" }
-                                }
-                            },
-                            new
-                            {
-                                name = "close_tab",
-                                description = "Close browser tab(s) via Browser Extension tabId (NEVER Ctrl+W when extension connected). Skips pinned tabs by default so pinned tabs like WhatsApp Web stay safe unless user names the tab in 'query'.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        index = new { type = "INTEGER", description = "Optional 1-based index among unpinned tabs in the active window." },
-                                        indices = new
-                                        {
-                                            type = "ARRAY",
-                                            items = new { type = "INTEGER" },
-                                            description = "Optional list of 1-based unpinned tab indices to close together (e.g. [1, 3])."
-                                        },
-                                        query = new { type = "STRING", description = "Optional tab title or URL keyword (allows closing a pinned tab when explicitly named)." },
-                                        allowPinned = new { type = "BOOLEAN", description = "Default false for index/active tab, true when matching by query." }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "close_tabs",
-                                description = "Close one or multiple browser tabs precisely by 1-based unpinned indices (e.g. [1, 3]) or by title/URL query via Browser Extension. Pinned tabs are skipped by default unless explicitly named.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        indices = new
-                                        {
-                                            type = "ARRAY",
-                                            items = new { type = "INTEGER" },
-                                            description = "1-based indices among unpinned tabs, e.g. [1, 3]."
-                                        },
-                                        query = new { type = "STRING", description = "Tab title or URL match (e.g. 'WhatsApp', 'YouTube')." },
-                                        allowPinned = new { type = "BOOLEAN" },
-                                        closeAll = new { type = "BOOLEAN", description = "Close all tabs matching query." }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "scroll_screen",
-                                description = "Scroll the active PC window up, down, left, or right in discrete steps.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        direction = new { type = "STRING", description = "up, down, left, or right" },
-                                        steps = new { type = "INTEGER", description = "Multiplier 1 to 5" }
-                                    },
-                                    required = new[] { "direction" }
-                                }
-                            },
-                            new
-                            {
-                                name = "auto_scroll",
-                                description = "Start or stop smooth continuous local auto-scroll (uses 0-token requestAnimationFrame in browser or low-CPU Win32 timer in desktop apps).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        direction = new { type = "STRING", description = "down, up, or stop" },
-                                        speed = new { type = "INTEGER", description = "Scroll speed in px/s (20-600, default 110)" }
-                                    },
-                                    required = new[] { "direction" }
-                                }
-                            },
-                            new
-                            {
-                                name = "audio_control",
-                                description = "Adjust PC master volume (0-100 or relative delta), mute/unmute master audio, or mute/unmute PC microphone.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        volumePercent = new { type = "INTEGER" },
-                                        deltaPercent = new { type = "INTEGER" },
-                                        muteMaster = new { type = "BOOLEAN" },
-                                        muteMic = new { type = "BOOLEAN" }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "take_screenshot",
-                                description = "Capture PC screenshot and save flat to Downloads\\CoreDeck.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        allScreens = new { type = "BOOLEAN", description = "True to capture all monitors." }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "switch_monitor",
-                                description = "Switch target monitor index (0 = Monitor 1, 1 = Monitor 2).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        displayIndex = new { type = "INTEGER" }
-                                    },
-                                    required = new[] { "displayIndex" }
-                                }
-                            },
-                            new
-                            {
-                                name = "browser_dom_action",
-                                description = "ONLY for active browser windows (Helium, Chrome, Edge, Brave). Control page & universal <video> players (YouTube, TikTok, Bilibili, anime players): play_pause, mute, unmute, toggle_mute, volume_up, volume_down, bookmark_video, save_video, like, next, prev, scroll_down, scroll_up, click_video, click_text, close_tab. NEVER use on desktop apps!",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        action = new { type = "STRING" },
-                                        text = new { type = "STRING" },
-                                        index = new { type = "INTEGER" }
-                                    },
-                                    required = new[] { "action" }
-                                }
-                            },
-                            new
-                            {
-                                name = "click_on_screen",
-                                description = "Use Vision to locate and click any visible UI element, icon, button, or link on the PC screen. REQUIRED for desktop apps (Antigravity, VS Code, Discord, Spotify, Explorer) or canvas/non-DOM UI.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        target = new { type = "STRING", description = "Visual description of the button/icon/text to click." },
-                                        displayIndex = new { type = "INTEGER", description = "Optional monitor index (0 = Monitor 1, 1 = Monitor 2)." }
-                                    },
-                                    required = new[] { "target" }
-                                }
-                            },
-                            new
-                            {
-                                name = "scan_screen",
-                                description = "Scan the active PC window with Vision to map & cache clickable UI elements (zero extra quota on subsequent clicks).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        displayIndex = new { type = "INTEGER", description = "Optional monitor index (0 = Monitor 1, 1 = Monitor 2)." }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "type_text",
-                                description = "Type arbitrary text, words, messages, code, or search queries into the focused input field on PC. ALWAYS use this instead of press_key when typing text!",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        text = new { type = "STRING", description = "Exact text to type." },
-                                        pressEnter = new { type = "BOOLEAN", description = "Optional: press Enter right after typing." }
-                                    },
-                                    required = new[] { "text" }
-                                }
-                            },
-                            new
-                            {
-                                name = "refryt_control",
-                                description = "Control Refryt music playback (play_pause, next, prev, vol_up, vol_down).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        action = new { type = "STRING" }
-                                    },
-                                    required = new[] { "action" }
-                                }
-                            },
-                            new
-                            {
-                                name = "press_key",
-                                description = "Press ONLY single keyboard keys or shortcut combos (e.g. 'F11', 'WIN+DOWN', 'CTRL+SHIFT+T', 'ALT+TAB', 'ESC'). NEVER use to type words/sentences (use type_text) and NEVER use CTRL+D for TikTok bookmarks (use browser_dom_action bookmark_video).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        keys = new { type = "STRING", description = "Key or combo separated by '+', e.g. 'F11' or 'CTRL+SHIFT+T'." }
-                                    },
-                                    required = new[] { "keys" }
-                                }
-                            },
-                            new
-                            {
-                                name = "window_action",
-                                description = "Minimize, maximize, restore, focus, or close the active window or a specific app window.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        action = new { type = "STRING", description = "minimize, maximize, restore, focus, or close" },
-                                        app = new { type = "STRING", description = "Optional app or window name; omit for current active window." }
-                                    },
-                                    required = new[] { "action" }
-                                }
-                            },
-                            new
-                            {
-                                name = "save_memory",
-                                description = "Save a permanent custom skill/trigger into Nara Memory SQLite DB when user says 'save memory' or 'ingat ini'. NEVER claim saved until this tool returns ok:true.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        trigger = new { type = "STRING", description = "Trigger phrase user will say, e.g. 'mode fokus'." },
-                                        actionType = new { type = "STRING", description = "hotkey, open_app, open_url, window_action, macro, or instruction" },
-                                        actionPayload = new { type = "STRING", description = "Payload such as 'F11', 'helium', 'https://...', or 'open_app:helium; hotkey:F11'" },
-                                        description = new { type = "STRING", description = "Short human-readable description" }
-                                    },
-                                    required = new[] { "trigger", "actionType", "actionPayload" }
-                                }
-                            },
-                            new
-                            {
-                                name = "list_memories",
-                                description = "List all permanent user memories/skills currently stored in Nara SQLite DB.",
-                                parameters = new { type = "OBJECT", properties = new { } }
-                            },
-                            new
-                            {
-                                name = "run_memory",
-                                description = "Execute a saved user memory/skill by trigger phrase or id.",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        id = new { type = "STRING" },
-                                        trigger = new { type = "STRING" }
-                                    }
-                                }
-                            },
-                            new
-                            {
-                                name = "get_capabilities",
-                                description = "Return a concise JSON manifest of CoreDeck's capabilities, tools, and active providers (never source code).",
-                                parameters = new { type = "OBJECT", properties = new { } }
-                            },
-                            new
-                            {
-                                name = "discord_voice",
-                                description = "Control Discord voice (join, leave, mute, unmute, deafen, undeafen).",
-                                parameters = new
-                                {
-                                    type = "OBJECT",
-                                    properties = new
-                                    {
-                                        action = new { type = "STRING" },
-                                        guildQuery = new { type = "STRING" },
-                                        channelQuery = new { type = "STRING" }
-                                    },
-                                    required = new[] { "action" }
-                                }
-                            }
-                        }
+                        functionDeclarations = NaraToolRegistry.BuildGeminiLiveFunctionDeclarations()
                     }
                 }
             }

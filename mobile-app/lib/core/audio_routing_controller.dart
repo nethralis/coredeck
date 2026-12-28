@@ -47,6 +47,7 @@ class AudioRoutingController extends ChangeNotifier {
   AudioRoutingMode _mode = AudioRoutingMode.pc;
   bool _isStreaming = false;
   bool _busy = false;
+  bool _disposed = false;
   String? _lastError;
 
   WebSocketChannel? _ws;
@@ -238,11 +239,14 @@ class AudioRoutingController extends ChangeNotifier {
     if (resetModeToPc) {
       _mode = AudioRoutingMode.pc;
     }
-    notifyListeners();
+    if (!_disposed) {
+      notifyListeners();
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     connectionManager.removeListener(_onConnectionChanged);
     _stopLocalStream(resetModeToPc: true);
     super.dispose();

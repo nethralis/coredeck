@@ -9,10 +9,12 @@ import '../core/clipdrop_service.dart';
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
 import '../core/quick_access_prefs.dart';
+import '../core/ui_style_prefs.dart';
 import '../screens/deck/audio_mixer_sheet.dart';
 import '../screens/deck/touchpad_screen.dart';
 import '../screens/deck/window_manager_sheet.dart';
 import '../screens/media/second_screen_page.dart';
+import 'glass_surface.dart';
 
 class FloatingQuickAccessOverlay extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -194,7 +196,10 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
     final target = Offset(targetX, targetY);
 
     _snapAnim = Tween<Offset>(begin: current, end: target).animate(
-      CurvedAnimation(parent: _snapCtrl, curve: Curves.easeOutBack),
+      CurvedAnimation(
+        parent: _snapCtrl,
+        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+      ),
     );
 
     _snapCtrl.forward(from: 0).whenComplete(() {
@@ -258,7 +263,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                     ),
                   ),
 
-                // Clean Popup Menu Card
+                // Clean Popup Menu Card (static chrome: RepaintBoundary + GlassSurface blur)
                 if (_expanded)
                   Positioned(
                     left: onRightSide ? null : clamped.dx,
@@ -272,100 +277,98 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                         alignment: alignment,
                         child: Material(
                           color: Colors.transparent,
-                          child: Container(
+                          child: SizedBox(
                             width: 224,
-                            constraints: BoxConstraints(maxHeight: viewport.height * 0.56),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surface,
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(color: theme.dividerColor, width: 1),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.14),
-                                  blurRadius: 22,
-                                  offset: const Offset(0, 8),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(14, 11, 12, 9),
-                                  child: Row(
-                                    children: [
-                                      Text(
-                                        'Quick Access',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.2,
-                                          color: theme.colorScheme.secondary,
-                                        ),
-                                      ),
-                                      const Spacer(),
-                                      Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: online ? accent : theme.colorScheme.secondary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Divider(height: 1, color: theme.dividerColor),
-                                Flexible(
-                                  child: ListView.separated(
-                                    shrinkWrap: true,
-                                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-                                    itemCount: actions.length,
-                                    separatorBuilder: (_, __) => const SizedBox(height: 2),
-                                    itemBuilder: (_, idx) {
-                                      final meta = quickAccessMetaFor(actions[idx]);
-                                      return InkWell(
-                                        borderRadius: BorderRadius.circular(11),
-                                        onTap: () => _executeAction(meta.id),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                          child: Row(
-                                            children: [
-                                              Container(
-                                                width: 30,
-                                                height: 30,
-                                                decoration: BoxDecoration(
-                                                  color: (online ? accent : theme.colorScheme.secondary)
-                                                      .withValues(alpha: isDark ? 0.16 : 0.12),
-                                                  borderRadius: BorderRadius.circular(9),
-                                                ),
-                                                child: Icon(
-                                                  meta.icon,
-                                                  size: 16,
-                                                  color: online ? accent : theme.colorScheme.secondary,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 10),
-                                              Expanded(
-                                                child: Text(
-                                                  meta.label,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 12.5,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: online ? null : theme.colorScheme.secondary,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxHeight: viewport.height * 0.56),
+                              child: GlassSurface(
+                                enableBlur: UiStyleController.instance.isGlass,
+                                blurSigma: 18,
+                                borderRadius: BorderRadius.circular(18),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(14, 11, 12, 9),
+                                      child: Row(
+                                        children: [
+                                          Text(
+                                            'Quick Access',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: 0.1,
+                                              color: theme.colorScheme.secondary,
+                                            ),
                                           ),
-                                        ),
-                                      );
-                                    },
-                                  ),
+                                          const Spacer(),
+                                          Container(
+                                            width: 7,
+                                            height: 7,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: online ? accent : theme.colorScheme.secondary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Divider(height: 1, color: theme.dividerColor.withValues(alpha: 0.6)),
+                                    Flexible(
+                                      child: ListView.separated(
+                                        shrinkWrap: true,
+                                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+                                        itemCount: actions.length,
+                                        separatorBuilder: (_, __) => const SizedBox(height: 2),
+                                        itemBuilder: (_, idx) {
+                                          final meta = quickAccessMetaFor(actions[idx]);
+                                          final displayLabel = meta.id == QuickAccessActionId.secondScreen
+                                              ? 'Monitor'
+                                              : meta.label;
+                                          return InkWell(
+                                            borderRadius: BorderRadius.circular(11),
+                                            onTap: () => _executeAction(meta.id),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                              child: Row(
+                                                children: [
+                                                  Container(
+                                                    width: 30,
+                                                    height: 30,
+                                                    decoration: BoxDecoration(
+                                                      color: (online ? accent : theme.colorScheme.secondary)
+                                                          .withValues(alpha: isDark ? 0.16 : 0.12),
+                                                      borderRadius: BorderRadius.circular(9),
+                                                    ),
+                                                    child: Icon(
+                                                      meta.icon,
+                                                      size: 16,
+                                                      color: online ? accent : theme.colorScheme.secondary,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                  Expanded(
+                                                    child: Text(
+                                                      displayLabel,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        fontWeight: FontWeight.w600,
+                                                        color: online ? null : theme.colorScheme.secondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
@@ -402,9 +405,9 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
                       _animateEdgeSnap(cur, bounds, d.velocity.pixelsPerSecond);
                     },
                     child: AnimatedScale(
-                      scale: _isDragging ? 1.12 : 1.0,
+                      scale: _isDragging ? 1.08 : 1.0,
                       duration: const Duration(milliseconds: 140),
-                      curve: Curves.easeOutBack,
+                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
                         width: _btnSize,

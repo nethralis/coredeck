@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +14,7 @@ import 'core/native_media_bridge.dart';
 import 'core/phone_mic_controller.dart';
 import 'core/quick_access_prefs.dart';
 import 'core/ui_style_prefs.dart';
+import 'core/wallpaper_prefs.dart';
 import 'screens/apps/apps_screen.dart';
 import 'screens/clipdrop/clipdrop_screen.dart';
 import 'screens/deck/deck_screen.dart';
@@ -30,6 +31,7 @@ import 'widgets/floating_quick_access.dart';
 import 'widgets/glass_surface.dart';
 import 'widgets/jarvis_overlay.dart';
 import 'widgets/status_badge.dart';
+import 'widgets/wallpaper_backdrop.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -71,6 +73,22 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _jarvisController.load();
     AutoHideTabController.instance.load();
     UiStyleController.instance.load();
+    WallpaperPrefs.load();
+    _jarvisController.attachDeckControllers(
+      onSetAudioOutput: (mode) => _audioRoutingController.setMode(
+        AudioRoutingModeExt.parse(mode),
+      ),
+      onTogglePhoneMic: (action) async {
+        final normalized = action.trim().toLowerCase();
+        if (normalized == 'on' || normalized == 'start' || normalized == 'enable') {
+          await _phoneMicController.start();
+        } else if (normalized == 'off' || normalized == 'stop' || normalized == 'disable') {
+          await _phoneMicController.stop();
+        } else {
+          await _phoneMicController.toggle();
+        }
+      },
+    );
     _setupShareIntentAndAutomations();
     _jarvisController.onOpenSaveMemoryPrompt = (initialTrigger) {
       final ctx = _navigatorKey.currentContext;
@@ -266,6 +284,7 @@ class CoreDeckShell extends StatefulWidget {
 
 class _CoreDeckShellState extends State<CoreDeckShell> {
   int _tabIndex = 0;
+  int? _programmaticTargetTab;
   late final PageController _pageController;
   DateTime _lastBackPressAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -288,13 +307,22 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
 
   void _selectTab(int idx) {
     if (idx == _tabIndex) return;
+    _programmaticTargetTab = idx;
     setState(() => _tabIndex = idx);
     if (_pageController.hasClients) {
-      _pageController.animateToPage(
-        idx,
-        duration: const Duration(milliseconds: 240),
-        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-      );
+      _pageController
+          .animateToPage(
+            idx,
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+        if (_programmaticTargetTab == idx) {
+          _programmaticTargetTab = null;
+        }
+      });
+    } else {
+      _programmaticTargetTab = null;
     }
   }
 
@@ -379,23 +407,29 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
         if (!didPop) _handleHomeBackPress();
       },
       child: AnimatedBuilder(
-        animation: Listenable.merge([_connectionManager, UiStyleController.instance]),
+        animation: Listenable.merge([
+          _connectionManager,
+          UiStyleController.instance,
+          WallpaperPrefs.notifier,
+        ]),
         builder: (context, _) {
           final isGlass = UiStyleController.instance.isGlass;
+          final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
+          final transparentScaffold = isGlass || hasWallpaper;
 
           return Stack(
             children: [
-              if (isGlass)
-                Positioned.fill(
-                  child: CoreDeckAmbientBackdrop(preset: widget.themePreset),
-                ),
+              Positioned.fill(
+                child: WallpaperBackdrop(preset: widget.themePreset),
+              ),
               Scaffold(
                 extendBody: true,
-                backgroundColor:
-                    isGlass ? Colors.transparent : theme.scaffoldBackgroundColor,
+                backgroundColor: transparentScaffold
+                    ? Colors.transparent
+                    : theme.scaffoldBackgroundColor,
                 appBar: AppBar(
-                  backgroundColor: isGlass ? Colors.transparent : null,
-                  flexibleSpace: isGlass
+                  backgroundColor: transparentScaffold ? Colors.transparent : null,
+                  flexibleSpace: transparentScaffold
                       ? const CoreDeckFrostedAppBarBackground(blurSigma: 16.0)
                       : null,
                   titleSpacing: 16,
@@ -443,6 +477,13 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   controller: _pageController,
                   physics: const BouncingScrollPhysics(),
                   onPageChanged: (i) {
+                    if (_programmaticTargetTab != null) {
+                      if (i == _programmaticTargetTab) {
+                        _programmaticTargetTab = null;
+                      } else {
+                        return;
+                      }
+                    }
                     if (i != _tabIndex) {
                       HapticFeedback.selectionClick();
                       setState(() => _tabIndex = i);
@@ -503,12 +544,12 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
 }
 
 /// Floating frosted pill bottom navigation bar featuring:
-/// - RepaintBoundary-wrapped Soft Fade Shade + BackdropFilter blur behind the pill so
-///   scrolled content visibly dissolves smoothly into dark frosted glass.
-/// - Draggable active indicator pill: touch & slide left/right across the 5 tabs with
-///   live continuous tracking, boundary selection haptics, smooth icon highlight
-///   interpolation, velocity-aware targeting, and spring-snapping release (Emil's curve),
-///   while preserving instant 1-tap tab selection.
+/// - RepaintBoundary-wrapped vertical [ShaderMask] (`BlendMode.dstIn`) blur curtain
+///   transitioning smoothly from transparent top to solid bottom (zero boxy cut-off).
+/// - Pure `_dragOffset` (tab-index space `[0..4]`) draggable active indicator pill:
+///   tracks the finger directly without fighting [PageController], triggers crisp
+///   haptic ticks on tab boundary crossings, and commits on release with a snappy
+///   fast-start -> slow-landing (`Curves.easeOutCubic`) settle.
 class _FloatingPillNavBar extends StatefulWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
@@ -524,8 +565,9 @@ class _FloatingPillNavBar extends StatefulWidget {
   State<_FloatingPillNavBar> createState() => _FloatingPillNavBarState();
 }
 
-class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
-  static const _snapCurve = Cubic(0.23, 1.0, 0.32, 1.0);
+class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
+    with SingleTickerProviderStateMixin {
+  static const _snapCurve = Curves.easeOutCubic;
   static const _items = [
     (Icons.dashboard_outlined, Icons.dashboard_rounded, 'Deck'),
     (Icons.apps_outlined, Icons.apps_rounded, 'Apps'),
@@ -534,26 +576,31 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
     (Icons.shield_outlined, Icons.shield_rounded, 'Guard'),
   ];
 
-  bool _isDragging = false;
-  double _dragAlignX = -1.0;
-  int _hoverIndex = 0;
+  late final AnimationController _pillAnimCtrl;
 
-  double _alignForIndex(int index) {
-    return -1.0 + (2.0 * index / (_items.length - 1));
+  /// Non-null strictly while a finger is actively dragging the pill, in tab-index
+  /// space `[0.0 .. 4.0]`. Never overwritten by [PageController] mid-drag.
+  double? _dragOffset;
+  int _lastCrossedTab = 0;
+  double _animFrom = 0.0;
+  double _animTo = 0.0;
+
+  double get _maxIndex => (_items.length - 1).toDouble();
+
+  double get _animatedOffset {
+    final t = _snapCurve.transform(_pillAnimCtrl.value);
+    return lerpDouble(_animFrom, _animTo, t) ?? _animTo;
   }
 
-  int _indexForAlign(double alignX) {
-    final norm = ((alignX + 1.0) * 0.5).clamp(0.0, 1.0);
-    return (norm * (_items.length - 1)).round().clamp(0, _items.length - 1);
-  }
+  double get _indicatorOffset => _dragOffset ?? _animatedOffset;
 
-  double _dxToAlignX(double localDx, double trackWidth) {
-    if (trackWidth <= 1.0) return _alignForIndex(widget.selectedIndex);
+  double _dxToTabOffset(double localDx, double trackWidth) {
+    if (trackWidth <= 1.0) return widget.selectedIndex.toDouble();
     final pillW = trackWidth / _items.length;
     final travel = trackWidth - pillW;
     if (travel <= 1.0) return 0.0;
     final norm = ((localDx - pillW * 0.5) / travel).clamp(0.0, 1.0);
-    return -1.0 + norm * 2.0;
+    return norm * _maxIndex;
   }
 
   int _dxToTabIndex(double localDx, double trackWidth) {
@@ -565,79 +612,98 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
   @override
   void initState() {
     super.initState();
-    _hoverIndex = widget.selectedIndex;
-    _dragAlignX = _alignForIndex(widget.selectedIndex);
+    _animFrom = widget.selectedIndex.toDouble();
+    _animTo = _animFrom;
+    _lastCrossedTab = widget.selectedIndex;
+    _pillAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      value: 1.0,
+    );
   }
 
   @override
   void didUpdateWidget(covariant _FloatingPillNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_isDragging && oldWidget.selectedIndex != widget.selectedIndex) {
-      _hoverIndex = widget.selectedIndex;
-      _dragAlignX = _alignForIndex(widget.selectedIndex);
+    // Ignore external tab updates while the finger owns `_dragOffset`.
+    if (_dragOffset != null) return;
+    if (oldWidget.selectedIndex != widget.selectedIndex) {
+      final target = widget.selectedIndex.toDouble();
+      if ((_animTo - target).abs() > 0.001) {
+        _animFrom = _animatedOffset;
+        _animTo = target;
+        _lastCrossedTab = widget.selectedIndex;
+        _pillAnimCtrl.forward(from: 0.0);
+      }
     }
+  }
+
+  @override
+  void dispose() {
+    _pillAnimCtrl.dispose();
+    super.dispose();
+  }
+
+  void _commitToTab(int target, {required double fromOffset}) {
+    final clampedTarget = target.clamp(0, _items.length - 1);
+    setState(() {
+      _dragOffset = null;
+      _lastCrossedTab = clampedTarget;
+      _animFrom = fromOffset;
+      _animTo = clampedTarget.toDouble();
+    });
+    _pillAnimCtrl.forward(from: 0.0);
+    widget.onSelected(clampedTarget);
   }
 
   void _handleTapUp(TapUpDetails details, double trackWidth) {
     final target = _dxToTabIndex(details.localPosition.dx, trackWidth);
     HapticFeedback.selectionClick();
-    setState(() {
-      _isDragging = false;
-      _hoverIndex = target;
-      _dragAlignX = _alignForIndex(target);
-    });
-    widget.onSelected(target);
+    _commitToTab(target, fromOffset: _indicatorOffset);
   }
 
   void _handleDragStart(DragStartDetails details, double trackWidth) {
-    final nextAlign = _dxToAlignX(details.localPosition.dx, trackWidth);
-    final nextIndex = _indexForAlign(nextAlign);
+    _pillAnimCtrl.stop();
+    final nextOffset = _dxToTabOffset(details.localPosition.dx, trackWidth);
+    final crossed = nextOffset.round().clamp(0, _items.length - 1);
     HapticFeedback.selectionClick();
     setState(() {
-      _isDragging = true;
-      _dragAlignX = nextAlign;
-      _hoverIndex = nextIndex;
+      _dragOffset = nextOffset;
+      _lastCrossedTab = crossed;
     });
   }
 
   void _handleDragUpdate(DragUpdateDetails details, double trackWidth) {
-    final nextAlign = _dxToAlignX(details.localPosition.dx, trackWidth);
-    final nextIndex = _indexForAlign(nextAlign);
-    if (nextIndex != _hoverIndex) {
+    final nextOffset = _dxToTabOffset(details.localPosition.dx, trackWidth);
+    final crossed = nextOffset.round().clamp(0, _items.length - 1);
+    if (crossed != _lastCrossedTab) {
       HapticFeedback.selectionClick();
     }
     setState(() {
-      _dragAlignX = nextAlign;
-      _hoverIndex = nextIndex;
+      _dragOffset = nextOffset;
+      _lastCrossedTab = crossed;
     });
   }
 
   void _handleDragEnd(DragEndDetails details) {
+    final start = _dragOffset ?? _animatedOffset;
     final velocity = details.primaryVelocity ?? 0.0;
-    int target = _hoverIndex;
-    if (velocity > 420 && target < _items.length - 1) {
+    int target = start.round().clamp(0, _items.length - 1);
+    if (velocity > 420 && target < _items.length - 1 && (start - target) > -0.25) {
       target += 1;
-    } else if (velocity < -420 && target > 0) {
+    } else if (velocity < -420 && target > 0 && (start - target) < 0.25) {
       target -= 1;
     }
-    if (target != _hoverIndex) {
+    if (target != _lastCrossedTab) {
       HapticFeedback.selectionClick();
     }
-    setState(() {
-      _isDragging = false;
-      _hoverIndex = target;
-      _dragAlignX = _alignForIndex(target);
-    });
-    widget.onSelected(target);
+    _commitToTab(target, fromOffset: start);
   }
 
   void _handleDragCancel() {
-    final target = _hoverIndex;
-    setState(() {
-      _isDragging = false;
-      _dragAlignX = _alignForIndex(target);
-    });
-    widget.onSelected(target);
+    final start = _dragOffset ?? _animatedOffset;
+    final target = start.round().clamp(0, _items.length - 1);
+    _commitToTab(target, fromOffset: start);
   }
 
   @override
@@ -645,67 +711,61 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
+    final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
+    final useFrostedCurtain = isGlass || hasWallpaper;
     final accent = widget.accent;
     final muted = theme.colorScheme.secondary;
     final fadeBase = isDark ? const Color(0xFF05070C) : const Color(0xFFEDF2F8);
-
-    final activeAlignX = _isDragging ? _dragAlignX : _alignForIndex(widget.selectedIndex);
-    final activeHighlightIdx = _isDragging ? _hoverIndex : widget.selectedIndex;
 
     return RepaintBoundary(
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // Soft Fade Shade + BackdropFilter Blur curtain behind the floating pill
+          // Feathered vertical ShaderMask (dstIn) blur curtain — zero hard rectangular box edge!
           Positioned.fill(
             child: IgnorePointer(
-              child: isGlass
-                  ? Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // Tier 1: gentle onset blur feather so scrolled cards soften smoothly
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          top: 10,
-                          bottom: 0,
-                          child: ClipRect(
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 4.5, sigmaY: 4.5),
-                              child: const SizedBox.expand(),
+              child: useFrostedCurtain
+                  ? ShaderMask(
+                      blendMode: BlendMode.dstIn,
+                      shaderCallback: (Rect bounds) => const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Color(0x52000000),
+                          Color(0xD8000000),
+                          Colors.black,
+                        ],
+                        stops: [0.0, 0.28, 0.62, 1.0],
+                      ).createShader(bounds),
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 16.0, sigmaY: 16.0),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  fadeBase.withValues(alpha: 0.0),
+                                  fadeBase.withValues(
+                                    alpha: isDark
+                                        ? (hasWallpaper ? 0.24 : 0.34)
+                                        : (hasWallpaper ? 0.18 : 0.24),
+                                  ),
+                                  fadeBase.withValues(
+                                    alpha: isDark
+                                        ? (hasWallpaper ? 0.64 : 0.78)
+                                        : (hasWallpaper ? 0.56 : 0.72),
+                                  ),
+                                ],
+                                stops: const [0.0, 0.48, 1.0],
+                              ),
                             ),
+                            child: const SizedBox.expand(),
                           ),
                         ),
-                        // Tier 2: deeper frosted backdrop behind the floating pill & safe area
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          top: 24,
-                          bottom: 0,
-                          child: ClipRect(
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 12.0, sigmaY: 12.0),
-                              child: const SizedBox.expand(),
-                            ),
-                          ),
-                        ),
-                        // Top-to-bottom soft fade shade so content melts seamlessly into dark frosted glass
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                fadeBase.withValues(alpha: 0.0),
-                                fadeBase.withValues(alpha: isDark ? 0.30 : 0.22),
-                                fadeBase.withValues(alpha: isDark ? 0.68 : 0.60),
-                                fadeBase.withValues(alpha: isDark ? 0.90 : 0.86),
-                              ],
-                              stops: const [0.0, 0.30, 0.66, 1.0],
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     )
                   : DecoratedBox(
                       decoration: BoxDecoration(
@@ -727,9 +787,9 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
+              padding: const EdgeInsets.fromLTRB(14, 22, 14, 12),
               child: GlassSurface(
-                enableBlur: isGlass,
+                enableBlur: useFrostedCurtain,
                 blurSigma: 20.0,
                 borderRadius: BorderRadius.circular(30),
                 padding: const EdgeInsets.all(4),
@@ -747,92 +807,96 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar> {
                         onHorizontalDragUpdate: (d) => _handleDragUpdate(d, trackWidth),
                         onHorizontalDragEnd: _handleDragEnd,
                         onHorizontalDragCancel: _handleDragCancel,
-                        child: Stack(
-                          children: [
-                            // Continuous-drag / spring-snap active indicator pill
-                            AnimatedAlign(
-                              duration: _isDragging
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 240),
-                              curve: _snapCurve,
-                              alignment: Alignment(activeAlignX, 0),
-                              child: AnimatedScale(
-                                duration: const Duration(milliseconds: 160),
-                                curve: _snapCurve,
-                                scale: _isDragging ? 1.04 : 1.0,
-                                child: Container(
-                                  width: pillWidth,
-                                  height: double.infinity,
-                                  decoration: BoxDecoration(
-                                    color: accent.withValues(
-                                      alpha: isGlass
-                                          ? (isDark
-                                              ? (_isDragging ? 0.28 : 0.22)
-                                              : (_isDragging ? 0.20 : 0.15))
-                                          : (isDark ? 0.18 : 0.14),
-                                    ),
-                                    borderRadius: BorderRadius.circular(26),
-                                    border: Border.all(
-                                      color: accent.withValues(
-                                        alpha: isGlass
-                                            ? (isDark
-                                                ? (_isDragging ? 0.62 : 0.44)
-                                                : (_isDragging ? 0.45 : 0.30))
-                                            : (isDark ? 0.36 : 0.26),
+                        child: AnimatedBuilder(
+                          animation: _pillAnimCtrl,
+                          builder: (context, _) {
+                            final isDragging = _dragOffset != null;
+                            final offset = _indicatorOffset;
+                            final activeIdx = offset.round().clamp(0, _items.length - 1);
+
+                            return Stack(
+                              children: [
+                                // Pure GPU-translated indicator pill (never fights PageController)
+                                Transform.translate(
+                                  offset: Offset(offset * pillWidth, 0),
+                                  child: SizedBox(
+                                    width: pillWidth,
+                                    height: double.infinity,
+                                    child: AnimatedScale(
+                                      duration: const Duration(milliseconds: 140),
+                                      curve: Curves.easeOutCubic,
+                                      scale: isDragging ? 1.04 : 1.0,
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          color: accent.withValues(
+                                            alpha: useFrostedCurtain
+                                                ? (isDark
+                                                    ? (isDragging ? 0.30 : 0.22)
+                                                    : (isDragging ? 0.22 : 0.15))
+                                                : (isDark ? 0.18 : 0.14),
+                                          ),
+                                          borderRadius: BorderRadius.circular(26),
+                                          border: Border.all(
+                                            color: accent.withValues(
+                                              alpha: useFrostedCurtain
+                                                  ? (isDark
+                                                      ? (isDragging ? 0.64 : 0.44)
+                                                      : (isDragging ? 0.46 : 0.30))
+                                                  : (isDark ? 0.36 : 0.26),
+                                            ),
+                                            width: isDragging ? 1.15 : 0.9,
+                                          ),
+                                        ),
                                       ),
-                                      width: _isDragging ? 1.15 : 0.9,
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            // 5 Tab icons + labels with proximity-interpolated highlight
-                            Row(
-                              children: [
-                                for (int i = 0; i < _items.length; i++)
-                                  Expanded(
-                                    child: Builder(
-                                      builder: (_) {
-                                        final itemAlign = _alignForIndex(i);
-                                        final step = 2.0 / (_items.length - 1);
-                                        final proximity = (1.0 -
-                                                ((activeAlignX - itemAlign).abs() / step))
-                                            .clamp(0.0, 1.0);
-                                        final isPrimary = activeHighlightIdx == i;
-                                        final color =
-                                            Color.lerp(muted, accent, proximity) ?? muted;
+                                // 5 Tab icons + labels with proximity-interpolated highlight
+                                Row(
+                                  children: [
+                                    for (int i = 0; i < _items.length; i++)
+                                      Expanded(
+                                        child: Builder(
+                                          builder: (_) {
+                                            final proximity =
+                                                (1.0 - (offset - i).abs()).clamp(0.0, 1.0);
+                                            final isPrimary = activeIdx == i;
+                                            final color =
+                                                Color.lerp(muted, accent, proximity) ?? muted;
 
-                                        return Center(
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                isPrimary ? _items[i].$2 : _items[i].$1,
-                                                size: 20,
-                                                color: color,
+                                            return Center(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    isPrimary ? _items[i].$2 : _items[i].$1,
+                                                    size: 20,
+                                                    color: color,
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    _items[i].$3,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 10.5,
+                                                      fontWeight: isPrimary
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w500,
+                                                      color: color,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                _items[i].$3,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 10.5,
-                                                  fontWeight: isPrimary
-                                                      ? FontWeight.w600
-                                                      : FontWeight.w500,
-                                                  color: color,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ),
+                                            );
+                                          },
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ],
-                            ),
-                          ],
+                            );
+                          },
                         ),
                       );
                     },

@@ -112,6 +112,56 @@ public sealed class ClipDropModulesTests : IDisposable
     }
 
     [Fact]
+    public void FileBrowserService_ExposesExpandedUserPersonalFolders_AndStrictlyBlocksAllSystemPaths()
+    {
+        var defaultBrowser = new FileBrowserService();
+        var rootIds = defaultBrowser.ListRoots().Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Assert.Contains("videos", rootIds);
+        Assert.Contains("music", rootIds);
+        Assert.Contains("pictures", rootIds);
+        Assert.Contains("documents", rootIds);
+        Assert.Contains("downloads", rootIds);
+        Assert.Contains("desktop", rootIds);
+        Assert.Contains("coredeck", rootIds);
+
+        // Strictly block ALL system directories & drive root
+        var blockedPaths = new[]
+        {
+            @"C:\",
+            @"C:\Windows",
+            @"C:\Windows\System32",
+            @"C:\Windows\System32\cmd.exe",
+            @"C:\Windows\SysWOW64",
+            @"C:\Program Files",
+            @"C:\Program Files\Common Files",
+            @"C:\Program Files (x86)",
+            @"C:\ProgramData",
+            @"C:\$Recycle.Bin",
+            @"C:\Recovery",
+            @"\\localhost\c$\Windows"
+        };
+        foreach (var path in blockedPaths)
+        {
+            Assert.True(FileBrowserService.IsBlockedSystemPath(path), $"Expected system path '{path}' to be blocked");
+        }
+
+        // Custom roots pointing to system dirs are automatically rejected
+        var restricted = new FileBrowserService(new Dictionary<string, (string Label, string FullPath)>
+        {
+            ["win"] = ("Windows", @"C:\Windows"),
+            ["pf"] = ("Program Files", @"C:\Program Files"),
+            ["safe"] = ("Safe", _tempDir)
+        });
+        Assert.Single(restricted.ListRoots());
+        Assert.Null(restricted.ResolveSafePath("win", "", out _));
+        Assert.Null(restricted.ResolveSafePath("pf", "", out _));
+        Assert.NotNull(restricted.ResolveSafePath("safe", "", out _));
+        Assert.Null(restricted.ResolveSafePath("safe", @"..\..\Windows\win.ini", out _));
+        Assert.Null(restricted.ResolveSafePath("safe", @"C:\Windows\System32", out _));
+    }
+
+    [Fact]
     public void AutoSortSubfolders_HttpsUrlValidation_AndReadLaterWorkCleanly()
     {
         var ts = new DateTimeOffset(2026, 12, 27, 10, 0, 0, TimeSpan.Zero);

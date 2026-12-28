@@ -371,7 +371,8 @@ public sealed class DeckModulesTests : IDisposable
             "gemini:gemini-2.5-flash");
 
         Assert.True(multi.Ok);
-        Assert.Equal("gemini:gemini-2.5-flash", multi.Provider);
+        Assert.Equal("gemini", multi.Provider);
+        Assert.Equal("gemini-2.5-flash", multi.Model);
         Assert.Equal("openApp", multi.Intent);
         Assert.Equal("helium", multi.Target);
         Assert.Equal(3, multi.Actions.Count);
@@ -469,26 +470,29 @@ public sealed class DeckModulesTests : IDisposable
         var svc = new NaraAssistantService(store, http);
         svc.UpdateConfig("auto", geminiKey, groqKey);
 
-        // 1. Gemini primary -> 404 fallback to gemini-2.0-flash, key passed via x-goog-api-key header (NEVER URL)
+        // 1. Gemini primary -> 404 fallback to gemini-3.5-flash-lite, key passed via x-goog-api-key header (NEVER URL)
+        svc.UpdateConfig("gemini", null, null);
         var res1 = await svc.ResolveIntentAsync("tutup tab ini", "id_ID", new[]
         {
             new NaraHistoryTurn("user", "buka helium"),
             new NaraHistoryTurn("assistant", "Siap, Helium dibuka.")
         });
         Assert.True(res1.Ok);
-        Assert.Equal("gemini:gemini-3.5-flash-lite", res1.Provider);
+        Assert.Equal("gemini", res1.Provider);
+        Assert.Equal("gemini-3.5-flash-lite", res1.Model);
         Assert.Equal("closeTab", res1.Intent);
         Assert.Equal(2, seenRequests.Count);
         Assert.DoesNotContain(geminiKey, seenRequests[0].Url);
         Assert.Equal(geminiKey, seenRequests[0].GoogleHeader);
         Assert.Equal(geminiKey, seenRequests[1].GoogleHeader);
 
-        // 2. Explicit Groq preference routes to Groq with Bearer header
+        // 2. Explicit Groq preference routes to Groq (openai/gpt-oss-120b) with Bearer header
         seenRequests.Clear();
         svc.UpdateConfig("groq", null, null);
         var res2 = await svc.ResolveIntentAsync("buka helium", "id_ID");
         Assert.True(res2.Ok);
-        Assert.Equal("groq:llama-3.3-70b-versatile", res2.Provider);
+        Assert.Equal("groq", res2.Provider);
+        Assert.Equal(NaraAssistantService.GroqDefaultModel, res2.Model);
         Assert.Equal("openApp", res2.Intent);
         Assert.Equal("helium", res2.Target);
         Assert.Single(seenRequests);
@@ -671,10 +675,11 @@ public sealed class DeckModulesTests : IDisposable
         var scrubbed = NaraAssistantService.SanitizeLogText($"leak {openRouterKey}");
         Assert.DoesNotContain("MockOpenRouterKeySecret", scrubbed);
 
-        // OpenRouter primary 429 falls back to Llama 3.3 free model cleanly
+        // OpenRouter primary 429 falls back to secondary :free model cleanly
         var orRes = await svc.ResolveIntentAsync("halo", "id_ID");
         Assert.True(orRes.Ok);
-        Assert.Equal($"openrouter:{NaraAssistantService.OpenRouterFallbackModel}", orRes.Provider);
+        Assert.Equal("openrouter", orRes.Provider);
+        Assert.Equal(NaraAssistantService.OpenRouterFallbackModel, orRes.Model);
 
         // Groq call captures x-ratelimit-* headers
         svc.UpdateConfig("groq", null, null, null);
@@ -715,6 +720,286 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal(1, grq.RequestsUsed);
         Assert.NotNull(grq.ResetInSeconds);
         Assert.True(grq.ResetInSeconds > 0);
+    }
+
+    [Fact]
+    public void NaraAssistantService_ScanScreenParser_HandlesExactNaraAiLogMixedScaleCoordinates()
+    {
+        // Exact JSON snippet observed in nara_ai.log that previously caused count=0!
+        const string exactLogJson = """
+        {
+          "elements": [
+            {
+              "name": "Back",
+              "aliases": ["kembali", "previous"],
+              "x": 0.011,
+              "y": 14.0
+            },
+            {
+              "name": "Forward",
+              "aliases": ["maju", "next"],
+              "x": 0.026,
+              "y": 14.0
+            },
+            {
+              "name": "Reload",
+              "aliases": ["muat ulang", "refresh"],
+              "x": 0.042,
+              "y": 14.0
+            }
+          ]
+        }
+        """;
+
+        var elements = NaraAssistantService.ParseScanElementsJson(exactLogJson, imageWidth: 1920, imageHeight: 1080);
+        Assert.Equal(3, elements.Count);
+        Assert.Equal("Back", elements[0].Name);
+        Assert.InRange(elements[0].X, 0.01, 0.02);
+        Assert.InRange(elements[0].Y, 0.01, 0.05);
+        Assert.Equal("Forward", elements[1].Name);
+        Assert.InRange(elements[1].X, 0.02, 0.03);
+        Assert.Equal("Reload", elements[2].Name);
+        Assert.InRange(elements[2].X, 0.04, 0.05);
+
+        // Also test percentage scale (0..100), pixel scale (>1000), and clamp [0.01, 0.99]
+        const string mixedVariants = """
+        {
+          "elements": [
+            {"name": "PctCenter", "aliases": [], "x": 50, "y": 25},
+            {"name": "PixelBtn", "aliases": [], "x": 1440, "y": 540},
+            {"name": "EdgeClamp", "aliases": [], "x": 0.0, "y": 1.0},
+            {"name": "NegativeInvalid", "aliases": [], "x": -50, "y": 0.5}
+          ]
+        }
+        """;
+        var parsed = NaraAssistantService.ParseScanElementsJson(mixedVariants, 1920, 1080);
+        Assert.Equal(3, parsed.Count);
+        Assert.InRange(parsed[0].X, 0.49, 0.51);
+        Assert.InRange(parsed[0].Y, 0.24, 0.26);
+        Assert.InRange(parsed[1].X, 0.74, 0.76);
+        Assert.InRange(parsed[1].Y, 0.49, 0.51);
+        Assert.Equal(0.01, parsed[2].X);
+        Assert.Equal(0.99, parsed[2].Y);
+    }
+
+    [Fact]
+    public async Task NaraAssistantService_SmartHybridRouting_GroqFallback_ThinkStrip_ExplainGuard_AndTestProvider()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v170_hybrid.dpapi"));
+        var geminiKey = "AQ.Ab8RN6MockTestGeminiKeyValue7x9K";
+        var openRouterKey = "sk-or-v1-MockOpenRouterKeySecret987654";
+        var groqKey = "gsk_MockTestGroqSecretKey123451a2b";
+
+        // Retired llama-3.3-70b-versatile auto-migrates to openai/gpt-oss-120b
+        Assert.Equal("openai/gpt-oss-120b", NaraAssistantService.NormalizeGroqModel("llama-3.3-70b-versatile"));
+        Assert.Equal("qwen/qwen3-32b", NaraAssistantService.NormalizeGroqModel("qwen/qwen3-32b"));
+
+        // Strip <think>...</think> blocks cleanly
+        Assert.Equal("{\"intent\":\"reply\",\"reply\":\"Hello\"}",
+            NaraAssistantService.StripThinkingTags("<think>analyzing user prompt</think>\n{\"intent\":\"reply\",\"reply\":\"Hello\"}"));
+
+        // Hard self-check blocks false success claims when ok == false
+        var truthful = NaraAssistantService.EnforceTruthfulFailureReply(false, "Done! Saved to memory.", isEn: true);
+        Assert.DoesNotContain("Saved", truthful!, StringComparison.OrdinalIgnoreCase);
+
+        int openRouterExplainCalls = 0;
+        var seenModels = new List<string>();
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            var reqBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
+
+            if (url.Contains("api.groq.com"))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(reqBody);
+                var m = doc.RootElement.GetProperty("model").GetString()!;
+                seenModels.Add($"groq:{m}");
+
+                // Simulate primary Groq model 404 -> auto-fallback to qwen/qwen3-32b returning <think> block!
+                if (m == "openai/gpt-oss-120b" && reqBody.Contains("set volume"))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.NotFound)
+                    {
+                        Content = new StringContent("{\"error\":{\"message\":\"model temporarily unavailable\"}}", Encoding.UTF8, "application/json")
+                    };
+                }
+                var replyContent = reqBody.Contains("Reply OK.")
+                    ? "OK"
+                    : "<think>User wants volume 40</think>{\"intent\":\"setVolume\",\"numberValue\":40,\"reply\":\"Volume set to 40%.\"}";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            choices = new[] { new { message = new { content = replyContent } } },
+                            usage = new { total_tokens = 25 }
+                        }),
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }
+
+            if (url.Contains("openrouter.ai/api/v1/chat/completions"))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(reqBody);
+                var m = doc.RootElement.GetProperty("model").GetString()!;
+                seenModels.Add($"openrouter:{m}");
+                if (reqBody.Contains("Reply OK."))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"model\":\"openrouter/free\",\"choices\":[{\"message\":{\"content\":\"OK\"}}],\"usage\":{\"total_tokens\":10}}", Encoding.UTF8, "application/json")
+                    };
+                }
+
+                // Bug #1 test: first call mistakenly emits bogus webSearch ("indonesia - wikipedia"),
+                // adaptive guard MUST reject it and retry -> second call returns direct reply!
+                openRouterExplainCalls++;
+                var content = openRouterExplainCalls == 1
+                    ? "{\"intent\":\"webSearch\",\"target\":\"google\",\"secondaryTarget\":\"indonesia - wikipedia\",\"reply\":\"Searching Wikipedia.\"}"
+                    : "{\"intent\":\"reply\",\"reply\":\"Indonesia is an archipelago nation in Southeast Asia.\",\"actions\":[]}";
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            model = "openrouter/free",
+                            choices = new[] { new { message = new { content } } },
+                            usage = new { total_tokens = 45 }
+                        }),
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }
+
+            if (url.Contains("generativelanguage.googleapis.com"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]}}]}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        var (ok, cfg, err) = svc.UpdateConfig(
+            provider: "auto",
+            geminiApiKey: geminiKey,
+            groqApiKey: groqKey,
+            openRouterApiKey: openRouterKey,
+            routingMode: "smart_hybrid",
+            autoFallback: true);
+        Assert.True(ok, err);
+        Assert.Equal("smart_hybrid", cfg.RoutingMode);
+        Assert.True(cfg.AutoFallback);
+        Assert.True(cfg.HasGeminiKey && cfg.HasGroqKey && cfg.HasOpenRouterKey);
+        Assert.Equal("openai/gpt-oss-120b", cfg.GroqModel);
+        Assert.Equal("openrouter/free", cfg.OpenRouterModel);
+        Assert.NotNull(cfg.AvailableModels);
+        Assert.Contains("openai/gpt-oss-120b", cfg.AvailableModels!.Groq);
+        Assert.Contains("qwen/qwen3-32b", cfg.AvailableModels.Groq);
+        Assert.DoesNotContain("llama-3.3-70b-versatile", cfg.AvailableModels.Groq);
+
+        // 1. Simple command in smart_hybrid -> Groq 1-shot fast path (falls back 120b -> qwen3-32b & strips <think>)
+        var volRes = await svc.ResolveIntentAsync("set volume to 40", "en_US");
+        Assert.True(volRes.Ok);
+        Assert.Equal("groq", volRes.Provider);
+        Assert.Equal("qwen/qwen3-32b", volRes.Model);
+        Assert.Equal("setVolume", volRes.Intent);
+        Assert.Equal(40, volRes.NumberValue);
+
+        // 2. Explain request in smart_hybrid -> OpenRouter, Bug #1 blocks bogus webSearch and retries -> direct reply!
+        var explainRes = await svc.ResolveIntentAsync(
+            "explain it in English",
+            "id_ID",
+            new[]
+            {
+                new NaraHistoryTurn("user", "Apa itu Indonesia?"),
+                new NaraHistoryTurn("assistant", "Indonesia adalah negara kepulauan di Asia Tenggara.")
+            });
+        Assert.True(explainRes.Ok);
+        Assert.Equal("openrouter", explainRes.Provider);
+        Assert.Equal("openrouter/free", explainRes.Model);
+        Assert.Equal("reply", explainRes.Intent);
+        Assert.Empty(explainRes.Actions);
+        Assert.Equal(2, openRouterExplainCalls);
+
+        // 3. TestProviderAsync verifies live connectivity & returns latencyMs for all 3 providers
+        var tGem = await svc.TestProviderAsync("gemini");
+        Assert.True(tGem.Ok);
+        Assert.Equal("gemini", tGem.Provider);
+        Assert.True(tGem.LatencyMs >= 0);
+
+        var tGroq = await svc.TestProviderAsync("groq");
+        Assert.True(tGroq.Ok);
+        Assert.Equal("groq", tGroq.Provider);
+        Assert.Equal("openai/gpt-oss-120b", tGroq.Model);
+
+        var tOr = await svc.TestProviderAsync("openrouter");
+        Assert.True(tOr.Ok);
+        Assert.Equal("openrouter", tOr.Provider);
+        Assert.Equal("openrouter/free", tOr.Model);
+
+        var tBad = await svc.TestProviderAsync("groq", "invalid-key");
+        Assert.False(tBad.Ok);
+    }
+
+    [Fact]
+    public void AppLauncherService_RelaxedDiscovery_AllowsSafeInstalledApps_AndStrictlyBlocksDangerousShellTools()
+    {
+        // Strict security denylist blocks ALL destructive/dangerous shell tools & injection patterns
+        var dangerousInputs = new[]
+        {
+            "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+            "regedit", "diskpart", "format", "bcdedit", "wscript", "cscript",
+            "mshta", "rundll32", "schtasks",
+            "notepad & calc", "refryt; powershell", "app | cmd", "app > out.txt",
+            "evil.bat", "script.ps1", "C:\\Windows\\System32\\cmd.exe"
+        };
+        foreach (var bad in dangerousInputs)
+        {
+            Assert.True(AppLauncherService.IsBlockedDangerousApp(bad), $"Expected '{bad}' to be blocked");
+        }
+
+        // Safe apps pass denylist
+        Assert.False(AppLauncherService.IsBlockedDangerousApp("Refryt"));
+        Assert.False(AppLauncherService.IsBlockedDangerousApp("Notion"));
+        Assert.False(AppLauncherService.IsBlockedDangerousApp("Helium Browser"));
+
+        // Fuzzy discovery matches installed apps like Refryt (exact, case-insensitive, minor typo)
+        var mockInstalled = new[]
+        {
+            new DiscoveredAppInfo("refryt", "Refryt", @"C:\Users\lenovo\AppData\Local\Programs\Refryt\Refryt.exe", "local_programs"),
+            new DiscoveredAppInfo("blender", "Blender 4.2", @"C:\Program Files\Blender Foundation\Blender.exe", "start_menu"),
+            new DiscoveredAppInfo("powershell", "powershell", @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "path")
+        };
+
+        var exact = AppLauncherService.FindBestDiscoveredApp("Refryt", mockInstalled);
+        Assert.NotNull(exact);
+        Assert.Equal("Refryt", exact!.DisplayName);
+
+        var fuzzy = AppLauncherService.FindBestDiscoveredApp("refrit", mockInstalled);
+        Assert.NotNull(fuzzy);
+        Assert.Equal("Refryt", fuzzy!.DisplayName);
+
+        var prefix = AppLauncherService.FindBestDiscoveredApp("blender", mockInstalled);
+        Assert.NotNull(prefix);
+        Assert.Equal("Blender 4.2", prefix!.DisplayName);
+
+        // Even if powershell appeared in a candidate list, it is strictly rejected
+        Assert.Null(AppLauncherService.FindBestDiscoveredApp("powershell", mockInstalled));
+
+        // Relaxed LLM parser allows safe apps like Refryt while rejecting dangerous tools
+        var refrytIntent = NaraAssistantService.ParseAiModelJson("{\"intent\":\"openApp\",\"target\":\"Refryt\"}");
+        Assert.True(refrytIntent.Ok);
+        Assert.Equal("openApp", refrytIntent.Intent);
+        Assert.Equal("Refryt", refrytIntent.Target);
+
+        var regeditIntent = NaraAssistantService.ParseAiModelJson("{\"intent\":\"openApp\",\"target\":\"regedit\"}");
+        Assert.False(regeditIntent.Ok);
     }
 
     private sealed class StubHttpMessageHandler : HttpMessageHandler

@@ -1450,19 +1450,13 @@ class _DeckScreenState extends State<DeckScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
     final accent = theme.colorScheme.primary;
     final muted = theme.colorScheme.secondary;
     final errorColor = theme.colorScheme.error;
     final status = widget.connectionManager.status;
     final creds = widget.connectionManager.credentials;
     final online = status.isOnline;
-    final bottomPad = math.max(108.0, MediaQuery.paddingOf(context).bottom + 24.0);
-    final hairline = isGlass
-        ? (isDark
-            ? Colors.white.withValues(alpha: 0.08)
-            : theme.dividerColor.withValues(alpha: 0.65))
-        : theme.dividerColor;
+    final bottomPad = math.max(114.0, MediaQuery.paddingOf(context).bottom + 28.0);
 
     if (!widget.connectionManager.isPaired) {
       return ListView(
@@ -1470,7 +1464,7 @@ class _DeckScreenState extends State<DeckScreen> {
         children: [
           GlassSurface(
             enableBlur: false,
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(24),
             padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1518,6 +1512,8 @@ class _DeckScreenState extends State<DeckScreen> {
       );
     }
 
+    final hostName = status.hostName ?? creds?.hostName ?? 'Windows PC';
+
     return RefreshIndicator(
       onRefresh: () async {
         await widget.connectionManager.reconnect();
@@ -1529,249 +1525,132 @@ class _DeckScreenState extends State<DeckScreen> {
         padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
         children: [
           // =================================================================
-          // Host Hero Card + Integrated 2nd Monitor Primary CTA
+          // Minimal Floating PC Status Header (leaves wallpaper open around it)
           // =================================================================
-          GlassSurface(
-            enableBlur: false,
-            borderRadius: BorderRadius.circular(22),
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: (online ? accent : muted)
-                            .withValues(alpha: isDark ? 0.16 : 0.11),
-                        borderRadius: BorderRadius.circular(13),
-                        border: Border.all(
-                          color: (online ? accent : muted)
-                              .withValues(alpha: isDark ? 0.28 : 0.20),
-                          width: 0.85,
+          Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: GlassSurface(
+                    enableBlur: false,
+                    borderRadius: BorderRadius.circular(100),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: online ? accent : muted.withValues(alpha: 0.65),
+                          ),
                         ),
-                      ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Icon(
-                            Icons.desktop_windows_rounded,
-                            size: 20,
-                            color: online ? accent : muted,
-                          ),
-                          Positioned(
-                            right: 6,
-                            bottom: 6,
-                            child: Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: online ? accent : muted.withValues(alpha: 0.65),
-                                border: Border.all(
-                                  color: isDark ? const Color(0xFF0E131B) : Colors.white,
-                                  width: 1.2,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            status.hostName ?? creds?.hostName ?? 'Windows PC',
+                        const SizedBox(width: 9),
+                        Flexible(
+                          child: Text(
+                            hostName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 16,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w600,
-                              letterSpacing: -0.3,
+                              letterSpacing: -0.2,
                             ),
                           ),
-                          const SizedBox(height: 2),
+                        ),
+                        if (!online) ...[
+                          const SizedBox(width: 6),
                           Text(
-                            status.message ?? 'Siap terhubung',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: muted),
+                            'Offline',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: muted,
+                            ),
                           ),
                         ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TactilePress(
-                      onTap: _toggleDeckEditMode,
-                      pressedScale: 0.94,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: _deckEditMode
-                              ? accent
-                              : (isGlass
-                                  ? Colors.white.withValues(alpha: isDark ? 0.07 : 0.56)
-                                  : theme.colorScheme.surfaceContainerHighest),
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(
-                            color: _deckEditMode
-                                ? accent
-                                : (isGlass
-                                    ? Colors.white.withValues(alpha: isDark ? 0.14 : 0.72)
-                                    : theme.dividerColor.withValues(alpha: 0.8)),
-                            width: 0.9,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
-                              size: 14,
-                              color: _deckEditMode
-                                  ? theme.colorScheme.onPrimary
-                                  : theme.colorScheme.onSurface,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              _deckEditMode ? 'Selesai' : 'Edit',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: _deckEditMode
-                                    ? theme.colorScheme.onPrimary
-                                    : theme.colorScheme.onSurface,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    SizedBox(
-                      width: 34,
-                      height: 34,
-                      child: IconButton(
-                        tooltip: 'Refresh',
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        onPressed: (widget.connectionManager.isConnecting || _isRefreshing)
-                            ? null
-                            : () async {
-                                await widget.connectionManager.reconnect();
-                                if (widget.connectionManager.status.isOnline) {
-                                  await _refreshDeckData();
-                                }
-                              },
-                        icon: _isRefreshing
-                            ? SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: accent,
-                                ),
-                              )
-                            : const Icon(Icons.refresh_rounded, size: 19),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Divider(height: 1, color: hairline),
-                const SizedBox(height: 12),
-                // Primary 2nd Monitor Hero CTA
-                TactilePress(
-                  enabled: online,
-                  onTap: _openSecondScreen,
-                  pressedScale: 0.975,
-                  haptic: TactileHaptic.light,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: online
-                          ? accent.withValues(alpha: isDark ? 0.16 : 0.12)
-                          : (isGlass
-                              ? Colors.white.withValues(alpha: isDark ? 0.04 : 0.45)
-                              : theme.scaffoldBackgroundColor),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: online
-                            ? accent.withValues(alpha: isDark ? 0.36 : 0.28)
-                            : hairline,
-                        width: 0.95,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.cast_connected_rounded,
-                          size: 20,
-                          color: online ? accent : muted,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '2nd Monitor',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: online
-                                      ? theme.colorScheme.onSurface
-                                      : muted,
-                                ),
-                              ),
-                              Text(
-                                online
-                                    ? 'Layar tambahan, sentuh & audio PC'
-                                    : 'Hubungkan ke PC untuk memulai',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 11.5, color: muted),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: online
-                                ? accent
-                                : muted.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            'Buka',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: online
-                                  ? theme.colorScheme.onPrimary
-                                  : muted,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 8),
+              TactilePress(
+                onTap: _toggleDeckEditMode,
+                pressedScale: 0.94,
+                child: GlassSurface(
+                  enableBlur: false,
+                  showShadow: false,
+                  borderRadius: BorderRadius.circular(100),
+                  highlightColor: _deckEditMode ? accent : null,
+                  tintColor: _deckEditMode
+                      ? accent
+                      : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
+                        size: 14,
+                        color: _deckEditMode
+                            ? theme.colorScheme.onPrimary
+                            : theme.colorScheme.onSurface,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        _deckEditMode ? 'Selesai' : 'Edit',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _deckEditMode
+                              ? theme.colorScheme.onPrimary
+                              : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TactilePress(
+                enabled: !(widget.connectionManager.isConnecting || _isRefreshing),
+                onTap: () async {
+                  await widget.connectionManager.reconnect();
+                  if (widget.connectionManager.status.isOnline) {
+                    await _refreshDeckData();
+                  }
+                },
+                pressedScale: 0.92,
+                child: GlassSurface(
+                  enableBlur: false,
+                  showShadow: false,
+                  borderRadius: BorderRadius.circular(100),
+                  padding: const EdgeInsets.all(8),
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: Center(
+                      child: _isRefreshing
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
+                            )
+                          : Icon(
+                              Icons.refresh_rounded,
+                              size: 18,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
 
           // Edit Mode Banner
@@ -1780,13 +1659,13 @@ class _DeckScreenState extends State<DeckScreen> {
             curve: const Cubic(0.23, 1.0, 0.32, 1.0),
             child: _deckEditMode
                 ? Padding(
-                    padding: const EdgeInsets.only(top: 10),
+                    padding: const EdgeInsets.only(top: 12),
                     child: GlassSurface(
                       enableBlur: false,
                       showShadow: false,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(16),
                       highlightColor: accent,
-                      tintColor: accent.withValues(alpha: isDark ? 0.12 : 0.09),
+                      tintColor: accent.withValues(alpha: isDark ? 0.14 : 0.10),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       child: Row(
                         children: [
@@ -1809,12 +1688,12 @@ class _DeckScreenState extends State<DeckScreen> {
                 : const SizedBox.shrink(),
           ),
 
-          // Active Power Timer Banner
+          // Active Power Timer Pill
           if (_powerStatus.hasActiveTimer) ...[
             const SizedBox(height: 12),
             GlassSurface(
               enableBlur: false,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(18),
               highlightColor: const Color(0xFFF59E0B),
               child: ListTile(
                 dense: true,
@@ -1844,21 +1723,121 @@ class _DeckScreenState extends State<DeckScreen> {
           ],
 
           // =================================================================
-          // 1. Remote Power Dock (Unified Tactile Glass Capsule)
+          // TOP BENTO CLUSTER — iOS Control Center Asymmetric Grid
+          // Left: Monitor Hero (2x2) | Right: Audio (2x1) + Touchpad / Mic (1x1 each)
+          // =================================================================
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 158,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  flex: 10,
+                  child: _BentoMonitorHeroTile(
+                    accent: accent,
+                    online: online,
+                    onTap: _openSecondScreen,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 11,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: widget.audioRoutingController != null
+                            ? AnimatedBuilder(
+                                animation: widget.audioRoutingController!,
+                                builder: (_, __) {
+                                  final routed = widget.audioRoutingController!.mode !=
+                                      AudioRoutingMode.pc;
+                                  return _BentoAudioTile(
+                                    accent: accent,
+                                    enabled: online,
+                                    highlighted: routed,
+                                    subtitle: routed
+                                        ? widget.audioRoutingController!.mode.shortLabel
+                                        : 'Mixer & Output',
+                                    onTap: () => showAudioMixerSheet(
+                                      context,
+                                      _deckService,
+                                      audioRoutingController:
+                                          widget.audioRoutingController,
+                                    ),
+                                  );
+                                },
+                              )
+                            : _BentoAudioTile(
+                                accent: accent,
+                                enabled: online,
+                                subtitle: 'Mixer & Output',
+                                onTap: () => showAudioMixerSheet(
+                                  context,
+                                  _deckService,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: _BentoSquareTile(
+                                icon: Icons.touch_app_rounded,
+                                label: 'Touchpad',
+                                accent: accent,
+                                enabled: online,
+                                onTap: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        TouchpadScreen(deckService: _deckService),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: _BentoSquareTile(
+                                icon: _micMuted
+                                    ? Icons.mic_off_rounded
+                                    : Icons.mic_rounded,
+                                label: _micMuted ? 'Muted' : 'Mic',
+                                accent: _micMuted ? errorColor : accent,
+                                highlighted: _micMuted,
+                                enabled: online,
+                                onTap: _toggleMicQuick,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // =================================================================
+          // Quick Power Capsule (compact part of top Bento cluster)
           // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secRemotePower)) ...[
-            const SizedBox(height: 22),
-            _DeckSectionHeader(
-              title: 'Remote Power',
-              editMode: _deckEditMode,
-              hidden: _isSectionHidden(_secRemotePower),
-              onToggleVisibility: () => _toggleSectionHidden(_secRemotePower),
-            ),
+            if (_deckEditMode) ...[
+              const SizedBox(height: 16),
+              _DeckSectionHeader(
+                title: 'Remote Power',
+                editMode: _deckEditMode,
+                hidden: _isSectionHidden(_secRemotePower),
+                onToggleVisibility: () => _toggleSectionHidden(_secRemotePower),
+              ),
+            ],
             if (!_isSectionHidden(_secRemotePower)) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               GlassSurface(
                 enableBlur: false,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(22),
                 padding: const EdgeInsets.all(6),
                 child: Row(
                   children: [
@@ -1904,10 +1883,98 @@ class _DeckScreenState extends State<DeckScreen> {
           ],
 
           // =================================================================
-          // 2. Quick Profiles Horizontal Pills
+          // CENTERPIECE: Shortcut Pad (generous wallpaper breathing room)
+          // Hold-only LiquidHoldButton strictly on Alt+Tab; TactilePress elsewhere!
+          // =================================================================
+          if (_deckEditMode || !_isSectionHidden(_secShortcutPad)) ...[
+            const SizedBox(height: 24),
+            _DeckSectionHeader(
+              title: 'Shortcut Pad',
+              editMode: _deckEditMode,
+              hidden: _isSectionHidden(_secShortcutPad),
+              onToggleVisibility: () => _toggleSectionHidden(_secShortcutPad),
+              showTrailingInEdit: true,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!_deckEditMode)
+                    TactilePress(
+                      enabled: online,
+                      onTap: _openAddShortcutDialog,
+                      pressedScale: 0.94,
+                      child: GlassSurface(
+                        enableBlur: false,
+                        showShadow: false,
+                        borderRadius: BorderRadius.circular(100),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.add_rounded,
+                              size: 15,
+                              color: online ? accent : muted,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Tambah',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: online ? accent : muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (!_isSectionHidden(_secShortcutPad)) ...[
+              const SizedBox(height: 12),
+              if (_shortcuts.isEmpty)
+                GlassSurface(
+                  enableBlur: false,
+                  borderRadius: BorderRadius.circular(20),
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    online
+                        ? 'Belum ada shortcut. Tap Tambah untuk membuat tombol cepat.'
+                        : 'Hubungkan ke PC untuk memuat Shortcut Pad.',
+                    style: TextStyle(fontSize: 12.5, color: muted),
+                  ),
+                )
+              else
+                _ReorderableShortcutGrid(
+                  shortcuts: _shortcuts,
+                  editMode: _deckEditMode,
+                  online: online,
+                  accent: accent,
+                  muted: muted,
+                  errorColor: errorColor,
+                  altTabHoldActive: _altTabHoldActive,
+                  isAltTab: _isAltTabShortcut,
+                  resolveIcon: _resolveShortcutIcon,
+                  onRunShortcut: _runShortcut,
+                  onDeleteShortcut: _confirmDeleteShortcut,
+                  onStartAltTab: _startNativeAltTab,
+                  onUpdateAltTab: _updateNativeAltTab,
+                  onEndAltTab: _endNativeAltTab,
+                  onReorderLive: _reorderShortcutLive,
+                  onReorderDone: _persistShortcutOrder,
+                ),
+            ],
+          ],
+
+          // =================================================================
+          // Quick Profiles Horizontal Pills
           // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secQuickProfiles)) ...[
-            const SizedBox(height: 22),
+            const SizedBox(height: 24),
             _DeckSectionHeader(
               title: 'Quick Profiles',
               editMode: _deckEditMode,
@@ -1932,7 +1999,7 @@ class _DeckScreenState extends State<DeckScreen> {
                 child: Row(
                   children: [
                     for (int idx = 0; idx < _profiles.length; idx++) ...[
-                      if (idx > 0) const SizedBox(width: 8),
+                      if (idx > 0) const SizedBox(width: 10),
                       _QuickProfilePill(
                         profile: _profiles[idx],
                         icon: _resolveProfileIcon(_profiles[idx].iconKey),
@@ -1951,119 +2018,51 @@ class _DeckScreenState extends State<DeckScreen> {
           ],
 
           // =================================================================
-          // 3. Kontrol Cepat (Bento Command Grid + Phone-as-Mic)
+          // Lower Bento Utilities: Windows, Webcam, Phone-as-Mic
           // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secQuickControls)) ...[
-            const SizedBox(height: 22),
+            const SizedBox(height: 24),
             _DeckSectionHeader(
-              title: 'Kontrol Cepat',
+              title: 'Kontrol Lainnya',
               editMode: _deckEditMode,
               hidden: _isSectionHidden(_secQuickControls),
               onToggleVisibility: () => _toggleSectionHidden(_secQuickControls),
             ),
             if (!_isSectionHidden(_secQuickControls)) ...[
               const SizedBox(height: 10),
-              // Top Featured Bento Row (Audio Mixer & Touchpad)
               Row(
                 children: [
-                  Expanded(
-                    child: widget.audioRoutingController != null
-                        ? AnimatedBuilder(
-                            animation: widget.audioRoutingController!,
-                            builder: (_, __) {
-                              final routed = widget.audioRoutingController!.mode !=
-                                  AudioRoutingMode.pc;
-                              return _BentoFeatureTile(
-                                icon: Icons.graphic_eq_rounded,
-                                title: 'Audio Mixer',
-                                subtitle: routed
-                                    ? 'Route: ${widget.audioRoutingController!.mode.shortLabel}'
-                                    : 'Per-app & Output',
-                                accent: accent,
-                                enabled: online,
-                                highlighted: routed,
-                                onTap: () => showAudioMixerSheet(
-                                  context,
-                                  _deckService,
-                                  audioRoutingController:
-                                      widget.audioRoutingController,
-                                ),
-                              );
-                            },
-                          )
-                        : _BentoFeatureTile(
-                            icon: Icons.graphic_eq_rounded,
-                            title: 'Audio Mixer',
-                            subtitle: 'Per-app & Output',
-                            accent: accent,
-                            enabled: online,
-                            onTap: () => showAudioMixerSheet(
-                              context,
-                              _deckService,
-                            ),
-                          ),
-                  ),
-                  const SizedBox(width: 10),
                   Expanded(
                     child: _BentoFeatureTile(
-                      icon: Icons.touch_app_rounded,
-                      title: 'Touchpad',
-                      subtitle: 'Kursor & Keyboard',
-                      accent: accent,
-                      enabled: online,
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => TouchpadScreen(deckService: _deckService),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              // Middle 3-Up Compact Tactical Bento Row
-              Row(
-                children: [
-                  Expanded(
-                    child: _BentoCompactTile(
-                      icon: _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                      label: _micMuted ? 'Mic Muted' : 'Mute Mic',
-                      accent: _micMuted ? errorColor : accent,
-                      highlighted: _micMuted,
-                      enabled: online,
-                      onTap: _toggleMicQuick,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _BentoCompactTile(
                       icon: Icons.tab_rounded,
-                      label: 'Windows',
+                      title: 'Windows',
+                      subtitle: 'Kelola jendela',
                       accent: accent,
                       enabled: online,
                       onTap: () => showWindowManagerSheet(context, _deckService),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
                   Expanded(
-                    child: _BentoCompactTile(
+                    child: _BentoFeatureTile(
                       icon: Icons.videocam_outlined,
-                      label: 'Webcam',
+                      title: 'Webcam',
+                      subtitle: 'Kamera HP ke PC',
                       accent: accent,
                       enabled: online,
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
-                          builder: (_) =>
-                              PhoneWebcamScreen(connectionManager: widget.connectionManager),
+                          builder: (_) => PhoneWebcamScreen(
+                            connectionManager: widget.connectionManager,
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ],
               ),
-              // Phone-as-Mic Integrated Strip
               if (widget.phoneMicController != null) ...[
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 AnimatedBuilder(
                   animation: widget.phoneMicController!,
                   builder: (ctx, _) {
@@ -2071,7 +2070,7 @@ class _DeckScreenState extends State<DeckScreen> {
                     final active = mic.isActive;
                     return GlassSurface(
                       enableBlur: false,
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: BorderRadius.circular(20),
                       highlightColor: active ? accent : null,
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       child: Row(
@@ -2090,7 +2089,10 @@ class _DeckScreenState extends State<DeckScreen> {
                                   'Phone-as-Mic',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                                 Text(
                                   active
@@ -2126,11 +2128,11 @@ class _DeckScreenState extends State<DeckScreen> {
           ],
 
           // =================================================================
-          // 4. Game Stream Strip
+          // Game Stream Bento Strip
           // =================================================================
           if (_deckEditMode || !_isSectionHidden(_secGameStream)) ...[
             if (_deckEditMode) ...[
-              const SizedBox(height: 22),
+              const SizedBox(height: 20),
               _DeckSectionHeader(
                 title: 'Game Stream',
                 editMode: _deckEditMode,
@@ -2142,7 +2144,7 @@ class _DeckScreenState extends State<DeckScreen> {
               const SizedBox(height: 12),
               GlassSurface(
                 enableBlur: false,
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(20),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                 child: Row(
                   children: [
@@ -2188,7 +2190,7 @@ class _DeckScreenState extends State<DeckScreen> {
                                     ),
                                   ),
                                   Text(
-                                    'Sunshine PC & Moonlight',
+                                    'Sunshine & Moonlight',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 11.5, color: muted),
@@ -2210,7 +2212,7 @@ class _DeckScreenState extends State<DeckScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                         decoration: BoxDecoration(
                           color: accent.withValues(alpha: isDark ? 0.18 : 0.14),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
                           border: Border.all(
                             color: accent.withValues(alpha: 0.34),
                             width: 0.85,
@@ -2243,7 +2245,7 @@ class _DeckScreenState extends State<DeckScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                         decoration: BoxDecoration(
                           color: errorColor.withValues(alpha: online ? 0.14 : 0.05),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
                           border: Border.all(
                             color: errorColor.withValues(alpha: online ? 0.30 : 0.10),
                             width: 0.85,
@@ -2286,84 +2288,6 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
 
-          // =================================================================
-          // 5. Shortcut Pad (3-Column Grid — Hold-Only Liquid on Alt+Tab!)
-          // =================================================================
-          if (_deckEditMode || !_isSectionHidden(_secShortcutPad)) ...[
-            const SizedBox(height: 22),
-            _DeckSectionHeader(
-              title: 'Shortcut Pad',
-              editMode: _deckEditMode,
-              hidden: _isSectionHidden(_secShortcutPad),
-              onToggleVisibility: () => _toggleSectionHidden(_secShortcutPad),
-              showTrailingInEdit: true,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextButton.icon(
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                    ),
-                    onPressed: _toggleDeckEditMode,
-                    icon: Icon(
-                      _deckEditMode ? Icons.check_rounded : Icons.edit_outlined,
-                      size: 15,
-                    ),
-                    label: Text(
-                      _deckEditMode ? 'Selesai' : 'Edit',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                  if (!_deckEditMode)
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                      ),
-                      onPressed: online ? _openAddShortcutDialog : null,
-                      icon: const Icon(Icons.add_rounded, size: 17),
-                      label: const Text('Tambah', style: TextStyle(fontSize: 12)),
-                    ),
-                ],
-              ),
-            ),
-            if (!_isSectionHidden(_secShortcutPad)) ...[
-              const SizedBox(height: 10),
-              if (_shortcuts.isEmpty)
-                GlassSurface(
-                  enableBlur: false,
-                  borderRadius: BorderRadius.circular(18),
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    online
-                        ? 'Belum ada shortcut. Tap Tambah untuk membuat tombol cepat.'
-                        : 'Hubungkan ke PC untuk memuat Shortcut Pad.',
-                    style: TextStyle(fontSize: 12.5, color: muted),
-                  ),
-                )
-              else
-                _ReorderableShortcutGrid(
-                  shortcuts: _shortcuts,
-                  editMode: _deckEditMode,
-                  online: online,
-                  accent: accent,
-                  muted: muted,
-                  errorColor: errorColor,
-                  altTabHoldActive: _altTabHoldActive,
-                  isAltTab: _isAltTabShortcut,
-                  resolveIcon: _resolveShortcutIcon,
-                  onRunShortcut: _runShortcut,
-                  onDeleteShortcut: _confirmDeleteShortcut,
-                  onStartAltTab: _startNativeAltTab,
-                  onUpdateAltTab: _updateNativeAltTab,
-                  onEndAltTab: _endNativeAltTab,
-                  onReorderLive: _reorderShortcutLive,
-                  onReorderDone: _persistShortcutOrder,
-                ),
-            ],
-          ],
-
           if (!_deckEditMode &&
               _isSectionHidden(_secRemotePower) &&
               _isSectionHidden(_secQuickProfiles) &&
@@ -2373,7 +2297,7 @@ class _DeckScreenState extends State<DeckScreen> {
             const SizedBox(height: 20),
             GlassSurface(
               enableBlur: false,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(20),
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
@@ -2902,14 +2826,258 @@ class _QuickProfilePill extends StatelessWidget {
   }
 }
 
-/// Top featured Bento control card (Audio Mixer / Touchpad) — crisp TactilePress, zero BackdropFilter.
+/// Tall 2x2 iOS Control Center hero Bento tile for opening Monitor mode.
+class _BentoMonitorHeroTile extends StatelessWidget {
+  final Color accent;
+  final bool online;
+  final VoidCallback onTap;
+
+  const _BentoMonitorHeroTile({
+    required this.accent,
+    required this.online,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.secondary;
+
+    return TactilePress(
+      enabled: online,
+      onTap: onTap,
+      pressedScale: 0.96,
+      haptic: TactileHaptic.light,
+      child: GlassSurface(
+        enableBlur: false,
+        borderRadius: BorderRadius.circular(24),
+        highlightColor: online ? accent : null,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: (online ? accent : muted)
+                        .withValues(alpha: isDark ? 0.20 : 0.14),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(
+                      color: (online ? accent : muted)
+                          .withValues(alpha: isDark ? 0.34 : 0.24),
+                      width: 0.9,
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.cast_connected_rounded,
+                    size: 20,
+                    color: online ? accent : muted,
+                  ),
+                ),
+                const Spacer(),
+                Icon(
+                  Icons.north_east_rounded,
+                  size: 16,
+                  color: online
+                      ? accent.withValues(alpha: 0.85)
+                      : muted.withValues(alpha: 0.5),
+                ),
+              ],
+            ),
+            const Spacer(),
+            Text(
+              'Monitor',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.3,
+                color: online ? theme.colorScheme.onSurface : muted,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              online ? 'Layar & sentuh' : 'Offline',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Top-right wide 2x1 Audio Mixer Bento tile inside the Control Center cluster.
+class _BentoAudioTile extends StatelessWidget {
+  final Color accent;
+  final bool enabled;
+  final bool highlighted;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _BentoAudioTile({
+    required this.accent,
+    required this.enabled,
+    this.highlighted = false,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.secondary;
+
+    return TactilePress(
+      enabled: enabled,
+      onTap: onTap,
+      pressedScale: 0.96,
+      haptic: TactileHaptic.selection,
+      child: GlassSurface(
+        enableBlur: false,
+        borderRadius: BorderRadius.circular(20),
+        highlightColor: highlighted ? accent : null,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: (enabled ? accent : muted)
+                    .withValues(alpha: highlighted ? 0.24 : (isDark ? 0.16 : 0.12)),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(
+                Icons.graphic_eq_rounded,
+                size: 18,
+                color: enabled ? accent : muted,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Audio',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: highlighted
+                          ? accent
+                          : (enabled ? theme.colorScheme.onSurface : muted),
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: muted),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 17,
+              color: muted.withValues(alpha: 0.65),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact 1x1 square Bento button inside the top cluster (Touchpad / Mic).
+class _BentoSquareTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final bool enabled;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  const _BentoSquareTile({
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.enabled,
+    this.highlighted = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final muted = theme.colorScheme.secondary;
+
+    return TactilePress(
+      enabled: enabled,
+      onTap: onTap,
+      pressedScale: 0.94,
+      haptic: TactileHaptic.selection,
+      child: GlassSurface(
+        enableBlur: false,
+        borderRadius: BorderRadius.circular(20),
+        highlightColor: highlighted ? accent : null,
+        tintColor: highlighted
+            ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
+            : null,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: enabled ? accent : muted,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: highlighted
+                    ? accent
+                    : (enabled ? theme.colorScheme.onSurface : muted),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Lower Bento utility card (Windows / Webcam) — crisp TactilePress, zero BackdropFilter.
 class _BentoFeatureTile extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
   final Color accent;
   final bool enabled;
-  final bool highlighted;
   final VoidCallback onTap;
 
   const _BentoFeatureTile({
@@ -2918,7 +3086,6 @@ class _BentoFeatureTile extends StatelessWidget {
     required this.subtitle,
     required this.accent,
     required this.enabled,
-    this.highlighted = false,
     required this.onTap,
   });
 
@@ -2934,8 +3101,7 @@ class _BentoFeatureTile extends StatelessWidget {
       haptic: TactileHaptic.selection,
       child: GlassSurface(
         enableBlur: false,
-        borderRadius: BorderRadius.circular(18),
-        highlightColor: highlighted ? accent : null,
+        borderRadius: BorderRadius.circular(20),
         padding: const EdgeInsets.all(13),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2947,8 +3113,8 @@ class _BentoFeatureTile extends StatelessWidget {
                   height: 34,
                   decoration: BoxDecoration(
                     color: (enabled ? accent : theme.colorScheme.secondary)
-                        .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.14 : 0.11)),
-                    borderRadius: BorderRadius.circular(10),
+                        .withValues(alpha: isDark ? 0.15 : 0.11),
+                    borderRadius: BorderRadius.circular(11),
                   ),
                   child: Icon(
                     icon,
@@ -2969,10 +3135,9 @@ class _BentoFeatureTile extends StatelessWidget {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 13.5,
                 fontWeight: FontWeight.w600,
-                color: highlighted ? accent : null,
               ),
             ),
             const SizedBox(height: 2),
@@ -2981,73 +3146,6 @@ class _BentoFeatureTile extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact 3-up tactical Bento control button (Mute Mic / Windows / Webcam) — crisp TactilePress.
-class _BentoCompactTile extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color accent;
-  final bool enabled;
-  final bool highlighted;
-  final VoidCallback onTap;
-
-  const _BentoCompactTile({
-    required this.icon,
-    required this.label,
-    required this.accent,
-    required this.enabled,
-    this.highlighted = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return TactilePress(
-      enabled: enabled,
-      onTap: onTap,
-      pressedScale: 0.95,
-      haptic: TactileHaptic.selection,
-      child: GlassSurface(
-        enableBlur: false,
-        borderRadius: BorderRadius.circular(16),
-        highlightColor: highlighted ? accent : null,
-        tintColor: highlighted
-            ? accent.withValues(alpha: isDark ? 0.16 : 0.11)
-            : null,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 20,
-              color: enabled ? accent : theme.colorScheme.secondary,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: highlighted
-                    ? accent
-                    : (enabled
-                        ? theme.colorScheme.onSurface
-                        : theme.colorScheme.secondary),
-              ),
             ),
           ],
         ),
@@ -3186,8 +3284,8 @@ class _ReorderableShortcutGrid extends StatelessWidget {
   });
 
   static const int _columns = 3;
-  static const double _gap = 10.0;
-  static const double _aspectRatio = 1.06;
+  static const double _gap = 12.0;
+  static const double _aspectRatio = 1.05;
 
   Widget _buildTileVisual(
     BuildContext context,
@@ -3199,7 +3297,7 @@ class _ReorderableShortcutGrid extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
     final highlightAltTab = online && altTab && !editMode && altTabHoldActive;
-    final radius = BorderRadius.circular(16);
+    final radius = BorderRadius.circular(20);
 
     return GlassSurface(
       enableBlur: false,
@@ -3391,7 +3489,7 @@ class _ReorderableShortcutGrid extends StatelessWidget {
       return LiquidHoldButton(
         enabled: true,
         liquidColor: accent,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         holdScale: 1.035,
         haptic: TactileHaptic.selection,
         cancelOnHorizontalDrag: false,

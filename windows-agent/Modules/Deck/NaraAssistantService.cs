@@ -231,7 +231,13 @@ public sealed record NaraResolveResult(
     int? NumberValue,
     string? Reply,
     string? Provider,
-    IReadOnlyList<NaraActionStep> Actions);
+    IReadOnlyList<NaraActionStep> Actions,
+    string? Model = null);
+
+public sealed record NaraAvailableModels(
+    IReadOnlyList<string> Gemini,
+    IReadOnlyList<string> Groq,
+    IReadOnlyList<string> Openrouter);
 
 public sealed record NaraPublicConfig(
     string Provider,
@@ -241,7 +247,27 @@ public sealed record NaraPublicConfig(
     string? GroqKeyHint,
     string TtsVoice,
     bool OpenRouterConfigured = false,
-    string? OpenRouterKeyHint = null);
+    string? OpenRouterKeyHint = null,
+    string RoutingMode = "smart_hybrid",
+    string PreferredProvider = "auto",
+    bool AutoFallback = true,
+    string GeminiModel = NaraAssistantService.GeminiPrimaryModel,
+    string GeminiLiveModel = NaraAssistantService.GeminiLivePrimaryModel,
+    string GroqModel = NaraAssistantService.GroqDefaultModel,
+    string OpenRouterModel = NaraAssistantService.OpenRouterPrimaryModel,
+    NaraAvailableModels? AvailableModels = null)
+{
+    public bool HasGeminiKey => GeminiConfigured;
+    public bool HasGroqKey => GroqConfigured;
+    public bool HasOpenRouterKey => OpenRouterConfigured;
+}
+
+public sealed record NaraProviderTestResult(
+    bool Ok,
+    string Provider,
+    string Model,
+    long LatencyMs,
+    string Message);
 
 public sealed record NaraProviderUsage(
     string Provider,
@@ -259,29 +285,380 @@ public sealed record NaraUsageSnapshot(
     bool Ok,
     IReadOnlyList<NaraProviderUsage> Providers);
 
+public enum NaraTaskKind
+{
+    SimpleCommand,
+    DirectAnswer,
+    ComplexTask
+}
+
+public sealed record NaraToolParamSpec(
+    string Name,
+    string Type,
+    string Description,
+    bool Required = false,
+    string? ArrayItemType = null);
+
+public sealed record NaraToolSpec(
+    string Name,
+    string Category,
+    string Description,
+    IReadOnlyList<NaraToolParamSpec> Parameters);
+
 /// <summary>
-/// Cloud-powered, zero-local-VRAM backend for Nara Assistant:
-/// 1. Microsoft Edge Neural TTS (`en-US-AvaMultilingualNeural`, natural ID + EN, zero API key)
-///    with fast native C# WebSocket streaming, emoji/markdown sanitization, and phrase caching.
-/// 2. Google Gemini Flash primary (`gemini-3.8-flash` -> `gemini-3.5-flash-lite` -> `gemini-flash-latest`)
-///    + optional Groq (`llama-3.3-70b-versatile`) with API keys stored strictly in Windows DPAPI.
+/// Single shared tool registry used identically across Gemini Live, Gemini REST, Groq, OpenRouter,
+/// and the `get_capabilities` manifest. Concise 1-line descriptions save tokens across all providers.
+/// </summary>
+public static class NaraToolRegistry
+{
+    public static readonly IReadOnlyList<NaraToolSpec> AllTools = new NaraToolSpec[]
+    {
+        // Apps & Windows
+        new("open_app", "apps_windows", "Open, focus, or close any safe installed Windows app (e.g. helium, chrome, discord, spotify, refryt, vscode, obs).",
+            new NaraToolParamSpec[]
+            {
+                new("app", "string", "App name.", Required: true),
+                new("action", "string", "open, focus, or close")
+            }),
+        new("open_url", "apps_windows", "Open an https:// URL on PC (defaults to Helium unless browser='chrome').",
+            new NaraToolParamSpec[]
+            {
+                new("url", "string", "Full https:// URL.", Required: true),
+                new("browser", "string", "helium or chrome")
+            }),
+        new("window_action", "apps_windows", "Minimize, maximize, restore, focus, or close the active or named window.",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "minimize, maximize, restore, focus, or close", Required: true),
+                new("app", "string", "Optional app/window name.")
+            }),
+        new("take_screenshot", "apps_windows", "Capture primary or all PC screens and save to Downloads\\CoreDeck.",
+            new NaraToolParamSpec[]
+            {
+                new("allScreens", "boolean", "True for all monitors.")
+            }),
+
+        // Full Deck Controls
+        new("set_audio_output", "deck_controls", "Switch CoreDeck audio output routing between pc, phone, or both.",
+            new NaraToolParamSpec[]
+            {
+                new("mode", "string", "pc, phone, or both", Required: true)
+            }),
+        new("toggle_phone_mic", "deck_controls", "Turn Phone-as-Mic streaming on, off, or toggle.",
+            new NaraToolParamSpec[]
+            {
+                new("state", "string", "on, off, or toggle", Required: true)
+            }),
+        new("set_volume", "deck_controls", "Set PC master volume (0-100) or adjust by relative deltaPercent.",
+            new NaraToolParamSpec[]
+            {
+                new("volumePercent", "integer", "Target volume 0..100."),
+                new("deltaPercent", "integer", "Relative change e.g. +10 or -15.")
+            }),
+        new("mute", "deck_controls", "Mute, unmute, or toggle PC master audio or microphone.",
+            new NaraToolParamSpec[]
+            {
+                new("target", "string", "master or mic (default master)"),
+                new("muted", "boolean", "True to mute, false to unmute; omit to toggle.")
+            }),
+        new("toggle_gaming_mode", "deck_controls", "Start, stop, or toggle Sunshine/Apollo Game Stream mode.",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "on, off, or toggle (default toggle)")
+            }),
+        new("switch_display", "deck_controls", "Switch Monitor target display index (0 = Monitor 1, 1 = Monitor 2).",
+            new NaraToolParamSpec[]
+            {
+                new("displayIndex", "integer", "0-based monitor index.", Required: true)
+            }),
+        new("switch_monitor", "deck_controls", "Alias of switch_display: select Monitor 1 (0) or Monitor 2 (1).",
+            new NaraToolParamSpec[]
+            {
+                new("displayIndex", "integer", "0-based monitor index.", Required: true)
+            }),
+        new("run_deck_shortcut", "deck_controls", "Execute a saved Deck Shortcut Pad button by id or label.",
+            new NaraToolParamSpec[]
+            {
+                new("id", "string", "Shortcut id."),
+                new("label", "string", "Shortcut display label.")
+            }),
+        new("list_deck_shortcuts", "deck_controls", "List all saved Deck Shortcut Pad buttons (id, label, actionType).",
+            Array.Empty<NaraToolParamSpec>()),
+        new("audio_control", "deck_controls", "Adjust PC master volume, mute master, or mute PC mic.",
+            new NaraToolParamSpec[]
+            {
+                new("volumePercent", "integer", "0..100"),
+                new("deltaPercent", "integer", "Relative change"),
+                new("muteMaster", "boolean", "Mute master"),
+                new("muteMic", "boolean", "Mute mic")
+            }),
+
+        // Browser Extension
+        new("close_tab", "browser_extension", "Close active, indexed, or named browser tab via extension (protects pinned tabs).",
+            new NaraToolParamSpec[]
+            {
+                new("index", "integer", "1-based unpinned tab index."),
+                new("indices", "array", "1-based unpinned indices e.g. [1,3].", ArrayItemType: "integer"),
+                new("query", "string", "Tab title/URL keyword."),
+                new("allowPinned", "boolean", "Allow closing pinned tab.")
+            }),
+        new("close_tabs", "browser_extension", "Close multiple browser tabs by 1-based unpinned indices or query.",
+            new NaraToolParamSpec[]
+            {
+                new("indices", "array", "1-based unpinned indices.", ArrayItemType: "integer"),
+                new("query", "string", "Tab title/URL keyword."),
+                new("allowPinned", "boolean", "Allow pinned tabs."),
+                new("closeAll", "boolean", "Close all matching tabs.")
+            }),
+        new("browser_dom_action", "browser_extension", "Control active browser DOM/video (play_pause, mute, bookmark_video, like, click_text). NEVER for desktop apps or answering questions.",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "DOM action name.", Required: true),
+                new("text", "string", "Target label for click_text."),
+                new("index", "integer", "1-based index for click_video.")
+            }),
+
+        // Desktop Vision
+        new("click_on_screen", "desktop_vision", "Locate and click any visible UI element via Gemini Vision / scan cache.",
+            new NaraToolParamSpec[]
+            {
+                new("target", "string", "Visual element description.", Required: true),
+                new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+        new("scan_screen", "desktop_vision", "Scan active PC window via Vision to cache clickable UI element coordinates.",
+            new NaraToolParamSpec[]
+            {
+                new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+
+        // Input & Scroll
+        new("scroll_screen", "input_scroll", "Scroll active PC window up, down, left, or right in discrete steps.",
+            new NaraToolParamSpec[]
+            {
+                new("direction", "string", "up, down, left, or right", Required: true),
+                new("steps", "integer", "Multiplier 1..5.")
+            }),
+        new("auto_scroll", "input_scroll", "Start, stop, or adjust smooth local auto-scroll speed (direction: down|up|stop|slower|faster, adjustment: slower|faster, speed: 15..600).",
+            new NaraToolParamSpec[]
+            {
+                new("direction", "string", "down, up, stop, slower, or faster"),
+                new("speed", "integer", "Speed in px/s (15..600)."),
+                new("adjustment", "string", "Optional: slower or faster.")
+            }),
+        new("type_text", "input_scroll", "Type arbitrary text/sentences into focused PC input field (optional pressEnter).",
+            new NaraToolParamSpec[]
+            {
+                new("text", "string", "Text to type.", Required: true),
+                new("pressEnter", "boolean", "Press Enter after typing.")
+            }),
+        new("press_key", "input_scroll", "Press single keyboard key or shortcut combo (e.g. F11, CTRL+SHIFT+T, ALT+TAB, ESC).",
+            new NaraToolParamSpec[]
+            {
+                new("keys", "string", "Key or '+'-separated combo.", Required: true)
+            }),
+
+        // Media & Discord
+        new("refryt_control", "audio_media_discord", "Control Refryt music playback (play_pause, next, prev, vol_up, vol_down).",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "play_pause, next, prev, vol_up, or vol_down", Required: true)
+            }),
+        new("discord_voice", "audio_media_discord", "Control Discord voice (join, leave, mute, unmute, deafen, undeafen).",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "join, leave, mute, unmute, deafen, or undeafen", Required: true),
+                new("guildQuery", "string", "Server name."),
+                new("channelQuery", "string", "Voice channel name.")
+            }),
+
+        // Memory & Capabilities
+        new("save_memory", "memory", "Save a permanent custom trigger/skill into Nara SQLite DB (never claim saved before ok:true).",
+            new NaraToolParamSpec[]
+            {
+                new("trigger", "string", "Trigger phrase.", Required: true),
+                new("actionType", "string", "hotkey, open_app, open_url, window_action, macro, or instruction", Required: true),
+                new("actionPayload", "string", "Action payload.", Required: true),
+                new("description", "string", "Short description.")
+            }),
+        new("list_memories", "memory", "List all saved permanent Nara memories/skills.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("run_memory", "memory", "Run a saved Nara memory/skill by trigger phrase or id.",
+            new NaraToolParamSpec[]
+            {
+                new("id", "string", "Memory id."),
+                new("trigger", "string", "Trigger phrase.")
+            }),
+        new("get_capabilities", "memory", "Return CoreDeck's live capabilities, shared tools, and active provider manifest.",
+            Array.Empty<NaraToolParamSpec>())
+    };
+
+    public static object[] BuildGeminiLiveFunctionDeclarations()
+    {
+        var list = new List<object>(AllTools.Count);
+        foreach (var tool in AllTools)
+        {
+            var props = new Dictionary<string, object>(tool.Parameters.Count);
+            var req = new List<string>();
+            foreach (var p in tool.Parameters)
+            {
+                var upperType = p.Type.ToUpperInvariant();
+                if (upperType == "ARRAY")
+                {
+                    props[p.Name] = new
+                    {
+                        type = "ARRAY",
+                        items = new { type = (p.ArrayItemType ?? "STRING").ToUpperInvariant() },
+                        description = p.Description
+                    };
+                }
+                else
+                {
+                    props[p.Name] = new
+                    {
+                        type = upperType,
+                        description = p.Description
+                    };
+                }
+                if (p.Required) req.Add(p.Name);
+            }
+
+            object parametersObj = req.Count > 0
+                ? new { type = "OBJECT", properties = props, required = req.ToArray() }
+                : new { type = "OBJECT", properties = props };
+
+            list.Add(new
+            {
+                name = tool.Name,
+                description = tool.Description,
+                parameters = parametersObj
+            });
+        }
+        return list.ToArray();
+    }
+
+    public static object[] BuildOpenAiToolSchemas()
+    {
+        var list = new List<object>(AllTools.Count);
+        foreach (var tool in AllTools)
+        {
+            var props = new Dictionary<string, object>(tool.Parameters.Count);
+            var req = new List<string>();
+            foreach (var p in tool.Parameters)
+            {
+                var lowerType = p.Type.ToLowerInvariant();
+                if (lowerType == "array")
+                {
+                    props[p.Name] = new
+                    {
+                        type = "array",
+                        items = new { type = (p.ArrayItemType ?? "string").ToLowerInvariant() },
+                        description = p.Description
+                    };
+                }
+                else
+                {
+                    props[p.Name] = new
+                    {
+                        type = lowerType,
+                        description = p.Description
+                    };
+                }
+                if (p.Required) req.Add(p.Name);
+            }
+
+            object parametersObj = req.Count > 0
+                ? new { type = "object", properties = props, required = req.ToArray() }
+                : new { type = "object", properties = props };
+
+            list.Add(new
+            {
+                type = "function",
+                function = new
+                {
+                    name = tool.Name,
+                    description = tool.Description,
+                    parameters = parametersObj
+                }
+            });
+        }
+        return list.ToArray();
+    }
+
+    public static object[] BuildCapabilityGroups()
+    {
+        return AllTools
+            .GroupBy(t => t.Category)
+            .Select(g => (object)new
+            {
+                category = g.Key,
+                tools = g.Select(t => t.Name).ToArray()
+            })
+            .ToArray();
+    }
+}
+
+/// <summary>
+/// Cloud-powered, zero-local-VRAM multi-provider backend for Nara Assistant:
+/// 1. Microsoft Edge Neural TTS (`en-US-AvaMultilingualNeural`, natural ID + EN, zero API key).
+/// 2. Smart Hybrid Routing (`smart_hybrid` default):
+///    - Gemini Live (`models/gemini-2.5-flash-native-audio-preview-12-2025`) for real-time voice
+///      + Gemini Vision (`gemini-3.8-flash` -> `gemini-3.5-flash-lite`) for `scan_screen`/`click_on_screen`.
+///    - Groq (`openai/gpt-oss-120b` -> `qwen/qwen3-32b`) for fast 1-shot commands.
+///    - OpenRouter (`openrouter/free` + selectable `:free` models) for summarization/reasoning + auto-fallback.
+/// 3. All API keys persisted strictly in Windows DPAPI.
 /// </summary>
 public sealed class NaraAssistantService
 {
     public const string DefaultIndonesianVoice = "en-US-AvaMultilingualNeural";
     public const string DefaultEnglishVoice = "en-US-AvaMultilingualNeural";
 
+    public const string GeminiLivePrimaryModel = "models/gemini-2.5-flash-native-audio-preview-12-2025";
     public const string GeminiPrimaryModel = "gemini-3.8-flash";
     public const string GeminiFallbackModel = "gemini-3.5-flash-lite";
     public const string GeminiLatestFallbackModel = "gemini-flash-latest";
-    public const string OpenRouterPrimaryModel = "google/gemini-2.0-flash-exp:free";
-    public const string OpenRouterFallbackModel = "meta-llama/llama-3.3-70b-instruct:free";
-    public const string GroqDefaultModel = "llama-3.3-70b-versatile";
+
+    public const string GroqDefaultModel = "openai/gpt-oss-120b";
+    public const string GroqFallbackModel = "qwen/qwen3-32b";
+
+    public const string OpenRouterPrimaryModel = "openrouter/free";
+    public const string OpenRouterFallbackModel = "qwen/qwen3-32b:free";
+    public const string OpenRouterLegacyFallbackModel = "meta-llama/llama-3.3-70b-instruct:free";
+
+    public static readonly string[] AvailableGeminiModels =
+    {
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-flash-latest"
+    };
+
+    public static readonly string[] AvailableGroqModels =
+    {
+        "openai/gpt-oss-120b",
+        "qwen/qwen3-32b",
+        "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant"
+    };
+
+    public static readonly string[] AvailableOpenRouterModels =
+    {
+        "openrouter/free",
+        "qwen/qwen3-32b:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemini-2.0-flash-exp:free",
+        "deepseek/deepseek-r1-0528:free"
+    };
 
     public const string GeminiSecretKey = "nara.gemini_api_key";
     public const string OpenRouterSecretKey = "nara.openrouter_api_key";
     public const string GroqSecretKey = "nara.groq_api_key";
     public const string ProviderSecretKey = "nara.provider";
+    public const string RoutingModeSecretKey = "nara.routing_mode";
+    public const string AutoFallbackSecretKey = "nara.auto_fallback";
+    public const string GeminiModelSecretKey = "nara.gemini_model";
+    public const string GroqModelSecretKey = "nara.groq_model";
+    public const string OpenRouterModelSecretKey = "nara.openrouter_model";
+    public const int MaxAdaptiveSteps = 3;
 
     /// <summary>
     /// Compact, token-efficient built-in keyboard shortcut knowledge embedded in Nara's systemInstruction
@@ -331,17 +708,23 @@ public sealed class NaraAssistantService
         @"\s+",
         RegexOptions.Compiled);
 
+    private static readonly Regex ThinkBlockRegex = new(
+        @"<think>[\s\S]*?</think>|<think>[\s\S]*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
     {
         "muteMic", "unmuteMic", "toggleMic",
-        "setVolume", "volumeUp", "volumeDown",
+        "setVolume", "volumeUp", "volumeDown", "mute",
+        "setAudioOutput", "togglePhoneMic", "toggleGamingMode",
+        "switchDisplay", "runDeckShortcut", "listDeckShortcuts",
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
         "screenshot", "screenshotAll", "applyProfile",
         "mediaPlayPause", "mediaNext", "mediaPrev",
         "switchMonitor",
         "openApp", "focusApp", "closeApp", "closeTab",
         "clickOnScreen", "scanScreen",
-        "scrollUp", "scrollDown", "scrollLeft", "scrollRight",
+        "scrollUp", "scrollDown", "scrollLeft", "scrollRight", "autoScroll",
         "scrollSensitivityUp", "scrollSensitivityDown",
         "webSearch", "openUrl",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
@@ -438,6 +821,176 @@ public sealed class NaraAssistantService
         };
     }
 
+    public static string NormalizeRoutingMode(string? routingMode, string? fallbackProvider = null)
+    {
+        var clean = (routingMode ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(clean))
+        {
+            return NormalizeProvider(fallbackProvider) switch
+            {
+                "gemini" => "gemini",
+                "groq" => "groq",
+                "openrouter" => "openrouter",
+                _ => "smart_hybrid"
+            };
+        }
+        return clean switch
+        {
+            "smart_hybrid" or "hybrid" or "auto" => "smart_hybrid",
+            "gemini" => "gemini",
+            "groq" => "groq",
+            "openrouter" => "openrouter",
+            "single" => NormalizeProvider(fallbackProvider) switch
+            {
+                "gemini" => "gemini",
+                "groq" => "groq",
+                "openrouter" => "openrouter",
+                _ => "smart_hybrid"
+            },
+            _ => "smart_hybrid"
+        };
+    }
+
+    public static string NormalizeGroqModel(string? model)
+    {
+        var clean = (model ?? string.Empty).Trim();
+        // Automatically migrate retired llama-3.3-70b-versatile (returns HTTP 404 on Groq)
+        if (string.IsNullOrWhiteSpace(clean) ||
+            clean.Equals("llama-3.3-70b-versatile", StringComparison.OrdinalIgnoreCase))
+        {
+            return GroqDefaultModel;
+        }
+        return clean;
+    }
+
+    public static string NormalizeGeminiModel(string? model)
+    {
+        var clean = (model ?? string.Empty).Trim();
+        return string.IsNullOrWhiteSpace(clean) ? GeminiPrimaryModel : clean;
+    }
+
+    public static string NormalizeOpenRouterModel(string? model)
+    {
+        var clean = (model ?? string.Empty).Trim();
+        return string.IsNullOrWhiteSpace(clean) ? OpenRouterPrimaryModel : clean;
+    }
+
+    /// <summary>
+    /// Strips internal reasoning blocks (`&lt;think&gt;...&lt;/think&gt;`) emitted by reasoning models
+    /// (Qwen3, DeepSeek-R1, GPT-OSS) before parsing JSON or displaying replies.
+    /// </summary>
+    public static string StripThinkingTags(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        return ThinkBlockRegex.Replace(raw, string.Empty).Trim();
+    }
+
+    /// <summary>
+    /// Detects whether the user's message is English or Bahasa Indonesia, falling back to locale.
+    /// </summary>
+    public static bool DetectIsEnglish(string? transcript, string? locale)
+    {
+        var fallbackEn = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en");
+        if (string.IsNullOrWhiteSpace(transcript)) return fallbackEn;
+
+        var lower = transcript.ToLowerInvariant();
+        // Explicit target language override in user request
+        if (lower.Contains("in english") || lower.Contains("bahasa inggris") || lower.Contains("ke inggris"))
+            return true;
+        if (lower.Contains("in indonesian") || lower.Contains("in indo") || lower.Contains("bahasa indonesia") || lower.Contains("pakai indo") || lower.Contains("ke indo"))
+            return false;
+
+        int enHits = 0;
+        int idHits = 0;
+        var tokens = Regex.Split(lower, @"[^a-z]+").Where(t => t.Length >= 2);
+        foreach (var t in tokens)
+        {
+            if (t is "the" or "please" or "open" or "close" or "turn" or "set" or "volume" or "explain" or "summarize" or "translate" or "what" or "why" or "how" or "slower" or "faster" or "scroll" or "click" or "screen" or "switch" or "mute" or "unmute" or "stop" or "start" or "can" or "you" or "this" or "that" or "with" or "from" or "about" or "my" or "display" or "gaming" or "mode" or "shortcut" or "shortcuts" or "audio" or "output" or "phone" or "mic")
+                enHits++;
+            if (t is "buka" or "tutup" or "tolong" or "jelaskan" or "jelasin" or "ringkas" or "terjemahkan" or "apa" or "kenapa" or "gimana" or "bagaimana" or "pelan" or "pelanin" or "cepat" or "cepetin" or "klik" or "layar" or "pindah" or "matikan" or "matiin" or "nyalakan" or "nyalain" or "kecilkan" or "besarkan" or "turunkan" or "naikkan" or "suara" or "bisukan" or "berhenti" or "mulai" or "yang" or "itu" or "ini" or "dong" or "coba" or "pakai" or "ke" or "di" or "dari" or "tentang")
+                idHits++;
+        }
+
+        if (enHits > idHits) return true;
+        if (idHits > enHits) return false;
+        return fallbackEn;
+    }
+
+    /// <summary>
+    /// Detects requests asking to explain, summarize, translate, or clarify text already in conversation
+    /// or pinned context (Bug #1 guard: MUST answer directly without calling browser_dom_action or bogus web searches).
+    /// </summary>
+    public static bool IsDirectContextExplainRequest(string? transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript)) return false;
+        var lower = transcript.Trim().ToLowerInvariant();
+        if (lower.Contains("open ") || lower.Contains("buka ") || lower.Contains("search ") || lower.Contains("cari ") || lower.Contains("google ") || lower.Contains("youtube"))
+        {
+            return false;
+        }
+        return Regex.IsMatch(
+            lower,
+            @"\b(explain|summarize|summary|translate|meaning|clarify|elaborate|rephrase|simplify|jelaskan|jelasin|ringkas|ringkasan|rangkum|rangkuman|terjemahkan|terjemahin|artinya|maksudnya)\b",
+            RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>
+    /// Classifies user transcript for Smart Hybrid Routing:
+    /// - SimpleCommand -> 1-shot fast path via Groq (sub-second, 0 extra thinking)
+    /// - DirectAnswer -> OpenRouter / Gemini direct reply from conversation/pinned context
+    /// - ComplexTask -> Plan -> Act -> Verify (max 3 steps)
+    /// </summary>
+    public static NaraTaskKind ClassifyTaskKind(string transcript, IReadOnlyList<NaraHistoryTurn> history)
+    {
+        var lower = (transcript ?? string.Empty).Trim().ToLowerInvariant();
+        if (IsDirectContextExplainRequest(lower))
+        {
+            return NaraTaskKind.DirectAnswer;
+        }
+
+        // Multi-step chain markers -> ComplexTask
+        if (Regex.IsMatch(lower, @"\b(and then|then|after that|lalu|terus|kemudian|setelah itu|abis itu)\b"))
+        {
+            return NaraTaskKind.ComplexTask;
+        }
+
+        // Fast 1-shot simple PC commands -> SimpleCommand (Groq fast path)
+        if (lower.Length <= 80 && Regex.IsMatch(
+                lower,
+                @"\b(volume|suara|mute|unmute|bisukan|pause|play|jeda|putar|next|prev|previous|open|buka|close|tutup|tab|scroll|gulir|slower|faster|pelan|cepat|screenshot|ss|lock|kunci|monitor|display|layar|gaming|sunshine|shortcut|audio|output|mic|mikrofon|minimize|maximize|fullscreen)\b"))
+        {
+            return NaraTaskKind.SimpleCommand;
+        }
+
+        // Conversational questions / reasoning
+        if (lower.Contains('?') ||
+            Regex.IsMatch(lower, @"^(what|who|why|how|when|where|can you|do you|tell me|apa|siapa|kenapa|bagaimana|gimana|kapan|dimana|bisakah|ceritakan)\b"))
+        {
+            return NaraTaskKind.DirectAnswer;
+        }
+
+        return lower.Length <= 48 ? NaraTaskKind.SimpleCommand : NaraTaskKind.ComplexTask;
+    }
+
+    /// <summary>
+    /// Hard self-check: prevents Nara from claiming a command succeeded/saved when Ok == false.
+    /// </summary>
+    public static string? EnforceTruthfulFailureReply(bool ok, string? reply, bool isEn)
+    {
+        if (ok) return reply;
+        if (string.IsNullOrWhiteSpace(reply)) return null;
+        if (Regex.IsMatch(
+                reply,
+                @"\b(saved|done|executed|completed|opened|closed|switched|turned on|turned off|tersimpan|berhasil|selesai|sudah dibuka|sudah ditutup|sudah disimpan|sudah diatur)\b",
+                RegexOptions.IgnoreCase))
+        {
+            return isEn
+                ? "That action could not be executed."
+                : "Perintah tersebut tidak dapat dijalankan.";
+        }
+        return reply;
+    }
+
     /// <summary>
     /// Validates BOTH new Gemini API key format (`AQ...`) and classic format (`AIza...`).
     /// Rejects whitespace, control chars, or suspiciously short tokens.
@@ -478,47 +1031,108 @@ public sealed class NaraAssistantService
 
     public NaraPublicConfig GetPublicConfig()
     {
-        var provider = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
+        var preferredProvider = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
+        var routingMode = NormalizeRoutingMode(_secretStore.GetSecret(RoutingModeSecretKey), preferredProvider);
+        var autoFallbackRaw = _secretStore.GetSecret(AutoFallbackSecretKey);
+        var autoFallback = !bool.TryParse(autoFallbackRaw, out var parsedFb) || parsedFb;
+
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
         var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
         var groqKey = _secretStore.GetSecret(GroqSecretKey);
 
+        var geminiModel = NormalizeGeminiModel(_secretStore.GetSecret(GeminiModelSecretKey));
+        var groqModel = NormalizeGroqModel(_secretStore.GetSecret(GroqModelSecretKey));
+        var openRouterModel = NormalizeOpenRouterModel(_secretStore.GetSecret(OpenRouterModelSecretKey));
+
         return new NaraPublicConfig(
-            Provider: provider,
+            Provider: preferredProvider,
             GeminiConfigured: !string.IsNullOrWhiteSpace(geminiKey),
             GeminiKeyHint: DpapiSecretStore.MaskApiKeyHint(geminiKey),
             GroqConfigured: !string.IsNullOrWhiteSpace(groqKey),
             GroqKeyHint: DpapiSecretStore.MaskApiKeyHint(groqKey),
             TtsVoice: DefaultIndonesianVoice,
             OpenRouterConfigured: !string.IsNullOrWhiteSpace(openRouterKey),
-            OpenRouterKeyHint: DpapiSecretStore.MaskApiKeyHint(openRouterKey));
+            OpenRouterKeyHint: DpapiSecretStore.MaskApiKeyHint(openRouterKey),
+            RoutingMode: routingMode,
+            PreferredProvider: preferredProvider,
+            AutoFallback: autoFallback,
+            GeminiModel: geminiModel,
+            GeminiLiveModel: GeminiLivePrimaryModel,
+            GroqModel: groqModel,
+            OpenRouterModel: openRouterModel,
+            AvailableModels: new NaraAvailableModels(
+                Gemini: AvailableGeminiModels,
+                Groq: AvailableGroqModels,
+                Openrouter: AvailableOpenRouterModels));
     }
 
     public (bool Ok, NaraPublicConfig Config, string? Error) UpdateConfig(
         string? provider,
         string? geminiApiKey,
         string? groqApiKey,
-        string? openRouterApiKey = null)
+        string? openRouterApiKey = null,
+        string? routingMode = null,
+        string? preferredProvider = null,
+        bool? autoFallback = null,
+        string? geminiModel = null,
+        string? groqModel = null,
+        string? openRouterModel = null)
     {
         // Validate any newly supplied non-empty keys before persisting anything.
         if (geminiApiKey is not null && geminiApiKey.Length > 0 && !IsValidGeminiApiKey(geminiApiKey))
         {
-            return (false, GetPublicConfig(), "Format Gemini API key tidak valid (harus diawali AQ... atau AIza...).");
+            return (false, GetPublicConfig(), "Invalid Gemini API key format (must start with AQ... or AIza...).");
         }
 
         if (openRouterApiKey is not null && openRouterApiKey.Length > 0 && !IsValidOpenRouterApiKey(openRouterApiKey))
         {
-            return (false, GetPublicConfig(), "Format OpenRouter API key tidak valid (harus diawali sk-or-...).");
+            return (false, GetPublicConfig(), "Invalid OpenRouter API key format (must start with sk-or-...).");
         }
 
         if (groqApiKey is not null && groqApiKey.Length > 0 && !IsValidGroqApiKey(groqApiKey))
         {
-            return (false, GetPublicConfig(), "Format Groq API key tidak valid (harus diawali gsk_...).");
+            return (false, GetPublicConfig(), "Invalid Groq API key format (must start with gsk_...).");
         }
 
-        if (provider is not null)
+        var effectivePref = preferredProvider ?? provider;
+        if (effectivePref is not null)
         {
-            _secretStore.SetSecret(ProviderSecretKey, NormalizeProvider(provider));
+            var normPref = NormalizeProvider(effectivePref);
+            _secretStore.SetSecret(ProviderSecretKey, normPref);
+            if (routingMode is null)
+            {
+                _secretStore.SetSecret(RoutingModeSecretKey, normPref == "auto" ? "smart_hybrid" : normPref);
+            }
+        }
+
+        if (routingMode is not null)
+        {
+            var normRoute = NormalizeRoutingMode(routingMode, effectivePref ?? _secretStore.GetSecret(ProviderSecretKey));
+            _secretStore.SetSecret(RoutingModeSecretKey, normRoute);
+            if (effectivePref is null)
+            {
+                _secretStore.SetSecret(ProviderSecretKey, normRoute == "smart_hybrid" ? "auto" : normRoute);
+            }
+        }
+
+        if (autoFallback.HasValue)
+        {
+            _secretStore.SetSecret(AutoFallbackSecretKey, autoFallback.Value ? "true" : "false");
+        }
+
+        if (!string.IsNullOrWhiteSpace(geminiModel))
+        {
+            _secretStore.SetSecret(GeminiModelSecretKey, NormalizeGeminiModel(geminiModel));
+        }
+
+        if (!string.IsNullOrWhiteSpace(groqModel))
+        {
+            _secretStore.SetSecret(GroqModelSecretKey, NormalizeGroqModel(groqModel));
+        }
+
+        if (!string.IsNullOrWhiteSpace(openRouterModel))
+        {
+            _secretStore.SetSecret(OpenRouterModelSecretKey, NormalizeOpenRouterModel(openRouterModel));
         }
 
         if (geminiApiKey is not null)
@@ -542,8 +1156,205 @@ public sealed class NaraAssistantService
         }
 
         var updated = GetPublicConfig();
-        AppendAiLog($"CONFIG updated provider={updated.Provider} gemini={updated.GeminiConfigured} openrouter={updated.OpenRouterConfigured} groq={updated.GroqConfigured}");
+        AppendAiLog($"CONFIG updated routing={updated.RoutingMode} pref={updated.PreferredProvider} autoFb={updated.AutoFallback} gemini={updated.GeminiConfigured}({updated.GeminiModel}) openrouter={updated.OpenRouterConfigured}({updated.OpenRouterModel}) groq={updated.GroqConfigured}({updated.GroqModel})");
         return (true, updated, null);
+    }
+
+    /// <summary>
+    /// Runs a minimal live connectivity test against the specified AI provider using either the
+    /// supplied candidate API key or the saved DPAPI key, measuring round-trip latency.
+    /// Never logs or exposes raw API keys.
+    /// </summary>
+    public async Task<NaraProviderTestResult> TestProviderAsync(
+        string? rawProvider,
+        string? candidateApiKey = null,
+        string? requestedModel = null,
+        CancellationToken ct = default)
+    {
+        var provider = (rawProvider ?? string.Empty).Trim().ToLowerInvariant();
+        if (provider is not ("gemini" or "groq" or "openrouter"))
+        {
+            return new NaraProviderTestResult(false, provider, string.Empty, 0, "Unsupported provider. Use gemini, groq, or openrouter.");
+        }
+
+        var cfg = GetPublicConfig();
+        var apiKey = !string.IsNullOrWhiteSpace(candidateApiKey)
+            ? candidateApiKey.Trim()
+            : provider switch
+            {
+                "gemini" => _secretStore.GetSecret(GeminiSecretKey)?.Trim(),
+                "groq" => _secretStore.GetSecret(GroqSecretKey)?.Trim(),
+                _ => _secretStore.GetSecret(OpenRouterSecretKey)?.Trim()
+            };
+
+        var model = provider switch
+        {
+            "gemini" => NormalizeGeminiModel(requestedModel ?? cfg.GeminiModel),
+            "groq" => NormalizeGroqModel(requestedModel ?? cfg.GroqModel),
+            _ => NormalizeOpenRouterModel(requestedModel ?? cfg.OpenRouterModel)
+        };
+
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new NaraProviderTestResult(false, provider, model, 0, $"No {provider} API key configured.");
+        }
+
+        bool validFormat = provider switch
+        {
+            "gemini" => IsValidGeminiApiKey(apiKey),
+            "groq" => IsValidGroqApiKey(apiKey),
+            _ => IsValidOpenRouterApiKey(apiKey)
+        };
+        if (!validFormat)
+        {
+            return new NaraProviderTestResult(false, provider, model, 0, $"Invalid {provider} API key format.");
+        }
+
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+            if (provider == "gemini")
+            {
+                var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
+                var payload = new
+                {
+                    contents = new[] { new { role = "user", parts = new[] { new { text = "Reply OK." } } } },
+                    generationConfig = new { maxOutputTokens = 8, temperature = 0.0, thinkingConfig = new { thinkingBudget = 0 } }
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("x-goog-api-key", apiKey);
+                using var resp = await _http.SendAsync(req, timeoutCts.Token);
+                var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+
+                if (resp.StatusCode == HttpStatusCode.BadRequest && body.Contains("thinkingConfig", StringComparison.OrdinalIgnoreCase))
+                {
+                    var retryPayload = new
+                    {
+                        contents = new[] { new { role = "user", parts = new[] { new { text = "Reply OK." } } } },
+                        generationConfig = new { maxOutputTokens = 8, temperature = 0.0 }
+                    };
+                    using var retryReq = new HttpRequestMessage(HttpMethod.Post, url)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(retryPayload), Encoding.UTF8, "application/json")
+                    };
+                    retryReq.Headers.Add("x-goog-api-key", apiKey);
+                    using var retryResp = await _http.SendAsync(retryReq, timeoutCts.Token);
+                    var retryBody = await retryResp.Content.ReadAsStringAsync(timeoutCts.Token);
+                    sw.Stop();
+                    if (retryResp.IsSuccessStatusCode)
+                    {
+                        RecordGeminiUsageFromJson(retryBody);
+                        return new NaraProviderTestResult(true, provider, model, sw.ElapsedMilliseconds, $"Connected ({sw.ElapsedMilliseconds} ms)");
+                    }
+                    return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, ExtractProviderErrorSummary((int)retryResp.StatusCode, retryBody));
+                }
+
+                sw.Stop();
+                if (resp.IsSuccessStatusCode)
+                {
+                    RecordGeminiUsageFromJson(body);
+                    return new NaraProviderTestResult(true, provider, model, sw.ElapsedMilliseconds, $"Connected ({sw.ElapsedMilliseconds} ms)");
+                }
+                return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, ExtractProviderErrorSummary((int)resp.StatusCode, body));
+            }
+            else if (provider == "groq")
+            {
+                var payload = new
+                {
+                    model,
+                    max_tokens = 8,
+                    temperature = 0.0,
+                    messages = new[] { new { role = "user", content = "Reply OK." } }
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, GroqChatCompletionsUrl)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("Authorization", $"Bearer {apiKey}");
+                using var resp = await _http.SendAsync(req, timeoutCts.Token);
+                var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+                sw.Stop();
+                var tokens = resp.IsSuccessStatusCode ? ExtractOpenAiTotalTokens(body) : 0;
+                RecordGroqRateLimitHeaders(resp.Headers, tokens);
+                if (resp.IsSuccessStatusCode)
+                {
+                    return new NaraProviderTestResult(true, provider, model, sw.ElapsedMilliseconds, $"Connected ({sw.ElapsedMilliseconds} ms)");
+                }
+                return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, ExtractProviderErrorSummary((int)resp.StatusCode, body));
+            }
+            else
+            {
+                var payload = new
+                {
+                    model,
+                    max_tokens = 8,
+                    temperature = 0.0,
+                    messages = new[] { new { role = "user", content = "Reply OK." } }
+                };
+                using var req = new HttpRequestMessage(HttpMethod.Post, OpenRouterChatCompletionsUrl)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                };
+                req.Headers.Add("Authorization", $"Bearer {apiKey}");
+                req.Headers.Add("HTTP-Referer", "https://coredeck.local");
+                req.Headers.Add("X-Title", "CoreDeck Agent");
+                using var resp = await _http.SendAsync(req, timeoutCts.Token);
+                var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+                sw.Stop();
+                if (resp.IsSuccessStatusCode)
+                {
+                    var tokens = ExtractOpenAiTotalTokens(body);
+                    lock (_usageGate)
+                    {
+                        _openRouterLocalRequests++;
+                        _openRouterLocalTokens += tokens;
+                    }
+                    return new NaraProviderTestResult(true, provider, model, sw.ElapsedMilliseconds, $"Connected ({sw.ElapsedMilliseconds} ms)");
+                }
+                return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, ExtractProviderErrorSummary((int)resp.StatusCode, body));
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, "Connection timed out.");
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new NaraProviderTestResult(false, provider, model, sw.ElapsedMilliseconds, SanitizeLogText(ex.Message));
+        }
+    }
+
+    private static string ExtractProviderErrorSummary(int statusCode, string rawBody)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBody);
+            if (doc.RootElement.TryGetProperty("error", out var errEl))
+            {
+                if (errEl.ValueKind == JsonValueKind.Object &&
+                    errEl.TryGetProperty("message", out var msgEl) &&
+                    msgEl.ValueKind == JsonValueKind.String)
+                {
+                    var msg = SanitizeLogText(msgEl.GetString());
+                    if (msg.Length > 140) msg = msg[..140] + "...";
+                    return $"HTTP {statusCode}: {msg}";
+                }
+                if (errEl.ValueKind == JsonValueKind.String)
+                {
+                    return $"HTTP {statusCode}: {SanitizeLogText(errEl.GetString())}";
+                }
+            }
+        }
+        catch { }
+        return $"HTTP {statusCode}";
     }
 
     /// <summary>
@@ -798,13 +1609,16 @@ public sealed class NaraAssistantService
         CancellationToken ct = default)
     {
         var transcript = (rawTranscript ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(transcript) || transcript.Length > 600)
+        if (string.IsNullOrWhiteSpace(transcript) || transcript.Length > 1000)
         {
-            return new NaraResolveResult(false, "unknown", null, null, null, null, "invalid_input", Array.Empty<NaraActionStep>());
+            return new NaraResolveResult(false, "unknown", null, null, null, null, "invalid_input", Array.Empty<NaraActionStep>(), null);
         }
 
-        var isEn = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en");
-        var providerPref = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
+        var isEn = DetectIsEnglish(transcript, locale);
+        var cfg = GetPublicConfig();
+        var routingMode = cfg.RoutingMode;
+        var autoFallback = cfg.AutoFallback;
+
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
         var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
         var groqKey = _secretStore.GetSecret(GroqSecretKey);
@@ -815,80 +1629,111 @@ public sealed class NaraAssistantService
         if (!hasGemini && !hasOpenRouter && !hasGroq)
         {
             AppendAiLog($"RESOLVE unconfigured locale={locale} len={transcript.Length}");
-            return new NaraResolveResult(false, "unknown", null, null, null, null, "unconfigured", Array.Empty<NaraActionStep>());
+            return new NaraResolveResult(false, "unknown", null, null, null,
+                isEn ? "No AI provider API key is configured in Settings." : "API key provider AI belum diatur di Settings.",
+                "unconfigured", Array.Empty<NaraActionStep>(), null);
         }
 
         var cleanHistory = NormalizeHistory(history);
         var pinnedBlock = _pinnedContext.FormatPinnedPromptBlock();
+        var taskKind = ClassifyTaskKind(transcript, cleanHistory);
+        var isDirectExplain = IsDirectContextExplainRequest(transcript);
         var systemPrompt = BuildIntentSystemPrompt(isEn, pinnedBlock);
 
-        AppendAiLog($"RESOLVE start pref={providerPref} hasGemini={hasGemini} hasOpenRouter={hasOpenRouter} hasGroq={hasGroq} hist={cleanHistory.Count} locale={locale}");
-
-        // Decide ordered provider attempts:
-        // - "groq": Groq first (fallback to OpenRouter/Gemini only if Groq not configured)
-        // - "openrouter": OpenRouter first (fallback only if OpenRouter not configured)
-        // - "gemini": Gemini only
-        // - "auto": Gemini primary -> OpenRouter free-tier fallback -> Groq fallback
-        var attempts = new List<string>(3);
-        if (providerPref == "groq")
+        var attempts = BuildProviderRoutingOrder(routingMode, autoFallback, taskKind, hasGemini, hasGroq, hasOpenRouter);
+        if (attempts.Count == 0)
         {
-            if (hasGroq) attempts.Add("groq");
-            else if (hasOpenRouter) attempts.Add("openrouter");
-            else if (hasGemini) attempts.Add("gemini");
-        }
-        else if (providerPref == "openrouter")
-        {
-            if (hasOpenRouter) attempts.Add("openrouter");
-            else if (hasGemini) attempts.Add("gemini");
-            else if (hasGroq) attempts.Add("groq");
-        }
-        else if (providerPref == "gemini")
-        {
-            if (hasGemini) attempts.Add("gemini");
-        }
-        else
-        {
-            if (hasGemini) attempts.Add("gemini");
-            if (hasOpenRouter) attempts.Add("openrouter");
-            if (hasGroq) attempts.Add("groq");
+            return new NaraResolveResult(false, "unknown", null, null, null,
+                isEn ? $"Selected provider '{routingMode}' is not configured." : $"Provider '{routingMode}' belum diatur.",
+                "unconfigured", Array.Empty<NaraActionStep>(), null);
         }
 
+        AppendAiLog($"RESOLVE start routing={routingMode} task={taskKind} isEn={isEn} hist={cleanHistory.Count} order=[{string.Join(",", attempts)}]");
+
+        // Fast Adaptive Loop (Mini-Antigravity):
+        // - SimpleCommand: 1-shot fast path (no extra thinking / verification overhead)
+        // - DirectAnswer / ComplexTask: capped strictly at MaxAdaptiveSteps (max 3 attempts total)
+        int maxAdaptiveRetries = taskKind == NaraTaskKind.SimpleCommand ? 1 : MaxAdaptiveSteps;
         NaraResolveResult? lastFailure = null;
-        foreach (var provider in attempts)
-        {
-            NaraResolveResult res = provider switch
-            {
-                "gemini" => await CallGeminiWithFallbackAsync(geminiKey!, systemPrompt, cleanHistory, transcript, isEn, ct),
-                "openrouter" => await CallOpenRouterWithFallbackAsync(openRouterKey!, systemPrompt, cleanHistory, transcript, ct),
-                _ => await CallGroqAsync(groqKey!, systemPrompt, cleanHistory, transcript, ct)
-            };
 
-            if (res.Ok)
+        for (int step = 1; step <= maxAdaptiveRetries; step++)
+        {
+            var effectivePrompt = step == 1
+                ? systemPrompt
+                : systemPrompt + (isDirectExplain
+                    ? "\n\nCRITICAL CORRECTION: The user asked to explain, summarize, or translate previously discussed text. You MUST answer directly in \"reply\" with \"intent\": \"reply\" and \"actions\": []. DO NOT emit webSearch or browser actions!"
+                    : "\n\nCRITICAL CORRECTION: Return strictly one valid JSON object matching the schema. Do NOT claim success if the requested tool or app is blocked or invalid.");
+
+            foreach (var provider in attempts)
             {
-                AppendAiLog($"RESOLVE ok provider={res.Provider} intent={res.Intent} actions={res.Actions.Count}");
-                return res;
+                NaraResolveResult res = provider switch
+                {
+                    "groq" => await CallGroqWithFallbackAsync(groqKey!, cfg.GroqModel, effectivePrompt, cleanHistory, transcript, isEn, ct),
+                    "openrouter" => await CallOpenRouterWithFallbackAsync(openRouterKey!, cfg.OpenRouterModel, effectivePrompt, cleanHistory, transcript, isEn, ct),
+                    _ => await CallGeminiWithFallbackAsync(geminiKey!, cfg.GeminiModel, effectivePrompt, cleanHistory, transcript, isEn, ct)
+                };
+
+                if (res.Ok)
+                {
+                    // Bug #1 Guard: If user asked to explain/summarize/translate previously discussed text,
+                    // block bogus webSearch / clickOnScreen attempts and re-ask once for a direct reply!
+                    bool bogusSearchOnExplain = isDirectExplain &&
+                        (string.Equals(res.Intent, "webSearch", StringComparison.OrdinalIgnoreCase) ||
+                         res.Actions.Any(a => string.Equals(a.Intent, "webSearch", StringComparison.OrdinalIgnoreCase)));
+
+                    if (bogusSearchOnExplain && step < maxAdaptiveRetries)
+                    {
+                        AppendAiLog($"RESOLVE guard_retry step={step} blocked_bogus_search_on_explain provider={res.Provider} model={res.Model}");
+                        lastFailure = res with { Ok = false, Intent = "unknown", Actions = Array.Empty<NaraActionStep>() };
+                        break;
+                    }
+
+                    if (bogusSearchOnExplain && !string.IsNullOrWhiteSpace(res.Reply))
+                    {
+                        res = res with
+                        {
+                            Intent = "reply",
+                            Target = null,
+                            SecondaryTarget = null,
+                            NumberValue = null,
+                            Actions = Array.Empty<NaraActionStep>()
+                        };
+                    }
+
+                    AppendAiLog($"RESOLVE ok step={step} provider={res.Provider} model={res.Model} intent={res.Intent} actions={res.Actions.Count}");
+                    return res;
+                }
+
+                lastFailure = res;
             }
-            lastFailure = res;
+
+            // Only retry adaptive loop on parse/guard failures, not on upstream HTTP/network outages
+            if (lastFailure?.Provider is string lp &&
+                (lp.Contains("http_", StringComparison.OrdinalIgnoreCase) ||
+                 lp.Contains("timeout", StringComparison.OrdinalIgnoreCase)))
+            {
+                break;
+            }
         }
 
-        if (lastFailure is not null && string.IsNullOrWhiteSpace(lastFailure.Reply))
+        if (lastFailure is not null)
         {
             var p = lastFailure.Provider ?? string.Empty;
-            if (p.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains("http_503", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains("http_429", StringComparison.OrdinalIgnoreCase) ||
-                p.Contains("http_500", StringComparison.OrdinalIgnoreCase))
+            string? safeReply = EnforceTruthfulFailureReply(false, lastFailure.Reply, isEn);
+            if (string.IsNullOrWhiteSpace(safeReply) &&
+                (p.Contains("timeout", StringComparison.OrdinalIgnoreCase) ||
+                 p.Contains("http_503", StringComparison.OrdinalIgnoreCase) ||
+                 p.Contains("http_429", StringComparison.OrdinalIgnoreCase) ||
+                 p.Contains("http_500", StringComparison.OrdinalIgnoreCase)))
             {
-                return lastFailure with
-                {
-                    Reply = isEn
-                        ? "AI server is busy or timed out. Please try again shortly."
-                        : "Server AI sedang sibuk atau timeout, coba lagi sebentar."
-                };
+                safeReply = isEn
+                    ? "AI server is busy or timed out. Please try again shortly."
+                    : "Server AI sedang sibuk atau timeout, coba lagi sebentar.";
             }
+            return lastFailure with { Ok = false, Reply = safeReply };
         }
 
-        return lastFailure ?? new NaraResolveResult(
+        return new NaraResolveResult(
             false,
             "unknown",
             null,
@@ -896,23 +1741,95 @@ public sealed class NaraAssistantService
             null,
             isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
             "ai_error",
-            Array.Empty<NaraActionStep>());
+            Array.Empty<NaraActionStep>(),
+            null);
+    }
+
+    public static List<string> BuildProviderRoutingOrder(
+        string routingMode,
+        bool autoFallback,
+        NaraTaskKind taskKind,
+        bool hasGemini,
+        bool hasGroq,
+        bool hasOpenRouter)
+    {
+        var order = new List<string>(3);
+        void AddIf(string p, bool available)
+        {
+            if (available && !order.Contains(p)) order.Add(p);
+        }
+
+        var mode = NormalizeRoutingMode(routingMode);
+        if (mode == "groq")
+        {
+            AddIf("groq", hasGroq);
+            if (autoFallback || order.Count == 0)
+            {
+                AddIf("openrouter", hasOpenRouter);
+                AddIf("gemini", hasGemini);
+            }
+            return order;
+        }
+        if (mode == "openrouter")
+        {
+            AddIf("openrouter", hasOpenRouter);
+            if (autoFallback || order.Count == 0)
+            {
+                AddIf("gemini", hasGemini);
+                AddIf("groq", hasGroq);
+            }
+            return order;
+        }
+        if (mode == "gemini")
+        {
+            AddIf("gemini", hasGemini);
+            if (autoFallback)
+            {
+                AddIf("openrouter", hasOpenRouter);
+                AddIf("groq", hasGroq);
+            }
+            return order;
+        }
+
+        // Smart Hybrid default:
+        // - SimpleCommand -> Groq 1-shot fast path -> OpenRouter -> Gemini
+        // - DirectAnswer / ComplexTask -> OpenRouter (:free summarization/reasoning) -> Gemini -> Groq
+        if (taskKind == NaraTaskKind.SimpleCommand)
+        {
+            AddIf("groq", hasGroq);
+            AddIf("gemini", hasGemini);
+            AddIf("openrouter", hasOpenRouter);
+        }
+        else
+        {
+            AddIf("openrouter", hasOpenRouter);
+            AddIf("gemini", hasGemini);
+            AddIf("groq", hasGroq);
+        }
+        return order;
     }
 
     private async Task<NaraResolveResult> CallGeminiWithFallbackAsync(
         string apiKey,
+        string preferredModel,
         string systemPrompt,
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
         bool isEn,
         CancellationToken ct)
     {
-        var modelChain = new (string Model, int TimeoutSec)[]
+        var primary = NormalizeGeminiModel(preferredModel);
+        var rawChain = new List<(string Model, int TimeoutSec)>
         {
-            (GeminiPrimaryModel, 6),
+            (primary, 8),
+            (GeminiPrimaryModel, 8),
             (GeminiFallbackModel, 10),
-            (GeminiLatestFallbackModel, 10),
+            (GeminiLatestFallbackModel, 10)
         };
+        var modelChain = rawChain
+            .GroupBy(x => x.Model, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
 
         var now = DateTimeOffset.UtcNow;
         var ordered = modelChain
@@ -925,10 +1842,10 @@ public sealed class NaraAssistantService
         {
             var (model, timeoutSec) = ordered[i];
             // Always pass thinkingBudget: 0 for razor-fast text/intent replies; retry without it only if HTTP 400 rejects thinkingConfig.
-            var attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: true, timeoutSec, ct);
+            var attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: true, timeoutSec, isEn, ct);
             if (!attempt.Result.Ok && attempt.StatusCode == 400)
             {
-                attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, timeoutSec, ct);
+                attempt = await CallGeminiModelAsync(model, apiKey, systemPrompt, history, transcript, includeZeroThinkingBudget: false, timeoutSec, isEn, ct);
             }
             if (attempt.Result.Ok)
             {
@@ -942,7 +1859,6 @@ public sealed class NaraAssistantService
                 break;
             }
 
-            // Short cooldown (15s for 503/timeout/429, 60s for 404) so Nara NEVER gets stuck on gemini-flash-latest!
             var cooldown = attempt.StatusCode == 404 ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(15);
             _modelCooldownUntil[model] = DateTimeOffset.UtcNow.Add(cooldown);
             var nextModel = ordered[i + 1].Model;
@@ -967,7 +1883,8 @@ public sealed class NaraAssistantService
             null,
             isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
             "gemini:error",
-            Array.Empty<NaraActionStep>());
+            Array.Empty<NaraActionStep>(),
+            primary);
     }
 
     private async Task<(NaraResolveResult Result, bool ShouldFallbackModel, int StatusCode)> CallGeminiModelAsync(
@@ -978,9 +1895,9 @@ public sealed class NaraAssistantService
         string transcript,
         bool includeZeroThinkingBudget,
         int attemptTimeoutSec,
+        bool isEn,
         CancellationToken ct)
     {
-        var providerTag = $"gemini:{model}";
         try
         {
             var contents = new List<object>(history.Count + 1);
@@ -998,14 +1915,14 @@ public sealed class NaraAssistantService
                 ? new
                 {
                     temperature = 0.2,
-                    maxOutputTokens = 512,
+                    maxOutputTokens = 640,
                     responseMimeType = "application/json",
                     thinkingConfig = new { thinkingBudget = 0 }
                 }
                 : new
                 {
                     temperature = 0.2,
-                    maxOutputTokens = 512,
+                    maxOutputTokens = 640,
                     responseMimeType = "application/json"
                 };
 
@@ -1042,21 +1959,21 @@ public sealed class NaraAssistantService
                                     rawJson.Contains("thinkingConfig", StringComparison.OrdinalIgnoreCase) ||
                                     rawJson.Contains("not found", StringComparison.OrdinalIgnoreCase)));
                 return (
-                    new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>()),
+                    new NaraResolveResult(false, "unknown", null, null, null, null, $"gemini:http_{status}", Array.Empty<NaraActionStep>(), model),
                     modelError,
                     status);
             }
 
             RecordGeminiUsageFromJson(rawJson);
             var modelText = ExtractGeminiText(rawJson);
-            var parsed = ParseAiModelJson(modelText, providerTag);
+            var parsed = ParseAiModelJson(modelText, "gemini", model, isEn);
             return (parsed, false, status);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             AppendAiLog($"GEMINI timeout model={model} after={attemptTimeoutSec}s");
             return (
-                new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:timeout", Array.Empty<NaraActionStep>()),
+                new NaraResolveResult(false, "unknown", null, null, null, null, "gemini:timeout", Array.Empty<NaraActionStep>(), model),
                 true,
                 408);
         }
@@ -1064,7 +1981,7 @@ public sealed class NaraAssistantService
         {
             AppendAiLog($"GEMINI exception model={model} type={ex.GetType().Name} msg={ex.Message}");
             return (
-                new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>()),
+                new NaraResolveResult(false, "unknown", null, null, null, null, "gemini:error", Array.Empty<NaraActionStep>(), model),
                 false,
                 0);
         }
@@ -1072,21 +1989,27 @@ public sealed class NaraAssistantService
 
     private async Task<NaraResolveResult> CallOpenRouterWithFallbackAsync(
         string apiKey,
+        string preferredModel,
         string systemPrompt,
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
+        bool isEn,
         CancellationToken ct)
     {
-        var models = new[] { OpenRouterPrimaryModel, OpenRouterFallbackModel };
+        var primary = NormalizeOpenRouterModel(preferredModel);
+        var models = new[] { primary, OpenRouterPrimaryModel, OpenRouterFallbackModel, OpenRouterLegacyFallbackModel }
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
         NaraResolveResult? lastFailure = null;
         foreach (var model in models)
         {
-            var (res, shouldFallback) = await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: true, ct);
+            var (res, shouldFallback) = await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: true, isEn, ct);
             if (res.Ok) return res;
             lastFailure = res;
             if (!shouldFallback) break;
         }
-        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "openrouter:error", Array.Empty<NaraActionStep>());
+        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "openrouter:error", Array.Empty<NaraActionStep>(), primary);
     }
 
     private async Task<(NaraResolveResult Result, bool ShouldFallback)> CallOpenRouterModelAsync(
@@ -1096,9 +2019,9 @@ public sealed class NaraAssistantService
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
         bool useJsonFormat,
+        bool isEn,
         CancellationToken ct)
     {
-        var providerTag = $"openrouter:{model}";
         try
         {
             var messages = new List<object>(history.Count + 2)
@@ -1120,7 +2043,7 @@ public sealed class NaraAssistantService
                 {
                     model,
                     temperature = 0.2,
-                    max_tokens = 512,
+                    max_tokens = 640,
                     response_format = new { type = "json_object" },
                     messages
                 }
@@ -1128,7 +2051,7 @@ public sealed class NaraAssistantService
                 {
                     model,
                     temperature = 0.2,
-                    max_tokens = 512,
+                    max_tokens = 640,
                     messages
                 };
 
@@ -1152,17 +2075,18 @@ public sealed class NaraAssistantService
                 AppendAiLog($"OPENROUTER http_error model={model} status={status} body={snippet}");
                 if (useJsonFormat && resp.StatusCode == HttpStatusCode.BadRequest)
                 {
-                    return await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: false, ct);
+                    return await CallOpenRouterModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: false, isEn, ct);
                 }
                 bool canFallback = resp.StatusCode is HttpStatusCode.NotFound
                     or HttpStatusCode.TooManyRequests
                     or HttpStatusCode.ServiceUnavailable
                     or HttpStatusCode.InternalServerError
                     or HttpStatusCode.BadGateway;
-                return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>()), canFallback);
+                return (new NaraResolveResult(false, "unknown", null, null, null, null, $"openrouter:http_{status}", Array.Empty<NaraActionStep>(), model), canFallback);
             }
 
             var tokens = ExtractOpenAiTotalTokens(rawJson);
+            var resolvedModel = ExtractOpenAiResponseModel(rawJson) ?? model;
             lock (_usageGate)
             {
                 _openRouterLocalRequests++;
@@ -1170,28 +2094,56 @@ public sealed class NaraAssistantService
             }
 
             var modelText = ExtractGroqText(rawJson);
-            return (ParseAiModelJson(modelText, providerTag), false);
+            return (ParseAiModelJson(modelText, "openrouter", resolvedModel, isEn), false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             AppendAiLog($"OPENROUTER timeout model={model}");
-            return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:timeout", Array.Empty<NaraActionStep>()), true);
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, "openrouter:timeout", Array.Empty<NaraActionStep>(), model), true);
         }
         catch (Exception ex)
         {
             AppendAiLog($"OPENROUTER exception model={model} type={ex.GetType().Name} msg={ex.Message}");
-            return (new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>()), false);
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, "openrouter:error", Array.Empty<NaraActionStep>(), model), false);
         }
     }
 
-    private async Task<NaraResolveResult> CallGroqAsync(
+    private async Task<NaraResolveResult> CallGroqWithFallbackAsync(
+        string apiKey,
+        string preferredModel,
+        string systemPrompt,
+        IReadOnlyList<NaraHistoryTurn> history,
+        string transcript,
+        bool isEn,
+        CancellationToken ct)
+    {
+        var primary = NormalizeGroqModel(preferredModel);
+        var models = new[] { primary, GroqDefaultModel, GroqFallbackModel }
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        NaraResolveResult? lastFailure = null;
+        foreach (var model in models)
+        {
+            var (res, shouldFallback) = await CallGroqModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: true, isEn, ct);
+            if (res.Ok) return res;
+            lastFailure = res;
+            if (!shouldFallback) break;
+        }
+
+        return lastFailure ?? new NaraResolveResult(false, "unknown", null, null, null, null, "groq:error", Array.Empty<NaraActionStep>(), primary);
+    }
+
+    private async Task<(NaraResolveResult Result, bool ShouldFallback)> CallGroqModelAsync(
+        string model,
         string apiKey,
         string systemPrompt,
         IReadOnlyList<NaraHistoryTurn> history,
         string transcript,
+        bool useJsonFormat,
+        bool isEn,
         CancellationToken ct)
     {
-        var providerTag = $"groq:{GroqDefaultModel}";
         try
         {
             var messages = new List<object>(history.Count + 2)
@@ -1208,14 +2160,22 @@ public sealed class NaraAssistantService
             }
             messages.Add(new { role = "user", content = transcript });
 
-            var payload = new
-            {
-                model = GroqDefaultModel,
-                temperature = 0.2,
-                max_tokens = 512,
-                response_format = new { type = "json_object" },
-                messages
-            };
+            object payload = useJsonFormat
+                ? new
+                {
+                    model,
+                    temperature = 0.2,
+                    max_tokens = 640,
+                    response_format = new { type = "json_object" },
+                    messages
+                }
+                : new
+                {
+                    model,
+                    temperature = 0.2,
+                    max_tokens = 640,
+                    messages
+                };
 
             using var req = new HttpRequestMessage(HttpMethod.Post, GroqChatCompletionsUrl)
             {
@@ -1223,8 +2183,10 @@ public sealed class NaraAssistantService
             };
             req.Headers.Add("Authorization", $"Bearer {apiKey}");
 
-            using var resp = await _http.SendAsync(req, ct);
-            var rawJson = await resp.Content.ReadAsStringAsync(ct);
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attemptCts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var resp = await _http.SendAsync(req, attemptCts.Token);
+            var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
             var status = (int)resp.StatusCode;
 
             var tokensUsed = resp.IsSuccessStatusCode ? ExtractOpenAiTotalTokens(rawJson) : 0;
@@ -1233,18 +2195,48 @@ public sealed class NaraAssistantService
             if (!resp.IsSuccessStatusCode)
             {
                 var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
-                AppendAiLog($"GROQ http_error status={status} body={snippet}");
-                return new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:http_{status}", Array.Empty<NaraActionStep>());
+                AppendAiLog($"GROQ http_error model={model} status={status} body={snippet}");
+                if (useJsonFormat && resp.StatusCode == HttpStatusCode.BadRequest &&
+                    rawJson.Contains("response_format", StringComparison.OrdinalIgnoreCase))
+                {
+                    return await CallGroqModelAsync(model, apiKey, systemPrompt, history, transcript, useJsonFormat: false, isEn, ct);
+                }
+                bool canFallback = resp.StatusCode is HttpStatusCode.NotFound
+                    or HttpStatusCode.TooManyRequests
+                    or HttpStatusCode.ServiceUnavailable
+                    or HttpStatusCode.InternalServerError
+                    or HttpStatusCode.BadGateway;
+                return (new NaraResolveResult(false, "unknown", null, null, null, null, $"groq:http_{status}", Array.Empty<NaraActionStep>(), model), canFallback);
             }
 
             var modelText = ExtractGroqText(rawJson);
-            return ParseAiModelJson(modelText, providerTag);
+            return (ParseAiModelJson(modelText, "groq", model, isEn), false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            AppendAiLog($"GROQ timeout model={model}");
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, "groq:timeout", Array.Empty<NaraActionStep>(), model), true);
         }
         catch (Exception ex)
         {
-            AppendAiLog($"GROQ exception type={ex.GetType().Name} msg={ex.Message}");
-            return new NaraResolveResult(false, "unknown", null, null, null, null, $"{providerTag}:error", Array.Empty<NaraActionStep>());
+            AppendAiLog($"GROQ exception model={model} type={ex.GetType().Name} msg={ex.Message}");
+            return (new NaraResolveResult(false, "unknown", null, null, null, null, "groq:error", Array.Empty<NaraActionStep>(), model), false);
         }
+    }
+
+    private static string? ExtractOpenAiResponseModel(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.TryGetProperty("model", out var mEl) && mEl.ValueKind == JsonValueKind.String)
+            {
+                var m = mEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(m)) return m;
+            }
+        }
+        catch { }
+        return null;
     }
 
     private static string? ExtractGeminiText(string rawJson)
@@ -1317,15 +2309,16 @@ public sealed class NaraAssistantService
     {
         if (history is null || history.Count == 0) return Array.Empty<NaraHistoryTurn>();
 
+        // Preserve at least the last 10 (up to 16) conversation turns intact so Nara retains full follow-up context
         const int maxTurns = 16;
         var result = new List<NaraHistoryTurn>(Math.Min(history.Count, maxTurns));
         var start = Math.Max(0, history.Count - maxTurns);
         for (int i = start; i < history.Count; i++)
         {
             var h = history[i];
-            var text = (h.Text ?? string.Empty).Trim();
+            var text = StripThinkingTags(h.Text);
             if (string.IsNullOrWhiteSpace(text)) continue;
-            if (text.Length > 500) text = text[..500];
+            if (text.Length > 800) text = text[..800];
             var role = string.Equals(h.Role, "assistant", StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(h.Role, "model", StringComparison.OrdinalIgnoreCase)
                 ? "assistant"
@@ -1336,27 +2329,44 @@ public sealed class NaraAssistantService
     }
 
     /// <summary>
-    /// Parses & strictly validates single-step or multi-step (`actions[]`) JSON output from Gemini / Groq.
-    /// Rejects non-whitelisted apps, clamps numeric fields, and keeps top-level fields populated for
-    /// 100% backward compatibility.
+    /// Parses & strictly validates single-step or multi-step (`actions[]`) JSON output from Gemini / Groq / OpenRouter.
+    /// Strips internal `&lt;think&gt;...&lt;/think&gt;` reasoning blocks, rejects denylisted/unsafe apps,
+    /// clamps numeric fields, and populates both `Provider` and `Model`.
     /// </summary>
-    public static NaraResolveResult ParseAiModelJson(string? modelJson, string provider = "gemini:gemini-2.5-flash")
+    public static NaraResolveResult ParseAiModelJson(
+        string? modelJson,
+        string provider = "gemini",
+        string? model = null,
+        bool isEn = false)
     {
+        // Support legacy "provider:model" tag callers transparently
+        string cleanProvider = provider;
+        string? resolvedModel = model;
+        if (string.IsNullOrWhiteSpace(resolvedModel) && provider.Contains(':', StringComparison.Ordinal))
+        {
+            var idx = provider.IndexOf(':');
+            cleanProvider = provider[..idx];
+            resolvedModel = provider[(idx + 1)..];
+        }
+
         if (string.IsNullOrWhiteSpace(modelJson))
         {
-            return new NaraResolveResult(false, "unknown", null, null, null, null, provider, Array.Empty<NaraActionStep>());
+            return new NaraResolveResult(false, "unknown", null, null, null, null, cleanProvider, Array.Empty<NaraActionStep>(), resolvedModel);
         }
 
         try
         {
-            var trimmed = modelJson.Trim();
-            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            var stripped = StripThinkingTags(modelJson);
+            var trimmed = StripCodeFences(stripped);
+
+            // If a model wrapped JSON with leading prose, extract the outermost JSON object cleanly
+            if (!trimmed.StartsWith('{') && trimmed.Contains('{') && trimmed.Contains('}'))
             {
-                var firstNewline = trimmed.IndexOf('\n');
-                var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
-                if (firstNewline > 0 && lastFence > firstNewline)
+                var firstBrace = trimmed.IndexOf('{');
+                var lastBrace = trimmed.LastIndexOf('}');
+                if (lastBrace > firstBrace)
                 {
-                    trimmed = trimmed[(firstNewline + 1)..lastFence].Trim();
+                    trimmed = trimmed[firstBrace..(lastBrace + 1)];
                 }
             }
 
@@ -1364,13 +2374,14 @@ public sealed class NaraAssistantService
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return new NaraResolveResult(false, "unknown", null, null, null, null, $"{provider}:parse_error", Array.Empty<NaraActionStep>());
+                return new NaraResolveResult(false, "unknown", null, null, null, null, $"{cleanProvider}:parse_error", Array.Empty<NaraActionStep>(), resolvedModel);
             }
 
             string? reply = root.TryGetProperty("reply", out var rEl) && rEl.ValueKind == JsonValueKind.String
-                ? rEl.GetString()?.Trim()
+                ? StripThinkingTags(rEl.GetString())
                 : null;
-            if (reply is not null && reply.Length > 360) reply = reply[..360];
+            if (string.IsNullOrWhiteSpace(reply)) reply = null;
+            if (reply is not null && reply.Length > 600) reply = reply[..600];
 
             var validatedActions = new List<NaraActionStep>();
 
@@ -1406,8 +2417,9 @@ public sealed class NaraAssistantService
                             SecondaryTarget: null,
                             NumberValue: null,
                             Reply: reply,
-                            Provider: provider,
-                            Actions: Array.Empty<NaraActionStep>());
+                            Provider: cleanProvider,
+                            Actions: Array.Empty<NaraActionStep>(),
+                            Model: resolvedModel);
                     }
 
                     if (!string.Equals(topStep.Intent, "unknown", StringComparison.OrdinalIgnoreCase))
@@ -1427,12 +2439,11 @@ public sealed class NaraAssistantService
                     SecondaryTarget: first.SecondaryTarget,
                     NumberValue: first.NumberValue,
                     Reply: reply,
-                    Provider: provider,
-                    Actions: validatedActions);
+                    Provider: cleanProvider,
+                    Actions: validatedActions,
+                    Model: resolvedModel);
             }
 
-            // If a conversational reply was provided with no valid tool action, treat as reply ONLY
-            // when the model didn't attempt a disallowed app/command (avoid turning rejected app into ok=true).
             var rawIntent = root.TryGetProperty("intent", out var rawI) && rawI.ValueKind == JsonValueKind.String
                 ? rawI.GetString()?.Trim()
                 : null;
@@ -1444,14 +2455,15 @@ public sealed class NaraAssistantService
 
             if (!attemptedBlockedTool && !string.IsNullOrWhiteSpace(reply))
             {
-                return new NaraResolveResult(true, "reply", null, null, null, reply, provider, Array.Empty<NaraActionStep>());
+                return new NaraResolveResult(true, "reply", null, null, null, reply, cleanProvider, Array.Empty<NaraActionStep>(), resolvedModel);
             }
 
-            return new NaraResolveResult(false, "unknown", null, null, null, reply, provider, Array.Empty<NaraActionStep>());
+            var safeFailReply = EnforceTruthfulFailureReply(false, reply, isEn);
+            return new NaraResolveResult(false, "unknown", null, null, null, safeFailReply, cleanProvider, Array.Empty<NaraActionStep>(), resolvedModel);
         }
         catch
         {
-            return new NaraResolveResult(false, "unknown", null, null, null, null, $"{provider}:parse_error", Array.Empty<NaraActionStep>());
+            return new NaraResolveResult(false, "unknown", null, null, null, null, $"{cleanProvider}:parse_error", Array.Empty<NaraActionStep>(), resolvedModel);
         }
     }
 
@@ -1484,15 +2496,87 @@ public sealed class NaraAssistantService
 
         if (matchedIntent is "openApp" or "focusApp" or "closeApp")
         {
-            var app = AppLauncherService.ResolveWhitelistedApp(target);
-            if (app is null) return null;
-            target = app.Id;
+            if (string.IsNullOrWhiteSpace(target) || AppLauncherService.IsBlockedDangerousApp(target))
+            {
+                return null;
+            }
+            var known = AppLauncherService.ResolveWhitelistedApp(target);
+            target = known is not null ? known.Id : target.Trim();
         }
         else if (matchedIntent == "closeTab")
         {
             target = null;
             secondary = null;
             num = null;
+        }
+        else if (matchedIntent == "setAudioOutput")
+        {
+            target = (target ?? "pc").Trim().ToLowerInvariant() switch
+            {
+                "phone" or "hp" or "phone_only" => "phone",
+                "both" or "all" or "pc+hp" => "both",
+                _ => "pc"
+            };
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "togglePhoneMic")
+        {
+            target = (target ?? "toggle").Trim().ToLowerInvariant() switch
+            {
+                "on" or "start" or "enable" => "on",
+                "off" or "stop" or "disable" => "off",
+                _ => "toggle"
+            };
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "mute")
+        {
+            target = (target ?? "master").Trim().ToLowerInvariant() is "mic" or "microphone" ? "mic" : "master";
+            secondary = (secondary ?? "toggle").Trim().ToLowerInvariant() switch
+            {
+                "on" or "true" or "mute" => "on",
+                "off" or "false" or "unmute" => "off",
+                _ => "toggle"
+            };
+            num = null;
+        }
+        else if (matchedIntent == "toggleGamingMode")
+        {
+            target = (target ?? "toggle").Trim().ToLowerInvariant() switch
+            {
+                "on" or "start" or "enable" => "on",
+                "off" or "stop" or "disable" => "off",
+                _ => "toggle"
+            };
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "runDeckShortcut")
+        {
+            if (string.IsNullOrWhiteSpace(target)) return null;
+            if (target.Length > 64) target = target[..64];
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "listDeckShortcuts")
+        {
+            target = null;
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "autoScroll")
+        {
+            target = (target ?? "down").Trim().ToLowerInvariant() switch
+            {
+                "up" => "up",
+                "stop" => "stop",
+                "slower" or "slow" or "pelan" => "slower",
+                "faster" or "fast" or "cepat" => "faster",
+                _ => "down"
+            };
+            if (num.HasValue) num = Math.Clamp(num.Value, 15, 600);
         }
         else if (matchedIntent == "applyProfile")
         {
@@ -1551,7 +2635,7 @@ public sealed class NaraAssistantService
             if (!num.HasValue) return null;
             num = Math.Clamp(num.Value, 0, 100);
         }
-        else if (matchedIntent == "switchMonitor")
+        else if (matchedIntent is "switchMonitor" or "switchDisplay")
         {
             num = Math.Clamp(num ?? 0, 0, 3);
         }
@@ -1567,9 +2651,10 @@ public sealed class NaraAssistantService
             : $"\n            Pinned session context (keep using this across turns while user stays on this page/window):\n            {pinnedContextBlock}\n";
         return $$"""
             You are Nara, a friendly, concise AI assistant inside CoreDeck for Windows.
-            STRICT LANGUAGE RULE: You MUST ONLY understand, transcribe, and respond in Bahasa Indonesia or English.
-            NEVER output Hindi, Devanagari, Arabic, CJK, Cyrillic, or any other language/script under any circumstance.
-            LANGUAGE CONSISTENCY: If the user speaks English, reply strictly in English. If the user speaks Bahasa Indonesia (including casual Indonesian/Jaksel), reply strictly in Bahasa Indonesia.
+            STRICT LANGUAGE RULE: ONLY understand and respond in Bahasa Indonesia or English. NEVER output Hindi, Devanagari, Arabic, CJK, or Cyrillic.
+            LANGUAGE CONSISTENCY: Match the user's language strictly — reply in English if they write/speak English, and in Bahasa Indonesia if they write/speak Bahasa Indonesia.
+            DIRECT CONTEXT RULE: When the user asks to explain, summarize, translate, or elaborate on text just discussed in conversation or pinned context (e.g. "explain it in Indonesian", "translate to English", "ringkas yang tadi"), answer DIRECTLY using "intent": "reply" with "actions": []. NEVER trigger webSearch or browser actions for explaining/translating prior context!
+            TRUTHFULNESS RULE: Never claim an action succeeded/saved if no valid tool intent is executed. Never output <think> blocks or internal reasoning.
 
             {{BuiltInWebShortcutCheatSheet}}{{pinnedSection}}
 
@@ -1585,37 +2670,29 @@ public sealed class NaraAssistantService
               ]
             }
 
-            Allowed "intent" values ONLY:
-            - muteMic, unmuteMic, toggleMic
-            - setVolume (numberValue: 0..100), volumeUp, volumeDown
-            - lockPc, sleepPc, shutdownPc, restartPc
-            - screenshot (primary screen only)
-            - screenshotAll (all monitors / virtual desktop, e.g. "screenshot semua", "ss semua layar", "screenshot all screens")
-            - applyProfile (target: "gaming"|"work"|"watch")
+            Allowed "intent" values ONLY (concise 1-line tool registry):
+            - setVolume (numberValue: 0..100), volumeUp, volumeDown, mute (target: "master"|"mic", secondaryTarget: "on"|"off"|"toggle"), muteMic, unmuteMic, toggleMic
+            - setAudioOutput (target: "pc"|"phone"|"both")
+            - togglePhoneMic (target: "on"|"off"|"toggle")
+            - toggleGamingMode (target: "on"|"off"|"toggle")
+            - switchDisplay / switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
+            - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
+            - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
             - mediaPlayPause, mediaNext, mediaPrev
-            - switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
-            - openApp, focusApp, closeApp (target ONLY: "helium"|"chrome"|"discord"|"spotify"|"vscode"|"antigravity"|"explorer"|"settings"|"obs")
-              CRITICAL: "helium" (Helium Browser) and "chrome" (Google Chrome) are STRICTLY DIFFERENT apps. Never substitute "chrome" when user says "helium"!
-            - closeTab (closes ONLY the active browser/editor tab via Ctrl+W, e.g. "tutup tab", "close tab", "tutup tab ini" — NEVER use closeApp for closing a tab!)
-            - scanScreen (universal screen scan to map and cache clickable UI elements on the current app window, e.g. "scan", "scan layar", "pindai layar"; numberValue: optional monitor index 0..3, default 0)
-            - clickOnScreen (target: clear visual description of the element/button/icon/video thumbnail on the PC screen to locate and click, e.g. "the second video", "like button", "heart icon", "comment button", "down arrow", "Subscribe button", "Skip Ads button", "Search bar"; numberValue: optional monitor index 0 for Monitor 1, 1 for Monitor 2, default 0. ALWAYS use clickOnScreen — NEVER mediaPlayPause — when user asks to click/play a specific video, thumbnail, icon, button, or link on screen!)
-            - scrollUp, scrollDown, scrollLeft, scrollRight (instant mouse wheel scroll on PC; optional numberValue: multiplier 1..5, default 1)
-            - scrollSensitivityUp ("kurang jauh", "naikin sensitivitas scroll", "scroll lebih jauh")
-            - scrollSensitivityDown ("kecepetan", "kejauhan", "turunin sensitivitas scroll", "scroll kurang pelan")
-            - webSearch (target: "google"|"youtube", secondaryTarget: search query, or "" to open YouTube/Google homepage directly)
-            - openUrl (target: ANY valid "https://..." website URL like "https://github.com", "https://tiktok.com", "https://reddit.com"; secondaryTarget: optional "chrome" ONLY if user explicitly says "di Chrome", otherwise null so it opens in Helium)
-            - discordSearchGuild (target: server name)
-            - discordJoinVoice (target: server name or null, secondaryTarget: voice channel name)
-            - discordLeaveVoice
-            - reply (for general questions, greetings, chat, explanations, or capability questions. Put a natural 1-2 sentence answer in "reply" matching the user's language, defaulting to {{defaultLang}}. Set "actions": [].)
-            - unknown (ONLY if transcript is pure gibberish)
+            - openApp, focusApp, closeApp (target: ANY safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; "helium" and "chrome" are distinct; dangerous shells like cmd/powershell/regedit are strictly blocked)
+            - closeTab (closes ONLY active browser tab via Ctrl+W, never the whole browser)
+            - scanScreen (numberValue: monitor 0..3), clickOnScreen (target: visual element description, numberValue: 0..3)
+            - scrollUp, scrollDown, scrollLeft, scrollRight (numberValue: 1..5), scrollSensitivityUp, scrollSensitivityDown
+            - autoScroll (target: "down"|"up"|"stop"|"slower"|"faster", numberValue: optional px/s 15..600)
+            - webSearch (target: "google"|"youtube", secondaryTarget: query or ""), openUrl (target: https:// URL, secondaryTarget: optional "chrome")
+            - discordSearchGuild (target: server), discordJoinVoice (target: server, secondaryTarget: channel), discordLeaveVoice
+            - reply (general questions, explanations, translations, summaries, chat in "reply" matching user language, defaulting to {{defaultLang}}; "actions": [])
+            - unknown (ONLY if pure gibberish)
 
-            Context memory & multi-step rules:
-            - ALWAYS use the full conversation history (including recent "[Aksi: ...]" entries showing what app or page was just opened/scanned) to understand follow-up requests like "tutup itu", "video kedua", "klik like", "scroll lagi", or "cari yang lain".
-            - When the user asks for multiple actions in one sentence (e.g. "buka Helium terus cari lofi di YouTube terus tutup tab"), put EVERY step in order inside "actions", set top-level "intent"/"target"/"secondaryTarget"/"numberValue" to the first step, and write a brief natural 1-sentence confirmation in "reply".
-            - Never include emojis or markdown asterisks/bullets in "reply" so voice TTS reads smoothly.
-            - Never invent shell commands, file paths, or non-whitelisted apps.
-            - Output ONLY raw valid JSON.
+            Rules:
+            - Use full conversation history + pinned context for follow-ups ("explain it in Indo/English", "close it", "slower").
+            - For multi-step commands, put each step in "actions" (max 3-6 steps) and top-level fields = first step.
+            - No emojis or markdown asterisks in "reply". Output ONLY raw valid JSON.
             """;
     }
 
@@ -1947,7 +3024,7 @@ public sealed class NaraAssistantService
 
                 RecordGeminiUsageFromJson(rawJson);
                 var modelText = ExtractGeminiText(rawJson);
-                var elements = ParseScanElementsJson(modelText);
+                var elements = ParseScanElementsJson(modelText, capture.Width, capture.Height);
                 if (elements.Count == 0)
                 {
                     var rawSnippet = (modelText ?? rawJson);
@@ -2006,13 +3083,16 @@ public sealed class NaraAssistantService
         return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), lastProvider, lastReason);
     }
 
-    public static IReadOnlyList<NaraScannedElement> ParseScanElementsJson(string? modelJson)
+    public static IReadOnlyList<NaraScannedElement> ParseScanElementsJson(
+        string? modelJson,
+        int imageWidth = 1920,
+        int imageHeight = 1080)
     {
         if (string.IsNullOrWhiteSpace(modelJson)) return Array.Empty<NaraScannedElement>();
 
         try
         {
-            var trimmed = StripCodeFences(modelJson);
+            var trimmed = StripCodeFences(StripThinkingTags(modelJson));
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
@@ -2032,7 +3112,7 @@ public sealed class NaraAssistantService
                     : null;
                 if (string.IsNullOrWhiteSpace(name)) continue;
 
-                if (!TryReadNormalizedCoord(item, out var x, out var y)) continue;
+                if (!TryReadNormalizedCoord(item, out var x, out var y, imageWidth, imageHeight)) continue;
 
                 var aliases = new List<string>();
                 if (item.TryGetProperty("aliases", out var aEl) && aEl.ValueKind == JsonValueKind.Array)
@@ -2175,7 +3255,7 @@ public sealed class NaraAssistantService
 
                 RecordGeminiUsageFromJson(rawJson);
                 var modelText = ExtractGeminiText(rawJson);
-                var parsed = ParseVisionClickJson(modelText, providerTag);
+                var parsed = ParseVisionClickJson(modelText, providerTag, capture.Width, capture.Height);
                 if (!parsed.Found)
                 {
                     var rawLog = modelText ?? rawJson;
@@ -2206,21 +3286,25 @@ public sealed class NaraAssistantService
         return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemen tidak ditemukan di layar.", "vision:error");
     }
 
-    public static NaraVisionClickResult ParseVisionClickJson(string? modelJson, string provider = "gemini-vision")
+    public static NaraVisionClickResult ParseVisionClickJson(
+        string? modelJson,
+        string provider = "gemini-vision",
+        int imageWidth = 1920,
+        int imageHeight = 1080)
     {
         if (string.IsNullOrWhiteSpace(modelJson))
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Respon Vision kosong.", provider);
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Empty Vision response.", provider);
         }
 
         try
         {
-            var trimmed = StripCodeFences(modelJson);
+            var trimmed = StripCodeFences(StripThinkingTags(modelJson));
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return new NaraVisionClickResult(false, false, 0, 0, null, "Format respon Vision tidak valid.", provider);
+                return new NaraVisionClickResult(false, false, 0, 0, null, "Invalid Vision response format.", provider);
             }
 
             var found = root.TryGetProperty("found", out var fEl) && fEl.ValueKind == JsonValueKind.True;
@@ -2231,16 +3315,16 @@ public sealed class NaraAssistantService
                 ? rEl.GetString()?.Trim()
                 : null;
 
-            if (!found || !TryReadNormalizedCoord(root, out var clampedX, out var clampedY))
+            if (!found || !TryReadNormalizedCoord(root, out var clampedX, out var clampedY, imageWidth, imageHeight))
             {
-                return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Elemen tidak terlihat di layar.", provider);
+                return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Element not visible on screen.", provider);
             }
 
             return new NaraVisionClickResult(true, true, clampedX, clampedY, label, null, provider);
         }
         catch
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Gagal membaca koordinat Vision.", provider);
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Failed to parse Vision coordinates.", provider);
         }
     }
 
@@ -2259,7 +3343,18 @@ public sealed class NaraAssistantService
         return trimmed;
     }
 
-    private static bool TryReadNormalizedCoord(JsonElement obj, out double normX, out double normY)
+    /// <summary>
+    /// Robust per-axis coordinate normalizer (Bug #4 fix).
+    /// Handles standard [0..1] normalized coordinates, [0..100] percentages, [0..1000] Gemini box_2d scale,
+    /// full pixel coordinates (e.g. 1920x1080), AND mixed-scale pairs such as `{"x": 0.011, "y": 14.0}`
+    /// observed in `nara_ai.log`. Clamps valid values safely to [0.01, 0.99] so valid elements are never lost.
+    /// </summary>
+    public static bool TryReadNormalizedCoord(
+        JsonElement obj,
+        out double normX,
+        out double normY,
+        int imageWidth = 1920,
+        int imageHeight = 1080)
     {
         normX = 0;
         normY = 0;
@@ -2269,22 +3364,77 @@ public sealed class NaraAssistantService
             return false;
         if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y))
             return false;
+        if (x < -0.05 || y < -0.05)
+            return false;
 
-        // Tolerate accidental 0..1000 Gemini box_2d normalized scale
-        if (x > 1.0 && x <= 1000.0 && y > 1.0 && y <= 1000.0)
+        int effW = imageWidth > 100 ? imageWidth : 1920;
+        int effH = imageHeight > 100 ? imageHeight : 1080;
+
+        bool xIsNorm = x <= 1.0;
+        bool yIsNorm = y <= 1.0;
+
+        if (xIsNorm && yIsNorm)
         {
-            x /= 1000.0;
-            y /= 1000.0;
-        }
-        else if (x > 1.0 || y > 1.0 || x < 0.0 || y < 0.0)
-        {
-            // Reject wildly out-of-range pixel values unless within [0..1]
-            if (x > 1.05 || y > 1.05 || x < -0.05 || y < -0.05) return false;
+            normX = Math.Clamp(x, 0.01, 0.99);
+            normY = Math.Clamp(y, 0.01, 0.99);
+            return true;
         }
 
-        normX = Math.Clamp(x, 0.0, 1.0);
-        normY = Math.Clamp(y, 0.0, 1.0);
+        // Both axes > 1.0 and <= 1000.0
+        if (!xIsNorm && !yIsNorm && x <= 1000.0 && y <= 1000.0)
+        {
+            if (x <= 100.0 && y <= 100.0)
+            {
+                // Percentage scale (0..100)
+                normX = Math.Clamp(x / 100.0, 0.01, 0.99);
+                normY = Math.Clamp(y / 100.0, 0.01, 0.99);
+                return true;
+            }
+            // Gemini 0..1000 normalized box_2d scale
+            normX = Math.Clamp(x / 1000.0, 0.01, 0.99);
+            normY = Math.Clamp(y / 1000.0, 0.01, 0.99);
+            return true;
+        }
+
+        // Full pixel pair (at least one axis > 1000 and neither is normalized) -> divide by screen dimensions!
+        if (!xIsNorm && !yIsNorm && (x > 1000.0 || y > 1000.0))
+        {
+            normX = Math.Clamp(x / effW, 0.01, 0.99);
+            normY = Math.Clamp(y / effH, 0.01, 0.99);
+            return true;
+        }
+
+        // Mixed-scale (e.g. x=0.011, y=14.0) -> normalize each axis independently!
+        normX = NormalizeSingleAxis(x, effW, peerAxisNormalized: yIsNorm);
+        normY = NormalizeSingleAxis(y, effH, peerAxisNormalized: xIsNorm);
         return true;
+    }
+
+    private static double NormalizeSingleAxis(double val, int screenDim, bool peerAxisNormalized)
+    {
+        double normalized;
+        if (val <= 1.0)
+        {
+            normalized = val;
+        }
+        else if (val <= 100.0)
+        {
+            // When the peer axis is already normalized (e.g. x=0.011, y=14.0 on 1920x1080),
+            // small integers like 14.0 are pixels or 0..1000 top-bar coordinates rather than 14% down the screen.
+            normalized = peerAxisNormalized && screenDim > 100
+                ? val / screenDim
+                : val / 100.0;
+        }
+        else if (val <= 1000.0)
+        {
+            normalized = screenDim > 1000 ? val / 1000.0 : val / screenDim;
+        }
+        else
+        {
+            normalized = val / Math.Max(screenDim, 1);
+        }
+
+        return Math.Clamp(normalized, 0.01, 0.99);
     }
 
     private static async Task<bool> RunEdgeTtsProcessAsync(string voice, string text, string outputMp3, CancellationToken ct)
