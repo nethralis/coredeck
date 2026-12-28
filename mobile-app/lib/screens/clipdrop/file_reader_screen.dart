@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../widgets/glass_surface.dart';
+
 /// Clean in-app document reader for `.txt`, `.md`, `.json`, `.log`, `.csv`, `.xml`, code, and `.pdf`
 /// files opened from Files -> Browse PC.
 class FileReaderScreen extends StatefulWidget {
@@ -137,51 +139,50 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: Container(
+                child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 380),
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: theme.cardColor,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: theme.dividerColor),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.picture_as_pdf_rounded, size: 48, color: accent),
-                      const SizedBox(height: 12),
-                      Text(
-                        widget.fileName,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Dokumen PDF (${_formatSize(widget.bytes.length)}) siap dibuka dengan viewer PDF bawaan HP atau disimpan lokal.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _busy ? null : () => _downloadOrShare(share: false),
-                              icon: const Icon(Icons.download_rounded, size: 17),
-                              label: const Text('Download'),
+                  child: GlassSurface(
+                    enableBlur: false,
+                    borderRadius: BorderRadius.circular(18),
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.picture_as_pdf_rounded, size: 48, color: accent),
+                        const SizedBox(height: 12),
+                        Text(
+                          widget.fileName,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Dokumen PDF (${_formatSize(widget.bytes.length)}) siap dibuka dengan viewer PDF HP atau disimpan lokal.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _busy ? null : () => _downloadOrShare(share: false),
+                                icon: const Icon(Icons.download_rounded, size: 17),
+                                label: const Text('Download'),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: _busy ? null : () => _downloadOrShare(share: true),
-                              icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                              label: const Text('Buka / Share'),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _busy ? null : () => _downloadOrShare(share: true),
+                                icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                                label: const Text('Buka / Share'),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

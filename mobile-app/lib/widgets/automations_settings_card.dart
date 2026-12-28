@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
 import '../core/native_media_bridge.dart';
+import 'glass_dialog.dart';
 
 /// Settings -> Automations section with ON/OFF toggles + 1-sentence plain Indonesian descriptions
 /// for all PC automations, plus quick actions for Duplicate Tabs & Smart Read Later.
@@ -99,14 +100,11 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
   }
 
   void _openReadLaterSheet() {
-    showModalBottomSheet<void>(
+    showGlassBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
+      showDragHandle: false,
       builder: (_) => _ReadLaterSheet(connectionManager: widget.connectionManager),
     );
   }

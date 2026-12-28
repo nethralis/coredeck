@@ -5,26 +5,19 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/deck_service.dart';
+import '../../widgets/glass_dialog.dart';
 
 Future<void> showDiscordControlSheet(
   BuildContext context,
   DeckService deckService, {
   String? initialGuildQuery,
 }) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.88,
-      child: _DiscordSheetBody(
-        deckService: deckService,
-        initialGuildQuery: initialGuildQuery,
-      ),
+    heightFactor: 0.88,
+    builder: (_) => _DiscordSheetBody(
+      deckService: deckService,
+      initialGuildQuery: initialGuildQuery,
     ),
   );
 }
@@ -381,7 +374,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Discord IPC adalah koneksi lokal langsung ke aplikasi Discord desktop di PC kamu. Kamu tidak perlu login ulang akun Discord di CoreDeck — semua perintah berjalan lokal dan aman di PC sendiri.',
+                      'Discord IPC adalah koneksi lokal langsung ke aplikasi Discord desktop di PC. Kamu tidak perlu login ulang akun Discord di CoreDeck, karena semua perintah berjalan lokal di PC sendiri.',
                       style: TextStyle(fontSize: 12, color: muted, height: 1.4),
                     ),
                     const SizedBox(height: 12),
@@ -812,11 +805,10 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                       padding: const EdgeInsets.fromLTRB(16, 6, 16, 18),
                                       children: [
                                         Text(
-                                          'VOICE CHANNELS (${voiceChannels.length})',
+                                          'Voice Channels (${voiceChannels.length})',
                                           style: TextStyle(
-                                            fontSize: 11,
+                                            fontSize: 12.5,
                                             fontWeight: FontWeight.w600,
-                                            letterSpacing: 0.6,
                                             color: theme.colorScheme.secondary,
                                           ),
                                         ),
@@ -878,11 +870,10 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                         if (textChannels.isNotEmpty) ...[
                                           const SizedBox(height: 10),
                                           Text(
-                                            'TEXT CHANNELS (${textChannels.length})',
+                                            'Text Channels (${textChannels.length})',
                                             style: TextStyle(
-                                              fontSize: 11,
+                                              fontSize: 12.5,
                                               fontWeight: FontWeight.w600,
-                                              letterSpacing: 0.6,
                                               color: theme.colorScheme.secondary,
                                             ),
                                           ),

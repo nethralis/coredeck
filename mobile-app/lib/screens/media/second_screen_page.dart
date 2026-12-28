@@ -1007,42 +1007,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     await _initAndConnect();
   }
 
-  Future<void> _cycleFitMode() async {
-    final next = switch (_fitMode) {
-      DisplayFitMode.fit => DisplayFitMode.fill,
-      DisplayFitMode.fill => DisplayFitMode.stretch,
-      DisplayFitMode.stretch => DisplayFitMode.fit,
-    };
-    HapticFeedback.selectionClick();
-    _resetZoom();
-    setState(() => _fitMode = next);
-    _recomputeAndPushVideoBounds(forceNotify: true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _recomputeAndPushVideoBounds(forceNotify: true);
-    });
-    _scheduleToolbarAutoHide();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefFitModeKey, next.name);
-  }
-
-  Future<void> _cycleFpsOverride() async {
-    final next = switch (_fpsOverride) {
-      DisplayFpsOverride.auto => DisplayFpsOverride.fps30,
-      DisplayFpsOverride.fps30 => DisplayFpsOverride.fps60,
-      DisplayFpsOverride.fps60 => DisplayFpsOverride.auto,
-    };
-    HapticFeedback.selectionClick();
-    setState(() => _fpsOverride = next);
-    _scheduleToolbarAutoHide();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefFpsOverrideKey, next.name);
-    final nextProfile = _resolveStreamProfile();
-    await _openStream(
-      _selectedDisplay,
-      transitionLabel: 'Mengatur ${nextProfile.fps} FPS...',
-    );
-  }
-
   ({int fps, int maxWidth, int quality, int bitrateKbps, String label}) _resolveStreamProfile() {
     final isUsb = widget.connectionManager.status.mode == TransportMode.usb;
     final useHigh60 = switch (_fpsOverride) {
@@ -1246,15 +1210,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
 
     try {
-      final ws = await _mediaService.connectDisplayStream(
-        displayIndex: displayIndex,
-        maxWidth: profile.maxWidth,
-        quality: profile.quality,
-        fps: profile.fps,
-        bitrateKbps: profile.bitrateKbps,
-        codec: _preferH264 ? 'h264' : 'mjpeg',
-        engine: profile.fps >= 45 ? 'qsv' : 'auto',
-        gpuMode: _gpuMode.name,
+      final baseUrl = widget.connectionManager.status.activeBaseUrl;
+      final creds = widget.connectionManager.credentials;
+      if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
+        throw Exception('PC sedang offline.');
+      }
+      final resolvedTransport =
+          widget.connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan';
+      final codecParam = _preferH264 ? 'h264' : 'mjpeg';
+      final engineParam = profile.fps >= 45 ? 'qsv' : 'auto';
+      final streamPath =
+          '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=true&autoExtend=true&transport=$resolvedTransport';
+      final ws = await widget.connectionManager.apiClient.connectSignedSocket(
+        baseUrl: baseUrl,
+        pathAndQuery: streamPath,
+        creds: creds,
       );
       _ws = ws;
       _wsSub = ws.stream.listen(
@@ -1554,38 +1524,334 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
+  static const Color _frostedGlassFill = Color.fromRGBO(16, 19, 26, 0.88);
+  static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
+
+  Future<void> _setFitMode(DisplayFitMode next) async {
+    if (_fitMode == next) return;
+    HapticFeedback.selectionClick();
+    _resetZoom();
+    setState(() => _fitMode = next);
+    _recomputeAndPushVideoBounds(forceNotify: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _recomputeAndPushVideoBounds(forceNotify: true);
+    });
+    _scheduleToolbarAutoHide();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefFitModeKey, next.name);
+  }
+
+  Future<void> _setFpsOverride(DisplayFpsOverride next) async {
+    if (_fpsOverride == next) return;
+    HapticFeedback.selectionClick();
+    setState(() => _fpsOverride = next);
+    _scheduleToolbarAutoHide();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefFpsOverrideKey, next.name);
+    final nextProfile = _resolveStreamProfile();
+    await _openStream(
+      _selectedDisplay,
+      transitionLabel: 'Mengatur ${nextProfile.fps} FPS...',
+    );
+  }
+
+  Future<T?> _showFrostedAnchoredMenu<T>({
+    required BuildContext triggerContext,
+    required double menuWidth,
+    required List<({T value, String title, String? subtitle, bool selected})> items,
+    required Color accent,
+  }) async {
+    final box = triggerContext.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final mq = MediaQuery.of(context);
+    final origin = box.localToGlobal(Offset.zero);
+    final size = box.size;
+    final double left = origin.dx
+        .clamp(12.0, math.max(12.0, mq.size.width - menuWidth - 12.0))
+        .toDouble();
+    final double estHeight = items.length * 46.0 + 16.0;
+    final double belowTop = origin.dy + size.height + 6.0;
+    final double top = (belowTop + estHeight <= mq.size.height - 12.0)
+        ? belowTop
+        : math.max(12.0, origin.dy - estHeight - 6.0);
+
+    _monitorMenuOpen = true;
+    _toolbarAutoHideTimer?.cancel();
+    final result = await showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Tutup menu',
+      barrierColor: Colors.black.withValues(alpha: 0.24),
+      transitionDuration: const Duration(milliseconds: 170),
+      pageBuilder: (ctx, _, __) {
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              width: menuWidth,
+              child: RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: _frostedGlassFill,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            width: 1,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.56),
+                              blurRadius: 24,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final item in items)
+                              TactilePress(
+                                pressedScale: 0.97,
+                                haptic: TactileHaptic.selection,
+                                onTap: () => Navigator.of(ctx).pop(item.value),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  margin: const EdgeInsets.symmetric(vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: item.selected
+                                        ? accent.withValues(alpha: 0.15)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: item.selected
+                                          ? accent.withValues(alpha: 0.42)
+                                          : Colors.transparent,
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              item.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: item.selected ? accent : Colors.white,
+                                                fontSize: 12.5,
+                                                fontWeight: item.selected
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w500,
+                                              ),
+                                            ),
+                                            if (item.subtitle != null &&
+                                                item.subtitle!.isNotEmpty) ...[
+                                              const SizedBox(height: 1),
+                                              Text(
+                                                item.subtitle!,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Color(0xFF94A3B8),
+                                                  fontSize: 10.5,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      if (item.selected) ...[
+                                        const SizedBox(width: 6),
+                                        Icon(Icons.check_rounded, size: 15, color: accent),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      transitionBuilder: (ctx, anim, _, child) {
+        final curved = CurvedAnimation(parent: anim, curve: _emilEaseOut);
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
+            alignment: Alignment.topLeft,
+            child: child,
+          ),
+        );
+      },
+    );
+    _monitorMenuOpen = false;
+    _scheduleToolbarAutoHide();
+    return result;
+  }
+
   Future<void> _confirmExitSecondScreen() async {
     if (!mounted) return;
-    final shouldExit = await showDialog<bool>(
+    _toolbarAutoHideTimer?.cancel();
+    final accent = Theme.of(context).colorScheme.primary;
+    final shouldExit = await showGeneralDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF14161B),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Color(0xFF23262F)),
-        ),
-        title: const Text(
-          'Keluar dari Monitor?',
-          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        content: const Text(
-          'Stream layar ke HP akan dihentikan.',
-          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Batal'),
+      barrierDismissible: true,
+      barrierLabel: 'Batal',
+      barrierColor: Colors.black.withValues(alpha: 0.56),
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (ctx, _, __) {
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                      decoration: BoxDecoration(
+                        color: _frostedGlassFill,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                          width: 1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.60),
+                            blurRadius: 28,
+                            offset: const Offset(0, 14),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Keluar dari Monitor?',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Stream layar ke HP akan dihentikan dan tampilan PC dikembalikan.',
+                            style: TextStyle(
+                              color: Color(0xFF94A3B8),
+                              fontSize: 12.5,
+                              height: 1.4,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TactilePress(
+                                pressedScale: 0.96,
+                                haptic: TactileHaptic.selection,
+                                onTap: () => Navigator.of(ctx).pop(false),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.07),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(alpha: 0.12),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    'Batal',
+                                    style: TextStyle(
+                                      color: Color(0xFFE2E8F0),
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TactilePress(
+                                pressedScale: 0.96,
+                                haptic: TactileHaptic.selection,
+                                onTap: () => Navigator.of(ctx).pop(true),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    'Keluar',
+                                    style: TextStyle(
+                                      color: Color(0xFF05070B),
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Keluar'),
+        );
+      },
+      transitionBuilder: (ctx, anim, _, child) {
+        final curved = CurvedAnimation(parent: anim, curve: _emilEaseOut);
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
+            child: child,
           ),
-        ],
-      ),
+        );
+      },
     );
     if (shouldExit == true && mounted) {
       Navigator.of(context).pop();
+    } else if (mounted) {
+      _scheduleToolbarAutoHide();
     }
   }
 
@@ -1968,108 +2234,146 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final active = _displays[safeIdx];
     final shortTag = 'Mon ${active.index + 1}';
 
-    return PopupMenuButton<int>(
-      tooltip: 'Pilih Monitor',
-      color: const Color(0xFF14161B),
-      elevation: 10,
-      offset: const Offset(0, 34),
-      constraints: const BoxConstraints(minWidth: 192, maxWidth: 212),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(11),
-        side: const BorderSide(color: Color(0xFF23262F), width: 1),
-      ),
-      onOpened: () {
-        _monitorMenuOpen = true;
-        _toolbarAutoHideTimer?.cancel();
-      },
-      onCanceled: () {
-        _monitorMenuOpen = false;
-        _scheduleToolbarAutoHide();
-      },
-      onSelected: (idx) {
-        _monitorMenuOpen = false;
-        HapticFeedback.selectionClick();
-        _switchDisplay(idx);
-        _scheduleToolbarAutoHide();
-      },
-      itemBuilder: (_) => [
-        for (final d in _displays)
-          PopupMenuItem<int>(
-            value: d.index,
-            height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-              decoration: BoxDecoration(
-                color: d.index == safeIdx
-                    ? const Color(0xFF10B981).withValues(alpha: 0.12)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: d.index == safeIdx
-                      ? const Color(0xFF10B981).withValues(alpha: 0.4)
-                      : Colors.transparent,
-                  width: 1,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Monitor ${d.index + 1} (${d.isPrimary ? "Utama" : (d.isVirtualLikely ? "Virtual" : "Eksternal")})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: d.index == safeIdx ? const Color(0xFF10B981) : Colors.white,
-                            fontSize: 12.5,
-                            fontWeight: d.index == safeIdx ? FontWeight.w700 : FontWeight.w500,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          '${d.width}×${d.height}',
-                          style: const TextStyle(
-                            color: Color(0xFF94A3B8),
-                            fontSize: 10.5,
-                          ),
-                        ),
-                      ],
-                    ),
+    return Builder(
+      builder: (triggerCtx) => Tooltip(
+        message: 'Pilih Monitor',
+        child: TactilePress(
+          pressedScale: 0.95,
+          haptic: TactileHaptic.selection,
+          onTap: () async {
+            final selected = await _showFrostedAnchoredMenu<int>(
+              triggerContext: triggerCtx,
+              menuWidth: 214,
+              accent: accent,
+              items: [
+                for (final d in _displays)
+                  (
+                    value: d.index,
+                    title:
+                        'Monitor ${d.index + 1} (${d.isPrimary ? "Utama" : (d.isVirtualLikely ? "Virtual" : "Eksternal")})',
+                    subtitle: '${d.width}x${d.height}',
+                    selected: d.index == safeIdx,
                   ),
-                  if (d.index == safeIdx) ...[
-                    const SizedBox(width: 6),
-                    const Icon(Icons.check_rounded, size: 15, color: Color(0xFF10B981)),
-                  ],
-                ],
-              ),
+              ],
+            );
+            if (selected != null && mounted) {
+              _switchDisplay(selected);
+            }
+          },
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  shortTag,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: Color(0xFF94A3B8),
+                ),
+              ],
             ),
           ),
-      ],
-      child: Container(
-        height: 28,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              shortTag,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+
+  Widget _buildFitPicker(Color accent) {
+    return Builder(
+      builder: (triggerCtx) => _CompactToolbarChip(
+        label: DisplayTouchMapper.labelForFit(_fitMode),
+        highlighted: false,
+        accent: accent,
+        onTap: () async {
+          final picked = await _showFrostedAnchoredMenu<DisplayFitMode>(
+            triggerContext: triggerCtx,
+            menuWidth: 168,
+            accent: accent,
+            items: [
+              (
+                value: DisplayFitMode.fit,
+                title: 'Fit',
+                subtitle: '16:9 utuh',
+                selected: _fitMode == DisplayFitMode.fit,
               ),
-            ),
-            const SizedBox(width: 2),
-            const Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: Color(0xFF94A3B8)),
-          ],
+              (
+                value: DisplayFitMode.fill,
+                title: 'Fill',
+                subtitle: 'Penuhi layar',
+                selected: _fitMode == DisplayFitMode.fill,
+              ),
+              (
+                value: DisplayFitMode.stretch,
+                title: 'Stretch',
+                subtitle: 'Regangkan penuh',
+                selected: _fitMode == DisplayFitMode.stretch,
+              ),
+            ],
+          );
+          if (picked != null && mounted) {
+            await _setFitMode(picked);
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildFpsPicker(String label, Color accent) {
+    return Builder(
+      builder: (triggerCtx) => Tooltip(
+        message: _perfSummary.isNotEmpty
+            ? '$_activeEngineName ($_activeCodecLabel) | $_perfSummary'
+            : (_activeEngineName.isEmpty
+                ? 'FPS & Codec ($_activeCodecLabel)'
+                : 'Engine: $_activeEngineName ($_activeCodecLabel)'),
+        child: _CompactToolbarChip(
+          label: label,
+          highlighted: false,
+          accent: accent,
+          onTap: () async {
+            final picked = await _showFrostedAnchoredMenu<DisplayFpsOverride>(
+              triggerContext: triggerCtx,
+              menuWidth: 176,
+              accent: accent,
+              items: [
+                (
+                  value: DisplayFpsOverride.auto,
+                  title: 'Auto',
+                  subtitle: 'USB 60 / LAN 30',
+                  selected: _fpsOverride == DisplayFpsOverride.auto,
+                ),
+                (
+                  value: DisplayFpsOverride.fps30,
+                  title: '30 FPS',
+                  subtitle: 'Hemat baterai',
+                  selected: _fpsOverride == DisplayFpsOverride.fps30,
+                ),
+                (
+                  value: DisplayFpsOverride.fps60,
+                  title: '60 FPS',
+                  subtitle: 'Responsif penuh',
+                  selected: _fpsOverride == DisplayFpsOverride.fps60,
+                ),
+              ],
+            );
+            if (picked != null && mounted) {
+              await _setFpsOverride(picked);
+            }
+          },
         ),
       ),
     );
@@ -2301,12 +2605,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     const cyan = Color(0xFF22D3EE);
     const mutedRed = Color(0xFFF87171);
 
+    final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
     final double targetW = _audioSectionExpanded ? 256.0 : 232.0;
     final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
     final double panelRight = safeVideo.right - 8.0;
     final double panelLeft = (panelRight - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
-    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 340.0);
-    final double panelH = math.min(panelMaxH, _audioSectionExpanded ? 316.0 : 196.0);
+    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 356.0);
+    final double baseH = _audioSectionExpanded ? 316.0 : 196.0;
+    final double panelH = math.min(panelMaxH, baseH + (micLoopbackRowVisible ? 38.0 : 0.0));
     final double panelTop =
         (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
       safeVideo.top + 6.0,
@@ -2316,7 +2622,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 180),
-      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+      curve: _emilEaseOut,
       left: panelLeft,
       top: panelTop,
       width: panelW,
@@ -2330,13 +2636,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               color: Colors.transparent,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
-                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                curve: _emilEaseOut,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: const Color(0xE610131A),
+                  color: _frostedGlassFill,
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
+                    color: Colors.white.withValues(alpha: 0.14),
                     width: 1,
                   ),
                   boxShadow: [
@@ -2353,7 +2659,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Mini Header
+                      // Mini Header (NO Tutup button: tap display outside drawer to dismiss smoothly)
                       Row(
                         children: [
                           const Expanded(
@@ -2388,29 +2694,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   color: _audioSectionExpanded
                                       ? accent
                                       : const Color(0xFF94A3B8),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          TactilePress(
-                            pressedScale: 0.94,
-                            onTap: () {
-                              _endMonitorAltTab();
-                              setState(() {
-                                _rightUtilityOpen = false;
-                                _audioSectionExpanded = false;
-                              });
-                              _scheduleToolbarAutoHide();
-                            },
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                              child: Text(
-                                'Tutup',
-                                style: TextStyle(
-                                  color: Color(0xFF94A3B8),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
@@ -2506,6 +2789,75 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           ),
                         ],
                       ),
+
+                      // Subtle Phone Mic Loopback indicator/toggle (ONLY when Phone Mic is active)
+                      if (phoneMicCtrl != null)
+                        AnimatedBuilder(
+                          animation: phoneMicCtrl,
+                          builder: (_, __) {
+                            if (!phoneMicCtrl.isActive) {
+                              return const SizedBox.shrink();
+                            }
+                            final loopbackOn = phoneMicCtrl.loopbackEnabled;
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: TactilePress(
+                                enabled: !phoneMicCtrl.isLoopbackBusy,
+                                pressedScale: 0.97,
+                                haptic: TactileHaptic.selection,
+                                onTap: () => phoneMicCtrl.setLoopback(!loopbackOn),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: _emilEaseOut,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: loopbackOn
+                                        ? cyan.withValues(alpha: 0.14)
+                                        : Colors.white.withValues(alpha: 0.05),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: loopbackOn
+                                          ? cyan.withValues(alpha: 0.50)
+                                          : Colors.white.withValues(alpha: 0.10),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.hearing_rounded,
+                                        size: 13.5,
+                                        color: loopbackOn ? cyan : const Color(0xFF94A3B8),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      const Expanded(
+                                        child: Text(
+                                          'Loopback',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Color(0xFFE2E8F0),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        loopbackOn ? 'On' : 'Off',
+                                        style: TextStyle(
+                                          color: loopbackOn ? cyan : const Color(0xFF94A3B8),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
 
                       const SizedBox(height: 10),
 
@@ -3675,12 +4027,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                   onTap: _toggleInputMode,
                                                 ),
                                                 _buildToolbarDivider(),
-                                                _CompactToolbarChip(
-                                                  label: DisplayTouchMapper.labelForFit(_fitMode),
-                                                  highlighted: false,
-                                                  accent: accent,
-                                                  onTap: _cycleFitMode,
-                                                ),
+                                                _buildFitPicker(accent),
                                                 _buildToolbarDivider(),
                                                 Tooltip(
                                                   message: _gpuMode == DisplayGpuMode.eco
@@ -3698,19 +4045,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                   ),
                                                 ),
                                                 _buildToolbarDivider(),
-                                                Tooltip(
-                                                  message: _perfSummary.isNotEmpty
-                                                      ? '$_activeEngineName ($_activeCodecLabel) | $_perfSummary'
-                                                      : (_activeEngineName.isEmpty
-                                                          ? 'FPS & Codec ($_activeCodecLabel)'
-                                                          : 'Engine: $_activeEngineName ($_activeCodecLabel)'),
-                                                  child: _CompactToolbarChip(
-                                                    label: profile.label,
-                                                    highlighted: false,
-                                                    accent: accent,
-                                                    onTap: _cycleFpsOverride,
-                                                  ),
-                                                ),
+                                                _buildFpsPicker(profile.label, accent),
                                                 _buildToolbarDivider(),
                                                 _CompactToolbarIconBtn(
                                                   tooltip: _showKeyboard
@@ -3789,119 +4124,130 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 560),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xEE14161B),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFF23262F)),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _QuickKeyButton(
-                                label: 'Copy',
-                                icon: Icons.content_copy_rounded,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _deckService.sendKeyboardCombo(const ['CTRL', 'C']);
-                                },
-                              ),
+                  child: RepaintBoundary(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                          decoration: BoxDecoration(
+                            color: _frostedGlassFill,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              width: 1,
                             ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: _QuickKeyButton(
-                                label: 'Paste',
-                                icon: Icons.content_paste_rounded,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _deckService.sendKeyboardCombo(const ['CTRL', 'V']);
-                                },
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _QuickKeyButton(
+                                      label: 'Copy',
+                                      icon: Icons.content_copy_rounded,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _deckService.sendKeyboardCombo(const ['CTRL', 'C']);
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _QuickKeyButton(
+                                      label: 'Paste',
+                                      icon: Icons.content_paste_rounded,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _deckService.sendKeyboardCombo(const ['CTRL', 'V']);
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _QuickKeyButton(
+                                      tooltip: 'Backspace',
+                                      icon: Icons.backspace_outlined,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _deckService.sendKeyboardCombo(const ['BACKSPACE']);
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _QuickKeyButton(
+                                      tooltip: 'Enter',
+                                      icon: Icons.keyboard_return_rounded,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        _deckService.sendKeyboardCombo(const ['ENTER']);
+                                      },
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: _QuickKeyButton(
-                                tooltip: 'Backspace',
-                                icon: Icons.backspace_outlined,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _deckService.sendKeyboardCombo(const ['BACKSPACE']);
-                                },
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _kbController,
+                                      focusNode: _kbFocusNode,
+                                      autofocus: true,
+                                      maxLength: null,
+                                      minLines: 1,
+                                      maxLines: 3,
+                                      style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                                      textInputAction: TextInputAction.send,
+                                      decoration: InputDecoration(
+                                        hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
+                                        hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+                                        filled: true,
+                                        fillColor: Colors.black.withValues(alpha: 0.45),
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                                        ),
+                                        enabledBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                                        ),
+                                        focusedBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                          borderSide: BorderSide(color: accent),
+                                        ),
+                                      ),
+                                      onSubmitted: (_) => _sendKeyboardText(withEnter: true),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: () => _sendKeyboardText(withEnter: false),
+                                    child: const Text('Kirim', style: TextStyle(fontSize: 12.5)),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  IconButton(
+                                    tooltip: 'Tutup Keyboard',
+                                    visualDensity: VisualDensity.compact,
+                                    color: Colors.white70,
+                                    icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
+                                    onPressed: _closeSoftKeyboard,
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: _QuickKeyButton(
-                                tooltip: 'Enter',
-                                icon: Icons.keyboard_return_rounded,
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  _deckService.sendKeyboardCombo(const ['ENTER']);
-                                },
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _kbController,
-                                focusNode: _kbFocusNode,
-                                autofocus: true,
-                                maxLength: null,
-                                minLines: 1,
-                                maxLines: 3,
-                                style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                                textInputAction: TextInputAction.send,
-                                decoration: InputDecoration(
-                                  hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
-                                  hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
-                                  filled: true,
-                                  fillColor: const Color(0xFF0A0B0E),
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                    borderSide: const BorderSide(color: Color(0xFF23262F)),
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                    borderSide: const BorderSide(color: Color(0xFF23262F)),
-                                  ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                    borderSide: BorderSide(color: accent),
-                                  ),
-                                ),
-                                onSubmitted: (_) => _sendKeyboardText(withEnter: true),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                minimumSize: Size.zero,
-                              ),
-                              onPressed: () => _sendKeyboardText(withEnter: false),
-                              child: const Text('Kirim', style: TextStyle(fontSize: 12.5)),
-                            ),
-                            const SizedBox(width: 4),
-                            IconButton(
-                              tooltip: 'Tutup Keyboard',
-                              visualDensity: VisualDensity.compact,
-                              color: Colors.white70,
-                              icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
-                              onPressed: _closeSoftKeyboard,
-                            ),
-                          ],
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

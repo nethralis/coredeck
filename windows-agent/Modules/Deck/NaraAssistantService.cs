@@ -232,7 +232,18 @@ public sealed record NaraResolveResult(
     string? Reply,
     string? Provider,
     IReadOnlyList<NaraActionStep> Actions,
-    string? Model = null);
+    string? Model = null,
+    bool SuppressRawToolBubble = true);
+
+public sealed record NaraSttResult(
+    bool Ok,
+    string Text,
+    string Language,
+    long LatencyMs,
+    string Provider,
+    string Model,
+    bool RejectedNonLatin,
+    string? Error = null);
 
 public sealed record NaraAvailableModels(
     IReadOnlyList<string> Gemini,
@@ -279,7 +290,8 @@ public sealed record NaraProviderUsage(
     string? RemainingLabel,
     string? ResetAtUtc,
     int? ResetInSeconds,
-    string? Detail);
+    string? Detail,
+    double? RemainingPercent = null);
 
 public sealed record NaraUsageSnapshot(
     bool Ok,
@@ -338,7 +350,9 @@ public static class NaraToolRegistry
                 new("allScreens", "boolean", "True for all monitors.")
             }),
 
-        // Full Deck Controls
+        // CoreDeck Live Status & Full Deck Controls
+        new("list_coredeck_status", "deck_controls", "Return full live CoreDeck status: audio output, volume/mute, phone mic + loopback, PC camera, active display + projection mode, gaming mode, shortcuts count, and browser extension state.",
+            Array.Empty<NaraToolParamSpec>()),
         new("set_audio_output", "deck_controls", "Switch CoreDeck audio output routing between pc, phone, or both.",
             new NaraToolParamSpec[]
             {
@@ -348,6 +362,18 @@ public static class NaraToolRegistry
             new NaraToolParamSpec[]
             {
                 new("state", "string", "on, off, or toggle", Required: true)
+            }),
+        new("set_phone_mic_loopback", "deck_controls", "Enable or disable low-latency Phone-as-Mic speaker loopback (default off).",
+            new NaraToolParamSpec[]
+            {
+                new("enabled", "boolean", "True to enable speaker loopback, false to turn off.", Required: true)
+            }),
+        new("camera_take_photo", "deck_controls", "Capture a photo from the laptop camera and save to Downloads\\CoreDeck.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("camera_record_toggle", "deck_controls", "Start, stop, or toggle laptop camera MP4 recording saved to Downloads\\CoreDeck.",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "start, stop, or toggle (default toggle)")
             }),
         new("set_volume", "deck_controls", "Set PC master volume (0-100) or adjust by relative deltaPercent.",
             new NaraToolParamSpec[]
@@ -376,6 +402,11 @@ public static class NaraToolRegistry
             {
                 new("displayIndex", "integer", "0-based monitor index.", Required: true)
             }),
+        new("set_display_mode", "deck_controls", "Switch Windows Win+P display projection mode (extend, internal, clone, or external).",
+            new NaraToolParamSpec[]
+            {
+                new("mode", "string", "extend, internal, clone, or external", Required: true)
+            }),
         new("run_deck_shortcut", "deck_controls", "Execute a saved Deck Shortcut Pad button by id or label.",
             new NaraToolParamSpec[]
             {
@@ -393,7 +424,35 @@ public static class NaraToolRegistry
                 new("muteMic", "boolean", "Mute mic")
             }),
 
-        // Browser Extension
+        // Browser Extension (Universal Web DOM, 0 Vision tokens)
+        new("get_page_snapshot", "browser_extension", "Get active browser tab URL, title, video playback state, and top 10 primary actions in 1 compact call.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("list_videos", "browser_extension", "List indexed (#1..#15) visible videos on the active browser page with title, channel, duration, and clickRef.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("click_video", "browser_extension", "Click a listed video on the active browser page by 1-based index or clickRef.",
+            new NaraToolParamSpec[]
+            {
+                new("index", "integer", "1-based video index from list_videos."),
+                new("clickRef", "string", "Optional clickRef returned by list_videos.")
+            }),
+        new("read_video_info", "browser_extension", "Read active browser video title, channel/author, stats, description snippet, and playback status.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("read_page_text", "browser_extension", "Extract clean main article/page text from the active browser tab (0 Vision tokens) for summarizing or answering.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("search_on_page", "browser_extension", "Find the visible search box on the active web page, enter query, and submit in 1 step.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Search query to type and submit.", Required: true)
+            }),
+        new("player_control", "browser_extension", "Control active browser media player: play, pause, toggle_play, mute, unmute, toggle_mute, volume_up, volume_down, like, comment, save, bookmark, share, fullscreen, or seek.",
+            new NaraToolParamSpec[]
+            {
+                new("action", "string", "Player action name.", Required: true),
+                new("percent", "integer", "Optional 0..100 target for seek."),
+                new("deltaSeconds", "integer", "Optional relative seconds (+/-) for seek.")
+            }),
+        new("reload_extension", "browser_extension", "Reload CoreDeck Browser Extension cleanly without closing or refreshing any browser tabs.",
+            Array.Empty<NaraToolParamSpec>()),
         new("close_tab", "browser_extension", "Close active, indexed, or named browser tab via extension (protects pinned tabs).",
             new NaraToolParamSpec[]
             {
@@ -418,17 +477,36 @@ public static class NaraToolRegistry
                 new("index", "integer", "1-based index for click_video.")
             }),
 
-        // Desktop Vision
-        new("click_on_screen", "desktop_vision", "Locate and click any visible UI element via Gemini Vision / scan cache.",
+        // Desktop 2-Layer UI Automation (Layer 1: ~10ms UIA, 0 Vision tokens; Layer 2: Vision fallback)
+        new("desktop_ui_inspect", "desktop_ui", "Inspect clickable/editable controls in the active desktop app via Windows UI Automation (~10ms, 0 Vision tokens).",
+            new NaraToolParamSpec[]
+            {
+                new("maxItems", "integer", "Max controls to return (default 25).")
+            }),
+        new("desktop_ui_click", "desktop_ui", "Click a named button, tab, or input in the active desktop app via fast Windows UI Automation (~10ms, 0 Vision tokens). Try this before Vision on desktop apps.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Control label or button name to click.", Required: true)
+            }),
+
+        // Desktop Vision (Layer 2 fallback)
+        new("click_on_screen", "desktop_vision", "Vision fallback: locate and click a visible UI element when UI Automation or Browser DOM cannot find it.",
             new NaraToolParamSpec[]
             {
                 new("target", "string", "Visual element description.", Required: true),
                 new("displayIndex", "integer", "Monitor index 0..3.")
             }),
-        new("scan_screen", "desktop_vision", "Scan active PC window via Vision to cache clickable UI element coordinates.",
+        new("scan_screen", "desktop_vision", "Vision fallback: scan active PC window to cache clickable UI element coordinates.",
             new NaraToolParamSpec[]
             {
                 new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+
+        // Safe Files
+        new("search_pc_files", "files", "Search safe user folders (Downloads, Desktop, Documents, Pictures, Videos, Music) by filename.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Filename keyword to search.", Required: true)
             }),
 
         // Input & Scroll
@@ -619,10 +697,17 @@ public sealed class NaraAssistantService
 
     public const string GroqDefaultModel = "openai/gpt-oss-120b";
     public const string GroqFallbackModel = "qwen/qwen3-32b";
+    public const string GroqWhisperModel = "whisper-large-v3-turbo";
 
     public const string OpenRouterPrimaryModel = "openrouter/free";
     public const string OpenRouterFallbackModel = "qwen/qwen3-32b:free";
     public const string OpenRouterLegacyFallbackModel = "meta-llama/llama-3.3-70b-instruct:free";
+
+    /// <summary>
+    /// Circuit-breaker cooldown for gemini-3.8-flash after HTTP 503/500/504 (90-120s range).
+    /// While open, requests skip gemini-3.8-flash in 0ms and route directly to gemini-3.5-flash-lite.
+    /// </summary>
+    public static readonly TimeSpan GeminiPrimaryCircuitCooldown = TimeSpan.FromSeconds(105);
 
     public static readonly string[] AvailableGeminiModels =
     {
@@ -676,6 +761,7 @@ public sealed class NaraAssistantService
     private const string OpenRouterChatCompletionsUrl = "https://openrouter.ai/api/v1/chat/completions";
     private const string OpenRouterAuthKeyUrl = "https://openrouter.ai/api/v1/auth/key";
     private const string GroqChatCompletionsUrl = "https://api.groq.com/openai/v1/chat/completions";
+    private const string GroqAudioTranscriptionsUrl = "https://api.groq.com/openai/v1/audio/transcriptions";
 
     private const int GeminiEstimatedRpmLimit = 15;
     private const int GeminiEstimatedRpdLimit = 1500;
@@ -745,6 +831,19 @@ public sealed class NaraAssistantService
     private NaraScreenScanCache? _scanCache;
     private int _accumulatedScrollSinceScan;
     private readonly NaraPinnedContextTracker _pinnedContext = new();
+    private readonly DesktopUiAutomationService _desktopUi = new();
+    private readonly object _circuitGate = new();
+    private DateTimeOffset _geminiPrimaryCircuitOpenUntilUtc = DateTimeOffset.MinValue;
+
+    // Optional CoreDeck bridges (wired by Coordinator in Program.cs without cross-worker coupling)
+    private Func<Task<object>>? _bridgeGetStatus;
+    private Func<bool, Task<object>>? _bridgeSetLoopback;
+    private Func<Task<object>>? _bridgeTakeCameraPhoto;
+    private Func<bool?, Task<object>>? _bridgeToggleCameraRecord;
+    private Func<string, Task<object>>? _bridgeSetDisplayMode;
+    private Func<string, Task<object>>? _bridgeSearchFiles;
+    private Func<Task<object>>? _bridgeReloadExtension;
+    private Func<Task<string?>>? _activeContextProvider;
 
     // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
     private readonly object _usageGate = new();
@@ -876,13 +975,313 @@ public sealed class NaraAssistantService
     }
 
     /// <summary>
+    /// Attaches optional live CoreDeck subsystem bridges so NaraAssistantService can invoke or report
+    /// status across media, camera, display projection, files, and browser extension cleanly.
+    /// </summary>
+    public void AttachCoreDeckBridge(
+        Func<Task<object>>? getStatus = null,
+        Func<bool, Task<object>>? setLoopback = null,
+        Func<Task<object>>? takeCameraPhoto = null,
+        Func<bool?, Task<object>>? toggleCameraRecord = null,
+        Func<string, Task<object>>? setDisplayMode = null,
+        Func<string, Task<object>>? searchFiles = null,
+        Func<Task<object>>? reloadExtension = null)
+    {
+        if (getStatus is not null) _bridgeGetStatus = getStatus;
+        if (setLoopback is not null) _bridgeSetLoopback = setLoopback;
+        if (takeCameraPhoto is not null) _bridgeTakeCameraPhoto = takeCameraPhoto;
+        if (toggleCameraRecord is not null) _bridgeToggleCameraRecord = toggleCameraRecord;
+        if (setDisplayMode is not null) _bridgeSetDisplayMode = setDisplayMode;
+        if (searchFiles is not null) _bridgeSearchFiles = searchFiles;
+        if (reloadExtension is not null) _bridgeReloadExtension = reloadExtension;
+    }
+
+    public void AttachActiveContextProvider(Func<Task<string?>>? provider)
+    {
+        _activeContextProvider = provider;
+    }
+
+    public bool IsGeminiPrimaryCircuitOpen(DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        lock (_circuitGate)
+        {
+            return now < _geminiPrimaryCircuitOpenUntilUtc;
+        }
+    }
+
+    public DateTimeOffset GeminiPrimaryCircuitOpenUntilUtc
+    {
+        get { lock (_circuitGate) return _geminiPrimaryCircuitOpenUntilUtc; }
+    }
+
+    public void TripGeminiPrimaryCircuit(int statusCode, string source = "text", DateTimeOffset? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        var until = now.Add(GeminiPrimaryCircuitCooldown);
+        lock (_circuitGate)
+        {
+            _geminiPrimaryCircuitOpenUntilUtc = until;
+        }
+        AppendAiLog($"CIRCUIT_OPEN model={GeminiPrimaryModel} status={statusCode} source={source} cooldown={GeminiPrimaryCircuitCooldown.TotalSeconds:0}s until={until:O}");
+    }
+
+    public void ResetGeminiPrimaryCircuit()
+    {
+        lock (_circuitGate)
+        {
+            _geminiPrimaryCircuitOpenUntilUtc = DateTimeOffset.MinValue;
+        }
+    }
+
+    /// <summary>
     /// Strips internal reasoning blocks (`&lt;think&gt;...&lt;/think&gt;`) emitted by reasoning models
-    /// (Qwen3, DeepSeek-R1, GPT-OSS) before parsing JSON or displaying replies.
+    /// (Qwen3, DeepSeek-R1, GPT-OSS) before parsing JSON or displaying full replies.
     /// </summary>
     public static string StripThinkingTags(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         return ThinkBlockRegex.Replace(raw, string.Empty).Trim();
+    }
+
+    /// <summary>
+    /// Strips `&lt;think&gt;...&lt;/think&gt;` tags from streaming transcript deltas WITHOUT calling Trim(),
+    /// preserving every intentional leading or trailing space so words never glue together.
+    /// </summary>
+    public static string StripThinkingTagsPreserveSpaces(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        return ThinkBlockRegex.Replace(raw, string.Empty);
+    }
+
+    /// <summary>
+    /// Strict non-Latin script filter rejecting stray Devanagari/Hindi (e.g. "प्रसाद"),
+    /// CJK, Arabic, Hebrew, Cyrillic, Thai, Greek, and Hangul characters so Whisper and
+    /// Gemini Live never pass garbled foreign-script transcriptions into Nara.
+    /// </summary>
+    public static bool ContainsDisallowedNonLatinScript(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        foreach (var ch in text)
+        {
+            int cp = ch;
+            // Cyrillic (0400-052F), Greek (0370-03FF)
+            if ((cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x0400 && cp <= 0x052F)) return true;
+            // Hebrew, Arabic, Syriac, Thaana, Arabic Extended (0590-077F, 08A0-08FF, FB50-FDFF, FE70-FEFF)
+            if ((cp >= 0x0590 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF) ||
+                (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) return true;
+            // Devanagari (0900-097F, A8E0-A8FF) & Indic scripts (0980-0DFF)
+            if ((cp >= 0x0900 && cp <= 0x0DFF) || (cp >= 0xA8E0 && cp <= 0xA8FF)) return true;
+            // Thai, Lao, Tibetan, Myanmar, Khmer (0E00-109F, 1780-17FF)
+            if ((cp >= 0x0E00 && cp <= 0x109F) || (cp >= 0x1780 && cp <= 0x17FF)) return true;
+            // Hangul (1100-11FF, 3130-318F, AC00-D7AF)
+            if ((cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) ||
+                (cp >= 0xAC00 && cp <= 0xD7AF)) return true;
+            // Japanese Kana, Bopomofo, CJK Ideographs (3040-312F, 3400-4DBF, 4E00-9FFF, F900-FAFF)
+            if ((cp >= 0x3040 && cp <= 0x312F) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+                (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Anti-hallucination guard: detects empty, punctuation-only, non-Latin, or noise/gibberish speech
+    /// so Nara asks back briefly instead of guessing destructive tools like close_tabs or mute.
+    /// </summary>
+    public static bool IsUnclearOrGibberishSpeech(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (ContainsDisallowedNonLatinScript(text)) return true;
+
+        var trimmed = text.Trim();
+        var alnumChars = new StringBuilder(trimmed.Length);
+        foreach (var ch in trimmed)
+        {
+            if (char.IsLetterOrDigit(ch)) alnumChars.Append(char.ToLowerInvariant(ch));
+        }
+        var alnum = alnumChars.ToString();
+        if (alnum.Length == 0) return true;
+        if (alnum.Length == 1) return true;
+
+        // Pure repeated single character like "aaaa" or "hhhh"
+        bool allSame = true;
+        for (int i = 1; i < alnum.Length; i++)
+        {
+            if (alnum[i] != alnum[0]) { allSame = false; break; }
+        }
+        if (allSame && alnum.Length >= 2) return true;
+
+        // Pure hesitation fillers with no real command
+        var lower = Regex.Replace(trimmed.ToLowerInvariant(), @"[^a-z0-9\s]", "").Trim();
+        if (lower is "uh" or "um" or "umm" or "uhh" or "eh" or "ehh" or "hm" or "hmm" or "hmmm" or "erm" or "ah" or "ahh")
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Wraps raw PCM16 mono audio bytes into a valid 44-byte RIFF/WAVE header in memory.
+    /// If the input already starts with a valid RIFF/WAVE header, returns it directly.
+    /// </summary>
+    public static byte[] WrapPcm16ToWav(byte[] audioBytes, int sampleRate = 16000, short channels = 1, short bitsPerSample = 16)
+    {
+        if (audioBytes is null || audioBytes.Length == 0) return Array.Empty<byte>();
+        if (audioBytes.Length >= 12 &&
+            audioBytes[0] == (byte)'R' && audioBytes[1] == (byte)'I' && audioBytes[2] == (byte)'F' && audioBytes[3] == (byte)'F' &&
+            audioBytes[8] == (byte)'W' && audioBytes[9] == (byte)'A' && audioBytes[10] == (byte)'V' && audioBytes[11] == (byte)'E')
+        {
+            return audioBytes;
+        }
+
+        int dataSize = audioBytes.Length;
+        int byteRate = sampleRate * channels * (bitsPerSample / 8);
+        short blockAlign = (short)(channels * (bitsPerSample / 8));
+        int chunkSize = 36 + dataSize;
+
+        var wav = new byte[44 + dataSize];
+        using (var ms = new MemoryStream(wav, writable: true))
+        using (var bw = new BinaryWriter(ms, Encoding.ASCII, leaveOpen: true))
+        {
+            bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+            bw.Write(chunkSize);
+            bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+            bw.Write(Encoding.ASCII.GetBytes("fmt "));
+            bw.Write(16); // PCM fmt chunk size
+            bw.Write((short)1); // AudioFormat = PCM
+            bw.Write(channels);
+            bw.Write(sampleRate);
+            bw.Write(byteRate);
+            bw.Write(blockAlign);
+            bw.Write(bitsPerSample);
+            bw.Write(Encoding.ASCII.GetBytes("data"));
+            bw.Write(dataSize);
+            bw.Write(audioBytes);
+        }
+        return wav;
+    }
+
+    /// <summary>
+    /// Transcribes raw 16kHz mono PCM16 or WAV audio via Groq Whisper (`whisper-large-v3-turbo`)
+    /// with strict non-Latin script filtering.
+    /// </summary>
+    public async Task<NaraSttResult> TranscribeAudioGroqWhisperAsync(
+        byte[] audioBytes,
+        string? mimeType,
+        string? locale,
+        CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+        var langHint = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en") ? "en" : "id";
+
+        if (audioBytes is null || audioBytes.Length < 64)
+        {
+            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Audio kosong atau terlalu pendek.");
+        }
+
+        var groqKey = _secretStore.GetSecret(GroqSecretKey)?.Trim();
+        if (string.IsNullOrWhiteSpace(groqKey))
+        {
+            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Groq API key belum diatur di Settings.");
+        }
+
+        bool isAlreadyWav = (!string.IsNullOrWhiteSpace(mimeType) && mimeType.Contains("wav", StringComparison.OrdinalIgnoreCase)) ||
+                            (audioBytes.Length >= 12 && audioBytes[0] == (byte)'R' && audioBytes[1] == (byte)'I' &&
+                             audioBytes[2] == (byte)'F' && audioBytes[3] == (byte)'F');
+        var wavBytes = isAlreadyWav ? audioBytes : WrapPcm16ToWav(audioBytes, sampleRate: 16000, channels: 1, bitsPerSample: 16);
+
+        try
+        {
+            using var form = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(wavBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            form.Add(fileContent, "file", "audio.wav");
+            form.Add(new StringContent(GroqWhisperModel), "model");
+            form.Add(new StringContent(langHint), "language");
+            form.Add(new StringContent("verbose_json"), "response_format");
+            form.Add(new StringContent("0"), "temperature");
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, GroqAudioTranscriptionsUrl)
+            {
+                Content = form
+            };
+            req.Headers.Add("Authorization", $"Bearer {groqKey}");
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var resp = await _http.SendAsync(req, timeoutCts.Token);
+            var rawBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
+            sw.Stop();
+
+            RecordGroqRateLimitHeaders(resp.Headers, 0);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                var summary = ExtractProviderErrorSummary((int)resp.StatusCode, rawBody);
+                AppendAiLog($"STT_GROQ http_error status={(int)resp.StatusCode} ms={sw.ElapsedMilliseconds} detail={summary}");
+                return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "groq", GroqWhisperModel, false, summary);
+            }
+
+            string text = string.Empty;
+            string detectedLang = langHint;
+            try
+            {
+                using var doc = JsonDocument.Parse(rawBody);
+                if (doc.RootElement.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                {
+                    text = (tEl.GetString() ?? string.Empty).Trim();
+                }
+                if (doc.RootElement.TryGetProperty("language", out var lEl) && lEl.ValueKind == JsonValueKind.String)
+                {
+                    var rawLang = lEl.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(rawLang)) detectedLang = rawLang;
+                }
+            }
+            catch
+            {
+                text = rawBody.Trim();
+            }
+
+            if (ContainsDisallowedNonLatinScript(text))
+            {
+                AppendAiLog($"STT_GROQ rejected_non_latin ms={sw.ElapsedMilliseconds}");
+                return new NaraSttResult(
+                    Ok: false,
+                    Text: string.Empty,
+                    Language: detectedLang,
+                    LatencyMs: sw.ElapsedMilliseconds,
+                    Provider: "groq",
+                    Model: GroqWhisperModel,
+                    RejectedNonLatin: true,
+                    Error: langHint == "en"
+                        ? "Speech contained unsupported non-Latin script. Please repeat."
+                        : "Transkripsi mengandung aksara non-Latin. Coba ulangi lagi.");
+            }
+
+            AppendAiLog($"STT_GROQ ok ms={sw.ElapsedMilliseconds} lang={detectedLang} len={text.Length}");
+            return new NaraSttResult(
+                Ok: true,
+                Text: text,
+                Language: detectedLang,
+                LatencyMs: sw.ElapsedMilliseconds,
+                Provider: "groq",
+                Model: GroqWhisperModel,
+                RejectedNonLatin: false,
+                Error: null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            AppendAiLog($"STT_GROQ timeout ms={sw.ElapsedMilliseconds}");
+            return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "groq", GroqWhisperModel, false, "Groq Whisper STT timeout.");
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            AppendAiLog($"STT_GROQ error type={ex.GetType().Name} msg={ex.Message}");
+            return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "groq", GroqWhisperModel, false, SanitizeLogText(ex.Message));
+        }
     }
 
     /// <summary>
@@ -1609,12 +2008,31 @@ public sealed class NaraAssistantService
         CancellationToken ct = default)
     {
         var transcript = (rawTranscript ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(transcript) || transcript.Length > 1000)
+        var isEn = DetectIsEnglish(transcript, locale);
+
+        if (transcript.Length > 1000)
         {
             return new NaraResolveResult(false, "unknown", null, null, null, null, "invalid_input", Array.Empty<NaraActionStep>(), null);
         }
 
-        var isEn = DetectIsEnglish(transcript, locale);
+        // Anti-hallucination guard: if speech is empty, gibberish, or contains disallowed non-Latin script,
+        // ask back briefly in 1 short sentence instead of letting the LLM guess destructive tools.
+        if (IsUnclearOrGibberishSpeech(transcript))
+        {
+            AppendAiLog($"RESOLVE guard_unclear_speech len={transcript.Length} nonLatin={ContainsDisallowedNonLatinScript(transcript)}");
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "reply",
+                Target: null,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: isEn ? "Didn't catch that clearly. Mind saying it again?" : "Tadi kurang jelas, bisa diulang?",
+                Provider: "guard:unclear_speech",
+                Actions: Array.Empty<NaraActionStep>(),
+                Model: null,
+                SuppressRawToolBubble: true);
+        }
+
         var cfg = GetPublicConfig();
         var routingMode = cfg.RoutingMode;
         var autoFallback = cfg.AutoFallback;
@@ -1636,9 +2054,23 @@ public sealed class NaraAssistantService
 
         var cleanHistory = NormalizeHistory(history);
         var pinnedBlock = _pinnedContext.FormatPinnedPromptBlock();
+        string? hiddenActiveContext = null;
+        try
+        {
+            if (_activeContextProvider is not null)
+            {
+                hiddenActiveContext = await _activeContextProvider();
+            }
+            if (string.IsNullOrWhiteSpace(hiddenActiveContext))
+            {
+                hiddenActiveContext = _desktopUi.BuildHiddenActiveContextLine();
+            }
+        }
+        catch { }
+
         var taskKind = ClassifyTaskKind(transcript, cleanHistory);
         var isDirectExplain = IsDirectContextExplainRequest(transcript);
-        var systemPrompt = BuildIntentSystemPrompt(isEn, pinnedBlock);
+        var systemPrompt = BuildIntentSystemPrompt(isEn, pinnedBlock, hiddenActiveContext);
 
         var attempts = BuildProviderRoutingOrder(routingMode, autoFallback, taskKind, hasGemini, hasGroq, hasOpenRouter);
         if (attempts.Count == 0)
@@ -1698,6 +2130,15 @@ public sealed class NaraAssistantService
                             NumberValue = null,
                             Actions = Array.Empty<NaraActionStep>()
                         };
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(res.Reply))
+                    {
+                        var cleanedReply = DesktopUiAutomationService.StripHiddenActiveContext(res.Reply).Trim();
+                        if (!string.Equals(cleanedReply, res.Reply, StringComparison.Ordinal))
+                        {
+                            res = res with { Reply = cleanedReply };
+                        }
                     }
 
                     AppendAiLog($"RESOLVE ok step={step} provider={res.Provider} model={res.Model} intent={res.Intent} actions={res.Actions.Count}");
@@ -1832,8 +2273,17 @@ public sealed class NaraAssistantService
             .ToList();
 
         var now = DateTimeOffset.UtcNow;
+        bool primaryCircuitOpen = IsGeminiPrimaryCircuitOpen(now);
         var ordered = modelChain
-            .Where(m => !_modelCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
+            .Where(m =>
+            {
+                if (primaryCircuitOpen && m.Model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    AppendAiLog($"CIRCUIT_SKIP model={GeminiPrimaryModel} routing_directly_to={GeminiFallbackModel} openUntil={GeminiPrimaryCircuitOpenUntilUtc:O}");
+                    return false;
+                }
+                return !_modelCooldownUntil.TryGetValue(m.Model, out var until) || until <= now;
+            })
             .ToList();
         if (ordered.Count == 0) ordered.AddRange(modelChain);
 
@@ -1854,6 +2304,14 @@ public sealed class NaraAssistantService
             }
 
             lastResult = attempt.Result;
+
+            // Trip 105s circuit breaker immediately on HTTP 503/500/504 for gemini-3.8-flash
+            if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase) &&
+                attempt.StatusCode is 503 or 500 or 504)
+            {
+                TripGeminiPrimaryCircuit(attempt.StatusCode, "intent");
+            }
+
             if (!attempt.ShouldFallbackModel || i + 1 >= ordered.Count)
             {
                 break;
@@ -1954,6 +2412,7 @@ public sealed class NaraAssistantService
                                   resp.StatusCode == HttpStatusCode.TooManyRequests ||
                                   resp.StatusCode == HttpStatusCode.ServiceUnavailable ||
                                   resp.StatusCode == HttpStatusCode.InternalServerError ||
+                                  resp.StatusCode == HttpStatusCode.GatewayTimeout ||
                                   (resp.StatusCode == HttpStatusCode.BadRequest &&
                                    (rawJson.Contains("model", StringComparison.OrdinalIgnoreCase) ||
                                     rawJson.Contains("thinkingConfig", StringComparison.OrdinalIgnoreCase) ||
@@ -2643,20 +3102,28 @@ public sealed class NaraAssistantService
         return new NaraActionStep(matchedIntent, target, secondary, num);
     }
 
-    public static string BuildIntentSystemPrompt(bool isEnglish, string? pinnedContextBlock = null)
+    public static string BuildIntentSystemPrompt(
+        bool isEnglish,
+        string? pinnedContextBlock = null,
+        string? hiddenActiveContext = null)
     {
-        var defaultLang = isEnglish ? "concise, natural English" : "natural casual Indonesian (friendly, relaxed, mixed ID/EN ok)";
+        var defaultLang = isEnglish ? "short, casual English" : "short, casual Indonesian (natural daily speech)";
         var pinnedSection = string.IsNullOrWhiteSpace(pinnedContextBlock)
             ? string.Empty
-            : $"\n            Pinned session context (keep using this across turns while user stays on this page/window):\n            {pinnedContextBlock}\n";
+            : $"\n            Pinned session context (reuse while user stays on this page/window):\n            {pinnedContextBlock}\n";
+        var activeSection = string.IsNullOrWhiteSpace(hiddenActiveContext)
+            ? string.Empty
+            : $"\n            Hidden live window context (internal reference only, NEVER echo '[Active: ...]' in reply):\n            {hiddenActiveContext}\n";
         return $$"""
-            You are Nara, a friendly, concise AI assistant inside CoreDeck for Windows.
-            STRICT LANGUAGE RULE: ONLY understand and respond in Bahasa Indonesia or English. NEVER output Hindi, Devanagari, Arabic, CJK, or Cyrillic.
-            LANGUAGE CONSISTENCY: Match the user's language strictly — reply in English if they write/speak English, and in Bahasa Indonesia if they write/speak Bahasa Indonesia.
-            DIRECT CONTEXT RULE: When the user asks to explain, summarize, translate, or elaborate on text just discussed in conversation or pinned context (e.g. "explain it in Indonesian", "translate to English", "ringkas yang tadi"), answer DIRECTLY using "intent": "reply" with "actions": []. NEVER trigger webSearch or browser actions for explaining/translating prior context!
-            TRUTHFULNESS RULE: Never claim an action succeeded/saved if no valid tool intent is executed. Never output <think> blocks or internal reasoning.
+            You are Nara, CoreDeck's quick, grounded Windows PC assistant.
+            STRICT LANGUAGE RULE: Only understand and reply in Bahasa Indonesia or English. Never output Hindi, Devanagari, Arabic, CJK, Cyrillic, Thai, or Hangul.
+            LANGUAGE MATCH: Reply in English when the user speaks English, and in casual Indonesian when the user speaks Indonesian.
+            HUMAN TONE (NO AI SLOP): Keep replies short (1 sentence when possible), direct, and active voice. Never use stiff passive phrases ("difokuskan ke depan", "telah diminimalkan", "berhasil dieksekusi"), filler openers ("Tentu!", "Baik, saya akan..."), em dashes, or emojis. Say things like "Udah diminimize.", "Chrome udah dibuka.", or "Done, minimized.".
+            ANTI-HALLUCINATION: If the user's speech is unclear, cut off, empty, or gibberish, ask back briefly ("Tadi kurang jelas, mau ngapain?" or "Didn't catch that, say again?") with "intent": "reply" and "actions": []. Never guess destructive actions like closeTab, closeApp, or mute.
+            DIRECT CONTEXT RULE: When the user asks to explain, summarize, translate, or clarify text already in conversation or pinned context, answer directly using "intent": "reply" with "actions": []. Never trigger webSearch or browser actions for explaining prior context.
+            TRUTHFULNESS & PROACTIVE SUGGESTION: Wait for actual tool execution before claiming done, and never output <think> blocks. If a command cannot run or a faster/more accurate tool exists (e.g. search_on_page, read_page_text, desktop_ui_click, or a keyboard shortcut instead of Vision), add 1 short sentence suggesting that better path.
 
-            {{BuiltInWebShortcutCheatSheet}}{{pinnedSection}}
+            {{BuiltInWebShortcutCheatSheet}}{{pinnedSection}}{{activeSection}}
 
             Respond with STRICTLY ONE valid JSON object:
             {
@@ -2679,20 +3146,20 @@ public sealed class NaraAssistantService
             - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
             - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
             - mediaPlayPause, mediaNext, mediaPrev
-            - openApp, focusApp, closeApp (target: ANY safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; "helium" and "chrome" are distinct; dangerous shells like cmd/powershell/regedit are strictly blocked)
-            - closeTab (closes ONLY active browser tab via Ctrl+W, never the whole browser)
+            - openApp, focusApp, closeApp (target: any safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; dangerous shells like cmd/powershell/regedit are blocked)
+            - closeTab (closes only active browser tab via Ctrl+W, never the whole browser)
             - scanScreen (numberValue: monitor 0..3), clickOnScreen (target: visual element description, numberValue: 0..3)
             - scrollUp, scrollDown, scrollLeft, scrollRight (numberValue: 1..5), scrollSensitivityUp, scrollSensitivityDown
             - autoScroll (target: "down"|"up"|"stop"|"slower"|"faster", numberValue: optional px/s 15..600)
             - webSearch (target: "google"|"youtube", secondaryTarget: query or ""), openUrl (target: https:// URL, secondaryTarget: optional "chrome")
             - discordSearchGuild (target: server), discordJoinVoice (target: server, secondaryTarget: channel), discordLeaveVoice
-            - reply (general questions, explanations, translations, summaries, chat in "reply" matching user language, defaulting to {{defaultLang}}; "actions": [])
-            - unknown (ONLY if pure gibberish)
+            - reply (general questions, explanations, translations, summaries, or asking back when unclear in {{defaultLang}}; "actions": [])
+            - unknown (only if unparseable)
 
             Rules:
-            - Use full conversation history + pinned context for follow-ups ("explain it in Indo/English", "close it", "slower").
+            - Use full conversation history, pinned context, and hidden active window context for follow-ups ("explain it in Indo/English", "close it", "slower").
             - For multi-step commands, put each step in "actions" (max 3-6 steps) and top-level fields = first step.
-            - No emojis or markdown asterisks in "reply". Output ONLY raw valid JSON.
+            - No emojis, em dashes, or markdown asterisks in "reply". Output ONLY raw valid JSON.
             """;
     }
 
@@ -2894,8 +3361,8 @@ public sealed class NaraAssistantService
 
     private List<(string Model, int TimeoutSec)> BuildVisionModelOrder()
     {
-        // Prioritize gemini-3.8-flash for ALL Vision requests (generous timeout so it stays accurate
-        // and only falls back to gemini-3.5-flash-lite / gemini-flash-latest on HTTP error, 429, or timeout).
+        // Prioritize gemini-3.8-flash for Vision requests, but immediately skip in 0ms when its
+        // HTTP 503/500/504 circuit breaker is open and route straight to gemini-3.5-flash-lite.
         var chain = new (string Model, int TimeoutSec)[]
         {
             (GeminiPrimaryModel, 18),
@@ -2904,8 +3371,17 @@ public sealed class NaraAssistantService
         };
 
         var now = DateTimeOffset.UtcNow;
+        bool primaryCircuitOpen = IsGeminiPrimaryCircuitOpen(now);
         var ordered = chain
-            .Where(m => !_visionCooldownUntil.TryGetValue(m.Model, out var until) || until <= now)
+            .Where(m =>
+            {
+                if (primaryCircuitOpen && m.Model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    AppendAiLog($"CIRCUIT_SKIP model={GeminiPrimaryModel} source=vision routing_directly_to={GeminiFallbackModel}");
+                    return false;
+                }
+                return !_visionCooldownUntil.TryGetValue(m.Model, out var until) || until <= now;
+            })
             .ToList();
         if (ordered.Count == 0) ordered.AddRange(chain);
         return ordered;
@@ -3014,8 +3490,13 @@ public sealed class NaraAssistantService
                     var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
                     AppendAiLog($"SCAN http_error model={model} status={status} body={snippet}");
                     lastReason = $"Gemini Vision HTTP {status}";
-                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError)
+                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError or HttpStatusCode.GatewayTimeout)
                     {
+                        if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase) &&
+                            status is 503 or 500 or 504)
+                        {
+                            TripGeminiPrimaryCircuit(status, "vision_scan");
+                        }
                         _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                         continue;
                     }
@@ -3245,8 +3726,13 @@ public sealed class NaraAssistantService
                     var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
                     AppendAiLog($"VISION http_error model={model} status={status} body={snippet}");
                     lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, $"Gemini Vision HTTP {status}", $"{providerTag}:http_{status}");
-                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError)
+                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError or HttpStatusCode.GatewayTimeout)
                     {
+                        if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase) &&
+                            status is 503 or 500 or 504)
+                        {
+                            TripGeminiPrimaryCircuit(status, "vision_click");
+                        }
                         _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                         continue;
                     }
@@ -3707,12 +4193,14 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "Gemini API key belum diatur");
+                Detail: "Gemini API key belum diatur",
+                RemainingPercent: null);
         }
 
-        double rpdPct = (double)dailyReqs / GeminiEstimatedRpdLimit * 100.0;
-        double rpmPct = (double)rpmCount / GeminiEstimatedRpmLimit * 100.0;
-        double usedPct = Math.Round(Math.Clamp(Math.Max(rpdPct, rpmPct), 0.0, 100.0), 1);
+        double remRpdPct = Math.Clamp((double)(GeminiEstimatedRpdLimit - dailyReqs) / GeminiEstimatedRpdLimit * 100.0, 0.0, 100.0);
+        double remRpmPct = Math.Clamp((double)(GeminiEstimatedRpmLimit - rpmCount) / GeminiEstimatedRpmLimit * 100.0, 0.0, 100.0);
+        double remainingPct = Math.Round(Math.Min(remRpdPct, remRpmPct), 1);
+        double usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
 
         var remainingDaily = Math.Max(0, GeminiEstimatedRpdLimit - dailyReqs);
         var resetAt = rpmCount >= GeminiEstimatedRpmLimit ? now.AddSeconds(rpmResetSec) : nextMidnightPacificUtc;
@@ -3729,7 +4217,8 @@ public sealed class NaraAssistantService
             RemainingLabel: $"{remainingDaily} req tersisa hari ini",
             ResetAtUtc: resetAt.ToString("O"),
             ResetInSeconds: resetIn,
-            Detail: detail);
+            Detail: detail,
+            RemainingPercent: remainingPct);
     }
 
     private async Task<NaraProviderUsage> GetOpenRouterUsageAsync(DateTimeOffset now, string? apiKey, CancellationToken ct)
@@ -3746,7 +4235,8 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "OpenRouter API key belum diatur");
+                Detail: "OpenRouter API key belum diatur",
+                RemainingPercent: null);
         }
 
         long localReqs, localTokens;
@@ -3788,6 +4278,7 @@ public sealed class NaraAssistantService
                 double? limitRem = data.TryGetProperty("limit_remaining", out var lrEl) && lrEl.ValueKind == JsonValueKind.Number && lrEl.TryGetDouble(out var lrv) ? lrv : null;
                 bool isFreeTier = data.TryGetProperty("is_free_tier", out var fEl) && fEl.ValueKind == JsonValueKind.True;
 
+                double remainingPct;
                 double usedPct;
                 string limitLabel;
                 string remainingLabel;
@@ -3797,15 +4288,17 @@ public sealed class NaraAssistantService
                 {
                     var rem = limitRem ?? Math.Max(0, limit.Value - (usage ?? 0));
                     var spent = usage ?? Math.Max(0, limit.Value - rem);
-                    usedPct = Math.Round(Math.Clamp(spent / limit.Value * 100.0, 0.0, 100.0), 1);
+                    remainingPct = Math.Round(Math.Clamp(rem / limit.Value * 100.0, 0.0, 100.0), 1);
+                    usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
                     limitLabel = $"${limit.Value:0.####}";
                     remainingLabel = $"${rem:0.####} tersisa";
                     detail = $"OpenRouter credit: ${spent:0.####} / ${limit.Value:0.####}{(isFreeTier ? " (Free Tier)" : "")}";
                 }
                 else
                 {
-                    usedPct = Math.Round(Math.Clamp((double)localReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
                     var remReqs = Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs);
+                    remainingPct = Math.Round(Math.Clamp((double)remReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
+                    usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
                     limitLabel = isFreeTier ? $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)" : "No hard credit limit";
                     remainingLabel = isFreeTier ? $"{remReqs} req tersisa hari ini" : $"Usage ${(usage ?? 0):0.####}";
                     detail = isFreeTier
@@ -3823,7 +4316,8 @@ public sealed class NaraAssistantService
                     RemainingLabel: remainingLabel,
                     ResetAtUtc: nextUtcMidnight.ToString("O"),
                     ResetInSeconds: midnightResetSec,
-                    Detail: detail);
+                    Detail: detail,
+                    RemainingPercent: remainingPct);
 
                 lock (_usageGate)
                 {
@@ -3842,18 +4336,20 @@ public sealed class NaraAssistantService
             AppendAiLog($"OPENROUTER auth_key err={ex.GetType().Name}");
         }
 
-        var fallbackPct = Math.Round(Math.Clamp((double)localReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
+        var fallbackRemPct = Math.Round(Math.Clamp((double)(OpenRouterEstimatedFreeRpd - localReqs) / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
+        var fallbackUsedPct = Math.Round(Math.Clamp(100.0 - fallbackRemPct, 0.0, 100.0), 1);
         return new NaraProviderUsage(
             Provider: "openrouter",
             Configured: true,
-            UsedPercent: fallbackPct,
+            UsedPercent: fallbackUsedPct,
             TokensUsed: localTokens,
             RequestsUsed: localReqs,
             LimitLabel: $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)",
             RemainingLabel: $"{Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs)} req lokal tersisa",
             ResetAtUtc: nextUtcMidnight.ToString("O"),
             ResetInSeconds: midnightResetSec,
-            Detail: $"Tracking lokal ({localReqs} req, {localTokens} tok)");
+            Detail: $"Tracking lokal ({localReqs} req, {localTokens} tok)",
+            RemainingPercent: fallbackRemPct);
     }
 
     private NaraProviderUsage BuildGroqUsage(DateTimeOffset now, bool configured)
@@ -3870,7 +4366,8 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "Groq API key belum diatur");
+                Detail: "Groq API key belum diatur",
+                RemainingPercent: null);
         }
 
         long localReqs, localTokens;
@@ -3889,26 +4386,27 @@ public sealed class NaraAssistantService
             resetTokAt = _groqResetTokensAtUtc;
         }
 
-        double? reqPct = (limitReq.HasValue && limitReq.Value > 0 && remReq.HasValue)
-            ? Math.Clamp((double)(limitReq.Value - remReq.Value) / limitReq.Value * 100.0, 0.0, 100.0)
+        double? reqRemPct = (limitReq.HasValue && limitReq.Value > 0 && remReq.HasValue)
+            ? Math.Clamp((double)remReq.Value / limitReq.Value * 100.0, 0.0, 100.0)
             : null;
-        double? tokPct = (limitTok.HasValue && limitTok.Value > 0 && remTok.HasValue)
-            ? Math.Clamp((double)(limitTok.Value - remTok.Value) / limitTok.Value * 100.0, 0.0, 100.0)
+        double? tokRemPct = (limitTok.HasValue && limitTok.Value > 0 && remTok.HasValue)
+            ? Math.Clamp((double)remTok.Value / limitTok.Value * 100.0, 0.0, 100.0)
             : null;
 
-        double? usedPct = (reqPct, tokPct) switch
+        double remainingPct = (reqRemPct, tokRemPct) switch
         {
-            (double r, double t) => Math.Round(Math.Max(r, t), 1),
+            (double r, double t) => Math.Round(Math.Min(r, t), 1),
             (double r, null) => Math.Round(r, 1),
             (null, double t) => Math.Round(t, 1),
-            _ => 0.0
+            _ => 100.0
         };
+        double usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
 
-        // Pick whichever reset timestamp is soonest (and still in the future), or whichever was captured
+        // Pick whichever reset timestamp corresponds to the tighter remaining bucket
         DateTimeOffset? chosenReset = null;
         if (resetTokAt.HasValue && resetReqAt.HasValue)
         {
-            chosenReset = (tokPct ?? 0) >= (reqPct ?? 0) ? resetTokAt : resetReqAt;
+            chosenReset = (tokRemPct ?? 100.0) <= (reqRemPct ?? 100.0) ? resetTokAt : resetReqAt;
         }
         else
         {
@@ -3949,7 +4447,8 @@ public sealed class NaraAssistantService
             RemainingLabel: remainingLabel,
             ResetAtUtc: chosenReset?.ToString("O"),
             ResetInSeconds: resetInSec,
-            Detail: detail);
+            Detail: detail,
+            RemainingPercent: remainingPct);
     }
 
     private void PruneGeminiRpmWindowLocked(DateTimeOffset now)

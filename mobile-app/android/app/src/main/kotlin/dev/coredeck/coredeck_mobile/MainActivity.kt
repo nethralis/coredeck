@@ -2,10 +2,13 @@ package dev.coredeck.coredeck_mobile
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -35,8 +38,11 @@ class MainActivity : FlutterActivity() {
 
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
-    private val musicAudioPlayer = PcmAudioPlayer()
-    private val naraAudioPlayer = PcmAudioPlayer()
+    private val musicAudioPlayer = PcmAudioPlayer(useTransientAudioFocus = false)
+    private val naraAudioPlayer = PcmAudioPlayer(useTransientAudioFocus = true)
+    @Volatile
+    private var ttsFocusRequest: AudioFocusRequest? = null
+    private val ttsFocusListener = AudioManager.OnAudioFocusChangeListener { }
     @Volatile
     private var phoneMicStreamer: PhoneMicStreamer? = null
     @Volatile
@@ -50,6 +56,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        naraAudioPlayer.attachAudioManager(getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
         captureSharedTextIntent(intent)
     }
 
@@ -289,6 +296,9 @@ class MainActivity : FlutterActivity() {
                 "naraAudioStart" -> {
                     val sampleRate = call.argument<Int>("sampleRate") ?: 24000
                     val channels = call.argument<Int>("channels") ?: 1
+                    naraAudioPlayer.attachAudioManager(
+                        getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
+                    )
                     val ok = naraAudioPlayer.start(sampleRate, channels, speechMode = true)
                     result.success(ok)
                 }
@@ -311,6 +321,7 @@ class MainActivity : FlutterActivity() {
                     }
                     try {
                         stopTtsMediaPlayer()
+                        requestTtsTransientFocus()
                         val tmpFile = File(cacheDir, "nara_neural_tts.mp3")
                         FileOutputStream(tmpFile).use { it.write(bytes) }
 
@@ -324,14 +335,20 @@ class MainActivity : FlutterActivity() {
                             setDataSource(tmpFile.absolutePath)
                             setOnCompletionListener { player ->
                                 try { player.release() } catch (_: Exception) {}
-                                if (ttsMediaPlayer === player) ttsMediaPlayer = null
+                                if (ttsMediaPlayer === player) {
+                                    ttsMediaPlayer = null
+                                    abandonTtsTransientFocus()
+                                }
                                 runOnUiThread {
                                     channel.invokeMethod("naraTtsDone", true)
                                 }
                             }
                             setOnErrorListener { player, _, _ ->
                                 try { player.release() } catch (_: Exception) {}
-                                if (ttsMediaPlayer === player) ttsMediaPlayer = null
+                                if (ttsMediaPlayer === player) {
+                                    ttsMediaPlayer = null
+                                    abandonTtsTransientFocus()
+                                }
                                 runOnUiThread {
                                     channel.invokeMethod("naraTtsDone", false)
                                 }
@@ -492,6 +509,47 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestTtsTransientFocus() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(ttsFocusListener)
+                    .build()
+                ttsFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    ttsFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonTtsTransientFocus() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val req = ttsFocusRequest
+        ttsFocusRequest = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (req != null) am.abandonAudioFocusRequest(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(ttsFocusListener)
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun stopTtsMediaPlayer() {
         val mp = ttsMediaPlayer
         ttsMediaPlayer = null
@@ -499,6 +557,7 @@ class MainActivity : FlutterActivity() {
             try { if (mp.isPlaying) mp.stop() } catch (_: Exception) {}
             try { mp.release() } catch (_: Exception) {}
         }
+        abandonTtsTransientFocus()
     }
 
     private fun hasRecordAudioPermission(): Boolean {

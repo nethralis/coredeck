@@ -1,4 +1,7 @@
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.Media;
@@ -258,10 +261,10 @@ public sealed class AppsModulesTests
             Assert.Contains("Putar jazz malam", runMsg);
             Assert.Equal(1, db.ListNaraMemories()[0].UseCount);
 
-            // 3. get_capabilities returns concise JSON manifest with 0.17.0 version, shared Deck tools, and zero source code
+            // 3. get_capabilities returns concise JSON manifest with current AgentVersion (0.18.0), shared Deck tools, and zero source code
             var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None, sid);
             Assert.True(capOk);
-            Assert.Contains("0.17.0", capJson);
+            Assert.Contains(CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion, capJson);
             Assert.Contains("set_audio_output", capJson);
             Assert.Contains("toggle_phone_mic", capJson);
             Assert.Contains("toggle_gaming_mode", capJson);
@@ -334,6 +337,138 @@ public sealed class AppsModulesTests
         finally
         {
             try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task BrowserBridgeService_RetriesOnceOnStaleSocketReconnect_AndSupportsReloadExtension()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"coredeck-dpapi-retry-{Guid.NewGuid():N}.bin");
+        try
+        {
+            var store = new DpapiSecretStore(tempFile);
+            var bridge = new BrowserBridgeService(store)
+            {
+                ReconnectRetryWaitMs = 1200
+            };
+
+            // 1. Stale socket drops mid-flight; fresh socket reconnects shortly after -> automatic 1x retry succeeds!
+            var staleSocket = new FakeExtensionWebSocket(dropOnFirstSend: true);
+            using var staleCts = new CancellationTokenSource();
+            var staleLoop = bridge.HandleExtensionWebSocketAsync(staleSocket, "Helium", staleCts.Token);
+            Assert.True(bridge.IsConnected);
+
+            var freshSocket = new FakeExtensionWebSocket(dropOnFirstSend: false);
+            using var freshCts = new CancellationTokenSource();
+            Task? freshLoop = null;
+
+            var reconnectTrigger = Task.Run(async () =>
+            {
+                await staleSocket.SendSeenTask;
+                await Task.Delay(80);
+                freshLoop = bridge.HandleExtensionWebSocketAsync(freshSocket, "Helium", freshCts.Token);
+            });
+
+            var (ok, data, err) = await bridge.SendCommandAsync("get_page_snapshot", null, timeoutMs: 2500);
+            await reconnectTrigger;
+
+            Assert.True(ok, $"Expected retry to succeed, got error: {err}");
+            Assert.NotNull(data);
+            Assert.Equal("get_page_snapshot", data!.Value.GetProperty("echoCommand").GetString());
+            Assert.Single(freshSocket.ReceivedCommands);
+
+            // 2. ReloadExtensionAsync sends "reload_extension" and receives immediate confirmation
+            var (reloadOk, reloadMsg, reloadErr) = await bridge.ReloadExtensionAsync();
+            Assert.True(reloadOk, $"Expected reload_extension ok, got error: {reloadErr}");
+            Assert.Contains("reloading", reloadMsg, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("reload_extension", freshSocket.ReceivedCommands);
+
+            staleCts.Cancel();
+            freshCts.Cancel();
+            freshSocket.CloseInbound();
+            staleSocket.CloseInbound();
+            try { await staleLoop; } catch { }
+            if (freshLoop is not null) { try { await freshLoop; } catch { } }
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
+    }
+
+    private sealed class FakeExtensionWebSocket : WebSocket
+    {
+        private readonly bool _dropOnFirstSend;
+        private readonly Channel<string> _inbound = Channel.CreateUnbounded<string>();
+        private readonly TaskCompletionSource<bool> _sendSeen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private WebSocketState _state = WebSocketState.Open;
+
+        public List<string> ReceivedCommands { get; } = new();
+        public Task SendSeenTask => _sendSeen.Task;
+
+        public FakeExtensionWebSocket(bool dropOnFirstSend)
+        {
+            _dropOnFirstSend = dropOnFirstSend;
+        }
+
+        public void CloseInbound()
+        {
+            _state = WebSocketState.Closed;
+            _inbound.Writer.TryComplete();
+        }
+
+        public override WebSocketCloseStatus? CloseStatus => _state == WebSocketState.Closed ? WebSocketCloseStatus.NormalClosure : null;
+        public override string? CloseStatusDescription => null;
+        public override WebSocketState State => _state;
+        public override string? SubProtocol => null;
+        public override void Abort() => CloseInbound();
+
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            CloseInbound();
+            return Task.CompletedTask;
+        }
+
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
+        {
+            CloseInbound();
+            return Task.CompletedTask;
+        }
+
+        public override void Dispose() => CloseInbound();
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (await _inbound.Reader.WaitToReadAsync(cancellationToken) && _inbound.Reader.TryRead(out var msg))
+            {
+                var bytes = Encoding.UTF8.GetBytes(msg);
+                Array.Copy(bytes, 0, buffer.Array!, buffer.Offset, bytes.Length);
+                return new WebSocketReceiveResult(bytes.Length, WebSocketMessageType.Text, true);
+            }
+            _state = WebSocketState.Closed;
+            return new WebSocketReceiveResult(0, WebSocketMessageType.Close, true, WebSocketCloseStatus.NormalClosure, "closed");
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
+        {
+            var json = Encoding.UTF8.GetString(buffer.Array!, buffer.Offset, buffer.Count);
+            using var doc = JsonDocument.Parse(json);
+            var reqId = doc.RootElement.GetProperty("reqId").GetString()!;
+            var cmd = doc.RootElement.GetProperty("command").GetString()!;
+            ReceivedCommands.Add(cmd);
+            _sendSeen.TrySetResult(true);
+
+            if (_dropOnFirstSend)
+            {
+                CloseInbound();
+                return Task.CompletedTask;
+            }
+
+            string reply = cmd == "reload_extension"
+                ? JsonSerializer.Serialize(new { reqId, id = reqId, ok = true, message = "Extension reloading..." })
+                : JsonSerializer.Serialize(new { reqId, id = reqId, ok = true, echoCommand = cmd });
+            _inbound.Writer.TryWrite(reply);
+            return Task.CompletedTask;
         }
     }
 }

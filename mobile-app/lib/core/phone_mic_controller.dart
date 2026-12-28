@@ -9,7 +9,8 @@ import 'hmac_signer.dart';
 import 'native_media_bridge.dart';
 
 /// Streams Android microphone audio (16 kHz mono PCM16) over an authenticated
-/// WebSocket (`/ws/mic/ingest`) to the Windows Agent ("Phone-as-Mic").
+/// WebSocket (`/ws/mic/ingest`) to the Windows Agent ("Phone-as-Mic"), with
+/// live PC speaker loopback toggle synced across WS and REST.
 class PhoneMicController extends ChangeNotifier {
   final ConnectionManager connectionManager;
   final ValueChanged<bool>? onActiveChanged;
@@ -21,10 +22,17 @@ class PhoneMicController extends ChangeNotifier {
   double _level = 0.0;
   String _deviceName = 'Default / VB-Cable';
   bool _vbCableDetected = false;
+  bool _loopbackEnabled = false;
+  bool _loopbackBusy = false;
+  bool _lastOnline = false;
   String? _error;
 
   PhoneMicController(this.connectionManager, {this.onActiveChanged}) {
+    _lastOnline = connectionManager.status.isOnline;
     connectionManager.addListener(_onConnectionChanged);
+    if (_lastOnline) {
+      unawaited(refreshStatus());
+    }
   }
 
   bool get isActive => _active;
@@ -32,12 +40,110 @@ class PhoneMicController extends ChangeNotifier {
   double get level => _level;
   String get deviceName => _deviceName;
   bool get vbCableDetected => _vbCableDetected;
+  bool get loopbackEnabled => _loopbackEnabled;
+  bool get isLoopbackBusy => _loopbackBusy;
   String? get error => _error;
 
   void _onConnectionChanged() {
-    if (!connectionManager.status.isOnline && (_active || _connecting)) {
+    final online = connectionManager.status.isOnline;
+    if (!online && (_active || _connecting)) {
       stop();
+    } else if (online && !_lastOnline) {
+      unawaited(refreshStatus());
     }
+    _lastOnline = online;
+  }
+
+  Future<void> refreshStatus() async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
+      return;
+    }
+    try {
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/media/mic/status',
+        creds: creds,
+      );
+      bool changed = false;
+      if (json.containsKey('loopbackEnabled')) {
+        final next = json['loopbackEnabled'] == true;
+        if (next != _loopbackEnabled) {
+          _loopbackEnabled = next;
+          changed = true;
+        }
+      }
+      if (json.containsKey('vbCableDetected')) {
+        final next = json['vbCableDetected'] == true;
+        if (next != _vbCableDetected) {
+          _vbCableDetected = next;
+          changed = true;
+        }
+      }
+      final rawDevice = (json['deviceName'] ?? '').toString().trim();
+      if (rawDevice.isNotEmpty && rawDevice != _deviceName) {
+        _deviceName = rawDevice;
+        changed = true;
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<bool> setLoopback(bool enabled) async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    final prev = _loopbackEnabled;
+
+    if (!connectionManager.status.isOnline || baseUrl == null || creds == null) {
+      _error = 'PC harus online untuk mengubah loopback mikrofon.';
+      notifyListeners();
+      return false;
+    }
+
+    _loopbackEnabled = enabled;
+    _loopbackBusy = true;
+    _error = null;
+    notifyListeners();
+
+    bool wsSent = false;
+    final s = _socket;
+    if (_active && s != null && s.readyState == WebSocket.open) {
+      try {
+        s.add(jsonEncode({'type': 'set_loopback', 'enabled': enabled}));
+        wsSent = true;
+      } catch (_) {}
+    }
+
+    bool restOk = false;
+    try {
+      final json = await connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/media/mic/loopback',
+        creds: creds,
+        payload: {'enabled': enabled},
+      );
+      if (json.containsKey('loopbackEnabled')) {
+        _loopbackEnabled = json['loopbackEnabled'] == true;
+      }
+      if (json.containsKey('vbCableDetected')) {
+        _vbCableDetected = json['vbCableDetected'] == true;
+      }
+      restOk = json['ok'] != false;
+    } catch (_) {
+      restOk = false;
+    }
+
+    _loopbackBusy = false;
+    if (!wsSent && !restOk) {
+      _loopbackEnabled = prev;
+      _error = 'Gagal mengubah loopback mikrofon.';
+      notifyListeners();
+      return false;
+    }
+
+    notifyListeners();
+    return true;
   }
 
   Future<bool> toggle() async {
@@ -83,10 +189,23 @@ class PhoneMicController extends ChangeNotifier {
           if (event is String) {
             try {
               final map = jsonDecode(event);
-              if (map is Map<String, dynamic> && map['type'] == 'mic_ready') {
-                _deviceName = (map['deviceName'] ?? _deviceName).toString();
-                _vbCableDetected = map['vbCableDetected'] == true;
-                notifyListeners();
+              if (map is Map<String, dynamic>) {
+                final type = (map['type'] ?? '').toString();
+                if (type == 'mic_ready' ||
+                    type == 'mic_status' ||
+                    type == 'loopback_updated') {
+                  if (map['deviceName'] != null) {
+                    final name = map['deviceName'].toString().trim();
+                    if (name.isNotEmpty) _deviceName = name;
+                  }
+                  if (map.containsKey('vbCableDetected')) {
+                    _vbCableDetected = map['vbCableDetected'] == true;
+                  }
+                  if (map.containsKey('loopbackEnabled')) {
+                    _loopbackEnabled = map['loopbackEnabled'] == true;
+                  }
+                  notifyListeners();
+                }
               }
             } catch (_) {}
           }
@@ -126,6 +245,7 @@ class PhoneMicController extends ChangeNotifier {
       _active = true;
       _connecting = false;
       notifyListeners();
+      unawaited(refreshStatus());
       return true;
     } catch (e) {
       _error = 'Gagal memulai Phone-as-Mic: $e';

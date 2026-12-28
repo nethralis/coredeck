@@ -9,6 +9,7 @@ import 'core/audio_routing_controller.dart';
 import 'core/auto_hide_tab_prefs.dart';
 import 'core/connection_manager.dart';
 import 'core/deck_service.dart';
+import 'core/download_manager.dart';
 import 'core/jarvis_controller.dart';
 import 'core/native_media_bridge.dart';
 import 'core/phone_mic_controller.dart';
@@ -28,6 +29,7 @@ import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/coredeck_theme.dart';
 import 'widgets/floating_quick_access.dart';
+import 'widgets/glass_dialog.dart';
 import 'widgets/glass_surface.dart';
 import 'widgets/jarvis_overlay.dart';
 import 'widgets/status_badge.dart';
@@ -74,6 +76,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     AutoHideTabController.instance.load();
     UiStyleController.instance.load();
     WallpaperPrefs.load();
+    DownloadManager.instance.init();
     _jarvisController.attachDeckControllers(
       onSetAudioOutput: (mode) => _audioRoutingController.setMode(
         AudioRoutingModeExt.parse(mode),
@@ -87,6 +90,9 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
         } else {
           await _phoneMicController.toggle();
         }
+      },
+      onSetPhoneMicLoopback: (enabled) async {
+        await _phoneMicController.setLoopback(enabled);
       },
     );
     _setupShareIntentAndAutomations();
@@ -142,30 +148,23 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _globalWsSub = _connectionManager.wsEvents.listen((event) {
       if (event['type']?.toString() != 'hung_app_detected') return;
       final ctx = _navigatorKey.currentContext;
-      if (ctx == null) return;
+      if (ctx == null || !ctx.mounted) return;
       final pid = event['pid'] is int ? event['pid'] as int : int.tryParse('${event['pid']}') ?? 0;
       final title = (event['title'] ?? event['processName'] ?? 'Aplikasi').toString();
       if (pid <= 0) return;
-      showDialog<void>(
+      showGlassConfirmDialog(
         context: ctx,
-        builder: (dCtx) => AlertDialog(
-          title: const Text('Aplikasi Tidak Merespons'),
-          content: Text('"$title" terdeteksi hang di PC. Tutup paksa sekarang?'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dCtx).pop(),
-              child: const Text('Abaikan'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                Navigator.of(dCtx).pop();
-                await DeckService(_connectionManager).killHungAppConfirmed(pid);
-              },
-              child: const Text('Tutup Paksa'),
-            ),
-          ],
-        ),
-      );
+        title: 'Aplikasi Tidak Merespons',
+        message: '"$title" terdeteksi hang di PC. Tutup paksa sekarang?',
+        icon: Icons.warning_amber_rounded,
+        cancelLabel: 'Abaikan',
+        confirmLabel: 'Tutup Paksa',
+        danger: true,
+      ).then((confirmed) async {
+        if (confirmed == true) {
+          await DeckService(_connectionManager).killHungAppConfirmed(pid);
+        }
+      });
     });
   }
 

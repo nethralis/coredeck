@@ -1002,6 +1002,385 @@ public sealed class DeckModulesTests : IDisposable
         Assert.False(regeditIntent.Ok);
     }
 
+    [Fact]
+    public async Task NaraAssistantService_GroqWhisperStt_WrapsPcmToWav_AndRejectsNonLatinScripts()
+    {
+        // 1. PCM16 -> valid 44-byte RIFF/WAVE header wrapping
+        var pcm = new byte[3200]; // 100ms of 16kHz 16-bit mono
+        var wav = NaraAssistantService.WrapPcm16ToWav(pcm, sampleRate: 16000, channels: 1, bitsPerSample: 16);
+        Assert.Equal(44 + pcm.Length, wav.Length);
+        Assert.Equal("RIFF", Encoding.ASCII.GetString(wav, 0, 4));
+        Assert.Equal("WAVE", Encoding.ASCII.GetString(wav, 8, 4));
+        Assert.Equal("fmt ", Encoding.ASCII.GetString(wav, 12, 4));
+        Assert.Equal("data", Encoding.ASCII.GetString(wav, 36, 4));
+        Assert.Equal(pcm.Length, BitConverter.ToInt32(wav, 40));
+        // Already-WAV input passes through without double-wrapping
+        Assert.Equal(wav.Length, NaraAssistantService.WrapPcm16ToWav(wav).Length);
+
+        // 2. Strict non-Latin script filter
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("प्रसाद"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("buka प्रसाद sekarang"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("你好世界"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("مرحبا"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("привет"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("สวัสดี"));
+        Assert.True(NaraAssistantService.ContainsDisallowedNonLatinScript("안녕하세요"));
+        Assert.False(NaraAssistantService.ContainsDisallowedNonLatinScript("Buka Chrome dan kecilin volume 30%."));
+        Assert.False(NaraAssistantService.ContainsDisallowedNonLatinScript("Open Spotify, play lofi!"));
+
+        // 3. Groq Whisper HTTP integration (clean Indonesian + rejected Devanagari)
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v180_stt.dpapi"));
+        var groqKey = "gsk_MockTestGroqSecretKey123451a2b";
+        int callNum = 0;
+        string? capturedUrl = null;
+        string? capturedBody = null;
+
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            callNum++;
+            capturedUrl = req.RequestUri!.ToString();
+            capturedBody = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            var json = callNum == 1
+                ? """{"text":"buka chrome sekarang","language":"id"}"""
+                : """{"text":"प्रसाद","language":"hi"}""";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        svc.UpdateConfig("auto", null, groqKey);
+
+        var okRes = await svc.TranscribeAudioGroqWhisperAsync(pcm, "audio/pcm", "id_ID");
+        Assert.True(okRes.Ok);
+        Assert.Equal("buka chrome sekarang", okRes.Text);
+        Assert.Equal("groq", okRes.Provider);
+        Assert.Equal("whisper-large-v3-turbo", okRes.Model);
+        Assert.False(okRes.RejectedNonLatin);
+        Assert.Contains("api.groq.com/openai/v1/audio/transcriptions", capturedUrl!);
+        Assert.Contains("whisper-large-v3-turbo", capturedBody!);
+
+        var badRes = await svc.TranscribeAudioGroqWhisperAsync(pcm, "audio/pcm", "id_ID");
+        Assert.False(badRes.Ok);
+        Assert.True(badRes.RejectedNonLatin);
+        Assert.Equal(string.Empty, badRes.Text);
+    }
+
+    [Fact]
+    public void NaraLiveProxyService_PreservesStreamingSpaces_SilencePadding_AndLowBargeInSensitivity()
+    {
+        // 1. Streaming transcript delta NEVER trims leading/trailing spaces
+        var d1 = NaraLiveProxyService.SanitizeStreamingTranscriptDelta("Sekarang", out var r1);
+        var d2 = NaraLiveProxyService.SanitizeStreamingTranscriptDelta(" sudah", out var r2);
+        var d3 = NaraLiveProxyService.SanitizeStreamingTranscriptDelta(" terbuka.", out var r3);
+        Assert.False(r1 || r2 || r3);
+        Assert.Equal("Sekarang sudah terbuka.", d1 + d2 + d3);
+
+        // Strips <think> and [Active: ...] without collapsing spaces
+        var withThink = NaraLiveProxyService.SanitizeStreamingTranscriptDelta("<think>ok</think> Udah diminimize.", out var r4);
+        Assert.False(r4);
+        Assert.Equal(" Udah diminimize.", withThink);
+
+        var withHidden = NaraLiveProxyService.SanitizeStreamingTranscriptDelta("[Active: app=Chrome | title=YouTube] Done, minimized.", out var r5);
+        Assert.False(r5);
+        Assert.Equal("Done, minimized.", withHidden);
+
+        // Rejects non-Latin in streaming transcript deltas
+        var hindi = NaraLiveProxyService.SanitizeStreamingTranscriptDelta("प्रसाद", out var rHindi);
+        Assert.True(rHindi);
+        Assert.Equal(string.Empty, hindi);
+
+        // 2. Silence padding ~480ms (15,360 bytes at 16kHz 16-bit mono)
+        var frames = NaraLiveProxyService.BuildSilencePaddingFrames();
+        Assert.True(frames.Count >= 4);
+        Assert.Equal(15360, frames.Sum(f => f.Length));
+        Assert.All(frames, frame => Assert.All(frame, b => Assert.Equal((byte)0, b)));
+
+        // 3. Low barge-in sensitivity when manualVad is false
+        var setupJson = NaraLiveProxyService.BuildSetupPayload(
+            NaraAssistantService.GeminiLivePrimaryModel,
+            isEn: false,
+            manualVad: false);
+        Assert.Contains("START_SENSITIVITY_LOW", setupJson);
+        Assert.Contains("END_SENSITIVITY_LOW", setupJson);
+        Assert.Contains("\"prefixPaddingMs\":240", setupJson);
+        Assert.Contains("\"silenceDurationMs\":750", setupJson);
+    }
+
+    [Fact]
+    public async Task NaraAssistantService_GeminiPrimary503CircuitBreaker_SkipsDirectlyToLiteIn0ms()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v180_circuit.dpapi"));
+        var geminiKey = "AQ.Ab8RN6MockTestGeminiKeyValue7x9K";
+        int primaryHits = 0;
+        int liteHits = 0;
+
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains(NaraAssistantService.GeminiPrimaryModel))
+            {
+                primaryHits++;
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"overloaded\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+            if (url.Contains(NaraAssistantService.GeminiFallbackModel))
+            {
+                liteHits++;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"candidates":[{"content":{"parts":[{"text":"{\"intent\":\"reply\",\"reply\":\"Udah beres.\"}"}]}}]}""",
+                        Encoding.UTF8,
+                        "application/json")
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        svc.UpdateConfig("gemini", geminiKey, null);
+
+        Assert.False(svc.IsGeminiPrimaryCircuitOpen());
+
+        // Turn 1: hits gemini-3.8-flash -> 503 -> opens circuit (90-120s) -> falls back to gemini-3.5-flash-lite
+        var res1 = await svc.ResolveIntentAsync("buka chrome", "id_ID");
+        Assert.True(res1.Ok);
+        Assert.Equal(NaraAssistantService.GeminiFallbackModel, res1.Model);
+        Assert.Equal(1, primaryHits);
+        Assert.Equal(1, liteHits);
+        Assert.True(svc.IsGeminiPrimaryCircuitOpen());
+        var remainingCooldown = svc.GeminiPrimaryCircuitOpenUntilUtc - DateTimeOffset.UtcNow;
+        Assert.InRange(remainingCooldown.TotalSeconds, 85, 125);
+
+        // Turn 2: circuit is open -> skips gemini-3.8-flash immediately (0 calls to primary!) -> straight to lite
+        var res2 = await svc.ResolveIntentAsync("tutup tab ini", "id_ID");
+        Assert.True(res2.Ok);
+        Assert.Equal(NaraAssistantService.GeminiFallbackModel, res2.Model);
+        Assert.Equal(1, primaryHits);
+        Assert.Equal(2, liteHits);
+    }
+
+    [Fact]
+    public async Task NaraAssistantService_UsageRemainingPercent_StartsAt100AndDropsConsistentlyToZero()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v180_usage_rem.dpapi"));
+        var geminiKey = "AQ.Ab8RN6MockTestGeminiKeyValue7x9K";
+        var openRouterKey = "sk-or-v1-MockOpenRouterKeySecret987654";
+        var groqKey = "gsk_MockTestGroqSecretKey123451a2b";
+
+        var handler = new StubHttpMessageHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("openrouter.ai/api/v1/auth/key"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"data":{"usage":0.40,"limit":1.0,"limit_remaining":0.60,"is_free_tier":false}}""", Encoding.UTF8, "application/json")
+                };
+            }
+            if (url.Contains("api.groq.com"))
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"choices":[{"message":{"content":"{\"intent\":\"reply\",\"reply\":\"Siap.\"}"}}],"usage":{"total_tokens":50}}""", Encoding.UTF8, "application/json")
+                };
+                resp.Headers.Add("x-ratelimit-limit-requests", "100");
+                resp.Headers.Add("x-ratelimit-remaining-requests", "30");
+                resp.Headers.Add("x-ratelimit-reset-requests", "60s");
+                return resp;
+            }
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        svc.UpdateConfig("groq", geminiKey, groqKey, openRouterKey);
+
+        // Before any calls: Gemini & Groq start at 100.0% remaining (0.0% used)
+        var initial = await svc.GetUsageSnapshotAsync();
+        var gemInit = initial.Providers.Single(p => p.Provider == "gemini");
+        var groqInit = initial.Providers.Single(p => p.Provider == "groq");
+        var orInit = initial.Providers.Single(p => p.Provider == "openrouter");
+        Assert.Equal(100.0, gemInit.RemainingPercent);
+        Assert.Equal(0.0, gemInit.UsedPercent);
+        Assert.Equal(100.0, groqInit.RemainingPercent);
+        Assert.Equal(0.0, groqInit.UsedPercent);
+        Assert.Equal(60.0, orInit.RemainingPercent);
+        Assert.Equal(40.0, orInit.UsedPercent);
+
+        // After calls: remaining drops accurately and usedPercent == 100 - remainingPercent
+        await svc.ResolveIntentAsync("buka chrome", "id_ID");
+        for (int i = 0; i < 3; i++) svc.RecordGeminiUsage(50, 50, 100, countRequest: true);
+
+        var after = await svc.GetUsageSnapshotAsync();
+        var gemAfter = after.Providers.Single(p => p.Provider == "gemini");
+        var groqAfter = after.Providers.Single(p => p.Provider == "groq");
+        Assert.Equal(80.0, gemAfter.RemainingPercent); // 3/15 RPM used -> 12/15 = 80% remaining
+        Assert.Equal(20.0, gemAfter.UsedPercent);
+        Assert.Equal(30.0, groqAfter.RemainingPercent); // 30/100 req remaining
+        Assert.Equal(70.0, groqAfter.UsedPercent);
+    }
+
+    [Fact]
+    public async Task NaraAssistantService_AntiHallucinationGuard_AsksBackOnUnclearOrNonLatinSpeech()
+    {
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_v180_guard.dpapi"));
+        int networkHits = 0;
+        var handler = new StubHttpMessageHandler(_ =>
+        {
+            networkHits++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        using var http = new HttpClient(handler);
+        var svc = new NaraAssistantService(store, http);
+        svc.UpdateConfig("groq", null, "gsk_MockTestGroqSecretKey123451a2b");
+
+        foreach (var bad in new[] { "", "   ", "...", "hmm", "a", "प्रसाद" })
+        {
+            var res = await svc.ResolveIntentAsync(bad, "id_ID");
+            Assert.True(res.Ok);
+            Assert.Equal("reply", res.Intent);
+            Assert.Empty(res.Actions);
+            Assert.Equal("guard:unclear_speech", res.Provider);
+            Assert.False(string.IsNullOrWhiteSpace(res.Reply));
+            Assert.True(res.SuppressRawToolBubble);
+        }
+
+        // Zero LLM calls wasted and zero destructive tools triggered!
+        Assert.Equal(0, networkHits);
+    }
+
+    [Fact]
+    public void DesktopUiAutomationService_SmokeTest_FuzzyMatch_AndHiddenActiveContext()
+    {
+        var svc = new DesktopUiAutomationService();
+        var summary = svc.GetActiveContextSummary();
+        Assert.NotNull(summary);
+
+        var controls = svc.InspectForegroundControls(maxItems: 10);
+        Assert.NotNull(controls);
+
+        // Deterministic fuzzy matching across desktop/Electron apps
+        var mockControls = new[]
+        {
+            new DesktopUiControlItem(1, "New Chat", "Button", 0.12, 0.10, 230, 108),
+            new DesktopUiControlItem(2, "Mute Microphone", "Button", 0.25, 0.92, 480, 994),
+            new DesktopUiControlItem(3, "Search messages", "Edit", 0.50, 0.06, 960, 65)
+        };
+        var match1 = DesktopUiAutomationService.FindBestMatchingControl("klik tombol new chat", mockControls);
+        Assert.NotNull(match1);
+        Assert.Equal("New Chat", match1!.Name);
+
+        var match2 = DesktopUiAutomationService.FindBestMatchingControl("search", mockControls);
+        Assert.NotNull(match2);
+        Assert.Equal("Search messages", match2!.Name);
+
+        // Hidden active context formatting & strict stripping so it never leaks to chat UI
+        var hiddenLine = DesktopUiAutomationService.FormatHiddenActiveContext("Helium", "Lo-fi - YouTube", "Lo-fi - YouTube - Helium", "Play");
+        Assert.StartsWith("[Active:", hiddenLine);
+        Assert.Contains("app=Helium", hiddenLine);
+        Assert.Contains("tab=Lo-fi - YouTube", hiddenLine);
+        Assert.Equal("Chrome udah dibuka.", DesktopUiAutomationService.StripHiddenActiveContext($"{hiddenLine} Chrome udah dibuka.").Trim());
+    }
+
+    [Fact]
+    public async Task NaraToolRegistry_HasCompleteSharedCoreDeckV018Tools_AndBridgeWiringWorks()
+    {
+        Assert.Equal("0.18.0", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+
+        var names = NaraToolRegistry.AllTools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        var requiredTools = new[]
+        {
+            "list_coredeck_status",
+            "set_audio_output", "toggle_phone_mic", "set_phone_mic_loopback",
+            "camera_take_photo", "camera_record_toggle",
+            "switch_display", "set_display_mode",
+            "toggle_gaming_mode",
+            "list_deck_shortcuts", "run_deck_shortcut",
+            "get_page_snapshot", "list_videos", "click_video", "read_video_info",
+            "read_page_text", "search_on_page", "player_control", "reload_extension",
+            "close_tab", "close_tabs", "auto_scroll",
+            "desktop_ui_inspect", "desktop_ui_click",
+            "search_pc_files"
+        };
+        foreach (var reqTool in requiredTools)
+        {
+            Assert.Contains(reqTool, names);
+        }
+
+        // Identical tool count across Gemini Live and OpenAI (Groq/OpenRouter) schemas
+        var geminiDecls = NaraToolRegistry.BuildGeminiLiveFunctionDeclarations();
+        var openAiDecls = NaraToolRegistry.BuildOpenAiToolSchemas();
+        Assert.Equal(NaraToolRegistry.AllTools.Count, geminiDecls.Length);
+        Assert.Equal(NaraToolRegistry.AllTools.Count, openAiDecls.Length);
+
+        // AttachCoreDeckBridge end-to-end execution check
+        var store = new DpapiSecretStore(Path.Combine(_tempDir, "bridge.dpapi"));
+        var db = new AppDbStore(Path.Combine(_tempDir, "bridge.db"));
+        using var switcher = new AudioOutputSwitcher();
+        using var mixer = new AudioMixerService(switcher);
+        using var discord = new DiscordIpcService(Path.Combine(_tempDir, "bridge_discord.dpapi"));
+        var nara = new NaraAssistantService(store);
+        var proxy = new NaraLiveProxyService(
+            store, mixer, new InputService(), new WindowManagerService(), discord,
+            new CoreDeck.Agent.Modules.ClipDrop.ScreenshotService(),
+            new CoreDeck.Agent.Modules.ClipDrop.FileTransferService(_tempDir),
+            dbStore: db, nara: nara);
+
+        bool loopbackArg = false;
+        string? displayModeArg = null;
+        string? searchQueryArg = null;
+        bool reloaded = false;
+
+        proxy.AttachCoreDeckBridge(
+            getStatus: () => Task.FromResult<object>(new { audioOutput = "both", volumePercent = 55 }),
+            setLoopback: en => { loopbackArg = en; return Task.FromResult<object>(new { ok = true, loopbackEnabled = en }); },
+            takeCameraPhoto: () => Task.FromResult<object>(new { ok = true, fileName = "Camera_20261229.jpg" }),
+            toggleCameraRecord: start => Task.FromResult<object>(new { ok = true, recording = start ?? true }),
+            setDisplayMode: m => { displayModeArg = m; return Task.FromResult<object>(new { ok = true, mode = m }); },
+            searchFiles: q => { searchQueryArg = q; return Task.FromResult<object>(new { ok = true, files = new[] { "demo.pdf" } }); },
+            reloadExtension: () => { reloaded = true; return Task.FromResult<object>(new { ok = true, message = "Extension reloading..." }); });
+
+        var (stOk, stMsg) = await proxy.ExecuteLiveToolAsync("list_coredeck_status", null, CancellationToken.None);
+        Assert.True(stOk);
+        Assert.Contains("\"audioOutput\":\"both\"", stMsg);
+
+        using var lbArgs = System.Text.Json.JsonDocument.Parse("""{"enabled":true}""");
+        var (lbOk, _) = await proxy.ExecuteLiveToolAsync("set_phone_mic_loopback", lbArgs.RootElement, CancellationToken.None);
+        Assert.True(lbOk);
+        Assert.True(loopbackArg);
+
+        var (phOk, phMsg) = await proxy.ExecuteLiveToolAsync("camera_take_photo", null, CancellationToken.None);
+        Assert.True(phOk);
+        Assert.Contains("Camera_20261229.jpg", phMsg);
+
+        using var recArgs = System.Text.Json.JsonDocument.Parse("""{"action":"start"}""");
+        var (recOk, _) = await proxy.ExecuteLiveToolAsync("camera_record_toggle", recArgs.RootElement, CancellationToken.None);
+        Assert.True(recOk);
+
+        using var dmArgs = System.Text.Json.JsonDocument.Parse("""{"mode":"extend"}""");
+        var (dmOk, _) = await proxy.ExecuteLiveToolAsync("set_display_mode", dmArgs.RootElement, CancellationToken.None);
+        Assert.True(dmOk);
+        Assert.Equal("extend", displayModeArg);
+
+        using var sfArgs = System.Text.Json.JsonDocument.Parse("""{"query":"demo"}""");
+        var (sfOk, sfMsg) = await proxy.ExecuteLiveToolAsync("search_pc_files", sfArgs.RootElement, CancellationToken.None);
+        Assert.True(sfOk);
+        Assert.Equal("demo", searchQueryArg);
+        Assert.Contains("demo.pdf", sfMsg);
+
+        var (reOk, _) = await proxy.ExecuteLiveToolAsync("reload_extension", null, CancellationToken.None);
+        Assert.True(reOk);
+        Assert.True(reloaded);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;

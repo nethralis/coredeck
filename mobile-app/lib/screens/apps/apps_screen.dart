@@ -222,14 +222,14 @@ class _AppsScreenState extends State<AppsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text(
-                                  'Phone-as-Mic (HP -> Laptop)',
-                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                                  'Phone-as-Mic',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   active
-                                      ? 'Streaming 16kHz PCM -> ${mic.deviceName}'
-                                      : 'Jadikan mic HP sebagai mic laptop (VB-Cable / Output)',
+                                      ? '${mic.deviceName} (${mic.loopbackEnabled ? "Loopback ON" : "No loopback"})'
+                                      : 'Mic HP sebagai input laptop tanpa gema speaker',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
@@ -265,6 +265,49 @@ class _AppsScreenState extends State<AppsScreen> {
                           ),
                         ),
                       ],
+                      const SizedBox(height: 10),
+                      Divider(height: 1, color: theme.dividerColor),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(
+                            mic.loopbackEnabled
+                                ? Icons.volume_up_rounded
+                                : Icons.volume_off_rounded,
+                            size: 16,
+                            color: mic.loopbackEnabled ? accent : muted,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Loopback ke Speaker PC',
+                                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  mic.loopbackEnabled
+                                      ? 'Suara mic dipantau langsung di speaker PC'
+                                      : 'Mati (input murni tanpa echo speaker)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: mic.loopbackEnabled,
+                            onChanged: !online
+                                ? null
+                                : (enabled) async {
+                                    HapticFeedback.selectionClick();
+                                    await mic.setLoopback(enabled);
+                                  },
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),

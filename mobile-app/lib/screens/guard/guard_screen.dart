@@ -11,6 +11,7 @@ import '../../core/guard_service.dart';
 import '../../core/native_media_bridge.dart';
 import '../../widgets/tactile_press.dart';
 import '../image_preview_screen.dart';
+import '../media/pc_camera_screen.dart';
 
 class GuardScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -169,6 +170,17 @@ class _GuardScreenState extends State<GuardScreen> {
       setState(() => _capturingWebcam = false);
       _snack('Gagal jepret webcam: $e');
     }
+  }
+
+  void _openLivePcCamera() {
+    HapticFeedback.lightImpact();
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PcCameraScreen(
+          connectionManager: widget.connectionManager,
+        ),
+      ),
+    );
   }
 
   void _openWebcamFullscreen() {
@@ -392,9 +404,9 @@ class _GuardScreenState extends State<GuardScreen> {
           ),
 
           const SizedBox(height: 20),
-          // 4. On-Demand Webcam Snapshot
+          // 4. On-Demand Webcam Snapshot & Live Camera
           Text(
-            'Webcam On-Demand',
+            'Kamera Laptop',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -412,34 +424,57 @@ class _GuardScreenState extends State<GuardScreen> {
                   Row(
                     children: [
                       Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: online ? _openLivePcCamera : null,
+                          icon: const Icon(Icons.videocam_rounded, size: 18),
+                          label: const Text(
+                            'Live Camera',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
                         child: OutlinedButton.icon(
                           onPressed: (online && !_capturingWebcam) ? _captureWebcam : null,
                           icon: _capturingWebcam
                               ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
+                                  width: 15,
+                                  height: 15,
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 )
-                              : const Icon(Icons.camera_alt_outlined, size: 18),
-                          label: Text(_capturingWebcam ? 'Menjepret...' : 'Jepret Foto Webcam (1 Frame)'),
+                              : const Icon(Icons.camera_alt_outlined, size: 17),
+                          label: Text(
+                            _capturingWebcam ? 'Menjepret...' : 'Jepret Foto',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                      if (_webcamBytes != null) ...[
-                        const SizedBox(width: 6),
-                        IconButton.outlined(
-                          tooltip: 'Save to Gallery',
-                          onPressed: _saveWebcamToGallery,
-                          icon: const Icon(Icons.save_alt_rounded, size: 19),
-                        ),
-                        const SizedBox(width: 6),
-                        IconButton.outlined(
-                          tooltip: 'Share',
-                          onPressed: _shareWebcamSnapshot,
-                          icon: const Icon(Icons.share_rounded, size: 19),
-                        ),
-                      ],
                     ],
                   ),
+                  if (_webcamBytes != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton.icon(
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          onPressed: _saveWebcamToGallery,
+                          icon: const Icon(Icons.save_alt_rounded, size: 17),
+                          label: const Text('Galeri', style: TextStyle(fontSize: 12)),
+                        ),
+                        const SizedBox(width: 4),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                          onPressed: _shareWebcamSnapshot,
+                          icon: const Icon(Icons.share_rounded, size: 17),
+                          label: const Text('Share', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (_webcamBytes != null) ...[
                     const SizedBox(height: 12),
                     GestureDetector(
@@ -489,11 +524,11 @@ class _GuardScreenState extends State<GuardScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'RIWAYAT ALERT (${_alerts.length})',
+                  'Riwayat Alert (${_alerts.length})',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    letterSpacing: 0.7,
+                    letterSpacing: -0.1,
                     color: theme.colorScheme.secondary,
                   ),
                 ),

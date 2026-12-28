@@ -108,6 +108,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
 
   // Usage state
   Map<String, NaraProviderUsageModel> _usageByProvider = const {};
+  Map<String, double> _remainingPercentByProvider = const {};
   DateTime _usageFetchedAt = DateTime.now();
   Timer? _countdownTimer;
 
@@ -312,18 +313,22 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         creds: creds,
       );
       Map<String, NaraProviderUsageModel> usageMap = Map.from(_usageByProvider);
+      Map<String, double> remainingMap = Map.from(_remainingPercentByProvider);
       try {
         final usageJson = await widget.connectionManager.apiClient.signedGet(
           baseUrl: baseUrl,
           pathAndQuery: '/api/v1/nara/usage',
           creds: creds,
         );
-        usageMap = _parseUsageResponse(usageJson);
+        final parsed = _parseUsageResponse(usageJson);
+        usageMap = parsed.models;
+        remainingMap = parsed.remainingPercents;
       } catch (_) {}
       if (!mounted) return;
       setState(() {
         _applyConfigJson(cfgJson);
         _usageByProvider = usageMap;
+        _remainingPercentByProvider = remainingMap;
         _usageFetchedAt = DateTime.now();
       });
       _syncCountdownTimer();
@@ -339,25 +344,41 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     }
   }
 
-  Map<String, NaraProviderUsageModel> _parseUsageResponse(Map<String, dynamic> json) {
+  ({
+    Map<String, NaraProviderUsageModel> models,
+    Map<String, double> remainingPercents,
+  }) _parseUsageResponse(Map<String, dynamic> json) {
     final result = <String, NaraProviderUsageModel>{};
+    final remainingMap = <String, double>{};
+
+    void ingest(String fallbackKey, Map<String, dynamic> item) {
+      final merged = item.containsKey('provider')
+          ? item
+          : {'provider': fallbackKey, ...item};
+      final model = NaraProviderUsageModel.fromJson(merged);
+      final key = model.provider.trim().toLowerCase();
+      if (key.isEmpty) return;
+      result[key] = model;
+      final rawRemaining = item['remainingPercent'];
+      final remaining = rawRemaining is num
+          ? rawRemaining.toDouble().clamp(0.0, 100.0)
+          : (100.0 - model.usedPercent).clamp(0.0, 100.0);
+      remainingMap[key] = remaining;
+    }
+
     final raw = json['providers'];
     if (raw is List) {
       for (final item in raw.whereType<Map<String, dynamic>>()) {
-        final model = NaraProviderUsageModel.fromJson(item);
-        final key = model.provider.trim().toLowerCase();
-        if (key.isNotEmpty) result[key] = model;
+        ingest((item['provider'] ?? '').toString(), item);
       }
     } else if (raw is Map) {
       raw.forEach((k, v) {
         if (v is Map<String, dynamic>) {
-          final merged = {'provider': k.toString(), ...v};
-          final model = NaraProviderUsageModel.fromJson(merged);
-          result[k.toString().trim().toLowerCase()] = model;
+          ingest(k.toString(), v);
         }
       });
     }
-    return result;
+    return (models: result, remainingPercents: remainingMap);
   }
 
   Future<void> _refreshUsageOnly() async {
@@ -373,8 +394,10 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         creds: creds,
       );
       if (!mounted) return;
+      final parsed = _parseUsageResponse(usageJson);
       setState(() {
-        _usageByProvider = _parseUsageResponse(usageJson);
+        _usageByProvider = parsed.models;
+        _remainingPercentByProvider = parsed.remainingPercents;
         _usageFetchedAt = DateTime.now();
       });
       _syncCountdownTimer();
@@ -1303,10 +1326,17 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
   Widget _buildUsageStrip(BuildContext context, NaraProviderUsageModel item) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final pct = item.usedPercent.clamp(0.0, 100.0);
-    final barColor = pct >= 90
-        ? const Color(0xFFF87171)
-        : (pct >= 75 ? const Color(0xFFF59E0B) : cs.primary);
+    final key = item.provider.trim().toLowerCase();
+    final remainingPct = (_remainingPercentByProvider[key] ??
+            (100.0 - item.usedPercent))
+        .clamp(0.0, 100.0);
+    // Color thresholds on remaining quota (100% -> 0%):
+    // emerald >= 35%, amber 15%-34%, red < 15%
+    final Color barColor = remainingPct >= 35.0
+        ? const Color(0xFF10B981)
+        : (remainingPct >= 15.0
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFFF87171));
     final resetSec = _remainingResetSeconds(item);
     final tokenStats = item.limitLabel.isNotEmpty
         ? '${_formatTokens(item.tokensUsed)} tok (${item.requestsUsed} req) / ${item.limitLabel}'
@@ -1331,7 +1361,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             ),
             const SizedBox(width: 8),
             Text(
-              '${pct.round()}%',
+              '${remainingPct.round()}% tersisa',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
@@ -1345,7 +1375,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: LinearProgressIndicator(
-            value: (pct / 100.0).clamp(0.0, 1.0),
+            value: (remainingPct / 100.0).clamp(0.0, 1.0),
             minHeight: 4.5,
             backgroundColor: theme.dividerColor.withValues(alpha: 0.45),
             valueColor: AlwaysStoppedAnimation<Color>(barColor),

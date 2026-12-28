@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/clipdrop_service.dart';
+import '../../core/download_manager.dart';
 import '../../core/native_media_bridge.dart';
 
 /// Fullscreen swipe gallery (PageView.builder) for photos & videos inside a Browse PC folder.
@@ -154,6 +155,41 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
       );
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _downloadCurrent() async {
+    final entry = _activeEntry;
+    HapticFeedback.lightImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Mengunduh ${entry.name} di latar belakang...'),
+        duration: const Duration(milliseconds: 1600),
+      ),
+    );
+    try {
+      final rec = await DownloadManager.instance.downloadFile(
+        connectionManager: widget.service.connectionManager,
+        root: widget.rootId,
+        relativePath: entry.relativePath,
+        fileName: entry.name,
+        expectedBytes: entry.sizeBytes,
+        mimeType: entry.mimeType,
+      );
+      if (!mounted) return;
+      if (rec != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Tersimpan di ${DownloadManager.instance.shortFolderName}'),
+            duration: const Duration(milliseconds: 1800),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengunduh: $e')),
+      );
     }
   }
 
@@ -310,6 +346,12 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                     )
                                   : const Icon(Icons.save_alt_rounded),
                             ),
+                          IconButton(
+                            tooltip: 'Download',
+                            color: Colors.white,
+                            onPressed: _downloadCurrent,
+                            icon: const Icon(Icons.download_rounded),
+                          ),
                           IconButton(
                             tooltip: 'Share',
                             color: Colors.white,

@@ -1,7 +1,9 @@
 package dev.coredeck.coredeck_mobile
 
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import java.util.concurrent.ArrayBlockingQueue
@@ -20,26 +22,36 @@ import kotlin.math.abs
  * - Nara Voice Speech (`speechMode = true`, `allowDrop = false`):
  *   Strictly 24kHz MONO PCM16, unbounded LinkedBlockingQueue (0 chunk drops),
  *   ~240ms AudioTrack buffer (no low-latency underrun glitches), odd-byte carry alignment
- *   so 16-bit PCM samples NEVER misalign into crackling static, and ~80ms (3840 bytes)
- *   pre-buffering before starting playback.
+ *   so 16-bit PCM samples NEVER misalign into crackling static, ~80ms (3840 bytes)
+ *   pre-buffering before starting playback, and clean transient AudioFocus management
+ *   (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`) without killing `musicAudioPlayer`.
  */
-class PcmAudioPlayer {
+class PcmAudioPlayer(
+    private val useTransientAudioFocus: Boolean = false,
+) {
     companion object {
         private const val SPEECH_SAMPLE_RATE = 24000
         private const val SPEECH_BYTES_PER_SAMPLE = 2
         private const val SPEECH_BUFFER_MS = 240
         private const val SPEECH_PREBUFFER_BYTES = 3840 // ~80ms at 24kHz mono PCM16
         private const val SPEECH_PREBUFFER_WAIT_MS = 45L
-        private const val SPEECH_IDLE_REARM_MS = 260L
+        private const val SPEECH_IDLE_REARM_MS = 320L
         private const val VOLUME_STEP_MS = 18L
     }
 
     private val running = AtomicBoolean(false)
     private val flushGeneration = AtomicInteger(0)
     private val volumeGeneration = AtomicInteger(0)
+    private val hasAudioFocus = AtomicBoolean(false)
     private val carryLock = Any()
+    private val focusLock = Any()
     private var hasCarryByte: Boolean = false
     private var carryByte: Byte = 0
+
+    @Volatile
+    private var audioManager: AudioManager? = null
+    @Volatile
+    private var activeFocusRequest: AudioFocusRequest? = null
 
     @Volatile
     private var currentVolume: Float = 1.0f
@@ -55,6 +67,94 @@ class PcmAudioPlayer {
     private var playbackThread: Thread? = null
     @Volatile
     private var volumeFadeThread: Thread? = null
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        // Never leave Nara permanently muted or kill musicAudioPlayer on transient duck/loss
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (isSpeechMode) {
+                    currentVolume = 1.0f
+                    applyTrackVolume(audioTrack, 1.0f)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (isSpeechMode) {
+                    applyTrackVolume(audioTrack, 0.35f)
+                }
+            }
+        }
+    }
+
+    fun attachAudioManager(manager: AudioManager?) {
+        audioManager = manager
+    }
+
+    fun isAlive(): Boolean {
+        val track = audioTrack
+        val thread = playbackThread
+        return running.get() &&
+            track != null &&
+            track.state == AudioTrack.STATE_INITIALIZED &&
+            thread != null &&
+            thread.isAlive
+    }
+
+    private fun buildSpeechAudioAttributes(): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    private fun requestTransientFocus() {
+        if (!useTransientAudioFocus) return
+        val am = audioManager ?: return
+        synchronized(focusLock) {
+            if (hasAudioFocus.get()) return
+            try {
+                val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(buildSpeechAudioAttributes())
+                        .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(focusChangeListener)
+                        .build()
+                    activeFocusRequest = req
+                    am.requestAudioFocus(req)
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.requestAudioFocus(
+                        focusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                    )
+                }
+                if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    hasAudioFocus.set(true)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun abandonTransientFocus() {
+        if (!useTransientAudioFocus) return
+        val am = audioManager ?: return
+        synchronized(focusLock) {
+            val req = activeFocusRequest
+            activeFocusRequest = null
+            if (!hasAudioFocus.getAndSet(false) && req == null) return
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (req != null) {
+                        am.abandonAudioFocusRequest(req)
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.abandonAudioFocus(focusChangeListener)
+                }
+            } catch (_: Exception) {}
+        }
+    }
 
     /**
      * Smoothly ramps AudioTrack gain to [gain] in `[0.0f, 1.0f]` over [rampMs] milliseconds
@@ -146,10 +246,7 @@ class PcmAudioPlayer {
         }
 
         val attrs = if (speechMode) {
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
+            buildSpeechAudioAttributes()
         } else {
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -193,7 +290,12 @@ class PcmAudioPlayer {
             return false
         }
 
+        // Clean slate reset so Nara speech NEVER starts muted or misaligned
+        flushGeneration.set(0)
         resetCarryByte()
+        if (speechMode) {
+            currentVolume = 1.0f
+        }
         isSpeechMode = speechMode
         allowDrop = !speechMode
         val activeQueue: BlockingQueue<ByteArray> = if (speechMode) {
@@ -238,96 +340,124 @@ class PcmAudioPlayer {
             }
             if (!running.get() || chunk.isEmpty()) break
             val t = audioTrack ?: break
-            if (!writeFully(t, chunk)) break
+            val gen = flushGeneration.get()
+            if (!writeFully(t, chunk, gen)) break
         }
     }
 
     private fun runSpeechPlaybackLoop(activeQueue: BlockingQueue<ByteArray>) {
         var needsPrebuffer = true
-        while (running.get()) {
-            if (needsPrebuffer) {
-                val first = try {
-                    activeQueue.take()
-                } catch (_: InterruptedException) {
-                    break
-                }
-                if (!running.get()) break
-                if (first.isEmpty()) continue
-
-                val gen = flushGeneration.get()
-                val pending = ArrayList<ByteArray>(8)
-                pending.add(first)
-                var bufferedBytes = first.size
-
-                // Pre-buffer ~80ms (3840 bytes) before starting AudioTrack playback to prevent underruns
-                while (running.get() &&
-                    flushGeneration.get() == gen &&
-                    bufferedBytes < SPEECH_PREBUFFER_BYTES
-                ) {
-                    val next = try {
-                        activeQueue.poll(SPEECH_PREBUFFER_WAIT_MS, TimeUnit.MILLISECONDS)
+        try {
+            while (running.get()) {
+                if (needsPrebuffer) {
+                    val first = try {
+                        activeQueue.take()
                     } catch (_: InterruptedException) {
-                        return
-                    } ?: break
-                    if (next.isNotEmpty()) {
-                        pending.add(next)
-                        bufferedBytes += next.size
-                    }
-                }
-
-                if (!running.get()) break
-                if (flushGeneration.get() != gen) continue
-
-                val t = audioTrack ?: break
-                try {
-                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        t.play()
-                    }
-                } catch (_: Exception) {
-                    break
-                }
-
-                var writeOk = true
-                for (buf in pending) {
-                    if (!running.get() || flushGeneration.get() != gen) {
-                        writeOk = false
                         break
                     }
-                    if (!writeFully(t, buf)) {
-                        return
+                    if (!running.get()) break
+                    if (first.isEmpty()) continue
+
+                    val gen = flushGeneration.get()
+                    val pending = ArrayList<ByteArray>(8)
+                    pending.add(first)
+                    var bufferedBytes = first.size
+
+                    // Pre-buffer ~80ms (3840 bytes) before starting AudioTrack playback to prevent underruns
+                    while (running.get() &&
+                        flushGeneration.get() == gen &&
+                        bufferedBytes < SPEECH_PREBUFFER_BYTES
+                    ) {
+                        val next = try {
+                            activeQueue.poll(SPEECH_PREBUFFER_WAIT_MS, TimeUnit.MILLISECONDS)
+                        } catch (_: InterruptedException) {
+                            return
+                        } ?: break
+                        if (next.isNotEmpty()) {
+                            pending.add(next)
+                            bufferedBytes += next.size
+                        }
+                    }
+
+                    if (!running.get()) break
+                    if (flushGeneration.get() != gen) continue
+
+                    val t = audioTrack ?: break
+                    requestTransientFocus()
+                    currentVolume = 1.0f
+                    applyTrackVolume(t, 1.0f)
+                    try {
+                        if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            t.play()
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+
+                    var writeOk = true
+                    for (buf in pending) {
+                        if (!running.get() || flushGeneration.get() != gen) {
+                            writeOk = false
+                            break
+                        }
+                        if (!writeFully(t, buf, gen)) {
+                            if (flushGeneration.get() != gen) {
+                                writeOk = false
+                                break
+                            }
+                            return
+                        }
+                    }
+                    if (writeOk && flushGeneration.get() == gen) {
+                        needsPrebuffer = false
+                    }
+                } else {
+                    val gen = flushGeneration.get()
+                    val chunk = try {
+                        activeQueue.poll(SPEECH_IDLE_REARM_MS, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    if (!running.get()) break
+                    if (flushGeneration.get() != gen) {
+                        abandonTransientFocus()
+                        needsPrebuffer = true
+                        continue
+                    }
+                    if (chunk == null) {
+                        // End of speech burst / turn silence: release transient focus & re-arm pre-buffer
+                        abandonTransientFocus()
+                        needsPrebuffer = true
+                        continue
+                    }
+                    if (chunk.isEmpty()) continue
+                    val t = audioTrack ?: break
+                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        requestTransientFocus()
+                        applyTrackVolume(t, 1.0f)
+                        try { t.play() } catch (_: Exception) { break }
+                    }
+                    if (!writeFully(t, chunk, gen)) {
+                        if (flushGeneration.get() != gen) {
+                            needsPrebuffer = true
+                            continue
+                        }
+                        break
                     }
                 }
-                if (writeOk) {
-                    needsPrebuffer = false
-                }
-            } else {
-                val gen = flushGeneration.get()
-                val chunk = try {
-                    activeQueue.poll(SPEECH_IDLE_REARM_MS, TimeUnit.MILLISECONDS)
-                } catch (_: InterruptedException) {
-                    break
-                }
-                if (!running.get()) break
-                if (flushGeneration.get() != gen) {
-                    needsPrebuffer = true
-                    continue
-                }
-                if (chunk == null) {
-                    // End of burst / turn silence: re-arm pre-buffer smoothly for next speech burst
-                    needsPrebuffer = true
-                    continue
-                }
-                if (chunk.isEmpty()) continue
-                val t = audioTrack ?: break
-                if (!writeFully(t, chunk)) break
             }
+        } finally {
+            abandonTransientFocus()
         }
     }
 
-    private fun writeFully(track: AudioTrack, data: ByteArray): Boolean {
+    private fun writeFully(track: AudioTrack, data: ByteArray, expectedFlushGen: Int): Boolean {
         var offset = 0
         val total = data.size
         while (offset < total && running.get()) {
+            if (flushGeneration.get() != expectedFlushGen) {
+                return false
+            }
             val written = try {
                 track.write(data, offset, total - offset, AudioTrack.WRITE_BLOCKING)
             } catch (_: Exception) {
@@ -405,14 +535,21 @@ class PcmAudioPlayer {
         flushGeneration.incrementAndGet()
         resetCarryByte()
         queue.clear()
-        val track = audioTrack ?: return
-        try {
-            track.pause()
-            track.flush()
-            if (running.get() && !isSpeechMode) {
-                track.play()
-            }
-        } catch (_: Exception) {}
+        val track = audioTrack
+        if (track != null) {
+            try {
+                track.pause()
+                track.flush()
+                if (running.get() && !isSpeechMode) {
+                    track.play()
+                }
+            } catch (_: Exception) {}
+        }
+        if (isSpeechMode) {
+            currentVolume = 1.0f
+            applyTrackVolume(track, 1.0f)
+            abandonTransientFocus()
+        }
     }
 
     @Synchronized
@@ -424,8 +561,10 @@ class PcmAudioPlayer {
         volumeFadeThread = null
         resetCarryByte()
         queue.clear()
-        playbackThread?.interrupt()
+
+        val prevThread = playbackThread
         playbackThread = null
+        prevThread?.interrupt()
 
         val track = audioTrack
         audioTrack = null
@@ -435,5 +574,13 @@ class PcmAudioPlayer {
             try { track.stop() } catch (_: Exception) {}
             try { track.release() } catch (_: Exception) {}
         }
+
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            try { prevThread.join(120) } catch (_: InterruptedException) {}
+        }
+
+        abandonTransientFocus()
+        flushGeneration.set(0)
+        currentVolume = 1.0f
     }
 }

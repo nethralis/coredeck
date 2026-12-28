@@ -5,20 +5,13 @@ import 'package:flutter/services.dart';
 
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
+import '../../widgets/glass_dialog.dart';
 
 Future<void> showTaskManagerSheet(BuildContext context, ConnectionManager connectionManager) {
-  return showModalBottomSheet<void>(
+  return showGlassBottomSheet<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
-    builder: (_) => FractionallySizedBox(
-      heightFactor: 0.88,
-      child: _TaskManagerSheetBody(connectionManager: connectionManager),
-    ),
+    heightFactor: 0.88,
+    builder: (_) => _TaskManagerSheetBody(connectionManager: connectionManager),
   );
 }
 
@@ -75,22 +68,15 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
   Future<void> _confirmKill(TaskProcessItem task) async {
     if (task.isProtected) return;
     HapticFeedback.mediumImpact();
-    final ok = await showDialog<bool>(
+    final ok = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Force Close Proses?'),
-        content: Text(
+      title: 'Force Close Proses?',
+      message:
           'Tutup paksa "${task.windowTitle.isNotEmpty ? task.windowTitle : task.name}" (PID ${task.pid}, RAM ${task.memoryMb.toStringAsFixed(0)} MB)? Perubahan yang belum disimpan bisa hilang.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Force Close'),
-          ),
-        ],
-      ),
+      icon: Icons.warning_amber_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Force Close',
+      danger: true,
     );
     if (ok != true) return;
     try {

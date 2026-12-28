@@ -11,6 +11,8 @@ namespace CoreDeck.Agent.Modules.Media;
 
 public sealed record AudioRoutingRequest(string? Mode);
 public sealed record PhoneMicDeviceRequest(int DeviceNumber);
+public sealed record PhoneMicLoopbackRequest(bool Enabled);
+public sealed record DisplayModeRequest(string? Mode);
 
 public sealed class MediaModuleRouter
 {
@@ -18,21 +20,43 @@ public sealed class MediaModuleRouter
     private readonly TouchInputService _touch;
     private readonly AudioStreamService _audioStream;
     private readonly PhoneMicService _phoneMic;
+    private readonly LaptopCameraService _laptopCamera;
+    private readonly bool _ownsLaptopCamera;
+    private readonly object _displayAutoExtendGate = new();
+    private int _activeDisplayStreamCount;
+    private bool _autoExtendedByActiveStream;
+
+    public LaptopCameraService LaptopCamera => _laptopCamera;
 
     public MediaModuleRouter(
         PhoneWebcamService webcam,
         TouchInputService touch,
         AudioStreamService? audioStream = null,
-        PhoneMicService? phoneMic = null)
+        PhoneMicService? phoneMic = null,
+        LaptopCameraService? laptopCamera = null)
     {
         _webcam = webcam;
         _touch = touch;
         _audioStream = audioStream ?? new AudioStreamService();
         _phoneMic = phoneMic ?? new PhoneMicService();
+        if (laptopCamera is null)
+        {
+            _laptopCamera = new LaptopCameraService();
+            _ownsLaptopCamera = true;
+        }
+        else
+        {
+            _laptopCamera = laptopCamera;
+            _ownsLaptopCamera = false;
+        }
     }
 
     public void MapEndpoints(WebApplication app)
     {
+        if (_ownsLaptopCamera)
+        {
+            app.Lifetime.ApplicationStopping.Register(() => _laptopCamera.Dispose());
+        }
         // --- Phone Webcam (Authenticated API + WS Ingest) ---
         app.MapGet("/api/v1/media/webcam/status", () => Results.Ok(_webcam.GetStatus()));
 
@@ -78,7 +102,29 @@ public sealed class MediaModuleRouter
             });
         });
 
+        app.MapPost("/api/v1/media/display-mode", (DisplayModeRequest req) =>
+        {
+            var (ok, mode, err) = SecondScreenService.SetDisplayProjectionMode(req.Mode);
+            return ok
+                ? Results.Ok(new { ok = true, mode })
+                : Results.BadRequest(new { ok = false, mode, error = err });
+        });
+
         app.Map("/ws/display/stream", HandleDisplayStreamWsAsync);
+
+        // --- Live Laptop Camera Viewer + Photo / Record (0% idle CPU, camera OFF when idle) ---
+        app.MapGet("/api/v1/media/pc-camera/status", () => Results.Ok(_laptopCamera.GetStatus()));
+
+        app.MapPost("/api/v1/media/pc-camera/photo", async (CancellationToken ct) =>
+            Results.Ok(await _laptopCamera.TakePhotoAsync(ct)));
+
+        app.MapPost("/api/v1/media/pc-camera/record/start", async (CancellationToken ct) =>
+            Results.Ok(await _laptopCamera.StartRecordingAsync(ct)));
+
+        app.MapPost("/api/v1/media/pc-camera/record/stop", async () =>
+            Results.Ok(await _laptopCamera.StopRecordingAsync()));
+
+        app.Map("/ws/pc-camera/stream", HandlePcCameraStreamWsAsync);
 
         // --- 3-Mode Audio Routing (PC Only / HP Only / PC + HP) ---
         app.MapGet("/api/v1/media/audio-routing", () => Results.Ok(_audioStream.GetStatus()));
@@ -98,6 +144,9 @@ public sealed class MediaModuleRouter
         app.MapPost("/api/v1/media/mic/device", (PhoneMicDeviceRequest req) =>
             Results.Ok(_phoneMic.SelectDevice(req.DeviceNumber)));
 
+        app.MapPost("/api/v1/media/mic/loopback", (PhoneMicLoopbackRequest req) =>
+            Results.Ok(_phoneMic.SetLoopback(req.Enabled)));
+
         app.MapPost("/api/v1/media/mic/stop", () =>
         {
             _phoneMic.Stop();
@@ -105,6 +154,142 @@ public sealed class MediaModuleRouter
         });
 
         app.Map("/ws/mic/ingest", HandlePhoneMicIngestWsAsync);
+    }
+
+    private async Task HandlePcCameraStreamWsAsync(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        var wsSendLock = new SemaphoreSlim(1, 1);
+
+        var initial = _laptopCamera.GetStatus();
+        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+        {
+            type = "camera_ready",
+            streaming = true,
+            recording = initial.Recording,
+            recordingSeconds = initial.RecordingSeconds,
+            lastSavedFile = initial.LastSavedFile,
+            cameraName = initial.CameraName,
+            available = initial.Available
+        }), linkedCts.Token);
+
+        var sendTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var jpeg in _laptopCamera.SubscribeFrames(linkedCts.Token))
+                {
+                    if (socket.State != WebSocketState.Open) break;
+                    await wsSendLock.WaitAsync(linkedCts.Token);
+                    try
+                    {
+                        if (socket.State != WebSocketState.Open) break;
+                        await socket.SendAsync(jpeg, WebSocketMessageType.Binary, true, linkedCts.Token);
+                    }
+                    finally
+                    {
+                        wsSendLock.Release();
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on disconnect.
+            }
+            catch (Exception ex)
+            {
+                await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                {
+                    type = "camera_error",
+                    error = ex.Message
+                }), CancellationToken.None);
+            }
+        }, linkedCts.Token);
+
+        var recvTask = Task.Run(async () =>
+        {
+            var buf = new byte[4096];
+            try
+            {
+                while (socket.State == WebSocketState.Open && !linkedCts.Token.IsCancellationRequested)
+                {
+                    var res = await socket.ReceiveAsync(buf, linkedCts.Token);
+                    if (res.MessageType == WebSocketMessageType.Close) break;
+                    if (res.MessageType != WebSocketMessageType.Text || res.Count <= 0) continue;
+
+                    using var doc = JsonDocument.Parse(buf.AsMemory(0, res.Count));
+                    if (!doc.RootElement.TryGetProperty("type", out var tEl) || tEl.ValueKind != JsonValueKind.String)
+                    {
+                        continue;
+                    }
+                    var cmdType = (tEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                    if (cmdType == "photo")
+                    {
+                        var photoRes = await _laptopCamera.TakePhotoAsync(linkedCts.Token);
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "photo_result",
+                            ok = photoRes.Ok,
+                            fileName = photoRes.FileName,
+                            path = photoRes.Path,
+                            sizeBytes = photoRes.SizeBytes,
+                            error = photoRes.Error
+                        }), linkedCts.Token);
+                    }
+                    else if (cmdType == "record_start")
+                    {
+                        var recRes = await _laptopCamera.StartRecordingAsync(linkedCts.Token);
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "record_state",
+                            ok = recRes.Ok,
+                            recording = recRes.Recording,
+                            fileName = recRes.FileName,
+                            path = recRes.Path,
+                            durationSeconds = recRes.DurationSeconds,
+                            error = recRes.Error
+                        }), linkedCts.Token);
+                    }
+                    else if (cmdType == "record_stop")
+                    {
+                        var stopRes = await _laptopCamera.StopRecordingAsync();
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "record_state",
+                            ok = stopRes.Ok,
+                            recording = stopRes.Recording,
+                            fileName = stopRes.FileName,
+                            path = stopRes.Path,
+                            sizeBytes = stopRes.SizeBytes,
+                            durationSeconds = stopRes.DurationSeconds,
+                            error = stopRes.Error
+                        }), linkedCts.Token);
+                    }
+                }
+            }
+            catch
+            {
+                // Expected on disconnect.
+            }
+        }, linkedCts.Token);
+
+        await Task.WhenAny(sendTask, recvTask);
+        linkedCts.Cancel();
+        try { await Task.WhenAll(sendTask, recvTask); } catch { }
+        wsSendLock.Dispose();
+
+        if (socket.State == WebSocketState.Open)
+        {
+            try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Camera stream closed", CancellationToken.None); }
+            catch { }
+        }
     }
 
     private async Task HandlePhoneMicIngestWsAsync(HttpContext ctx)
@@ -116,16 +301,17 @@ public sealed class MediaModuleRouter
         }
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+        var wsSendLock = new SemaphoreSlim(1, 1);
         var status = _phoneMic.Start();
-        var readyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
         {
             type = "mic_ready",
             sampleRate = status.SampleRate,
             channels = status.Channels,
             deviceName = status.SelectedDeviceName,
-            vbCableDetected = status.VbCableDetected
-        }));
-        await socket.SendAsync(readyBytes, WebSocketMessageType.Text, true, ctx.RequestAborted);
+            vbCableDetected = status.VbCableDetected,
+            loopbackEnabled = status.LoopbackEnabled
+        }), ctx.RequestAborted);
 
         var buf = new byte[16 * 1024];
         using var chunkMs = new MemoryStream(16 * 1024);
@@ -148,12 +334,35 @@ public sealed class MediaModuleRouter
                 {
                     _phoneMic.FeedPcm16(chunkMs.GetBuffer(), (int)chunkMs.Length);
                 }
+                else if (res.MessageType == WebSocketMessageType.Text && chunkMs.Length > 0)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(chunkMs.GetBuffer().AsMemory(0, (int)chunkMs.Length));
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("type", out var tEl) &&
+                            string.Equals(tEl.GetString(), "set_loopback", StringComparison.OrdinalIgnoreCase) &&
+                            root.TryGetProperty("enabled", out var enEl) &&
+                            (enEl.ValueKind == JsonValueKind.True || enEl.ValueKind == JsonValueKind.False))
+                        {
+                            var updated = _phoneMic.SetLoopback(enEl.GetBoolean());
+                            await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                            {
+                                type = "loopback_updated",
+                                loopbackEnabled = updated.LoopbackEnabled,
+                                vbCableDetected = updated.VbCableDetected
+                            }), ctx.RequestAborted);
+                        }
+                    }
+                    catch { }
+                }
             }
         }
         catch { }
         finally
         {
             _phoneMic.Stop();
+            wsSendLock.Dispose();
         }
     }
 
@@ -397,30 +606,55 @@ public sealed class MediaModuleRouter
             return;
         }
 
-        var displays = SecondScreenService.ListDisplays();
-        int displayIndex = int.TryParse(ctx.Request.Query["display"].FirstOrDefault(), out var dIdx)
-            ? dIdx
-            : (displays.Count > 1 ? 1 : 0);
-        int maxWidth = int.TryParse(ctx.Request.Query["maxWidth"].FirstOrDefault(), out var mw) ? mw : 1280;
-        long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 72L;
-        int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
-        int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
-            ? Math.Clamp(br, 1500, 20000)
-            : (fps >= 45 ? 12000 : 5500);
-        var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
-        var requestedGpuMode = (ctx.Request.Query["gpuMode"].FirstOrDefault() ?? "eco").Trim().ToLowerInvariant();
-        var transportMode = IntelQsvStreamRunner.NormalizeTransport(ctx.Request.Query["transport"].FirstOrDefault());
-        bool isUsbTransport = transportMode == IntelQsvStreamRunner.TransportUsb;
-        bool wantTurboNvenc = requestedGpuMode == "turbo";
-        bool wantH264 = requestedCodec == "h264";
-        bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
-        bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
+        bool autoExtend = !string.Equals(ctx.Request.Query["autoExtend"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
+        bool triggeredExtend = false;
+        var initialDisplays = SecondScreenService.ListDisplays();
 
-        using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-        using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode);
-        var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
-        var wsSendLock = new SemaphoreSlim(1, 1);
+        lock (_displayAutoExtendGate)
+        {
+            _activeDisplayStreamCount++;
+            if (autoExtend && initialDisplays.Count <= 1 && !_autoExtendedByActiveStream)
+            {
+                var (ok, _, _) = SecondScreenService.SetDisplayProjectionMode("extend");
+                if (ok)
+                {
+                    _autoExtendedByActiveStream = true;
+                    triggeredExtend = true;
+                }
+            }
+        }
+
+        try
+        {
+            if (triggeredExtend)
+            {
+                try { await Task.Delay(450, ctx.RequestAborted); } catch { }
+            }
+
+            var displays = SecondScreenService.ListDisplays();
+            int displayIndex = int.TryParse(ctx.Request.Query["display"].FirstOrDefault(), out var dIdx)
+                ? dIdx
+                : (displays.Count > 1 ? 1 : 0);
+            int maxWidth = int.TryParse(ctx.Request.Query["maxWidth"].FirstOrDefault(), out var mw) ? mw : 1280;
+            long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 72L;
+            int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
+            int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
+                ? Math.Clamp(br, 1500, 20000)
+                : (fps >= 45 ? 12000 : 5500);
+            var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
+            var requestedGpuMode = (ctx.Request.Query["gpuMode"].FirstOrDefault() ?? "eco").Trim().ToLowerInvariant();
+            var transportMode = IntelQsvStreamRunner.NormalizeTransport(ctx.Request.Query["transport"].FirstOrDefault());
+            bool isUsbTransport = transportMode == IntelQsvStreamRunner.TransportUsb;
+            bool wantTurboNvenc = requestedGpuMode == "turbo";
+            bool wantH264 = requestedCodec == "h264";
+            bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
+            bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
+
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+            using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode);
+            var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
+            var wsSendLock = new SemaphoreSlim(1, 1);
 
         var mjpegChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
@@ -847,13 +1081,31 @@ public sealed class MediaModuleRouter
             }
         }, linkedCts.Token);
 
-        await Task.WhenAny(sendH264Task, sendMjpegTask, recvTask);
-        linkedCts.Cancel();
-        h264Queue.Complete();
-        mjpegChannel.Writer.TryComplete();
-        try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask); } catch { }
-        try { displaySwitchCts.Dispose(); } catch { }
-        wsSendLock.Dispose();
+            await Task.WhenAny(sendH264Task, sendMjpegTask, recvTask);
+            linkedCts.Cancel();
+            h264Queue.Complete();
+            mjpegChannel.Writer.TryComplete();
+            try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask); } catch { }
+            try { displaySwitchCts.Dispose(); } catch { }
+            wsSendLock.Dispose();
+        }
+        finally
+        {
+            bool shouldRestoreInternal = false;
+            lock (_displayAutoExtendGate)
+            {
+                _activeDisplayStreamCount = Math.Max(0, _activeDisplayStreamCount - 1);
+                if (_activeDisplayStreamCount == 0 && _autoExtendedByActiveStream)
+                {
+                    _autoExtendedByActiveStream = false;
+                    shouldRestoreInternal = true;
+                }
+            }
+            if (shouldRestoreInternal)
+            {
+                SecondScreenService.SetDisplayProjectionMode("internal");
+            }
+        }
     }
 
     private static Task? StartGameWatcherIfNeeded(bool autoPauseOnGame, CancellationTokenSource runCts)

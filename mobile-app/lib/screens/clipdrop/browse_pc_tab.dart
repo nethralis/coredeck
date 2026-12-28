@@ -8,26 +8,31 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
+import '../../core/download_manager.dart';
 import '../../core/native_media_bridge.dart';
+import '../../widgets/glass_dialog.dart';
+import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 import 'browse_gallery_screen.dart';
 import 'file_reader_screen.dart';
 
 /// Whitelisted PC Folder Browser (`Downloads`, `Desktop`, `Documents`, `Pictures`,
 /// `Videos`, `Music`, `CoreDeck`):
-/// - Search bar + breadcrumb navigation
+/// - Search bar + breadcrumb navigation + compact live Downloads button
 /// - HTTP Range streaming (`enableRangeProcessing: true`) for videos via native VideoStreamActivity
 /// - Fullscreen pinch-zoom preview for images + Save to Gallery
 /// - Clean document reader for `.pdf/.txt/.md/.json/.log/...`
-/// - Download, Share, and Save to Gallery actions on every file
+/// - Streaming background DownloadManager + Share + Save to Gallery actions
 class BrowsePcTab extends StatefulWidget {
   final ConnectionManager connectionManager;
   final ClipDropService service;
+  final VoidCallback? onOpenDownloads;
 
   const BrowsePcTab({
     super.key,
     required this.connectionManager,
     required this.service,
+    this.onOpenDownloads,
   });
 
   @override
@@ -297,25 +302,105 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     await _downloadOrShareEntry(entry, share: true);
   }
 
+  Future<void> _startBackgroundDownload(BrowseFileEntry entry) async {
+    HapticFeedback.lightImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Mengunduh ${entry.name}...'),
+        duration: const Duration(milliseconds: 2200),
+        action: widget.onOpenDownloads != null
+            ? SnackBarAction(
+                label: 'Downloads',
+                onPressed: widget.onOpenDownloads!,
+              )
+            : null,
+      ),
+    );
+    try {
+      final record = await DownloadManager.instance.downloadFile(
+        connectionManager: widget.connectionManager,
+        root: _activeRoot,
+        relativePath: entry.relativePath,
+        fileName: entry.name,
+        expectedBytes: entry.sizeBytes,
+        mimeType: entry.mimeType,
+      );
+      if (!mounted) return;
+      if (record != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${record.fileName} tersimpan di ${DownloadManager.instance.shortFolderName}'),
+            duration: const Duration(milliseconds: 2400),
+            action: widget.onOpenDownloads != null
+                ? SnackBarAction(
+                    label: 'Lihat',
+                    onPressed: widget.onOpenDownloads!,
+                  )
+                : null,
+          ),
+        );
+      } else {
+        _snack('Gagal mengunduh ${entry.name}. Cek tab Downloads untuk detail.');
+      }
+    } catch (e) {
+      _snack('Gagal mengunduh: $e');
+    }
+  }
+
+  Future<void> _openEntryActionsSheet(BrowseFileEntry item) async {
+    final action = await showGlassOptionsSheet<String>(
+      context: context,
+      title: item.name,
+      subtitle: item.formattedSize,
+      options: [
+        const GlassOptionItem<String>(
+          value: 'download',
+          label: 'Download ke HP',
+          subtitle: 'Simpan ke folder Downloads dengan progres live',
+          icon: Icons.download_rounded,
+        ),
+        const GlassOptionItem<String>(
+          value: 'share',
+          label: 'Share / Buka di App Lain',
+          icon: Icons.share_rounded,
+        ),
+        if (item.category == 'image')
+          const GlassOptionItem<String>(
+            value: 'gallery',
+            label: 'Simpan ke Galeri',
+            icon: Icons.photo_library_outlined,
+          ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    if (action == 'download') {
+      unawaited(_startBackgroundDownload(item));
+    } else if (action == 'share') {
+      await _downloadOrShareEntry(item, share: true);
+    } else if (action == 'gallery') {
+      await _saveImageEntryToGallery(item);
+    }
+  }
+
   Future<void> _downloadOrShareEntry(BrowseFileEntry entry, {required bool share}) async {
+    if (!share) {
+      unawaited(_startBackgroundDownload(entry));
+      return;
+    }
     if (_busyFile) return;
     setState(() => _busyFile = true);
     try {
-      _snack(share ? 'Menyiapkan ${entry.name}...' : 'Mengunduh ${entry.name}...');
+      _snack('Menyiapkan ${entry.name}...');
       final bytes = await widget.service.fetchBrowseFileBytes(
         root: _activeRoot,
         path: entry.relativePath,
         timeout: const Duration(seconds: 60),
       );
-      final dir = share ? await getTemporaryDirectory() : await getApplicationDocumentsDirectory();
+      final dir = await getTemporaryDirectory();
       final safeName = entry.name.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_');
       final file = File('${dir.path}/$safeName');
       await file.writeAsBytes(bytes, flush: true);
-      if (share) {
-        await Share.shareXFiles([XFile(file.path)], text: entry.name);
-      } else {
-        _snack('Disimpan ke HP: ${file.path}');
-      }
+      await Share.shareXFiles([XFile(file.path)], text: entry.name);
     } catch (e) {
       _snack('Gagal memproses file: $e');
     } finally {
@@ -457,7 +542,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
           ),
         ),
 
-        // Search bar + Breadcrumb row
+        // Search bar + compact live Downloads icon button
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
           child: Row(
@@ -494,6 +579,14 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                   ),
                 ),
               ),
+              if (widget.onOpenDownloads != null) ...[
+                const SizedBox(width: 8),
+                _CompactDownloadsButton(
+                  accent: accent,
+                  muted: muted,
+                  onTap: widget.onOpenDownloads!,
+                ),
+              ],
             ],
           ),
         ),
@@ -622,50 +715,11 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                                     ),
                                     trailing: item.isDirectory
                                         ? Icon(Icons.chevron_right_rounded, size: 20, color: muted)
-                                        : PopupMenuButton<String>(
+                                        : IconButton(
+                                            tooltip: 'Opsi file',
+                                            visualDensity: VisualDensity.compact,
                                             icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
-                                            onSelected: (act) {
-                                              if (act == 'download') {
-                                                _downloadOrShareEntry(item, share: false);
-                                              } else if (act == 'share') {
-                                                _downloadOrShareEntry(item, share: true);
-                                              } else if (act == 'gallery') {
-                                                _saveImageEntryToGallery(item);
-                                              }
-                                            },
-                                            itemBuilder: (_) => [
-                                              const PopupMenuItem(
-                                                value: 'download',
-                                                child: Row(
-                                                  children: [
-                                                    Icon(Icons.download_rounded, size: 17),
-                                                    SizedBox(width: 8),
-                                                    Text('Download'),
-                                                  ],
-                                                ),
-                                              ),
-                                              const PopupMenuItem(
-                                                value: 'share',
-                                                child: Row(
-                                                  children: [
-                                                    Icon(Icons.share_rounded, size: 17),
-                                                    SizedBox(width: 8),
-                                                    Text('Share'),
-                                                  ],
-                                                ),
-                                              ),
-                                              if (item.category == 'image')
-                                                const PopupMenuItem(
-                                                  value: 'gallery',
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(Icons.photo_library_outlined, size: 17),
-                                                      SizedBox(width: 8),
-                                                      Text('Save to Gallery'),
-                                                    ],
-                                                  ),
-                                                ),
-                                            ],
+                                            onPressed: () => _openEntryActionsSheet(item),
                                           ),
                                   ),
                                 ),
@@ -675,6 +729,105 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CompactDownloadsButton extends StatelessWidget {
+  final Color accent;
+  final Color muted;
+  final VoidCallback onTap;
+
+  const _CompactDownloadsButton({
+    required this.accent,
+    required this.muted,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AnimatedBuilder(
+      animation: DownloadManager.instance,
+      builder: (_, __) {
+        final dm = DownloadManager.instance;
+        final active = dm.activeCount;
+        final progress = dm.overallProgress;
+
+        return Tooltip(
+          message: active > 0 ? 'Downloads ($active aktif)' : 'Downloads',
+          child: TactilePress(
+            onTap: onTap,
+            pressedScale: 0.92,
+            haptic: TactileHaptic.selection,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                GlassSurface(
+                  enableBlur: false,
+                  showShadow: false,
+                  borderRadius: BorderRadius.circular(12),
+                  highlightColor: active > 0 ? accent : null,
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        if (active > 0)
+                          SizedBox(
+                            width: 30,
+                            height: 30,
+                            child: CircularProgressIndicator(
+                              value: progress,
+                              strokeWidth: 2.2,
+                              color: accent,
+                              backgroundColor: accent.withValues(alpha: 0.18),
+                            ),
+                          ),
+                        Icon(
+                          active > 0
+                              ? Icons.downloading_rounded
+                              : Icons.download_rounded,
+                          size: active > 0 ? 17 : 19,
+                          color: active > 0 ? accent : theme.colorScheme.onSurface,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (active > 0)
+                  Positioned(
+                    top: -4,
+                    right: -4,
+                    child: Container(
+                      constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: theme.scaffoldBackgroundColor,
+                          width: 1.4,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '$active',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: theme.colorScheme.onPrimary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
