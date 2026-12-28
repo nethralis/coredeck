@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 
 import '../core/ui_style_prefs.dart';
+import '../core/wallpaper_prefs.dart';
 import '../theme/coredeck_theme.dart';
 
 /// Deep obsidian / soft-luminous ambient depth backdrop rendered behind transparent
@@ -188,7 +189,7 @@ class _AmbientDepthPainter extends CustomPainter {
   }
 }
 
-/// Static frosted AppBar backdrop wrapped in [RepaintBoundary] for locked 60 FPS scrolling.
+/// Static frosted AppBar backdrop wrapped in [RepaintBoundary] for locked 120 FPS scrolling.
 class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   final double blurSigma;
 
@@ -201,6 +202,7 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
     return RepaintBoundary(
       child: ClipRect(
         child: BackdropFilter(
@@ -212,18 +214,18 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 colors: isDark
                     ? [
-                        const Color(0xFF070B12).withValues(alpha: 0.72),
-                        const Color(0xFF0A0F18).withValues(alpha: 0.54),
+                        const Color(0xFF070B12).withValues(alpha: hasWallpaper ? 0.52 : 0.72),
+                        const Color(0xFF0A0F18).withValues(alpha: hasWallpaper ? 0.34 : 0.54),
                       ]
                     : [
-                        Colors.white.withValues(alpha: 0.82),
-                        Colors.white.withValues(alpha: 0.66),
+                        Colors.white.withValues(alpha: hasWallpaper ? 0.68 : 0.82),
+                        Colors.white.withValues(alpha: hasWallpaper ? 0.50 : 0.66),
                       ],
               ),
               border: Border(
                 bottom: BorderSide(
                   color: isDark
-                      ? Colors.white.withValues(alpha: 0.09)
+                      ? Colors.white.withValues(alpha: hasWallpaper ? 0.12 : 0.09)
                       : Colors.white.withValues(alpha: 0.82),
                   width: 0.8,
                 ),
@@ -236,13 +238,14 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   }
 }
 
-/// Frosted Dark Glass / Classic surface container optimized for locked 60 FPS.
+/// Frosted Dark Glass / Classic surface container optimized for locked 120 FPS.
 ///
 /// Performance contract:
 /// - [enableBlur] defaults to `false` so scrolling list/grid items NEVER run
 ///   per-item [BackdropFilter] passes. Instead, scrolling glass cards render a
-///   multi-stop translucent glass tint + crisp 1px directional specular top/edge
-///   highlight + soft elevation shadow over [CoreDeckAmbientBackdrop].
+///   multi-stop translucent smoked glass tint + crisp 1px directional specular top/edge
+///   highlight + soft elevation shadow so custom HD wallpapers & ambient depth glow
+///   through smoothly at 120 FPS.
 /// - Set [enableBlur] to `true` ONLY on static chrome (floating navbar, AppBar,
 ///   modal sheets, popovers), which automatically wraps the blur in [RepaintBoundary].
 /// - In Classic mode: flat matte solid surface, crisp hairline border, zero sheen,
@@ -280,6 +283,7 @@ class GlassSurface extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
+    final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
 
     if (!isGlass) {
       final classicRadius = borderRadius == const BorderRadius.all(Radius.circular(18))
@@ -289,7 +293,10 @@ class GlassSurface extends StatelessWidget {
         margin: margin,
         padding: padding,
         decoration: BoxDecoration(
-          color: tintColor ?? theme.colorScheme.surface,
+          color: tintColor ??
+              (hasWallpaper
+                  ? theme.colorScheme.surface.withValues(alpha: isDark ? 0.86 : 0.90)
+                  : theme.colorScheme.surface),
           borderRadius: classicRadius,
           border: Border.all(
             color: borderColor ??
@@ -313,33 +320,50 @@ class GlassSurface extends StatelessWidget {
     } else if (isDark) {
       final glassCore = Color.lerp(
         theme.colorScheme.surface,
-        const Color(0xFF162030),
-        0.34,
+        const Color(0xFF141E2D),
+        0.30,
       )!;
-      baseTop = Color.lerp(glassCore, Colors.white, 0.08)!
-          .withValues(alpha: enableBlur ? 0.56 : 0.72);
-      baseMid = glassCore.withValues(alpha: enableBlur ? 0.48 : 0.64);
-      baseBottom = Color.lerp(glassCore, const Color(0xFF070A10), 0.32)!
-          .withValues(alpha: enableBlur ? 0.54 : 0.74);
+      final topAlpha = enableBlur
+          ? (hasWallpaper ? 0.44 : 0.56)
+          : (hasWallpaper ? 0.50 : 0.68);
+      final midAlpha = enableBlur
+          ? (hasWallpaper ? 0.36 : 0.48)
+          : (hasWallpaper ? 0.43 : 0.60);
+      final botAlpha = enableBlur
+          ? (hasWallpaper ? 0.44 : 0.54)
+          : (hasWallpaper ? 0.52 : 0.70);
+      baseTop = Color.lerp(glassCore, Colors.white, 0.09)!.withValues(alpha: topAlpha);
+      baseMid = glassCore.withValues(alpha: midAlpha);
+      baseBottom =
+          Color.lerp(glassCore, const Color(0xFF06090F), 0.30)!.withValues(alpha: botAlpha);
     } else {
-      baseTop = Colors.white.withValues(alpha: enableBlur ? 0.76 : 0.88);
-      baseMid = Colors.white.withValues(alpha: enableBlur ? 0.62 : 0.78);
-      baseBottom = const Color(0xFFF3F6FB).withValues(alpha: enableBlur ? 0.58 : 0.76);
+      final topAlpha = enableBlur
+          ? (hasWallpaper ? 0.64 : 0.76)
+          : (hasWallpaper ? 0.72 : 0.86);
+      final midAlpha = enableBlur
+          ? (hasWallpaper ? 0.52 : 0.62)
+          : (hasWallpaper ? 0.62 : 0.76);
+      final botAlpha = enableBlur
+          ? (hasWallpaper ? 0.48 : 0.58)
+          : (hasWallpaper ? 0.58 : 0.74);
+      baseTop = Colors.white.withValues(alpha: topAlpha);
+      baseMid = Colors.white.withValues(alpha: midAlpha);
+      baseBottom = const Color(0xFFF3F6FB).withValues(alpha: botAlpha);
     }
 
     final topSpecular = highlightColor != null
-        ? highlightColor!.withValues(alpha: isDark ? 0.70 : 0.62)
+        ? highlightColor!.withValues(alpha: isDark ? 0.72 : 0.62)
         : (borderColor ??
             (isDark
-                ? Colors.white.withValues(alpha: 0.26)
+                ? Colors.white.withValues(alpha: hasWallpaper ? 0.30 : 0.25)
                 : Colors.white.withValues(alpha: 0.95)));
 
     final bottomRim = highlightColor != null
-        ? highlightColor!.withValues(alpha: isDark ? 0.20 : 0.22)
+        ? highlightColor!.withValues(alpha: isDark ? 0.22 : 0.22)
         : (borderColor != null
             ? borderColor!.withValues(alpha: 0.42)
             : (isDark
-                ? Colors.white.withValues(alpha: 0.06)
+                ? Colors.white.withValues(alpha: hasWallpaper ? 0.10 : 0.06)
                 : theme.dividerColor.withValues(alpha: 0.70)));
 
     Widget glassBody = CustomPaint(

@@ -40,8 +40,19 @@ public sealed record DiscordVoiceRequest(string? ChannelId, string? GuildQuery, 
 public sealed record DiscordVoiceSettingsRequest(bool? Mute = null, bool? Deaf = null);
 public sealed record NaraTtsRequest(string? Text, string? Locale);
 public sealed record NaraResolveRequest(string? Transcript, string? Locale, List<NaraHistoryTurn>? History = null);
-public sealed record NaraConfigRequest(string? Provider, string? GeminiApiKey, string? GroqApiKey, string? OpenRouterApiKey = null);
-public sealed record AutoScrollRequest(string? Direction, int? Speed = null);
+public sealed record NaraConfigRequest(
+    string? Provider = null,
+    string? GeminiApiKey = null,
+    string? GroqApiKey = null,
+    string? OpenRouterApiKey = null,
+    string? RoutingMode = null,
+    string? PreferredProvider = null,
+    bool? AutoFallback = null,
+    string? GeminiModel = null,
+    string? GroqModel = null,
+    string? OpenRouterModel = null);
+public sealed record NaraTestProviderRequest(string? Provider, string? ApiKey = null, string? Model = null);
+public sealed record AutoScrollRequest(string? Direction, int? Speed = null, string? Adjustment = null);
 public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
 public sealed record NaraScanScreenRequest(int DisplayIndex = 0);
 public sealed record QuickWindowActionRequest(string? Action, string? App = null);
@@ -530,10 +541,17 @@ public sealed class DeckModuleRouter : IDisposable
         {
             if (_naraLive is not null)
             {
-                var (ok, active, message) = await _naraLive.ControlAutoScrollAsync(req.Direction, req.Speed, ct);
-                return Results.Ok(new { ok, active, direction = (req.Direction ?? "stop").Trim().ToLowerInvariant(), speed = Math.Clamp(req.Speed ?? 110, 20, 600), message });
+                var (ok, active, message) = await _naraLive.ControlAutoScrollAsync(req.Direction, req.Speed, ct, req.Adjustment);
+                return Results.Ok(new
+                {
+                    ok,
+                    active,
+                    direction = _naraLive.CurrentAutoScrollDirection,
+                    speed = _naraLive.CurrentAutoScrollSpeed,
+                    message
+                });
             }
-            return Results.Json(new { ok = false, active = false, message = "Auto-scroll controller belum siap." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            return Results.Json(new { ok = false, active = false, message = "Auto-scroll controller is not ready." }, statusCode: StatusCodes.Status503ServiceUnavailable);
         });
 
         // --- Discord Local IPC / RPC Integration (Named Pipe + DPAPI OAuth2) ---
@@ -592,54 +610,78 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
-        // --- Nara Voice & Chat Assistant: Edge Neural TTS + Gemini Flash / OpenRouter / Groq (DPAPI Encrypted) ---
+        // --- Nara Voice & Chat Assistant: Multi-Provider Smart Hybrid + Edge Neural TTS (DPAPI Encrypted) ---
+        static object FormatNaraConfigResponse(NaraPublicConfig cfg, bool? ok = null, string? error = null)
+        {
+            var dict = new Dictionary<string, object?>
+            {
+                ["provider"] = cfg.Provider,
+                ["routingMode"] = cfg.RoutingMode,
+                ["preferredProvider"] = cfg.PreferredProvider,
+                ["autoFallback"] = cfg.AutoFallback,
+                ["hasGeminiKey"] = cfg.HasGeminiKey,
+                ["hasGroqKey"] = cfg.HasGroqKey,
+                ["hasOpenRouterKey"] = cfg.HasOpenRouterKey,
+                ["geminiConfigured"] = cfg.GeminiConfigured,
+                ["geminiKeyHint"] = cfg.GeminiKeyHint,
+                ["openRouterConfigured"] = cfg.OpenRouterConfigured,
+                ["openRouterKeyHint"] = cfg.OpenRouterKeyHint,
+                ["groqConfigured"] = cfg.GroqConfigured,
+                ["groqKeyHint"] = cfg.GroqKeyHint,
+                ["geminiModel"] = cfg.GeminiModel,
+                ["geminiLiveModel"] = cfg.GeminiLiveModel,
+                ["groqModel"] = cfg.GroqModel,
+                ["openRouterModel"] = cfg.OpenRouterModel,
+                ["ttsVoice"] = cfg.TtsVoice,
+                ["availableModels"] = new
+                {
+                    gemini = cfg.AvailableModels?.Gemini ?? NaraAssistantService.AvailableGeminiModels,
+                    groq = cfg.AvailableModels?.Groq ?? NaraAssistantService.AvailableGroqModels,
+                    openrouter = cfg.AvailableModels?.Openrouter ?? NaraAssistantService.AvailableOpenRouterModels
+                }
+            };
+            if (ok.HasValue) dict["ok"] = ok.Value;
+            if (error is not null) dict["error"] = error;
+            return dict;
+        }
+
         app.MapGet("/api/v1/nara/config", () =>
         {
             var cfg = _nara.GetPublicConfig();
-            return Results.Ok(new
-            {
-                provider = cfg.Provider,
-                geminiConfigured = cfg.GeminiConfigured,
-                geminiKeyHint = cfg.GeminiKeyHint,
-                openRouterConfigured = cfg.OpenRouterConfigured,
-                openRouterKeyHint = cfg.OpenRouterKeyHint,
-                groqConfigured = cfg.GroqConfigured,
-                groqKeyHint = cfg.GroqKeyHint,
-                ttsVoice = cfg.TtsVoice
-            });
+            return Results.Ok(FormatNaraConfigResponse(cfg));
         });
 
         app.MapPost("/api/v1/nara/config", (NaraConfigRequest req) =>
         {
-            var (ok, cfg, err) = _nara.UpdateConfig(req.Provider, req.GeminiApiKey, req.GroqApiKey, req.OpenRouterApiKey);
+            var (ok, cfg, err) = _nara.UpdateConfig(
+                provider: req.Provider,
+                geminiApiKey: req.GeminiApiKey,
+                groqApiKey: req.GroqApiKey,
+                openRouterApiKey: req.OpenRouterApiKey,
+                routingMode: req.RoutingMode,
+                preferredProvider: req.PreferredProvider,
+                autoFallback: req.AutoFallback,
+                geminiModel: req.GeminiModel,
+                groqModel: req.GroqModel,
+                openRouterModel: req.OpenRouterModel);
             if (!ok)
             {
-                return Results.BadRequest(new
-                {
-                    ok = false,
-                    error = err ?? "invalid_nara_config",
-                    provider = cfg.Provider,
-                    geminiConfigured = cfg.GeminiConfigured,
-                    geminiKeyHint = cfg.GeminiKeyHint,
-                    openRouterConfigured = cfg.OpenRouterConfigured,
-                    openRouterKeyHint = cfg.OpenRouterKeyHint,
-                    groqConfigured = cfg.GroqConfigured,
-                    groqKeyHint = cfg.GroqKeyHint,
-                    ttsVoice = cfg.TtsVoice
-                });
+                return Results.BadRequest(FormatNaraConfigResponse(cfg, ok: false, error: err ?? "invalid_nara_config"));
             }
 
+            return Results.Ok(FormatNaraConfigResponse(cfg, ok: true));
+        });
+
+        app.MapPost("/api/v1/nara/test-provider", async (NaraTestProviderRequest req, CancellationToken ct) =>
+        {
+            var res = await _nara.TestProviderAsync(req.Provider, req.ApiKey, req.Model, ct);
             return Results.Ok(new
             {
-                ok = true,
-                provider = cfg.Provider,
-                geminiConfigured = cfg.GeminiConfigured,
-                geminiKeyHint = cfg.GeminiKeyHint,
-                openRouterConfigured = cfg.OpenRouterConfigured,
-                openRouterKeyHint = cfg.OpenRouterKeyHint,
-                groqConfigured = cfg.GroqConfigured,
-                groqKeyHint = cfg.GroqKeyHint,
-                ttsVoice = cfg.TtsVoice
+                ok = res.Ok,
+                provider = res.Provider,
+                model = res.Model,
+                latencyMs = res.LatencyMs,
+                message = res.Message
             });
         });
 

@@ -5,8 +5,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum MonitorIconStyle { plain, glassOutline, solidPill }
 
+/// Alias for readability in Monitor UI customizer modules.
+typedef MonitorUiPrefs = AutoHideTabController;
+
 /// Shared preferences & live ChangeNotifier for auto-hidden edge tabs,
-/// Monitor Mode HUD elements, icon styles, and custom drag-mapped positions.
+/// Monitor Mode HUD elements, icon styles, scales, opacities, and custom
+/// drag-mapped positions.
 class AutoHideTabController extends ChangeNotifier {
   static const _prefHeightKey = 'coredeck_autohide_tab_height_v1';
   static const _prefWidthKey = 'coredeck_autohide_tab_width_v1';
@@ -22,12 +26,23 @@ class AutoHideTabController extends ChangeNotifier {
 
   static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
   static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
+  static const _prefToolbarScaleKey = 'coredeck_toolbar_scale_v1';
+  static const _prefToolbarOpacityKey = 'coredeck_toolbar_opacity_v1';
+
   static const _prefExitNormXKey = 'coredeck_exit_norm_x_v1';
   static const _prefExitNormYKey = 'coredeck_exit_norm_y_v1';
+
   static const _prefLatencyNormXKey = 'coredeck_latency_norm_x_v1';
   static const _prefLatencyNormYKey = 'coredeck_latency_norm_y_v1';
+  static const _prefLatencyScaleKey = 'coredeck_latency_scale_v1';
+  static const _prefLatencyOpacityKey = 'coredeck_latency_opacity_v1';
+
   static const _prefOrbNormXKey = 'coredeck_orb_norm_x_v1';
   static const _prefOrbNormYKey = 'coredeck_orb_norm_y_v1';
+
+  static const _prefRightBarNormYKey = 'coredeck_right_bar_norm_y_v1';
+  static const _prefRightBarScaleKey = 'coredeck_right_bar_scale_v1';
+  static const _prefRightBarOpacityKey = 'coredeck_right_bar_opacity_v1';
 
   static const double minHeight = 36.0;
   static const double maxHeight = 72.0;
@@ -51,11 +66,39 @@ class AutoHideTabController extends ChangeNotifier {
 
   static const double minExitBtnSize = 28.0;
   static const double maxExitBtnSize = 48.0;
-  static const double defaultExitBtnSize = 34.0;
+  static const double defaultExitBtnSize = 32.0;
 
   static const double minExitBtnOpacity = 0.25;
   static const double maxExitBtnOpacity = 1.0;
   static const double defaultExitBtnOpacity = 0.85;
+
+  static const double minRightBarNormY = 0.22;
+  static const double maxRightBarNormY = 0.78;
+  static const double defaultRightBarNormY = 0.50;
+
+  static const double minRightBarScale = 0.75;
+  static const double maxRightBarScale = 1.35;
+  static const double defaultRightBarScale = 1.0;
+
+  static const double minRightBarOpacity = 0.25;
+  static const double maxRightBarOpacity = 1.0;
+  static const double defaultRightBarOpacity = 0.92;
+
+  static const double minLatencyScale = 0.75;
+  static const double maxLatencyScale = 1.35;
+  static const double defaultLatencyScale = 1.0;
+
+  static const double minLatencyOpacity = 0.25;
+  static const double maxLatencyOpacity = 1.0;
+  static const double defaultLatencyOpacity = 0.84;
+
+  static const double minToolbarScale = 0.80;
+  static const double maxToolbarScale = 1.25;
+  static const double defaultToolbarScale = 1.0;
+
+  static const double minToolbarOpacity = 0.35;
+  static const double maxToolbarOpacity = 1.0;
+  static const double defaultToolbarOpacity = 0.94;
 
   static const MonitorIconStyle defaultExitIconStyle =
       MonitorIconStyle.glassOutline;
@@ -64,8 +107,10 @@ class AutoHideTabController extends ChangeNotifier {
   static const bool defaultShowLatencyBadge = true;
 
   static const Offset defaultToolbarNormPos = Offset(0.02, 0.03);
-  static const Offset defaultExitNormPos = Offset(0.96, 0.04);
-  static const Offset defaultLatencyNormPos = Offset(0.02, 0.94);
+  // Top-right black bar, safe from Xiaomi 15T curved corner.
+  static const Offset defaultExitNormPos = Offset(0.975, 0.0);
+  // Bottom-left black bar, nudged UP away from curved corner.
+  static const Offset defaultLatencyNormPos = Offset(0.015, 1.0);
 
   static final AutoHideTabController instance = AutoHideTabController._();
 
@@ -82,6 +127,16 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle _exitIconStyle = defaultExitIconStyle;
   MonitorIconStyle _toolbarIconStyle = defaultToolbarIconStyle;
   bool _showLatencyBadge = defaultShowLatencyBadge;
+
+  double _rightBarNormY = defaultRightBarNormY;
+  double _rightBarScale = defaultRightBarScale;
+  double _rightBarOpacity = defaultRightBarOpacity;
+
+  double _latencyScale = defaultLatencyScale;
+  double _latencyOpacity = defaultLatencyOpacity;
+
+  double _toolbarScale = defaultToolbarScale;
+  double _toolbarOpacity = defaultToolbarOpacity;
 
   Offset _customToolbarNormPos = defaultToolbarNormPos;
   Offset _customExitNormPos = defaultExitNormPos;
@@ -101,6 +156,16 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle get exitIconStyle => _exitIconStyle;
   MonitorIconStyle get toolbarIconStyle => _toolbarIconStyle;
   bool get showLatencyBadge => _showLatencyBadge;
+
+  double get rightBarNormY => _rightBarNormY;
+  double get rightBarScale => _rightBarScale;
+  double get rightBarOpacity => _rightBarOpacity;
+
+  double get latencyScale => _latencyScale;
+  double get latencyOpacity => _latencyOpacity;
+
+  double get toolbarScale => _toolbarScale;
+  double get toolbarOpacity => _toolbarOpacity;
 
   Offset get customToolbarNormPos => _customToolbarNormPos;
   Offset get customExitNormPos => _customExitNormPos;
@@ -148,6 +213,30 @@ class AutoHideTabController extends ChangeNotifier {
     );
     _showLatencyBadge =
         prefs.getBool(_prefShowLatencyBadgeKey) ?? defaultShowLatencyBadge;
+
+    _rightBarNormY =
+        (prefs.getDouble(_prefRightBarNormYKey) ?? defaultRightBarNormY)
+            .clamp(minRightBarNormY, maxRightBarNormY);
+    _rightBarScale =
+        (prefs.getDouble(_prefRightBarScaleKey) ?? defaultRightBarScale)
+            .clamp(minRightBarScale, maxRightBarScale);
+    _rightBarOpacity =
+        (prefs.getDouble(_prefRightBarOpacityKey) ?? defaultRightBarOpacity)
+            .clamp(minRightBarOpacity, maxRightBarOpacity);
+
+    _latencyScale =
+        (prefs.getDouble(_prefLatencyScaleKey) ?? defaultLatencyScale)
+            .clamp(minLatencyScale, maxLatencyScale);
+    _latencyOpacity =
+        (prefs.getDouble(_prefLatencyOpacityKey) ?? defaultLatencyOpacity)
+            .clamp(minLatencyOpacity, maxLatencyOpacity);
+
+    _toolbarScale =
+        (prefs.getDouble(_prefToolbarScaleKey) ?? defaultToolbarScale)
+            .clamp(minToolbarScale, maxToolbarScale);
+    _toolbarOpacity =
+        (prefs.getDouble(_prefToolbarOpacityKey) ?? defaultToolbarOpacity)
+            .clamp(minToolbarOpacity, maxToolbarOpacity);
 
     _customToolbarNormPos = Offset(
       (prefs.getDouble(_prefToolbarNormXKey) ?? defaultToolbarNormPos.dx)
@@ -267,6 +356,69 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setBool(_prefShowLatencyBadgeKey, value);
   }
 
+  Future<void> setRightBarNormY(double value) async {
+    final next = value.clamp(minRightBarNormY, maxRightBarNormY);
+    if ((next - _rightBarNormY).abs() < 0.001) return;
+    _rightBarNormY = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefRightBarNormYKey, next);
+  }
+
+  Future<void> setRightBarScale(double value) async {
+    final next = value.clamp(minRightBarScale, maxRightBarScale);
+    if ((next - _rightBarScale).abs() < 0.005) return;
+    _rightBarScale = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefRightBarScaleKey, next);
+  }
+
+  Future<void> setRightBarOpacity(double value) async {
+    final next = value.clamp(minRightBarOpacity, maxRightBarOpacity);
+    if ((next - _rightBarOpacity).abs() < 0.005) return;
+    _rightBarOpacity = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefRightBarOpacityKey, next);
+  }
+
+  Future<void> setLatencyScale(double value) async {
+    final next = value.clamp(minLatencyScale, maxLatencyScale);
+    if ((next - _latencyScale).abs() < 0.005) return;
+    _latencyScale = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefLatencyScaleKey, next);
+  }
+
+  Future<void> setLatencyOpacity(double value) async {
+    final next = value.clamp(minLatencyOpacity, maxLatencyOpacity);
+    if ((next - _latencyOpacity).abs() < 0.005) return;
+    _latencyOpacity = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefLatencyOpacityKey, next);
+  }
+
+  Future<void> setToolbarScale(double value) async {
+    final next = value.clamp(minToolbarScale, maxToolbarScale);
+    if ((next - _toolbarScale).abs() < 0.005) return;
+    _toolbarScale = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefToolbarScaleKey, next);
+  }
+
+  Future<void> setToolbarOpacity(double value) async {
+    final next = value.clamp(minToolbarOpacity, maxToolbarOpacity);
+    if ((next - _toolbarOpacity).abs() < 0.005) return;
+    _toolbarOpacity = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefToolbarOpacityKey, next);
+  }
+
   Future<void> setCustomToolbarNormPos(Offset value) async {
     final next = Offset(value.dx.clamp(0.0, 1.0), value.dy.clamp(0.0, 1.0));
     if ((next - _customToolbarNormPos).distance < 0.0005) return;
@@ -324,6 +476,7 @@ class AutoHideTabController extends ChangeNotifier {
     _customExitNormPos = defaultExitNormPos;
     _customLatencyNormPos = defaultLatencyNormPos;
     _customOrbNormPos = null;
+    _rightBarNormY = defaultRightBarNormY;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_prefToolbarNormXKey, defaultToolbarNormPos.dx);
@@ -332,6 +485,7 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setDouble(_prefExitNormYKey, defaultExitNormPos.dy);
     await prefs.setDouble(_prefLatencyNormXKey, defaultLatencyNormPos.dx);
     await prefs.setDouble(_prefLatencyNormYKey, defaultLatencyNormPos.dy);
+    await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);
     await prefs.remove(_prefOrbNormXKey);
     await prefs.remove(_prefOrbNormYKey);
   }
@@ -347,6 +501,13 @@ class AutoHideTabController extends ChangeNotifier {
     _exitIconStyle = defaultExitIconStyle;
     _toolbarIconStyle = defaultToolbarIconStyle;
     _showLatencyBadge = defaultShowLatencyBadge;
+    _rightBarNormY = defaultRightBarNormY;
+    _rightBarScale = defaultRightBarScale;
+    _rightBarOpacity = defaultRightBarOpacity;
+    _latencyScale = defaultLatencyScale;
+    _latencyOpacity = defaultLatencyOpacity;
+    _toolbarScale = defaultToolbarScale;
+    _toolbarOpacity = defaultToolbarOpacity;
     _customToolbarNormPos = defaultToolbarNormPos;
     _customExitNormPos = defaultExitNormPos;
     _customLatencyNormPos = defaultLatencyNormPos;
@@ -366,6 +527,13 @@ class AutoHideTabController extends ChangeNotifier {
       defaultToolbarIconStyle.name,
     );
     await prefs.setBool(_prefShowLatencyBadgeKey, defaultShowLatencyBadge);
+    await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);
+    await prefs.setDouble(_prefRightBarScaleKey, defaultRightBarScale);
+    await prefs.setDouble(_prefRightBarOpacityKey, defaultRightBarOpacity);
+    await prefs.setDouble(_prefLatencyScaleKey, defaultLatencyScale);
+    await prefs.setDouble(_prefLatencyOpacityKey, defaultLatencyOpacity);
+    await prefs.setDouble(_prefToolbarScaleKey, defaultToolbarScale);
+    await prefs.setDouble(_prefToolbarOpacityKey, defaultToolbarOpacity);
     await prefs.setDouble(_prefToolbarNormXKey, defaultToolbarNormPos.dx);
     await prefs.setDouble(_prefToolbarNormYKey, defaultToolbarNormPos.dy);
     await prefs.setDouble(_prefExitNormXKey, defaultExitNormPos.dx);

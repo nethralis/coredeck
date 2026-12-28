@@ -1,16 +1,24 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
 import '../core/auto_hide_tab_prefs.dart';
 import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
+import '../core/native_media_bridge.dart';
 import '../core/quick_access_prefs.dart';
 import '../core/ui_style_prefs.dart';
+import '../core/wallpaper_prefs.dart';
 import '../theme/coredeck_theme.dart';
 import '../widgets/automations_settings_card.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/nara_api_keys_card.dart';
 import '../widgets/tactile_press.dart';
+import '../widgets/wallpaper_backdrop.dart';
+import '../widgets/wallpaper_crop_sheet.dart';
 import 'nara/nara_chat_sheet.dart';
 import 'nara/nara_memory_sheet.dart';
 import 'settings/monitor_ui_settings_screen.dart';
@@ -37,13 +45,31 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with SingleTickerProviderStateMixin {
+  static const String _appVersion = '0.17.0';
+  static const String _appBuildLabel = 'v0.17.0 (build 32)';
+  static const String _githubLatestReleaseUrl =
+      'https://api.github.com/repos/nethralis/coredeck/releases/latest';
+
+  late final TabController _tabController;
   late AppThemePreset _selectedPreset;
+
+  bool _checkingUpdate = false;
+  String? _updateStatus;
+  bool _updateAvailable = false;
+  String? _latestReleaseUrl;
 
   @override
   void initState() {
     super.initState();
     _selectedPreset = widget.themePreset;
+    _tabController = TabController(length: 4, vsync: this)
+      ..addListener(() {
+        if (!_tabController.indexIsChanging && mounted) {
+          setState(() {});
+        }
+      });
   }
 
   @override
@@ -52,6 +78,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (oldWidget.themePreset != widget.themePreset) {
       _selectedPreset = widget.themePreset;
     }
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
   }
 
   void _selectTheme(AppThemePreset preset) {
@@ -86,16 +118,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  static List<int> _parseSemver(String raw) {
+    final cleaned = raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('-').first;
+    final parts = cleaned.split('.');
+    return [
+      for (int i = 0; i < 3; i++)
+        i < parts.length ? (int.tryParse(parts[i]) ?? 0) : 0,
+    ];
+  }
+
+  static bool _isNewerVersion(String remoteTag, String localVersion) {
+    final r = _parseSemver(remoteTag);
+    final l = _parseSemver(localVersion);
+    for (int i = 0; i < 3; i++) {
+      if (r[i] != l[i]) return r[i] > l[i];
+    }
+    return false;
+  }
+
+  Future<void> _checkForUpdates() async {
+    if (_checkingUpdate) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatus = 'Memeriksa rilis terbaru...';
+      _updateAvailable = false;
+      _latestReleaseUrl = null;
+    });
+
+    try {
+      final resp = await http.get(
+        Uri.parse(_githubLatestReleaseUrl),
+        headers: const {
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'CoreDeck-Android/$_appVersion',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (!mounted) return;
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body);
+        if (data is Map<String, dynamic>) {
+          final tag = (data['tag_name'] ?? '').toString().trim();
+          final htmlUrl = (data['html_url'] ?? '').toString().trim();
+          if (tag.isEmpty) {
+            setState(() {
+              _updateStatus = 'Belum ada rilis publik yang terdeteksi.';
+            });
+          } else if (_isNewerVersion(tag, _appVersion)) {
+            setState(() {
+              _updateAvailable = true;
+              _latestReleaseUrl =
+                  htmlUrl.isNotEmpty ? htmlUrl : 'https://github.com/nethralis/coredeck/releases';
+              _updateStatus = 'Versi baru tersedia: $tag';
+            });
+          } else {
+            setState(() {
+              _updateAvailable = false;
+              _updateStatus = 'CoreDeck v$_appVersion sudah versi terbaru ($tag).';
+            });
+          }
+        }
+      } else {
+        setState(() {
+          _updateStatus = 'Gagal cek update (HTTP ${resp.statusCode}).';
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _updateStatus = 'Tidak dapat terhubung ke GitHub Releases.';
+      });
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final accent = theme.colorScheme.primary;
     final muted = theme.colorScheme.secondary;
-    final creds = widget.connectionManager.credentials;
-    final qaCtrl = widget.quickAccessController;
-    final activeActions = qaCtrl.actions;
-    final jarvis = widget.jarvisController;
 
     return AnimatedBuilder(
       animation: UiStyleController.instance,
@@ -108,20 +212,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 : theme.dividerColor.withValues(alpha: 0.65))
             : theme.dividerColor;
 
-        return Stack(
-          children: [
-            if (isGlass)
-              Positioned.fill(
-                child: CoreDeckAmbientBackdrop(preset: _selectedPreset),
-              ),
-            Scaffold(
-              backgroundColor:
-                  isGlass ? Colors.transparent : theme.scaffoldBackgroundColor,
-              appBar: AppBar(
-                backgroundColor: isGlass ? Colors.transparent : null,
-                flexibleSpace: isGlass
-                    ? const CoreDeckFrostedAppBarBackground(blurSigma: 16.0)
-                    : null,
+        return ValueListenableBuilder<WallpaperConfig>(
+          valueListenable: WallpaperPrefs.notifier,
+          builder: (context, wpConfig, _) {
+            final useTranslucentChrome = isGlass || wpConfig.hasActiveWallpaper;
+            return Stack(
+              children: [
+                if (useTranslucentChrome)
+                  Positioned.fill(
+                    child: WallpaperBackdrop(preset: _selectedPreset),
+                  ),
+                Scaffold(
+                  backgroundColor: useTranslucentChrome
+                      ? Colors.transparent
+                      : theme.scaffoldBackgroundColor,
+                  appBar: AppBar(
+                    backgroundColor:
+                        useTranslucentChrome ? Colors.transparent : null,
+                    flexibleSpace: useTranslucentChrome
+                        ? const CoreDeckFrostedAppBarBackground(blurSigma: 16.0)
+                        : null,
                 title: const Text(
                   'Pengaturan',
                   style: TextStyle(
@@ -130,724 +240,1128 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     letterSpacing: -0.3,
                   ),
                 ),
-              ),
-              body: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
-                children: [
-                  // =========================================================
-                  // 1. Tampilan & Gaya
-                  // =========================================================
-                  _SettingsSectionTitle(title: 'Tampilan & Gaya', muted: muted),
-                  const SizedBox(height: 10),
-                  GlassSurface(
-                    enableBlur: false,
-                    borderRadius: BorderRadius.circular(20),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Tema Warna',
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              CoreDeckTheme.metaFor(_selectedPreset).name,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          clipBehavior: Clip.none,
-                          child: Row(
-                            children: [
-                              for (int idx = 0;
-                                  idx < CoreDeckTheme.presets.length;
-                                  idx++) ...[
-                                if (idx > 0) const SizedBox(width: 10),
-                                SizedBox(
-                                  width: 126,
-                                  height: 68,
-                                  child: _ThemePresetTile(
-                                    meta: CoreDeckTheme.presets[idx],
-                                    selected: CoreDeckTheme.presets[idx].preset ==
-                                        _selectedPreset,
-                                    accent: accent,
-                                    onTap: () => _selectTheme(
-                                      CoreDeckTheme.presets[idx].preset,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Divider(height: 1, color: hairline),
-                        const SizedBox(height: 14),
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Gaya Antarmuka',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              uiCtrl.isGlass ? 'Dark Glass' : 'Classic',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: SegmentedButton<AppUiStyle>(
-                            segments: const [
-                              ButtonSegment(
-                                value: AppUiStyle.glass,
-                                icon: Icon(Icons.blur_on_rounded, size: 16),
-                                label: Text('Glass'),
-                              ),
-                              ButtonSegment(
-                                value: AppUiStyle.classic,
-                                icon: Icon(Icons.layers_outlined, size: 16),
-                                label: Text('Classic'),
-                              ),
-                            ],
-                            selected: {uiCtrl.style},
-                            onSelectionChanged: (set) {
-                              HapticFeedback.selectionClick();
-                              uiCtrl.setStyle(set.first);
-                            },
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Divider(height: 1, color: hairline),
-                        const SizedBox(height: 4),
-                        _MonitorUiInlineRow(accent: accent, muted: muted),
-                      ],
-                    ),
-                  ),
-
-                  // =========================================================
-                  // 2. Nara AI & Suara
-                  // =========================================================
-                  if (jarvis != null) ...[
-                    const SizedBox(height: 24),
-                    _SettingsSectionTitle(title: 'Nara AI & Suara', muted: muted),
-                    const SizedBox(height: 10),
-                    AnimatedBuilder(
-                      animation: jarvis,
-                      builder: (_, __) => GlassSurface(
-                        enableBlur: false,
-                        borderRadius: BorderRadius.circular(20),
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.graphic_eq_rounded,
-                                  size: 20,
-                                  color: accent,
-                                ),
-                                const SizedBox(width: 10),
-                                const Expanded(
-                                  child: Text(
-                                    'Nara Assistant',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                Switch(
-                                  value: jarvis.enabled,
-                                  onChanged: (v) {
-                                    HapticFeedback.selectionClick();
-                                    jarvis.setEnabled(v);
-                                  },
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _ActionPillButton(
-                                    icon: Icons.forum_outlined,
-                                    label: 'Nara Chat',
-                                    accent: accent,
-                                    primaryTint: true,
-                                    onTap: () => showNaraChatSheet(context, jarvis),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _ActionPillButton(
-                                    icon: Icons.psychology_alt_outlined,
-                                    label: 'Nara Memory',
-                                    accent: accent,
-                                    onTap: () => showNaraMemorySheet(
-                                      context,
-                                      widget.connectionManager,
-                                      jarvisController: jarvis,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (jarvis.enabled) ...[
-                              const SizedBox(height: 14),
-                              Divider(height: 1, color: hairline),
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                title: const Text(
-                                  'Mute Suara Nara',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  jarvis.muteNaraVoice
-                                      ? 'Aktif: balasan tetap tampil di teks tanpa suara TTS'
-                                      : 'Nara membalas dengan suara TTS dan teks',
-                                  style: TextStyle(fontSize: 11.5, color: muted),
-                                ),
-                                value: jarvis.muteNaraVoice,
-                                onChanged: (v) {
-                                  HapticFeedback.selectionClick();
-                                  jarvis.setMuteNaraVoice(v);
-                                },
-                              ),
-                              Divider(height: 1, color: hairline),
-                              const SizedBox(height: 12),
-                              Text(
-                                'Mode input suara',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                width: double.infinity,
-                                child: SegmentedButton<NaraInputMode>(
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: NaraInputMode.holdToTalk,
-                                      icon: Icon(Icons.touch_app_rounded, size: 16),
-                                      label: Text('Hold-to-Talk'),
-                                    ),
-                                    ButtonSegment(
-                                      value: NaraInputMode.tapToToggle,
-                                      icon: Icon(Icons.mic_rounded, size: 16),
-                                      label: Text('Tap-to-Toggle'),
-                                    ),
-                                  ],
-                                  selected: {jarvis.inputMode},
-                                  onSelectionChanged: (set) {
-                                    HapticFeedback.selectionClick();
-                                    jarvis.setInputMode(set.first);
-                                  },
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                jarvis.isHoldToTalk
-                                    ? 'Tahan orb untuk bicara, lepas untuk kirim.'
-                                    : 'Tap orb sekali untuk mulai, tap lagi untuk kirim.',
-                                style: TextStyle(fontSize: 11.5, color: muted),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                'Bahasa pengenalan suara',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: muted,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                width: double.infinity,
-                                child: SegmentedButton<String>(
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: 'id_ID',
-                                      label: Text('Indonesia'),
-                                    ),
-                                    ButtonSegment(
-                                      value: 'en_US',
-                                      label: Text('English'),
-                                    ),
-                                  ],
-                                  selected: {jarvis.isEnglish ? 'en_US' : 'id_ID'},
-                                  onSelectionChanged: (set) {
-                                    HapticFeedback.selectionClick();
-                                    jarvis.setLocale(set.first);
-                                  },
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Divider(height: 1, color: hairline),
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                title: const Text(
-                                  'Wake Word "Nara"',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  'Hanya aktif saat aplikasi terbuka.',
-                                  style: TextStyle(fontSize: 11.5, color: muted),
-                                ),
-                                value: jarvis.wakeWordEnabled,
-                                onChanged: (v) {
-                                  HapticFeedback.selectionClick();
-                                  jarvis.setWakeWordEnabled(v);
-                                },
-                              ),
-                              Divider(height: 1, color: hairline),
-                              const SizedBox(height: 10),
-                              AnimatedBuilder(
-                                animation: AutoHideTabController.instance,
-                                builder: (_, __) {
-                                  final tabPrefs = AutoHideTabController.instance;
-                                  return _TabSliderRow(
-                                    label: 'Opasitas Nara Orb',
-                                    valueLabel:
-                                        '${(tabPrefs.orbOpacity * 100).round()}%',
-                                    value: tabPrefs.orbOpacity,
-                                    min: AutoHideTabController.minOrbOpacity,
-                                    max: AutoHideTabController.maxOrbOpacity,
-                                    divisions: 15,
-                                    accent: accent,
-                                    muted: muted,
-                                    onChanged: tabPrefs.setOrbOpacity,
-                                  );
-                                },
-                              ),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  style: TextButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  onPressed: () {
-                                    jarvis.resetPosition();
-                                    AutoHideTabController.instance
-                                        .setCustomOrbNormPos(null);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Posisi Nara Orb di-reset ke kiri bawah.',
-                                        ),
-                                        duration: Duration(milliseconds: 1400),
-                                      ),
-                                    );
-                                  },
-                                  icon: const Icon(
-                                    Icons.my_location_rounded,
-                                    size: 15,
-                                  ),
-                                  label: const Text(
-                                    'Reset posisi orb',
-                                    style: TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
+                bottom: PreferredSize(
+                  preferredSize: const Size.fromHeight(52),
+                  child: RepaintBoundary(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+                      child: _SettingsSegmentedTabBar(
+                        controller: _tabController,
+                        isGlass: isGlass,
+                        isDark: isDark,
+                        accent: accent,
+                        muted: muted,
+                        hairline: hairline,
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    NaraApiKeysCard(connectionManager: widget.connectionManager),
-                  ],
-
-                  // =========================================================
-                  // 3. Akses Cepat & Otomasi
-                  // =========================================================
-                  const SizedBox(height: 24),
-                  _SettingsSectionTitle(
-                    title: 'Akses Cepat & Otomasi',
+                  ),
+                ),
+              ),
+              body: TabBarView(
+                controller: _tabController,
+                children: [
+                  _buildUmumTab(
+                    context,
+                    theme: theme,
+                    isDark: isDark,
+                    isGlass: isGlass,
+                    accent: accent,
                     muted: muted,
+                    hairline: hairline,
+                    uiCtrl: uiCtrl,
                   ),
-                  const SizedBox(height: 10),
-                  GlassSurface(
-                    enableBlur: false,
-                    borderRadius: BorderRadius.circular(20),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.widgets_outlined,
-                              size: 19,
-                              color: accent,
-                            ),
-                            const SizedBox(width: 10),
-                            const Expanded(
-                              child: Text(
-                                'Floating Quick Access',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Switch(
-                              value: qaCtrl.enabled,
-                              onChanged: (v) {
-                                HapticFeedback.selectionClick();
-                                qaCtrl.setEnabled(v);
-                              },
-                            ),
-                          ],
-                        ),
-                        if (qaCtrl.enabled) ...[
-                          const SizedBox(height: 12),
-                          Divider(height: 1, color: hairline),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'Urutan aktif (${activeActions.length})',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: muted,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                'Min. 1 aksi',
-                                style: TextStyle(fontSize: 11, color: muted),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: isGlass
-                                  ? (isDark
-                                      ? Colors.white.withValues(alpha: 0.04)
-                                      : Colors.white.withValues(alpha: 0.54))
-                                  : theme.scaffoldBackgroundColor,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: hairline,
-                                width: 0.85,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                                for (int i = 0; i < activeActions.length; i++) ...[
-                                  if (i > 0) Divider(height: 1, color: hairline),
-                                  _ActiveQuickActionRow(
-                                    meta: quickAccessMetaFor(activeActions[i]),
-                                    canMoveUp: i > 0,
-                                    canMoveDown: i < activeActions.length - 1,
-                                    canRemove: activeActions.length > 1,
-                                    accent: accent,
-                                    muted: muted,
-                                    onMoveUp: () {
-                                      HapticFeedback.selectionClick();
-                                      qaCtrl.moveAction(activeActions[i], -1);
-                                    },
-                                    onMoveDown: () {
-                                      HapticFeedback.selectionClick();
-                                      qaCtrl.moveAction(activeActions[i], 1);
-                                    },
-                                    onRemove: () {
-                                      HapticFeedback.selectionClick();
-                                      qaCtrl.toggleAction(
-                                        activeActions[i],
-                                        false,
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            'Pilih aksi cepat',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: muted,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          GridView.builder(
-                            itemCount: allQuickAccessActions.length,
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              mainAxisSpacing: 8,
-                              crossAxisSpacing: 8,
-                              childAspectRatio: 2.8,
-                            ),
-                            itemBuilder: (_, idx) {
-                              final meta = allQuickAccessActions[idx];
-                              final selected = activeActions.contains(meta.id);
-                              return TactilePress(
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  qaCtrl.toggleAction(meta.id, !selected);
-                                },
-                                pressedScale: 0.96,
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 160),
-                                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: selected
-                                        ? accent.withValues(
-                                            alpha: isDark ? 0.18 : 0.12,
-                                          )
-                                        : (isGlass
-                                            ? (isDark
-                                                ? Colors.white
-                                                    .withValues(alpha: 0.04)
-                                                : Colors.white
-                                                    .withValues(alpha: 0.54))
-                                            : theme.scaffoldBackgroundColor),
-                                    borderRadius: BorderRadius.circular(11),
-                                    border: Border.all(
-                                      color: selected
-                                          ? accent.withValues(alpha: 0.65)
-                                          : hairline,
-                                      width: selected ? 1.2 : 0.9,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        meta.icon,
-                                        size: 16,
-                                        color: selected ? accent : muted,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          meta.shortLabel,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: selected
-                                                ? FontWeight.w600
-                                                : FontWeight.w500,
-                                            color: selected ? accent : null,
-                                          ),
-                                        ),
-                                      ),
-                                      Icon(
-                                        selected
-                                            ? Icons.check_circle_rounded
-                                            : Icons.add_circle_outline_rounded,
-                                        size: 16,
-                                        color: selected
-                                            ? accent
-                                            : muted.withValues(alpha: 0.65),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              onPressed: () {
-                                qaCtrl.resetPosition();
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Posisi Floating Button di-reset ke kanan bawah.',
-                                    ),
-                                    duration: Duration(milliseconds: 1400),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(
-                                Icons.my_location_rounded,
-                                size: 15,
-                              ),
-                              label: const Text(
-                                'Reset posisi',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  AutomationsSettingsCard(
-                    connectionManager: widget.connectionManager,
-                  ),
-
-                  // =========================================================
-                  // 4. Perangkat & Koneksi
-                  // =========================================================
-                  const SizedBox(height: 24),
-                  _SettingsSectionTitle(
-                    title: 'Perangkat & Koneksi',
+                  _buildNaraAiTab(
+                    context,
+                    theme: theme,
+                    accent: accent,
                     muted: muted,
+                    hairline: hairline,
                   ),
-                  const SizedBox(height: 10),
-                  GlassSurface(
-                    enableBlur: false,
-                    borderRadius: BorderRadius.circular(20),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (creds == null) ...[
-                          Text(
-                            'Belum ada PC yang dipasangkan.',
-                            style: TextStyle(fontSize: 13, color: muted),
-                          ),
-                          const SizedBox(height: 10),
-                          const _InfoRow(
-                            label: 'Versi App',
-                            value: 'v0.16.2 (build 31)',
-                          ),
-                        ] else ...[
-                          _InfoRow(label: 'Host PC', value: creds.hostName),
-                          Divider(height: 14, color: hairline),
-                          _InfoRow(
-                            label: 'LAN IP',
-                            value: creds.lanIps.isEmpty
-                                ? 'USB Only'
-                                : creds.lanIps.join(', '),
-                          ),
-                          Divider(height: 14, color: hairline),
-                          _InfoRow(label: 'Port', value: '${creds.port}'),
-                          Divider(height: 14, color: hairline),
-                          _InfoRow(
-                            label: 'Client ID',
-                            value:
-                                '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
-                          ),
-                          Divider(height: 14, color: hairline),
-                          const _InfoRow(
-                            label: 'Storage',
-                            value: 'Android Keystore (HMAC-SHA256)',
-                          ),
-                          Divider(height: 14, color: hairline),
-                          const _InfoRow(
-                            label: 'Versi App',
-                            value: 'v0.16.2 (build 31)',
-                          ),
-                          Divider(height: 14, color: hairline),
-                          _InfoRow(
-                            label: 'Versi Agent PC',
-                            value: widget.connectionManager.status.agentVersion !=
-                                        null &&
-                                    widget.connectionManager.status.agentVersion!
-                                        .isNotEmpty
-                                ? 'v${widget.connectionManager.status.agentVersion}'
-                                : (widget.connectionManager.status.isOnline
-                                    ? 'Terhubung'
-                                    : 'Offline'),
-                          ),
-                        ],
-                        const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: widget.onScanQr,
-                                icon: const Icon(
-                                  Icons.qr_code_scanner_rounded,
-                                  size: 18,
-                                ),
-                                label: Text(
-                                  creds == null ? 'Pair QR' : 'Pair Ulang',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                            if (creds != null) ...[
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () => _confirmUnpair(context),
-                                  icon: const Icon(
-                                    Icons.link_off_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text(
-                                    'Lepas PC',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ],
-                    ),
+                  const MonitorUiSettingsView(),
+                  _buildSistemTab(
+                    context,
+                    theme: theme,
+                    accent: accent,
+                    muted: muted,
+                    hairline: hairline,
                   ),
                 ],
               ),
             ),
           ],
         );
+          },
+        );
       },
+    );
+  }
+
+  // =========================================================================
+  // TAB 1: UMUM (Tema, Gaya UI, Custom HD Wallpaper, Floating Quick Access)
+  // =========================================================================
+  Widget _buildUmumTab(
+    BuildContext context, {
+    required ThemeData theme,
+    required bool isDark,
+    required bool isGlass,
+    required Color accent,
+    required Color muted,
+    required Color hairline,
+    required UiStyleController uiCtrl,
+  }) {
+    final qaCtrl = widget.quickAccessController;
+    final activeActions = qaCtrl.actions;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
+      children: [
+        // 1. Tema Warna & Gaya Antarmuka
+        _SettingsSectionTitle(title: 'Tampilan & Gaya', muted: muted),
+        const SizedBox(height: 10),
+        GlassSurface(
+          enableBlur: false,
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Tema Warna',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    CoreDeckTheme.metaFor(_selectedPreset).name,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // Responsive Wrap layout — guaranteed zero overflow on any screen width
+              LayoutBuilder(
+                builder: (_, constraints) {
+                  const spacing = 8.0;
+                  final cols = constraints.maxWidth >= 420 ? 3 : 2;
+                  final tileW =
+                      (constraints.maxWidth - spacing * (cols - 1)) / cols;
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (final meta in CoreDeckTheme.presets)
+                        SizedBox(
+                          width: tileW,
+                          height: 66,
+                          child: _ThemePresetTile(
+                            meta: meta,
+                            selected: meta.preset == _selectedPreset,
+                            accent: accent,
+                            onTap: () => _selectTheme(meta.preset),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              Divider(height: 1, color: hairline),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Gaya Antarmuka',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    uiCtrl.isGlass ? 'Dark Glass' : 'Classic',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<AppUiStyle>(
+                  segments: const [
+                    ButtonSegment(
+                      value: AppUiStyle.glass,
+                      icon: Icon(Icons.blur_on_rounded, size: 16),
+                      label: Text('Glass'),
+                    ),
+                    ButtonSegment(
+                      value: AppUiStyle.classic,
+                      icon: Icon(Icons.layers_outlined, size: 16),
+                      label: Text('Classic'),
+                    ),
+                  ],
+                  selected: {uiCtrl.style},
+                  onSelectionChanged: (set) {
+                    HapticFeedback.selectionClick();
+                    uiCtrl.setStyle(set.first);
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // 2. Custom HD Wallpaper + Crop/Zoom
+        const SizedBox(height: 20),
+        _SettingsSectionTitle(title: 'Wallpaper Latar', muted: muted),
+        const SizedBox(height: 10),
+        ValueListenableBuilder<WallpaperConfig>(
+          valueListenable: WallpaperPrefs.notifier,
+          builder: (context, wpConfig, _) {
+            final hasWp = wpConfig.hasActiveWallpaper;
+            final file =
+                hasWp ? File(wpConfig.imagePath!) : null;
+            final fileExists = file != null && file.existsSync();
+
+            return GlassSurface(
+              enableBlur: false,
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      // Preview Thumbnail
+                      Container(
+                        width: 52,
+                        height: 72,
+                        decoration: BoxDecoration(
+                          color: isGlass
+                              ? (isDark
+                                  ? Colors.white.withValues(alpha: 0.06)
+                                  : Colors.white.withValues(alpha: 0.65))
+                              : theme.scaffoldBackgroundColor,
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: hasWp
+                                ? accent.withValues(alpha: 0.55)
+                                : hairline,
+                            width: 1,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: fileExists
+                            ? Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Image.file(
+                                    file,
+                                    key: ValueKey<int>(wpConfig.revision),
+                                    fit: BoxFit.cover,
+                                  ),
+                                  if (wpConfig.scrimOpacity > 0.01)
+                                    ColoredBox(
+                                      color: (isDark
+                                              ? Colors.black
+                                              : const Color(0xFFF4F7FB))
+                                          .withValues(
+                                        alpha: wpConfig.scrimOpacity,
+                                      ),
+                                    ),
+                                ],
+                              )
+                            : Icon(
+                                Icons.wallpaper_rounded,
+                                size: 22,
+                                color: muted,
+                              ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Custom HD Wallpaper',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              fileExists
+                                  ? 'Aktif di belakang kartu glass.'
+                                  : 'Pilih foto dari galeri lalu crop & zoom.',
+                              style: TextStyle(fontSize: 12, color: muted),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      HapticFeedback.selectionClick();
+                                      await showWallpaperCropSheet(context);
+                                    },
+                                    icon: const Icon(
+                                      Icons.crop_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      fileExists ? 'Ganti' : 'Pilih & Crop',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ),
+                                if (hasWp) ...[
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 36),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      HapticFeedback.selectionClick();
+                                      await WallpaperPrefs.clear();
+                                    },
+                                    child: const Text(
+                                      'Reset',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (hasWp) ...[
+                    const SizedBox(height: 14),
+                    Divider(height: 1, color: hairline),
+                    const SizedBox(height: 10),
+                    _TabSliderRow(
+                      label: 'Redupkan Latar (Scrim)',
+                      valueLabel: '${(wpConfig.scrimOpacity * 100).round()}%',
+                      value: wpConfig.scrimOpacity,
+                      min: 0.0,
+                      max: 0.75,
+                      divisions: 15,
+                      accent: accent,
+                      muted: muted,
+                      onChanged: (v) => WallpaperPrefs.setScrimOpacity(v),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+
+        // 3. Floating Quick Access
+        const SizedBox(height: 20),
+        _SettingsSectionTitle(title: 'Akses Cepat', muted: muted),
+        const SizedBox(height: 10),
+        AnimatedBuilder(
+          animation: qaCtrl,
+          builder: (_, __) => GlassSurface(
+            enableBlur: false,
+            borderRadius: BorderRadius.circular(20),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.widgets_outlined, size: 19, color: accent),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Floating Quick Access',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Switch(
+                      value: qaCtrl.enabled,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        qaCtrl.setEnabled(v);
+                      },
+                    ),
+                  ],
+                ),
+                if (qaCtrl.enabled) ...[
+                  const SizedBox(height: 12),
+                  Divider(height: 1, color: hairline),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Urutan aktif (${activeActions.length})',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: muted,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'Min. 1 aksi',
+                        style: TextStyle(fontSize: 11, color: muted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: isGlass
+                          ? (isDark
+                              ? Colors.white.withValues(alpha: 0.04)
+                              : Colors.white.withValues(alpha: 0.54))
+                          : theme.scaffoldBackgroundColor,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: hairline, width: 0.85),
+                    ),
+                    child: Column(
+                      children: [
+                        for (int i = 0; i < activeActions.length; i++) ...[
+                          if (i > 0) Divider(height: 1, color: hairline),
+                          _ActiveQuickActionRow(
+                            meta: quickAccessMetaFor(activeActions[i]),
+                            canMoveUp: i > 0,
+                            canMoveDown: i < activeActions.length - 1,
+                            canRemove: activeActions.length > 1,
+                            accent: accent,
+                            muted: muted,
+                            onMoveUp: () {
+                              HapticFeedback.selectionClick();
+                              qaCtrl.moveAction(activeActions[i], -1);
+                            },
+                            onMoveDown: () {
+                              HapticFeedback.selectionClick();
+                              qaCtrl.moveAction(activeActions[i], 1);
+                            },
+                            onRemove: () {
+                              HapticFeedback.selectionClick();
+                              qaCtrl.toggleAction(activeActions[i], false);
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Pilih aksi cepat',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: muted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  GridView.builder(
+                    itemCount: allQuickAccessActions.length,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 2,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 2.8,
+                    ),
+                    itemBuilder: (_, idx) {
+                      final meta = allQuickAccessActions[idx];
+                      final selected = activeActions.contains(meta.id);
+                      return TactilePress(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          qaCtrl.toggleAction(meta.id, !selected);
+                        },
+                        pressedScale: 0.96,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? accent.withValues(
+                                    alpha: isDark ? 0.18 : 0.12,
+                                  )
+                                : (isGlass
+                                    ? (isDark
+                                        ? Colors.white.withValues(alpha: 0.04)
+                                        : Colors.white.withValues(alpha: 0.54))
+                                    : theme.scaffoldBackgroundColor),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: selected
+                                  ? accent.withValues(alpha: 0.65)
+                                  : hairline,
+                              width: selected ? 1.2 : 0.9,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                meta.icon,
+                                size: 16,
+                                color: selected ? accent : muted,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  meta.shortLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected ? accent : null,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                selected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.add_circle_outline_rounded,
+                                size: 16,
+                                color: selected
+                                    ? accent
+                                    : muted.withValues(alpha: 0.65),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () {
+                        qaCtrl.resetPosition();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Posisi Floating Button di-reset ke kanan bawah.',
+                            ),
+                            duration: Duration(milliseconds: 1400),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.my_location_rounded, size: 15),
+                      label: const Text(
+                        'Reset posisi',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // TAB 2: NARA AI (Voice Controls, Memory, Multi-Provider API Keys Card)
+  // =========================================================================
+  Widget _buildNaraAiTab(
+    BuildContext context, {
+    required ThemeData theme,
+    required Color accent,
+    required Color muted,
+    required Color hairline,
+  }) {
+    final jarvis = widget.jarvisController;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
+      children: [
+        if (jarvis != null) ...[
+          _SettingsSectionTitle(title: 'Asisten Suara & Memori', muted: muted),
+          const SizedBox(height: 10),
+          AnimatedBuilder(
+            animation: jarvis,
+            builder: (_, __) => GlassSurface(
+              enableBlur: false,
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.graphic_eq_rounded, size: 20, color: accent),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'Nara Assistant',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Switch(
+                        value: jarvis.enabled,
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          jarvis.setEnabled(v);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _ActionPillButton(
+                          icon: Icons.forum_outlined,
+                          label: 'Nara Chat',
+                          accent: accent,
+                          primaryTint: true,
+                          onTap: () => showNaraChatSheet(context, jarvis),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _ActionPillButton(
+                          icon: Icons.psychology_alt_outlined,
+                          label: 'Nara Memory',
+                          accent: accent,
+                          onTap: () => showNaraMemorySheet(
+                            context,
+                            widget.connectionManager,
+                            jarvisController: jarvis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (jarvis.enabled) ...[
+                    const SizedBox(height: 14),
+                    Divider(height: 1, color: hairline),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text(
+                        'Mute Suara Nara',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        jarvis.muteNaraVoice
+                            ? 'Balasan tampil di teks tanpa suara TTS.'
+                            : 'Nara membalas dengan suara TTS dan teks.',
+                        style: TextStyle(fontSize: 11.5, color: muted),
+                      ),
+                      value: jarvis.muteNaraVoice,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        jarvis.setMuteNaraVoice(v);
+                      },
+                    ),
+                    Divider(height: 1, color: hairline),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Mode input suara',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: muted,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<NaraInputMode>(
+                        segments: const [
+                          ButtonSegment(
+                            value: NaraInputMode.holdToTalk,
+                            icon: Icon(Icons.touch_app_rounded, size: 16),
+                            label: Text('Hold-to-Talk'),
+                          ),
+                          ButtonSegment(
+                            value: NaraInputMode.tapToToggle,
+                            icon: Icon(Icons.mic_rounded, size: 16),
+                            label: Text('Tap-to-Toggle'),
+                          ),
+                        ],
+                        selected: {jarvis.inputMode},
+                        onSelectionChanged: (set) {
+                          HapticFeedback.selectionClick();
+                          jarvis.setInputMode(set.first);
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      jarvis.isHoldToTalk
+                          ? 'Tahan orb untuk bicara, lepas untuk kirim.'
+                          : 'Tap orb sekali untuk mulai, tap lagi untuk kirim.',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Bahasa pengenalan suara',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: muted,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                            value: 'id_ID',
+                            label: Text('Indonesia'),
+                          ),
+                          ButtonSegment(
+                            value: 'en_US',
+                            label: Text('English'),
+                          ),
+                        ],
+                        selected: {jarvis.isEnglish ? 'en_US' : 'id_ID'},
+                        onSelectionChanged: (set) {
+                          HapticFeedback.selectionClick();
+                          jarvis.setLocale(set.first);
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Divider(height: 1, color: hairline),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text(
+                        'Wake Word "Nara"',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Hanya aktif saat aplikasi terbuka.',
+                        style: TextStyle(fontSize: 11.5, color: muted),
+                      ),
+                      value: jarvis.wakeWordEnabled,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        jarvis.setWakeWordEnabled(v);
+                      },
+                    ),
+                    Divider(height: 1, color: hairline),
+                    const SizedBox(height: 10),
+                    AnimatedBuilder(
+                      animation: AutoHideTabController.instance,
+                      builder: (_, __) {
+                        final tabPrefs = AutoHideTabController.instance;
+                        return _TabSliderRow(
+                          label: 'Opasitas Nara Orb',
+                          valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
+                          value: tabPrefs.orbOpacity,
+                          min: AutoHideTabController.minOrbOpacity,
+                          max: AutoHideTabController.maxOrbOpacity,
+                          divisions: 15,
+                          accent: accent,
+                          muted: muted,
+                          onChanged: tabPrefs.setOrbOpacity,
+                        );
+                      },
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () {
+                          jarvis.resetPosition();
+                          AutoHideTabController.instance
+                              .setCustomOrbNormPos(null);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Posisi Nara Orb di-reset.'),
+                              duration: Duration(milliseconds: 1400),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.my_location_rounded, size: 15),
+                        label: const Text(
+                          'Reset posisi orb',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+
+        _SettingsSectionTitle(title: 'Provider & API Keys', muted: muted),
+        const SizedBox(height: 10),
+        NaraApiKeysCard(connectionManager: widget.connectionManager),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // TAB 4: SISTEM (Connection & Pairing, Automations, Auto-Update, About)
+  // =========================================================================
+  Widget _buildSistemTab(
+    BuildContext context, {
+    required ThemeData theme,
+    required Color accent,
+    required Color muted,
+    required Color hairline,
+  }) {
+    final creds = widget.connectionManager.credentials;
+    final agentVer = widget.connectionManager.status.agentVersion;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
+      children: [
+        // 1. Koneksi & Pairing
+        _SettingsSectionTitle(title: 'Koneksi & Pairing', muted: muted),
+        const SizedBox(height: 10),
+        GlassSurface(
+          enableBlur: false,
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (creds == null) ...[
+                Text(
+                  'Belum ada PC yang dipasangkan.',
+                  style: TextStyle(fontSize: 13, color: muted),
+                ),
+              ] else ...[
+                _InfoRow(label: 'Host PC', value: creds.hostName),
+                Divider(height: 14, color: hairline),
+                _InfoRow(
+                  label: 'LAN IP',
+                  value: creds.lanIps.isEmpty
+                      ? 'USB Only'
+                      : creds.lanIps.join(', '),
+                ),
+                Divider(height: 14, color: hairline),
+                _InfoRow(label: 'Port', value: '${creds.port}'),
+                Divider(height: 14, color: hairline),
+                _InfoRow(
+                  label: 'Client ID',
+                  value:
+                      '${creds.clientId.substring(0, creds.clientId.length.clamp(0, 12))}...',
+                ),
+                Divider(height: 14, color: hairline),
+                const _InfoRow(
+                  label: 'Storage',
+                  value: 'Android Keystore (HMAC-SHA256)',
+                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: widget.onScanQr,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: Text(
+                        creds == null ? 'Pair QR' : 'Pair Ulang',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  if (creds != null) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => _confirmUnpair(context),
+                        icon: const Icon(Icons.link_off_rounded, size: 18),
+                        label: const Text(
+                          'Lepas PC',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // 2. Automations PC
+        const SizedBox(height: 20),
+        _SettingsSectionTitle(title: 'Otomasi PC', muted: muted),
+        const SizedBox(height: 10),
+        AutomationsSettingsCard(connectionManager: widget.connectionManager),
+
+        // 3. Auto-Update & Info/About
+        const SizedBox(height: 20),
+        _SettingsSectionTitle(title: 'Update & Tentang', muted: muted),
+        const SizedBox(height: 10),
+        GlassSurface(
+          enableBlur: false,
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 19, color: accent),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'CoreDeck v0.17.0',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const _InfoRow(label: 'Versi App', value: _appBuildLabel),
+              Divider(height: 14, color: hairline),
+              _InfoRow(
+                label: 'Versi Agent PC',
+                value: agentVer != null && agentVer.isNotEmpty
+                    ? 'v$agentVer'
+                    : (widget.connectionManager.status.isOnline
+                        ? 'Terhubung'
+                        : 'Offline'),
+              ),
+              if (_updateStatus != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (_updateAvailable ? accent : muted)
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: (_updateAvailable ? accent : muted)
+                          .withValues(alpha: 0.30),
+                      width: 0.85,
+                    ),
+                  ),
+                  child: Text(
+                    _updateStatus!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _updateAvailable
+                          ? accent
+                          : theme.colorScheme.onSurface,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _checkingUpdate ? null : _checkForUpdates,
+                      icon: _checkingUpdate
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
+                            )
+                          : const Icon(Icons.system_update_rounded, size: 17),
+                      label: Text(
+                        _checkingUpdate ? 'Memeriksa...' : 'Cek Update',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  if (_updateAvailable && _latestReleaseUrl != null) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          NativeMediaBridge.openExternalUrl(_latestReleaseUrl!);
+                        },
+                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                        label: const Text(
+                          'Unduh',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingsSegmentedTabBar extends StatelessWidget {
+  final TabController controller;
+  final bool isGlass;
+  final bool isDark;
+  final Color accent;
+  final Color muted;
+  final Color hairline;
+
+  const _SettingsSegmentedTabBar({
+    required this.controller,
+    required this.isGlass,
+    required this.isDark,
+    required this.accent,
+    required this.muted,
+    required this.hairline,
+  });
+
+  static const _tabs = [
+    (label: 'Umum', icon: Icons.tune_rounded),
+    (label: 'Nara AI', icon: Icons.graphic_eq_rounded),
+    (label: 'Monitor UI', icon: Icons.monitor_rounded),
+    (label: 'Sistem', icon: Icons.settings_suggest_outlined),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isGlass
+            ? (isDark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.white.withValues(alpha: 0.68))
+            : theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: hairline, width: 0.9),
+      ),
+      child: Row(
+        children: [
+          for (int i = 0; i < _tabs.length; i++)
+            Expanded(
+              child: TactilePress(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  controller.animateTo(
+                    i,
+                    duration: const Duration(milliseconds: 220),
+                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  );
+                },
+                pressedScale: 0.96,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: controller.index == i
+                        ? accent.withValues(alpha: isDark ? 0.22 : 0.14)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: controller.index == i
+                          ? accent.withValues(alpha: 0.55)
+                          : Colors.transparent,
+                      width: 0.9,
+                    ),
+                  ),
+                  child: Text(
+                    _tabs[i].label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: controller.index == i
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: controller.index == i ? accent : muted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -975,7 +1489,7 @@ class _ThemePresetTile extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: selected
               ? accent.withValues(alpha: isDark ? 0.14 : 0.09)
@@ -1003,8 +1517,8 @@ class _ThemePresetTile extends StatelessWidget {
             Row(
               children: [
                 Container(
-                  width: 46,
-                  height: 22,
+                  width: 44,
+                  height: 20,
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
                     color: meta.bg,
@@ -1059,7 +1573,7 @@ class _ThemePresetTile extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: selected ? accent : theme.colorScheme.onSurface,
               ),
@@ -1150,84 +1664,6 @@ class _ActiveQuickActionRow extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _MonitorUiInlineRow extends StatelessWidget {
-  final Color accent;
-  final Color muted;
-
-  const _MonitorUiInlineRow({
-    required this.accent,
-    required this.muted,
-  });
-
-  static String _styleName(MonitorIconStyle style) => switch (style) {
-        MonitorIconStyle.plain => 'Polos',
-        MonitorIconStyle.glassOutline => 'Outline',
-        MonitorIconStyle.solidPill => 'Solid',
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    final tabPrefs = AutoHideTabController.instance;
-
-    return AnimatedBuilder(
-      animation: tabPrefs,
-      builder: (context, _) {
-        final summary =
-            '${_styleName(tabPrefs.exitIconStyle)}, Orb ${(tabPrefs.orbOpacity * 100).round()}%, Tab ${tabPrefs.width.round()}×${tabPrefs.height.round()}';
-        return TactilePress(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const MonitorUiSettingsScreen(),
-              ),
-            );
-          },
-          pressedScale: 0.985,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 10, bottom: 2),
-            child: Row(
-              children: [
-                Icon(Icons.monitor_rounded, size: 19, color: accent),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Monitor UI',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        summary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: muted,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(Icons.chevron_right_rounded, size: 20, color: muted),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 }

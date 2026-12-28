@@ -13,7 +13,8 @@ import '../../widgets/tactile_press.dart';
 import 'browse_gallery_screen.dart';
 import 'file_reader_screen.dart';
 
-/// Whitelisted PC Folder Browser (`Downloads`, `Desktop`, `Documents`, `Pictures`, `CoreDeck`):
+/// Whitelisted PC Folder Browser (`Downloads`, `Desktop`, `Documents`, `Pictures`,
+/// `Videos`, `Music`, `CoreDeck`):
 /// - Search bar + breadcrumb navigation
 /// - HTTP Range streaming (`enableRangeProcessing: true`) for videos via native VideoStreamActivity
 /// - Fullscreen pinch-zoom preview for images + Save to Gallery
@@ -46,6 +47,8 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     BrowseRootItem(id: 'desktop', label: 'Desktop', path: '', exists: true),
     BrowseRootItem(id: 'documents', label: 'Documents', path: '', exists: true),
     BrowseRootItem(id: 'pictures', label: 'Pictures', path: '', exists: true),
+    BrowseRootItem(id: 'videos', label: 'Videos', path: '', exists: true),
+    BrowseRootItem(id: 'music', label: 'Music', path: '', exists: true),
     BrowseRootItem(id: 'coredeck', label: 'CoreDeck', path: '', exists: true),
   ];
 
@@ -340,6 +343,26 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     }
   }
 
+  IconData _iconForRoot(String rootId) {
+    return switch (rootId.trim().toLowerCase()) {
+      'videos' => Icons.video_library_outlined,
+      'music' => Icons.library_music_outlined,
+      'pictures' => Icons.photo_library_outlined,
+      'documents' => Icons.description_outlined,
+      'downloads' => Icons.download_outlined,
+      'desktop' => Icons.desktop_windows_outlined,
+      'coredeck' => Icons.hub_outlined,
+      _ => Icons.folder_outlined,
+    };
+  }
+
+  String get _activeRootLabel {
+    for (final r in _roots) {
+      if (r.id == _activeRoot) return r.label;
+    }
+    return _activeRoot;
+  }
+
   IconData _iconForEntry(BrowseFileEntry e) {
     if (e.isDirectory) return Icons.folder_rounded;
     return switch (e.category) {
@@ -376,28 +399,59 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
 
     return Column(
       children: [
-        // Whitelisted root chips
+        // Whitelisted root chips (crisp monochrome Material Icons, zero emoji)
         SizedBox(
-          height: 44,
+          height: 46,
           child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
             scrollDirection: Axis.horizontal,
             itemCount: _roots.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 6),
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, i) {
               final r = _roots[i];
               final selected = r.id == _activeRoot;
-              return ChoiceChip(
-                label: Text(
-                  r.label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              final isDark = theme.brightness == Brightness.dark;
+              return TactilePress(
+                onTap: () => _selectRoot(r.id),
+                pressedScale: 0.96,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
+                        : theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selected
+                          ? accent.withValues(alpha: 0.65)
+                          : theme.dividerColor,
+                      width: selected ? 1.2 : 0.9,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _iconForRoot(r.id),
+                        size: 15,
+                        color: selected ? accent : muted,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        r.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                          color: selected ? accent : theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                selected: selected,
-                onSelected: (_) => _selectRoot(r.id),
-                visualDensity: VisualDensity.compact,
               );
             },
           ),
@@ -423,7 +477,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                   controller: _searchCtrl,
                   onChanged: _onSearchChanged,
                   decoration: InputDecoration(
-                    hintText: 'Cari file di $_activeRoot...',
+                    hintText: 'Cari file di $_activeRootLabel...',
                     prefixIcon: const Icon(Icons.search_rounded, size: 18),
                     suffixIcon: _searchCtrl.text.isNotEmpty
                         ? IconButton(
@@ -453,7 +507,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
-                    '$_activeRoot/$_currentPath',
+                    '$_activeRootLabel/$_currentPath',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: muted),

@@ -2,44 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auto_hide_tab_prefs.dart';
+import '../../core/ui_style_prefs.dart';
+import '../../widgets/glass_surface.dart';
+import '../../widgets/tactile_press.dart';
 
-enum _DraggableHudTarget { toolbar, orb, exit, latency }
+enum _HudElement { rightBar, exit, orb, latency, toolbar }
 
-/// Interactive Settings -> Monitor UI screen with a pinned live 20:9 landscape
-/// preview supporting direct drag-mapping of Toolbar, Nara Orb, Exit 'x', and
-/// Latency Badge, plus size, opacity, and icon style controls.
-class MonitorUiSettingsScreen extends StatefulWidget {
+/// Standalone route wrapper for Monitor UI Customizer (kept backward-compatible
+/// alongside the embedded [MonitorUiSettingsView] tab inside Settings).
+class MonitorUiSettingsScreen extends StatelessWidget {
   const MonitorUiSettingsScreen({super.key});
 
   @override
-  State<MonitorUiSettingsScreen> createState() =>
-      _MonitorUiSettingsScreenState();
-}
-
-class _MonitorUiSettingsScreenState extends State<MonitorUiSettingsScreen> {
-  bool _previewCollapsed = false;
-  _DraggableHudTarget? _activeDrag;
-
-  static String _styleLabel(MonitorIconStyle style) => switch (style) {
-        MonitorIconStyle.plain => 'Polos',
-        MonitorIconStyle.glassOutline => 'Outline',
-        MonitorIconStyle.solidPill => 'Solid',
-      };
-
-  static String _targetLabel(_DraggableHudTarget target) => switch (target) {
-        _DraggableHudTarget.toolbar => 'Toolbar',
-        _DraggableHudTarget.orb => 'Nara Orb',
-        _DraggableHudTarget.exit => 'Tombol Keluar',
-        _DraggableHudTarget.latency => 'Badge Latensi',
-      };
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
-    final muted = theme.colorScheme.secondary;
     final tabPrefs = AutoHideTabController.instance;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -56,381 +32,550 @@ class _MonitorUiSettingsScreenState extends State<MonitorUiSettingsScreen> {
           ),
         ],
       ),
-      body: AnimatedBuilder(
-        animation: tabPrefs,
-        builder: (context, _) {
-          return Column(
-            children: [
-              // Pinned live 20:9 landscape preview at the top
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                decoration: BoxDecoration(
-                  color: theme.scaffoldBackgroundColor,
-                  border: Border(
-                    bottom: BorderSide(color: theme.dividerColor, width: 1),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _activeDrag != null
-                                ? 'Menggeser ${_targetLabel(_activeDrag!)}'
-                                : 'Geser elemen untuk atur posisi',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: _activeDrag != null ? accent : muted,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        _PreviewModeToggle(
-                          collapsed: _previewCollapsed,
-                          accent: accent,
-                          onChanged: (v) {
-                            HapticFeedback.selectionClick();
-                            setState(() => _previewCollapsed = v);
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _InteractiveMonitorPreview(
-                      tabPrefs: tabPrefs,
-                      accent: accent,
-                      collapsed: _previewCollapsed,
-                      activeDrag: _activeDrag,
-                      onDragChanged: (target) {
-                        if (_activeDrag != target) {
-                          setState(() => _activeDrag = target);
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
+      body: const MonitorUiSettingsView(),
+    );
+  }
+}
 
-              // Scrollable controls below
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-                  children: [
-                    // 1. Icon Styles
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.style_outlined,
-                                    size: 18, color: accent),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'Gaya Ikon',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 14),
-                            _StyleSelectorBlock(
-                              label: 'Tombol Keluar (×)',
-                              value: tabPrefs.exitIconStyle,
-                              valueText: _styleLabel(tabPrefs.exitIconStyle),
-                              accent: accent,
-                              onSelected: (style) {
-                                HapticFeedback.selectionClick();
-                                tabPrefs.setExitIconStyle(style);
-                              },
-                            ),
-                            const SizedBox(height: 14),
-                            _StyleSelectorBlock(
-                              label: 'Toolbar Monitor',
-                              value: tabPrefs.toolbarIconStyle,
-                              valueText: _styleLabel(tabPrefs.toolbarIconStyle),
-                              accent: accent,
-                              onSelected: (style) {
-                                HapticFeedback.selectionClick();
-                                tabPrefs.setToolbarIconStyle(style);
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+/// Interactive Monitor UI Customizer view:
+/// - Pinned live 20:9 landscape phone preview matching `monitor_drawer_preview.html`
+/// - Direct drag-mapping of EVERY HUD element on the preview:
+///   1. Right black-bar `+` / 3-dot `More` handle / `−`
+///   2. Static Exit `×` button in top-right black bar
+///   3. iPhone-like translucent glass Nara Floating Orb (strictly inside 16:9)
+///   4. Bottom-left `ms` latency pill (nudged up safe from curved corner)
+///   5. Top toolbar / auto-hide edge tab
+/// - Element selector chips + focused Size/Scale, Opacity, Style, and Reset controls.
+class MonitorUiSettingsView extends StatefulWidget {
+  const MonitorUiSettingsView({super.key});
 
-                    const SizedBox(height: 12),
+  @override
+  State<MonitorUiSettingsView> createState() => _MonitorUiSettingsViewState();
+}
 
-                    // 2. Exit Button Size & Opacity
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.close_rounded,
-                                    size: 18, color: accent),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'Tombol Keluar (×)',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            _MonitorSliderRow(
-                              label: 'Ukuran',
-                              valueLabel: '${tabPrefs.exitBtnSize.round()} px',
-                              value: tabPrefs.exitBtnSize,
-                              min: AutoHideTabController.minExitBtnSize,
-                              max: AutoHideTabController.maxExitBtnSize,
-                              divisions: 20,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setExitBtnSize,
-                            ),
-                            _MonitorSliderRow(
-                              label: 'Opasitas',
-                              valueLabel:
-                                  '${(tabPrefs.exitBtnOpacity * 100).round()}%',
-                              value: tabPrefs.exitBtnOpacity,
-                              min: AutoHideTabController.minExitBtnOpacity,
-                              max: AutoHideTabController.maxExitBtnOpacity,
-                              divisions: 15,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setExitBtnOpacity,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
+  bool _previewCollapsed = false;
+  _HudElement _selected = _HudElement.rightBar;
+  _HudElement? _activeDrag;
 
-                    const SizedBox(height: 12),
+  static String _styleLabel(MonitorIconStyle style) => switch (style) {
+        MonitorIconStyle.plain => 'Polos',
+        MonitorIconStyle.glassOutline => 'Outline',
+        MonitorIconStyle.solidPill => 'Solid',
+      };
 
-                    // 3. Nara Orb Size & Opacity
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.blur_circular_rounded,
-                                    size: 18, color: accent),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'Nara Orb',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            _MonitorSliderRow(
-                              label: 'Ukuran',
-                              valueLabel: '${tabPrefs.orbSize.round()} px',
-                              value: tabPrefs.orbSize,
-                              min: AutoHideTabController.minOrbSize,
-                              max: AutoHideTabController.maxOrbSize,
-                              divisions: 28,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setOrbSize,
-                            ),
-                            _MonitorSliderRow(
-                              label: 'Opasitas',
-                              valueLabel:
-                                  '${(tabPrefs.orbOpacity * 100).round()}%',
-                              value: tabPrefs.orbOpacity,
-                              min: AutoHideTabController.minOrbOpacity,
-                              max: AutoHideTabController.maxOrbOpacity,
-                              divisions: 15,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setOrbOpacity,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+  static String _elementLabel(_HudElement el) => switch (el) {
+        _HudElement.rightBar => 'Tepi Kanan',
+        _HudElement.exit => 'Keluar',
+        _HudElement.orb => 'Nara Orb',
+        _HudElement.latency => 'Latensi',
+        _HudElement.toolbar => 'Toolbar',
+      };
 
-                    const SizedBox(height: 12),
+  static IconData _elementIcon(_HudElement el) => switch (el) {
+        _HudElement.rightBar => Icons.more_vert_rounded,
+        _HudElement.exit => Icons.close_rounded,
+        _HudElement.orb => Icons.blur_circular_rounded,
+        _HudElement.latency => Icons.speed_rounded,
+        _HudElement.toolbar => Icons.dock_rounded,
+      };
 
-                    // 4. Auto-Hide Edge Tab
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.dock_rounded,
-                                    size: 18, color: accent),
-                                const SizedBox(width: 8),
-                                const Expanded(
-                                  child: Text(
-                                    'Tab Auto-Hide',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            _MonitorSliderRow(
-                              label: 'Tinggi',
-                              valueLabel: '${tabPrefs.height.round()} px',
-                              value: tabPrefs.height,
-                              min: AutoHideTabController.minHeight,
-                              max: AutoHideTabController.maxHeight,
-                              divisions: 36,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setHeight,
-                            ),
-                            _MonitorSliderRow(
-                              label: 'Lebar',
-                              valueLabel: '${tabPrefs.width.round()} px',
-                              value: tabPrefs.width,
-                              min: AutoHideTabController.minWidth,
-                              max: AutoHideTabController.maxWidth,
-                              divisions: 8,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setWidth,
-                            ),
-                            _MonitorSliderRow(
-                              label: 'Opasitas',
-                              valueLabel:
-                                  '${(tabPrefs.opacity * 100).round()}%',
-                              value: tabPrefs.opacity,
-                              min: AutoHideTabController.minOpacity,
-                              max: AutoHideTabController.maxOpacity,
-                              divisions: 15,
-                              accent: accent,
-                              muted: muted,
-                              onChanged: tabPrefs.setOpacity,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    final muted = theme.colorScheme.secondary;
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final tabPrefs = AutoHideTabController.instance;
 
-                    const SizedBox(height: 12),
-
-                    // 5. Latency Badge Toggle
-                    Card(
-                      child: SwitchListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 4,
-                        ),
-                        secondary: Icon(Icons.speed_rounded,
-                            size: 20, color: accent),
-                        title: const Text(
-                          'Badge Latensi (USB / LAN)',
+    return AnimatedBuilder(
+      animation: tabPrefs,
+      builder: (context, _) {
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+          children: [
+            // Live Interactive 20:9 Preview Card
+            GlassSurface(
+              enableBlur: false,
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _activeDrag != null
+                              ? 'Geser: ${_elementLabel(_activeDrag!)}'
+                              : 'Geser elemen di preview untuk atur posisi',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
+                            color: _activeDrag != null ? accent : muted,
                           ),
                         ),
-                        subtitle: Text(
-                          'Tampilkan indikator ping di area hitam mode Fit.',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: muted),
-                        ),
-                        value: tabPrefs.showLatencyBadge,
+                      ),
+                      const SizedBox(width: 8),
+                      _PreviewModeToggle(
+                        collapsed: _previewCollapsed,
+                        accent: accent,
                         onChanged: (v) {
                           HapticFeedback.selectionClick();
-                          tabPrefs.setShowLatencyBadge(v);
+                          setState(() => _previewCollapsed = v);
                         },
                       ),
-                    ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  _InteractiveMonitorPreview(
+                    tabPrefs: tabPrefs,
+                    accent: accent,
+                    collapsed: _previewCollapsed,
+                    selected: _selected,
+                    activeDrag: _activeDrag,
+                    onSelect: (el) {
+                      if (_selected != el) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selected = el);
+                      }
+                    },
+                    onDragChanged: (target) {
+                      setState(() {
+                        _activeDrag = target;
+                        if (target != null) _selected = target;
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
 
-                    const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
-                    // Reset Buttons Row
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              tabPrefs.resetPositions();
-                            },
-                            icon:
-                                const Icon(Icons.my_location_rounded, size: 17),
-                            label: const Text(
-                              'Reset Posisi',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+            // Element Selector Strip
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _HudElement.values.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) {
+                  final el = _HudElement.values[idx];
+                  final selected = el == _selected;
+                  return TactilePress(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _selected = el);
+                    },
+                    pressedScale: 0.96,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? accent.withValues(alpha: isDark ? 0.20 : 0.14)
+                            : (isGlass
+                                ? (isDark
+                                    ? Colors.white.withValues(alpha: 0.05)
+                                    : Colors.white.withValues(alpha: 0.65))
+                                : theme.colorScheme.surface),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: selected
+                              ? accent.withValues(alpha: 0.72)
+                              : (isGlass
+                                  ? (isDark
+                                      ? Colors.white.withValues(alpha: 0.10)
+                                      : Colors.white.withValues(alpha: 0.80))
+                                  : theme.dividerColor),
+                          width: selected ? 1.2 : 0.9,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _elementIcon(el),
+                            size: 15,
+                            color: selected ? accent : muted,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _elementLabel(el),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                              color: selected
+                                  ? accent
+                                  : theme.colorScheme.onSurface,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              tabPrefs.resetDefaults();
-                            },
-                            icon: const Icon(Icons.restore_rounded, size: 17),
-                            label: const Text(
-                              'Reset Semua',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ],
+                  );
+                },
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Active Element Tuning Card
+            GlassSurface(
+              enableBlur: false,
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.all(16),
+              child: _buildSelectedControls(
+                context,
+                tabPrefs: tabPrefs,
+                accent: accent,
+                muted: muted,
+              ),
+            ),
+
+            const SizedBox(height: 14),
+
+            // Reset Row
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      tabPrefs.resetPositions();
+                    },
+                    icon: const Icon(Icons.my_location_rounded, size: 17),
+                    label: const Text(
+                      'Reset Posisi',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      tabPrefs.resetDefaults();
+                    },
+                    icon: const Icon(Icons.restore_rounded, size: 17),
+                    label: const Text(
+                      'Reset Default',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSelectedControls(
+    BuildContext context, {
+    required AutoHideTabController tabPrefs,
+    required Color accent,
+    required Color muted,
+  }) {
+    switch (_selected) {
+      case _HudElement.rightBar:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardHeader(
+              icon: Icons.more_vert_rounded,
+              title: 'Panel Tepi Kanan (+ / More / −)',
+              accent: accent,
+            ),
+            const SizedBox(height: 12),
+            _MonitorSliderRow(
+              label: 'Posisi Vertikal',
+              valueLabel: '${(tabPrefs.rightBarNormY * 100).round()}%',
+              value: tabPrefs.rightBarNormY,
+              min: AutoHideTabController.minRightBarNormY,
+              max: AutoHideTabController.maxRightBarNormY,
+              divisions: 28,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setRightBarNormY,
+            ),
+            _MonitorSliderRow(
+              label: 'Skala Ukuran',
+              valueLabel: '${(tabPrefs.rightBarScale * 100).round()}%',
+              value: tabPrefs.rightBarScale,
+              min: AutoHideTabController.minRightBarScale,
+              max: AutoHideTabController.maxRightBarScale,
+              divisions: 12,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setRightBarScale,
+            ),
+            _MonitorSliderRow(
+              label: 'Opasitas',
+              valueLabel: '${(tabPrefs.rightBarOpacity * 100).round()}%',
+              value: tabPrefs.rightBarOpacity,
+              min: AutoHideTabController.minRightBarOpacity,
+              max: AutoHideTabController.maxRightBarOpacity,
+              divisions: 15,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setRightBarOpacity,
+            ),
+          ],
+        );
+
+      case _HudElement.exit:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardHeader(
+              icon: Icons.close_rounded,
+              title: 'Tombol Keluar (×)',
+              accent: accent,
+            ),
+            const SizedBox(height: 12),
+            _StyleSelectorBlock(
+              label: 'Gaya Ikon',
+              value: tabPrefs.exitIconStyle,
+              valueText: _styleLabel(tabPrefs.exitIconStyle),
+              accent: accent,
+              onSelected: (style) {
+                HapticFeedback.selectionClick();
+                tabPrefs.setExitIconStyle(style);
+              },
+            ),
+            const SizedBox(height: 12),
+            _MonitorSliderRow(
+              label: 'Ukuran',
+              valueLabel: '${tabPrefs.exitBtnSize.round()} px',
+              value: tabPrefs.exitBtnSize,
+              min: AutoHideTabController.minExitBtnSize,
+              max: AutoHideTabController.maxExitBtnSize,
+              divisions: 20,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setExitBtnSize,
+            ),
+            _MonitorSliderRow(
+              label: 'Opasitas',
+              valueLabel: '${(tabPrefs.exitBtnOpacity * 100).round()}%',
+              value: tabPrefs.exitBtnOpacity,
+              min: AutoHideTabController.minExitBtnOpacity,
+              max: AutoHideTabController.maxExitBtnOpacity,
+              divisions: 15,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setExitBtnOpacity,
+            ),
+          ],
+        );
+
+      case _HudElement.orb:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardHeader(
+              icon: Icons.blur_circular_rounded,
+              title: 'Nara Floating Orb',
+              accent: accent,
+            ),
+            const SizedBox(height: 12),
+            _MonitorSliderRow(
+              label: 'Ukuran',
+              valueLabel: '${tabPrefs.orbSize.round()} px',
+              value: tabPrefs.orbSize,
+              min: AutoHideTabController.minOrbSize,
+              max: AutoHideTabController.maxOrbSize,
+              divisions: 28,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setOrbSize,
+            ),
+            _MonitorSliderRow(
+              label: 'Opasitas',
+              valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
+              value: tabPrefs.orbOpacity,
+              min: AutoHideTabController.minOrbOpacity,
+              max: AutoHideTabController.maxOrbOpacity,
+              divisions: 15,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setOrbOpacity,
+            ),
+          ],
+        );
+
+      case _HudElement.latency:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _CardHeader(
+                    icon: Icons.speed_rounded,
+                    title: 'Badge Latensi (ms)',
+                    accent: accent,
+                  ),
+                ),
+                Switch(
+                  value: tabPrefs.showLatencyBadge,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    tabPrefs.setShowLatencyBadge(v);
+                  },
+                ),
+              ],
+            ),
+            if (tabPrefs.showLatencyBadge) ...[
+              const SizedBox(height: 10),
+              _MonitorSliderRow(
+                label: 'Skala Ukuran',
+                valueLabel: '${(tabPrefs.latencyScale * 100).round()}%',
+                value: tabPrefs.latencyScale,
+                min: AutoHideTabController.minLatencyScale,
+                max: AutoHideTabController.maxLatencyScale,
+                divisions: 12,
+                accent: accent,
+                muted: muted,
+                onChanged: tabPrefs.setLatencyScale,
+              ),
+              _MonitorSliderRow(
+                label: 'Opasitas',
+                valueLabel: '${(tabPrefs.latencyOpacity * 100).round()}%',
+                value: tabPrefs.latencyOpacity,
+                min: AutoHideTabController.minLatencyOpacity,
+                max: AutoHideTabController.maxLatencyOpacity,
+                divisions: 15,
+                accent: accent,
+                muted: muted,
+                onChanged: tabPrefs.setLatencyOpacity,
               ),
             ],
-          );
-        },
-      ),
+          ],
+        );
+
+      case _HudElement.toolbar:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _CardHeader(
+              icon: Icons.dock_rounded,
+              title: 'Toolbar & Tab Auto-Hide',
+              accent: accent,
+            ),
+            const SizedBox(height: 12),
+            _StyleSelectorBlock(
+              label: 'Gaya Toolbar',
+              value: tabPrefs.toolbarIconStyle,
+              valueText: _styleLabel(tabPrefs.toolbarIconStyle),
+              accent: accent,
+              onSelected: (style) {
+                HapticFeedback.selectionClick();
+                tabPrefs.setToolbarIconStyle(style);
+              },
+            ),
+            const SizedBox(height: 12),
+            _MonitorSliderRow(
+              label: 'Skala Toolbar',
+              valueLabel: '${(tabPrefs.toolbarScale * 100).round()}%',
+              value: tabPrefs.toolbarScale,
+              min: AutoHideTabController.minToolbarScale,
+              max: AutoHideTabController.maxToolbarScale,
+              divisions: 9,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setToolbarScale,
+            ),
+            _MonitorSliderRow(
+              label: 'Opasitas Toolbar',
+              valueLabel: '${(tabPrefs.toolbarOpacity * 100).round()}%',
+              value: tabPrefs.toolbarOpacity,
+              min: AutoHideTabController.minToolbarOpacity,
+              max: AutoHideTabController.maxToolbarOpacity,
+              divisions: 13,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setToolbarOpacity,
+            ),
+            _MonitorSliderRow(
+              label: 'Tinggi Tab Auto-Hide',
+              valueLabel: '${tabPrefs.height.round()} px',
+              value: tabPrefs.height,
+              min: AutoHideTabController.minHeight,
+              max: AutoHideTabController.maxHeight,
+              divisions: 36,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setHeight,
+            ),
+            _MonitorSliderRow(
+              label: 'Lebar Tab Auto-Hide',
+              valueLabel: '${tabPrefs.width.round()} px',
+              value: tabPrefs.width,
+              min: AutoHideTabController.minWidth,
+              max: AutoHideTabController.maxWidth,
+              divisions: 8,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setWidth,
+            ),
+            _MonitorSliderRow(
+              label: 'Opasitas Tab Auto-Hide',
+              valueLabel: '${(tabPrefs.opacity * 100).round()}%',
+              value: tabPrefs.opacity,
+              min: AutoHideTabController.minOpacity,
+              max: AutoHideTabController.maxOpacity,
+              divisions: 15,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setOpacity,
+            ),
+          ],
+        );
+    }
+  }
+}
+
+class _CardHeader extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final Color accent;
+
+  const _CardHeader({
+    required this.icon,
+    required this.title,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: accent),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -459,8 +604,18 @@ class _PreviewModeToggle extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _buildChip(context, label: 'Aktif', selected: !collapsed, onTap: () => onChanged(false)),
-          _buildChip(context, label: 'Auto-Hide', selected: collapsed, onTap: () => onChanged(true)),
+          _buildChip(
+            context,
+            label: 'Aktif',
+            selected: !collapsed,
+            onTap: () => onChanged(false),
+          ),
+          _buildChip(
+            context,
+            label: 'Auto-Hide',
+            selected: collapsed,
+            onTap: () => onChanged(true),
+          ),
         ],
       ),
     );
@@ -477,7 +632,7 @@ class _PreviewModeToggle extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
+        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
           color: selected ? accent.withValues(alpha: 0.16) : Colors.transparent,
@@ -487,7 +642,7 @@ class _PreviewModeToggle extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 11,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? accent : Theme.of(context).colorScheme.secondary,
           ),
         ),
@@ -500,14 +655,18 @@ class _InteractiveMonitorPreview extends StatelessWidget {
   final AutoHideTabController tabPrefs;
   final Color accent;
   final bool collapsed;
-  final _DraggableHudTarget? activeDrag;
-  final ValueChanged<_DraggableHudTarget?> onDragChanged;
+  final _HudElement selected;
+  final _HudElement? activeDrag;
+  final ValueChanged<_HudElement> onSelect;
+  final ValueChanged<_HudElement?> onDragChanged;
 
   const _InteractiveMonitorPreview({
     required this.tabPrefs,
     required this.accent,
     required this.collapsed,
+    required this.selected,
     required this.activeDrag,
+    required this.onSelect,
     required this.onDragChanged,
   });
 
@@ -518,9 +677,12 @@ class _InteractiveMonitorPreview extends StatelessWidget {
       aspectRatio: 20 / 9,
       child: Container(
         decoration: BoxDecoration(
-          color: const Color(0xFF040507),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: theme.dividerColor, width: 1.2),
+          color: const Color(0xFF000000),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: theme.dividerColor.withValues(alpha: 0.9),
+            width: 1.2,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: LayoutBuilder(
@@ -529,34 +691,39 @@ class _InteractiveMonitorPreview extends StatelessWidget {
             final h = constraints.maxHeight;
             final scale = (h / 412.0).clamp(0.32, 0.72);
 
-            // Simulated 16:9 video centered in 20:9 phone landscape
+            // 16:9 PC display centered between left & right black bars
             final videoH = h;
             final videoW = (videoH * 16.0 / 9.0).clamp(0.0, w);
             final videoLeft = (w - videoW) / 2.0;
             final videoRect = Rect.fromLTWH(videoLeft, 0, videoW, videoH);
 
-            // Safe area inset on left (punch-hole cutout)
-            final punchSafeLeft = (14.0 * scale).clamp(8.0, 18.0);
-            final safeScreen = Rect.fromLTRB(
-              punchSafeLeft,
-              4.0,
-              w - 4.0,
-              h - 4.0,
-            );
+            final rightBarW = (w - videoRect.right).clamp(18.0, w);
+
+            // Safe bounds for full-screen overlays (ignoring punch-hole horizontally,
+            // nudged away from rounded corners just like Xiaomi 15T)
+            final exitBounds = Rect.fromLTRB(6.0, 9.0, w - 6.0, h - 10.0);
+            final latencyBounds = Rect.fromLTRB(6.0, 8.0, w - 6.0, h - 12.0);
 
             // Proportional sizes
-            final exitSize = (tabPrefs.exitBtnSize * scale).clamp(16.0, 30.0);
-            final orbSize = (tabPrefs.orbSize * scale).clamp(20.0, 40.0);
+            final exitSize = (tabPrefs.exitBtnSize * scale).clamp(16.0, 28.0);
+            final orbSize = (tabPrefs.orbSize * scale).clamp(20.0, 38.0);
             final tabW = (tabPrefs.width * scale).clamp(5.0, 12.0);
-            final tabH = (tabPrefs.height * scale).clamp(18.0, 42.0);
+            final tabH = (tabPrefs.height * scale).clamp(18.0, 40.0);
 
-            // Right black bar handle center
-            final rightBarW = w - videoRect.right;
-            final rightHandleLeft = videoRect.right + (rightBarW - 3.0) / 2.0;
+            // Right black bar controls (+ / 3-dot More handle / -)
+            final rScale = tabPrefs.rightBarScale;
+            final rightGroupH = (62.0 * rScale).clamp(44.0, h - 24.0);
+            final rightGroupW = (20.0 * rScale).clamp(14.0, rightBarW - 2.0);
+            final rightGroupLeft =
+                videoRect.right + ((rightBarW - rightGroupW) / 2.0).clamp(0.0, rightBarW);
+            final rightTop =
+                (tabPrefs.rightBarNormY * h - rightGroupH / 2.0).clamp(8.0, h - rightGroupH - 8.0);
 
-            // Toolbar position inside 16:9 video frame
-            final toolbarW = collapsed ? tabW : (videoW * 0.62).clamp(112.0, 178.0);
-            final toolbarH = collapsed ? tabH : 20.0;
+            // Top Toolbar position strictly inside 16:9 video frame
+            final toolbarW = collapsed
+                ? tabW
+                : ((videoW * 0.56) * tabPrefs.toolbarScale).clamp(96.0, videoW - 8.0);
+            final toolbarH = collapsed ? tabH : (18.0 * tabPrefs.toolbarScale).clamp(14.0, 24.0);
             final tbAvailW = (videoRect.width - toolbarW - 6.0).clamp(1.0, videoRect.width);
             final tbAvailH = (videoRect.height - toolbarH - 6.0).clamp(1.0, videoRect.height);
             final tbNorm = tabPrefs.customToolbarNormPos;
@@ -565,30 +732,32 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                 : videoRect.left + 3.0 + tbNorm.dx * tbAvailW;
             final tbTop = videoRect.top + 3.0 + tbNorm.dy * tbAvailH;
 
-            // Nara Orb position strictly inside 16:9 video frame
-            final orbNorm = tabPrefs.customOrbNormPos ?? const Offset(0.04, 0.78);
+            // Nara Orb strictly inside 16:9 video frame (defaults to bottom-right inside 16:9)
+            final orbNorm = tabPrefs.customOrbNormPos ?? const Offset(0.94, 0.86);
             final orbBoxW = collapsed ? tabW : orbSize;
             final orbBoxH = collapsed ? tabH : orbSize;
-            final orbAvailW = (videoRect.width - orbBoxW - 4.0).clamp(1.0, videoRect.width);
-            final orbAvailH = (videoRect.height - orbBoxH - 4.0).clamp(1.0, videoRect.height);
+            final orbAvailW = (videoRect.width - orbBoxW - 6.0).clamp(1.0, videoRect.width);
+            final orbAvailH = (videoRect.height - orbBoxH - 6.0).clamp(1.0, videoRect.height);
             final orbLeft = collapsed
                 ? (orbNorm.dx < 0.5 ? videoRect.left : videoRect.right - tabW)
-                : videoRect.left + 2.0 + orbNorm.dx * orbAvailW;
-            final orbTop = videoRect.top + 2.0 + orbNorm.dy * orbAvailH;
+                : videoRect.left + 3.0 + orbNorm.dx * orbAvailW;
+            final orbTop = videoRect.top + 3.0 + orbNorm.dy * orbAvailH;
 
-            // Exit 'x' position inside safe 20:9 screen
-            final exitAvailW = (safeScreen.width - exitSize).clamp(1.0, safeScreen.width);
-            final exitAvailH = (safeScreen.height - exitSize).clamp(1.0, safeScreen.height);
-            final exitLeft = safeScreen.left + tabPrefs.customExitNormPos.dx * exitAvailW;
-            final exitTop = safeScreen.top + tabPrefs.customExitNormPos.dy * exitAvailH;
+            // Exit 'x' position
+            final exitAvailW = (exitBounds.width - exitSize).clamp(1.0, exitBounds.width);
+            final exitAvailH = (exitBounds.height - exitSize).clamp(1.0, exitBounds.height);
+            final exitLeft = exitBounds.left + tabPrefs.customExitNormPos.dx * exitAvailW;
+            final exitTop = exitBounds.top + tabPrefs.customExitNormPos.dy * exitAvailH;
 
-            // Latency badge position inside safe 20:9 screen
-            const badgeW = 46.0;
-            const badgeH = 14.0;
-            final latAvailW = (safeScreen.width - badgeW).clamp(1.0, safeScreen.width);
-            final latAvailH = (safeScreen.height - badgeH).clamp(1.0, safeScreen.height);
-            final latLeft = safeScreen.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
-            final latTop = safeScreen.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
+            // Latency pill position
+            final badgeW = (34.0 * tabPrefs.latencyScale).clamp(24.0, 54.0);
+            final badgeH = (13.0 * tabPrefs.latencyScale).clamp(10.0, 20.0);
+            final latAvailW = (latencyBounds.width - badgeW).clamp(1.0, latencyBounds.width);
+            final latAvailH = (latencyBounds.height - badgeH).clamp(1.0, latencyBounds.height);
+            final latLeft = latencyBounds.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
+            final latTop = latencyBounds.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
+
+            bool isHighlighted(_HudElement el) => activeDrag == el || selected == el;
 
             return Stack(
               fit: StackFit.expand,
@@ -598,7 +767,15 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                   rect: videoRect,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF101520),
+                      gradient: const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Color(0xFF121826),
+                          Color(0xFF0B0F17),
+                          Color(0xFF0E131D),
+                        ],
+                      ),
                       border: Border.symmetric(
                         vertical: BorderSide(
                           color: Colors.white.withValues(alpha: 0.08),
@@ -606,65 +783,28 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                         ),
                       ),
                     ),
-                    child: Stack(
-                      children: [
-                        // Subtle desktop grid hint + bottom Windows taskbar simulation
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          bottom: 0,
-                          height: 10,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.48),
-                              borderRadius: const BorderRadius.vertical(
-                                top: Radius.circular(3),
-                              ),
-                            ),
-                            child: Center(
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (int i = 0; i < 4; i++)
-                                    Container(
-                                      width: 5,
-                                      height: 5,
-                                      margin: const EdgeInsets.symmetric(
-                                          horizontal: 2),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            Colors.white.withValues(alpha: 0.28),
-                                        borderRadius: BorderRadius.circular(1.5),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
+                    child: Center(
+                      child: Text(
+                        'PC DISPLAY · 16:9',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.22),
+                          fontSize: 9.5,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.8,
                         ),
-                        Center(
-                          child: Text(
-                            '16:9 PC',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.16),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
 
-                // Simulated Left Camera Punch-Hole
+                // Left camera punch-hole indicator
                 Positioned(
                   left: 5,
-                  top: (h - 9) / 2,
+                  top: (h - 8) / 2,
                   child: Container(
-                    width: 9,
-                    height: 9,
+                    width: 8,
+                    height: 8,
                     decoration: BoxDecoration(
                       color: const Color(0xFF0A0C10),
                       shape: BoxShape.circle,
@@ -676,29 +816,93 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                   ),
                 ),
 
-                // Right Black Bar: strictly 1 thin grey handle (no glow, no extra widgets)
+                // Draggable 1: Right Edge Bar (+ / 3-dot More Handle / -)
                 Positioned(
-                  left: rightHandleLeft,
-                  top: (h - 26) / 2,
-                  child: Container(
-                    width: 3,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.34),
-                      borderRadius: BorderRadius.circular(999),
+                  left: rightGroupLeft,
+                  top: rightTop,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onSelect(_HudElement.rightBar),
+                    onPanStart: (_) {
+                      HapticFeedback.selectionClick();
+                      onDragChanged(_HudElement.rightBar);
+                    },
+                    onPanUpdate: (d) {
+                      final nextNormY =
+                          ((rightTop + rightGroupH / 2.0 + d.delta.dy) / h).clamp(
+                        AutoHideTabController.minRightBarNormY,
+                        AutoHideTabController.maxRightBarNormY,
+                      );
+                      tabPrefs.setRightBarNormY(nextNormY);
+                    },
+                    onPanEnd: (_) => onDragChanged(null),
+                    onPanCancel: () => onDragChanged(null),
+                    child: Opacity(
+                      opacity: tabPrefs.rightBarOpacity,
+                      child: Container(
+                        width: rightGroupW,
+                        height: rightGroupH,
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        decoration: isHighlighted(_HudElement.rightBar)
+                            ? BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: accent.withValues(alpha: 0.8),
+                                  width: 1,
+                                ),
+                              )
+                            : null,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            _PreviewMiniZoomBox(symbol: '+', scale: rScale),
+                            Container(
+                              width: (13.0 * rScale).clamp(10.0, 18.0),
+                              height: (24.0 * rScale).clamp(18.0, 32.0),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1C2029),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: isHighlighted(_HudElement.rightBar)
+                                      ? accent
+                                      : Colors.white.withValues(alpha: 0.18),
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  for (int i = 0; i < 3; i++)
+                                    Container(
+                                      width: 2.2,
+                                      height: 2.2,
+                                      margin: const EdgeInsets.symmetric(vertical: 1.1),
+                                      decoration: const BoxDecoration(
+                                        color: Color(0xFFCBD5E1),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            _PreviewMiniZoomBox(symbol: '−', scale: rScale),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
 
-                // Draggable 1: Monitor Toolbar (Expanded or Flat Auto-Hide Tab)
+                // Draggable 2: Monitor Toolbar / Auto-Hide Tab
                 Positioned(
                   left: tbLeft,
                   top: tbTop,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
+                    onTap: () => onSelect(_HudElement.toolbar),
                     onPanStart: (_) {
                       HapticFeedback.selectionClick();
-                      onDragChanged(_DraggableHudTarget.toolbar);
+                      onDragChanged(_HudElement.toolbar);
                     },
                     onPanUpdate: (d) {
                       final curX = tabPrefs.customToolbarNormPos.dx * tbAvailW + d.delta.dx;
@@ -712,31 +916,35 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                     },
                     onPanEnd: (_) => onDragChanged(null),
                     onPanCancel: () => onDragChanged(null),
-                    child: _PreviewToolbarWidget(
-                      collapsed: collapsed,
-                      style: tabPrefs.toolbarIconStyle,
-                      tabW: tabW,
-                      tabH: tabH,
-                      tabOpacity: tabPrefs.opacity,
-                      isLeftEdge: tbNorm.dx <= 0.5,
-                      accent: accent,
-                      dragging: activeDrag == _DraggableHudTarget.toolbar,
+                    child: Opacity(
+                      opacity: collapsed ? tabPrefs.opacity : tabPrefs.toolbarOpacity,
+                      child: _PreviewToolbarWidget(
+                        collapsed: collapsed,
+                        style: tabPrefs.toolbarIconStyle,
+                        tabW: tabW,
+                        tabH: tabH,
+                        height: toolbarH,
+                        isLeftEdge: tbNorm.dx <= 0.5,
+                        accent: accent,
+                        highlighted: isHighlighted(_HudElement.toolbar),
+                      ),
                     ),
                   ),
                 ),
 
-                // Draggable 2: Nara Orb (or collapsed edge tab)
+                // Draggable 3: Translucent Glass Nara Orb (strictly inside 16:9)
                 Positioned(
                   left: orbLeft,
                   top: orbTop,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
+                    onTap: () => onSelect(_HudElement.orb),
                     onPanStart: (_) {
                       HapticFeedback.selectionClick();
-                      onDragChanged(_DraggableHudTarget.orb);
+                      onDragChanged(_HudElement.orb);
                     },
                     onPanUpdate: (d) {
-                      final base = tabPrefs.customOrbNormPos ?? const Offset(0.04, 0.78);
+                      final base = tabPrefs.customOrbNormPos ?? const Offset(0.94, 0.86);
                       final curX = base.dx * orbAvailW + d.delta.dx;
                       final curY = base.dy * orbAvailH + d.delta.dy;
                       tabPrefs.setCustomOrbNormPos(
@@ -764,7 +972,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                                         left: Radius.circular(tabW),
                                       ),
                                 border: Border.all(
-                                  color: activeDrag == _DraggableHudTarget.orb
+                                  color: isHighlighted(_HudElement.orb)
                                       ? accent
                                       : Colors.white.withValues(alpha: 0.26),
                                   width: 0.9,
@@ -789,23 +997,28 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                               height: orbSize,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: const Color(0xFF141B24),
+                                color: Colors.white.withValues(alpha: 0.10),
                                 border: Border.all(
-                                  color: activeDrag == _DraggableHudTarget.orb
-                                      ? Colors.white
-                                      : accent.withValues(alpha: 0.85),
-                                  width: activeDrag == _DraggableHudTarget.orb
-                                      ? 1.6
-                                      : 1.2,
+                                  color: isHighlighted(_HudElement.orb)
+                                      ? accent
+                                      : Colors.white.withValues(alpha: 0.36),
+                                  width: isHighlighted(_HudElement.orb) ? 1.5 : 1.0,
                                 ),
                               ),
                               child: Center(
                                 child: Container(
-                                  width: orbSize * 0.42,
-                                  height: orbSize * 0.42,
-                                  decoration: BoxDecoration(
+                                  width: orbSize * 0.40,
+                                  height: orbSize * 0.40,
+                                  decoration: const BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: accent.withValues(alpha: 0.72),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.bottomLeft,
+                                      end: Alignment.topRight,
+                                      colors: [
+                                        Color(0xCC10B981),
+                                        Color(0xCC22D3EE),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -814,15 +1027,16 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                   ),
                 ),
 
-                // Draggable 3: Exit 'x' Button
+                // Draggable 4: Static Exit '×' Button (top-right black bar)
                 Positioned(
                   left: exitLeft,
                   top: exitTop,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
+                    onTap: () => onSelect(_HudElement.exit),
                     onPanStart: (_) {
                       HapticFeedback.selectionClick();
-                      onDragChanged(_DraggableHudTarget.exit);
+                      onDragChanged(_HudElement.exit);
                     },
                     onPanUpdate: (d) {
                       final curX = tabPrefs.customExitNormPos.dx * exitAvailW + d.delta.dx;
@@ -844,7 +1058,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                         decoration: _previewExitDecoration(
                           tabPrefs.exitIconStyle,
                           exitSize,
-                          activeDrag == _DraggableHudTarget.exit ? accent : null,
+                          isHighlighted(_HudElement.exit) ? accent : null,
                         ),
                         child: Icon(
                           Icons.close_rounded,
@@ -856,22 +1070,21 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                   ),
                 ),
 
-                // Draggable 4: USB·2ms Latency Badge
+                // Draggable 5: Bottom-Left Latency Pill
                 if (tabPrefs.showLatencyBadge)
                   Positioned(
                     left: latLeft,
                     top: latTop,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
+                      onTap: () => onSelect(_HudElement.latency),
                       onPanStart: (_) {
                         HapticFeedback.selectionClick();
-                        onDragChanged(_DraggableHudTarget.latency);
+                        onDragChanged(_HudElement.latency);
                       },
                       onPanUpdate: (d) {
-                        final curX =
-                            tabPrefs.customLatencyNormPos.dx * latAvailW + d.delta.dx;
-                        final curY =
-                            tabPrefs.customLatencyNormPos.dy * latAvailH + d.delta.dy;
+                        final curX = tabPrefs.customLatencyNormPos.dx * latAvailW + d.delta.dx;
+                        final curY = tabPrefs.customLatencyNormPos.dy * latAvailH + d.delta.dy;
                         tabPrefs.setCustomLatencyNormPos(
                           Offset(
                             (curX / latAvailW).clamp(0.0, 1.0),
@@ -881,41 +1094,44 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                       },
                       onPanEnd: (_) => onDragChanged(null),
                       onPanCancel: () => onDragChanged(null),
-                      child: Container(
-                        height: badgeH,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xCC14161B),
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(
-                            color: activeDrag == _DraggableHudTarget.latency
-                                ? accent
-                                : const Color(0xFF2B303B),
-                            width: 0.8,
+                      child: Opacity(
+                        opacity: tabPrefs.latencyOpacity,
+                        child: Container(
+                          height: badgeH,
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xE60B0F14),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: isHighlighted(_HudElement.latency)
+                                  ? accent
+                                  : const Color(0xFF10B981).withValues(alpha: 0.45),
+                              width: 0.85,
+                            ),
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 4,
-                              height: 4,
-                              decoration: BoxDecoration(
-                                color: accent,
-                                shape: BoxShape.circle,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 4,
+                                height: 4,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF10B981),
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 3),
-                            const Text(
-                              'USB·2ms',
-                              style: TextStyle(
-                                color: Color(0xFFCBD5E1),
-                                fontSize: 7.5,
-                                fontFamily: 'monospace',
-                                fontWeight: FontWeight.w600,
+                              const SizedBox(width: 3),
+                              Text(
+                                '12ms',
+                                style: TextStyle(
+                                  color: const Color(0xFF10B981),
+                                  fontSize: (7.5 * tabPrefs.latencyScale).clamp(6.0, 10.5),
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -931,9 +1147,9 @@ class _InteractiveMonitorPreview extends StatelessWidget {
   static BoxDecoration _previewExitDecoration(
     MonitorIconStyle style,
     double size,
-    Color? dragRing,
+    Color? highlightRing,
   ) {
-    if (dragRing != null) {
+    if (highlightRing != null) {
       return BoxDecoration(
         color: style == MonitorIconStyle.plain
             ? Colors.black.withValues(alpha: 0.25)
@@ -941,7 +1157,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
         borderRadius: BorderRadius.circular(
           style == MonitorIconStyle.solidPill ? size / 2 : size * 0.3,
         ),
-        border: Border.all(color: dragRing, width: 1.2),
+        border: Border.all(color: highlightRing, width: 1.2),
       );
     }
     return switch (style) {
@@ -966,53 +1182,82 @@ class _InteractiveMonitorPreview extends StatelessWidget {
   }
 }
 
+class _PreviewMiniZoomBox extends StatelessWidget {
+  final String symbol;
+  final double scale;
+
+  const _PreviewMiniZoomBox({required this.symbol, required this.scale});
+
+  @override
+  Widget build(BuildContext context) {
+    final dim = (13.0 * scale).clamp(10.0, 18.0);
+    return Container(
+      width: dim,
+      height: dim,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(3.5),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14), width: 0.7),
+      ),
+      child: Text(
+        symbol,
+        style: TextStyle(
+          color: const Color(0xFFCBD5E1),
+          fontSize: (8.5 * scale).clamp(7.0, 11.0),
+          fontFamily: 'monospace',
+          fontWeight: FontWeight.w600,
+          height: 1.0,
+        ),
+      ),
+    );
+  }
+}
+
 class _PreviewToolbarWidget extends StatelessWidget {
   final bool collapsed;
   final MonitorIconStyle style;
   final double tabW;
   final double tabH;
-  final double tabOpacity;
+  final double height;
   final bool isLeftEdge;
   final Color accent;
-  final bool dragging;
+  final bool highlighted;
 
   const _PreviewToolbarWidget({
     required this.collapsed,
     required this.style,
     required this.tabW,
     required this.tabH,
-    required this.tabOpacity,
+    required this.height,
     required this.isLeftEdge,
     required this.accent,
-    required this.dragging,
+    required this.highlighted,
   });
 
   @override
   Widget build(BuildContext context) {
     if (collapsed) {
-      return Opacity(
-        opacity: tabOpacity,
-        child: Container(
-          width: tabW,
-          height: tabH,
-          decoration: BoxDecoration(
-            color: const Color(0xE614161B),
-            borderRadius: isLeftEdge
-                ? BorderRadius.horizontal(right: Radius.circular(tabW))
-                : BorderRadius.horizontal(left: Radius.circular(tabW)),
-            border: Border.all(
-              color: dragging ? accent : Colors.white.withValues(alpha: 0.24),
-              width: 0.9,
-            ),
+      return Container(
+        width: tabW,
+        height: tabH,
+        decoration: BoxDecoration(
+          color: const Color(0xE614161B),
+          borderRadius: isLeftEdge
+              ? BorderRadius.horizontal(right: Radius.circular(tabW))
+              : BorderRadius.horizontal(left: Radius.circular(tabW)),
+          border: Border.all(
+            color: highlighted ? accent : Colors.white.withValues(alpha: 0.24),
+            width: 0.9,
           ),
-          child: Center(
-            child: Container(
-              width: (tabW * 0.25).clamp(1.6, 3.0),
-              height: (tabH * 0.44).clamp(8.0, 20.0),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(999),
-              ),
+        ),
+        child: Center(
+          child: Container(
+            width: (tabW * 0.25).clamp(1.6, 3.0),
+            height: (tabH * 0.44).clamp(8.0, 20.0),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(999),
             ),
           ),
         ),
@@ -1023,13 +1268,13 @@ class _PreviewToolbarWidget extends StatelessWidget {
       MonitorIconStyle.plain => BoxDecoration(
           color: Colors.black.withValues(alpha: 0.38),
           borderRadius: BorderRadius.circular(6),
-          border: dragging ? Border.all(color: accent, width: 1) : null,
+          border: highlighted ? Border.all(color: accent, width: 1) : null,
         ),
       MonitorIconStyle.glassOutline => BoxDecoration(
           color: const Color(0xB8101319),
           borderRadius: BorderRadius.circular(7),
           border: Border.all(
-            color: dragging ? accent : Colors.white.withValues(alpha: 0.22),
+            color: highlighted ? accent : Colors.white.withValues(alpha: 0.22),
             width: 0.9,
           ),
         ),
@@ -1037,7 +1282,7 @@ class _PreviewToolbarWidget extends StatelessWidget {
           color: const Color(0xF514161B),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: dragging ? accent : const Color(0xFF2A2E38),
+            color: highlighted ? accent : const Color(0xFF2A2E38),
             width: 0.9,
           ),
         ),
@@ -1045,13 +1290,13 @@ class _PreviewToolbarWidget extends StatelessWidget {
 
     Widget divider() => Container(
           width: 0.8,
-          height: 9,
+          height: 8,
           margin: const EdgeInsets.symmetric(horizontal: 3),
           color: Colors.white.withValues(alpha: 0.16),
         );
 
     return Container(
-      height: 20,
+      height: height,
       padding: const EdgeInsets.symmetric(horizontal: 5),
       decoration: deco,
       child: Row(
@@ -1068,7 +1313,7 @@ class _PreviewToolbarWidget extends StatelessWidget {
             ),
           ),
           divider(),
-          Icon(Icons.touch_app_rounded, size: 9.5, color: accent),
+          Icon(Icons.touch_app_rounded, size: 9, color: accent),
           divider(),
           const Text(
             'Fit',
@@ -1080,12 +1325,7 @@ class _PreviewToolbarWidget extends StatelessWidget {
             style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 7.5),
           ),
           divider(),
-          const Text(
-            'Auto',
-            style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 7.5),
-          ),
-          divider(),
-          const Icon(Icons.keyboard_rounded, size: 9.5, color: Color(0xFFCBD5E1)),
+          const Icon(Icons.keyboard_rounded, size: 9, color: Color(0xFFCBD5E1)),
         ],
       ),
     );
@@ -1120,7 +1360,7 @@ class _StyleSelectorBlock extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -1210,7 +1450,7 @@ class _MonitorSliderRow extends StatelessWidget {
               valueLabel,
               style: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 color: accent,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),

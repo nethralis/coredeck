@@ -1,5 +1,5 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.16.1';
+const EXTENSION_VERSION = '0.17.0';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_DELAY_MS = 1500;
 const KEEPALIVE_PING_MS = 20000;
@@ -422,10 +422,33 @@ async function handleCommand(command, payload) {
 }
 
 function injectedAutoScroll(payload) {
-  const dir = String(payload?.direction || 'stop').toLowerCase();
-  const speed = Math.max(20, Math.min(600, Number(payload?.speed) || 110));
-
   const prev = window.__coredeckAutoScroll;
+  const rawDir = String(payload?.direction || '').trim().toLowerCase();
+  const rawAdj = String(payload?.adjustment || payload?.speedMode || '').trim().toLowerCase();
+
+  let dir = rawDir || (prev?.direction || 'down');
+  let speed = prev?.speed || 110;
+  let adj = rawAdj;
+
+  // Allow direction itself to carry speed commands ("slower"/"faster") while preserving active direction
+  if (rawDir === 'slower' || rawDir === 'slow' || rawDir === 'decrease' || rawDir === 'pelan' || rawDir === 'lambat') {
+    adj = 'slower';
+    dir = prev?.direction || 'down';
+  } else if (rawDir === 'faster' || rawDir === 'fast' || rawDir === 'increase' || rawDir === 'cepat') {
+    adj = 'faster';
+    dir = prev?.direction || 'down';
+  }
+
+  if (adj === 'slower' || adj === 'slow' || adj === 'decrease' || adj === 'pelan' || adj === 'lambat') {
+    speed = Math.max(15, Math.round(speed * 0.5));
+  } else if (adj === 'faster' || adj === 'fast' || adj === 'increase' || adj === 'cepat') {
+    speed = Math.min(600, Math.max(speed + 40, Math.round(speed * 1.6)));
+  } else if (payload?.speed !== undefined && payload?.speed !== null && Number.isFinite(Number(payload.speed))) {
+    speed = Math.max(15, Math.min(600, Math.round(Number(payload.speed))));
+  } else {
+    speed = Math.max(15, Math.min(600, speed));
+  }
+
   if (prev && prev.rafId) {
     cancelAnimationFrame(prev.rafId);
   }
@@ -435,7 +458,7 @@ function injectedAutoScroll(payload) {
   window.__coredeckAutoScroll = null;
 
   if (dir === 'stop') {
-    return { active: false, direction: 'stop', speed: 0, message: 'Auto-scroll dihentikan.' };
+    return { active: false, direction: 'stop', speed: 0, message: 'Auto-scroll stopped.' };
   }
 
   const sign = dir === 'up' ? -1 : 1;
@@ -491,7 +514,7 @@ function injectedAutoScroll(payload) {
     active: true,
     direction: dir,
     speed,
-    message: `Auto-scroll ${dir === 'up' ? 'naik' : 'turun'} (${speed} px/s) aktif.`
+    message: `Auto-scroll ${dir} (${speed} px/s) active.`
   };
 }
 

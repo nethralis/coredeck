@@ -45,6 +45,8 @@ class NaraChatMessage {
   final DateTime timestamp;
   final bool isError;
   final String? actionsSummary;
+  final String? provider;
+  final String? model;
 
   const NaraChatMessage({
     required this.id,
@@ -53,15 +55,41 @@ class NaraChatMessage {
     required this.timestamp,
     this.isError = false,
     this.actionsSummary,
+    this.provider,
+    this.model,
   });
+
+  String? get providerBadgeLabel => JarvisController.formatProviderBadge(provider, model);
+
+  NaraChatMessage copyWith({
+    String? text,
+    bool? isError,
+    String? actionsSummary,
+    String? provider,
+    String? model,
+  }) {
+    return NaraChatMessage(
+      id: id,
+      role: role,
+      text: text ?? this.text,
+      timestamp: timestamp,
+      isError: isError ?? this.isError,
+      actionsSummary: actionsSummary ?? this.actionsSummary,
+      provider: provider ?? this.provider,
+      model: model ?? this.model,
+    );
+  }
 }
 
-/// Cloud AI fallback via Windows Agent (`/api/v1/nara/resolve`, Gemini Flash / Groq).
+/// Cloud AI fallback via Windows Agent (`/api/v1/nara/resolve`, Gemini / Groq / OpenRouter).
 /// Invoked when the local deterministic parser does not recognize the utterance or
 /// detects a multi-step natural language chain.
 class AgentNaraVoiceFallback implements VoiceIntentFallback {
   final ConnectionManager connectionManager;
   String? lastFailureMessage;
+  String? lastProvider;
+  String? lastModel;
+  List<({String tool, String value})> lastClientDeckActions = const [];
 
   AgentNaraVoiceFallback(this.connectionManager);
 
@@ -71,6 +99,54 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
   @override
   String get providerName => 'nara:cloud';
 
+  static String? _pickNonEmpty(dynamic value) {
+    final s = value?.toString().trim();
+    return (s != null && s.isNotEmpty) ? s : null;
+  }
+
+  static List<({String tool, String value})> _extractClientDeckActions(Map<String, dynamic> json) {
+    final actions = <({String tool, String value})>[];
+
+    void inspectMap(Map<dynamic, dynamic> map) {
+      final rawName = (map['tool'] ?? map['action'] ?? map['intent'] ?? map['type'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (rawName == 'set_audio_output' ||
+          rawName == 'setaudiooutput' ||
+          rawName == 'audio_output_changed') {
+        final mode = _pickNonEmpty(
+          map['mode'] ?? map['output'] ?? map['target'] ?? (map['args'] is Map ? (map['args'] as Map)['mode'] : null),
+        );
+        if (mode != null) actions.add((tool: 'set_audio_output', value: mode));
+      } else if (rawName == 'toggle_phone_mic' ||
+          rawName == 'togglephonemic' ||
+          rawName == 'phone_mic_changed') {
+        final args = map['args'] is Map ? map['args'] as Map : null;
+        final rawVal = map['state'] ??
+            map['enabled'] ??
+            map['target'] ??
+            args?['action'] ??
+            args?['state'] ??
+            args?['enabled'] ??
+            (map['action'] != rawName ? map['action'] : null) ??
+            'toggle';
+        actions.add((tool: 'toggle_phone_mic', value: rawVal.toString().trim()));
+      }
+    }
+
+    inspectMap(json);
+    for (final listKey in const ['clientEvents', 'clientActions', 'actions']) {
+      final rawList = json[listKey];
+      if (rawList is List) {
+        for (final item in rawList) {
+          if (item is Map) inspectMap(item);
+        }
+      }
+    }
+    return actions;
+  }
+
   @override
   Future<JarvisIntent?> resolve(
     String transcript, {
@@ -78,6 +154,9 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
     List<Map<String, String>> history = const [],
   }) async {
     lastFailureMessage = null;
+    lastProvider = null;
+    lastModel = null;
+    lastClientDeckActions = const [];
     if (!connectionManager.status.isOnline) return null;
     final deck = DeckService(connectionManager);
     final json = await deck.resolveNaraIntent(
@@ -91,6 +170,19 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
           : 'Server AI sedang sibuk atau timeout, coba lagi sebentar.';
       return null;
     }
+
+    final meta = json['meta'] is Map ? json['meta'] as Map : null;
+    final rawProv = _pickNonEmpty(json['provider']) ??
+        _pickNonEmpty(json['resolvedProvider']) ??
+        _pickNonEmpty(meta?['provider']);
+    final rawModel = _pickNonEmpty(json['model']) ??
+        _pickNonEmpty(json['resolvedModel']) ??
+        _pickNonEmpty(meta?['model']);
+    final parsedMeta = JarvisController.parseProviderAndModel(rawProv, rawModel);
+    lastProvider = parsedMeta.provider;
+    lastModel = parsedMeta.model;
+    lastClientDeckActions = _extractClientDeckActions(json);
+
     if (json['ok'] != true) {
       final serverReply = (json['reply'] ?? '').toString().trim();
       final prov = (json['provider'] ?? '').toString().toLowerCase();
@@ -107,7 +199,25 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
       }
       return null;
     }
-    return JarvisIntentParser.fromNaraJson(transcript, json);
+
+    final parsed = JarvisIntentParser.fromNaraJson(transcript, json);
+    if (parsed != null) return parsed;
+
+    // If backend executed or returned a client-side Deck tool (e.g. set_audio_output / toggle_phone_mic)
+    // whose intent name is not yet in JarvisIntentType, return a clean chat intent with server reply
+    // so JarvisController dispatches lastClientDeckActions and preserves the reply.
+    final serverReply = (json['reply'] ?? '').toString().trim();
+    if (lastClientDeckActions.isNotEmpty || serverReply.isNotEmpty) {
+      return JarvisIntent(
+        type: JarvisIntentType.chat,
+        rawTranscript: transcript,
+        reply: serverReply.isNotEmpty
+            ? serverReply
+            : (locale.toLowerCase().startsWith('en') ? 'Done.' : 'Selesai.'),
+        secondaryTarget: serverReply.isNotEmpty ? serverReply : null,
+      );
+    }
+    return null;
   }
 }
 
@@ -160,6 +270,24 @@ class JarvisController extends ChangeNotifier {
   /// Optional callback wired from MaterialApp / NaraChatSheet when user says "save memory" / "ingat ini".
   void Function(String? initialTrigger)? onOpenSaveMemoryPrompt;
 
+  /// Optional client-side Deck tool hooks for syncing local controllers when Nara invokes
+  /// `set_audio_output` (`pc` / `phone` / `both`) or `toggle_phone_mic` (`on` / `off` / `toggle`).
+  Future<void> Function(String mode)? onSetAudioOutput;
+  Future<void> Function(String action)? onTogglePhoneMic;
+
+  /// Reactive notifiers fired whenever Nara triggers client-side Deck audio routing or phone mic.
+  final ValueNotifier<({String mode, int seq})?> audioOutputRequest =
+      ValueNotifier<({String mode, int seq})?>(null);
+  final ValueNotifier<({String action, int seq})?> phoneMicRequest =
+      ValueNotifier<({String action, int seq})?>(null);
+  int _audioOutputSeq = 0;
+  int _phoneMicSeq = 0;
+  String? _lastAudioOutputKey;
+  DateTime _lastAudioOutputAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _lastPhoneMicKey;
+  DateTime _lastPhoneMicAt = DateTime.fromMillisecondsSinceEpoch(0);
+  StreamSubscription<Map<String, dynamic>>? _wsDeckEventsSub;
+
   bool _enabled = true;
   bool _wakeWordEnabled = false; // Default OFF (opt-in, foreground-only with strict cooldown)
   bool _muteNaraVoice = false; // Default OFF (when true: text/tools still run, Nara voice audio & reply ducking suppressed)
@@ -181,6 +309,13 @@ class JarvisController extends ChangeNotifier {
   double _soundLevel = 0.0;
   JarvisIntent? _pendingConfirmIntent;
   int _confirmCountdownSec = 0;
+
+  // Live provider & model attribution (parsed from REST /api/v1/nara/resolve & WS /ws/nara-live)
+  String? _activeProvider;
+  String? _activeModel;
+  String? _liveTurnProvider;
+  String? _liveTurnModel;
+  bool _configProviderPeeked = false;
 
   final List<NaraChatMessage> _messages = [];
   int _messageSeq = 0;
@@ -217,7 +352,7 @@ class JarvisController extends ChangeNotifier {
   bool _isHoldRecording = false;
   bool _isHoldLocked = false;
   bool _holdEndPending = false;
-  bool _liveInputCommitted = false;
+  String? _liveCommittedUserMessageId;
   String _liveInputBuffer = '';
   String _liveOutputBuffer = '';
   int _liveSentPcmBytes = 0;
@@ -244,6 +379,250 @@ class JarvisController extends ChangeNotifier {
     this.fallback = fallback ?? AgentNaraVoiceFallback(connectionManager);
     NativeMediaBridge.setNaraTtsDoneCallback(_onNativeSpeechCompleted);
     NativeMediaBridge.setOfflineWakeWordCallback(_onOfflineWakeWordDetected);
+    _wsDeckEventsSub = connectionManager.wsEvents.listen(_onGlobalWsDeckEvent);
+  }
+
+  /// Wires optional client-side Deck audio routing / phone mic handlers so Nara tool calls
+  /// stay synchronized with local controllers.
+  void attachDeckControllers({
+    Future<void> Function(String mode)? onSetAudioOutput,
+    Future<void> Function(String action)? onTogglePhoneMic,
+  }) {
+    if (onSetAudioOutput != null) this.onSetAudioOutput = onSetAudioOutput;
+    if (onTogglePhoneMic != null) this.onTogglePhoneMic = onTogglePhoneMic;
+  }
+
+  /// Parses raw `provider` and `model` fields (including compound strings like `groq:openai/gpt-oss-120b`).
+  static ({String? provider, String? model}) parseProviderAndModel(
+    String? rawProvider,
+    String? rawModel,
+  ) {
+    var prov = rawProvider?.trim();
+    var model = rawModel?.trim();
+    if (prov != null && prov.isEmpty) prov = null;
+    if (model != null && model.isEmpty) model = null;
+
+    if (model == null && prov != null && prov.contains(':')) {
+      final idx = prov.indexOf(':');
+      final left = prov.substring(0, idx).trim();
+      final right = prov.substring(idx + 1).trim();
+      if (left.isNotEmpty && right.isNotEmpty) {
+        prov = left;
+        model = right;
+      }
+    }
+
+    if (model != null && model.startsWith('models/')) {
+      model = model.substring('models/'.length);
+    }
+
+    if (prov == null && model != null) {
+      final lm = model.toLowerCase();
+      if (lm.contains('native-audio')) {
+        prov = 'gemini_live';
+      } else if (lm.startsWith('openrouter/') || lm.endsWith(':free')) {
+        prov = 'openrouter';
+      } else if (lm.contains('gpt-oss') || lm.startsWith('qwen/')) {
+        prov = 'groq';
+      } else if (lm.contains('gemini')) {
+        prov = 'gemini';
+      }
+    }
+
+    return (provider: prov, model: model);
+  }
+
+  /// Formats a concise provider/model badge label (e.g. `Gemini Live`, `Groq · gpt-oss-120b`,
+  /// `OpenRouter · free`, `Gemini · gemini-3.8-flash`, `Local`).
+  static String? formatProviderBadge(String? rawProvider, String? rawModel) {
+    final parsed = parseProviderAndModel(rawProvider, rawModel);
+    final p = (parsed.provider ?? '').trim().toLowerCase();
+    var m = (parsed.model ?? '').trim();
+    if (p.isEmpty && m.isEmpty) return null;
+
+    if (m.startsWith('models/')) {
+      m = m.substring('models/'.length);
+    }
+    final lm = m.toLowerCase();
+
+    if (p == 'gemini_live' ||
+        p == 'gemini-live' ||
+        p == 'gemini live' ||
+        p == 'live' ||
+        lm.contains('native-audio')) {
+      return 'Gemini Live';
+    }
+    if (p == 'local' || p == 'offline' || p == 'local_parser') {
+      return 'Local';
+    }
+
+    String stripOrgPrefix(String raw) {
+      final slash = raw.indexOf('/');
+      if (slash > 0 && slash < raw.length - 1) {
+        return raw.substring(slash + 1);
+      }
+      return raw;
+    }
+
+    if (p.contains('groq')) {
+      final shortModel = stripOrgPrefix(m);
+      return shortModel.isEmpty ? 'Groq' : 'Groq · $shortModel';
+    }
+    if (p.contains('openrouter')) {
+      if (lm == 'openrouter/free' || lm == 'free') {
+        return 'OpenRouter · free';
+      }
+      final shortModel = stripOrgPrefix(m);
+      return shortModel.isEmpty ? 'OpenRouter' : 'OpenRouter · $shortModel';
+    }
+    if (p.contains('gemini')) {
+      final shortModel = stripOrgPrefix(m);
+      return shortModel.isEmpty ? 'Gemini' : 'Gemini · $shortModel';
+    }
+
+    if (p.isNotEmpty) {
+      final cap = p[0].toUpperCase() + p.substring(1);
+      final shortModel = stripOrgPrefix(m);
+      return shortModel.isEmpty ? cap : '$cap · $shortModel';
+    }
+    return stripOrgPrefix(m);
+  }
+
+  void _updateActiveProvider(String? rawProvider, String? rawModel, {bool notify = false}) {
+    final parsed = parseProviderAndModel(rawProvider, rawModel);
+    if (parsed.provider == null && parsed.model == null) return;
+    final nextProv = parsed.provider ?? _activeProvider;
+    final nextModel = parsed.model ?? (parsed.provider != _activeProvider ? null : _activeModel);
+    final changed = nextProv != _activeProvider || nextModel != _activeModel;
+    _activeProvider = nextProv;
+    _activeModel = nextModel;
+    if (changed && notify && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _peekConfigProviderIfNeeded() async {
+    if (_disposed || _activeProvider != null || _configProviderPeeked) return;
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) return;
+    _configProviderPeeked = true;
+    try {
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/config',
+        creds: creds,
+      );
+      if (_disposed || _activeProvider != null) return;
+      final routingMode = (json['routingMode'] ?? json['provider'] ?? 'smart_hybrid')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final preferred = (json['preferredProvider'] ?? '').toString().trim().toLowerCase();
+      final hasGemini = json['hasGeminiKey'] == true || json['geminiConfigured'] == true;
+      final hasGroq = json['hasGroqKey'] == true || json['groqConfigured'] == true;
+      final hasOpenRouter = json['hasOpenRouterKey'] == true || json['openRouterConfigured'] == true;
+      final groqModel = json['groqModel']?.toString().trim();
+      final openRouterModel = json['openRouterModel']?.toString().trim();
+      final geminiModel = json['geminiModel']?.toString().trim();
+
+      if (preferred == 'groq' || (routingMode == 'groq' && hasGroq)) {
+        _updateActiveProvider('groq', groqModel ?? 'openai/gpt-oss-120b', notify: true);
+      } else if (preferred == 'openrouter' || (routingMode == 'openrouter' && hasOpenRouter)) {
+        _updateActiveProvider('openrouter', openRouterModel ?? 'openrouter/free', notify: true);
+      } else if (preferred == 'gemini' || routingMode == 'gemini') {
+        _updateActiveProvider('gemini', geminiModel ?? 'gemini-3.8-flash', notify: true);
+      } else if (hasGemini) {
+        _updateActiveProvider('gemini_live', null, notify: true);
+      } else if (hasGroq) {
+        _updateActiveProvider('groq', groqModel ?? 'openai/gpt-oss-120b', notify: true);
+      } else if (hasOpenRouter) {
+        _updateActiveProvider('openrouter', openRouterModel ?? 'openrouter/free', notify: true);
+      }
+    } catch (_) {}
+  }
+
+  static String _normalizeAudioOutputMode(String raw) {
+    final lower = raw.trim().toLowerCase();
+    if (lower == 'phone' || lower == 'hp' || lower == 'mobile') return 'phone';
+    if (lower == 'both' || lower == 'all' || lower == 'keduanya' || lower == 'pc+hp') {
+      return 'both';
+    }
+    return 'pc';
+  }
+
+  static String _normalizePhoneMicAction(dynamic raw) {
+    if (raw is bool) return raw ? 'on' : 'off';
+    final lower = (raw ?? '').toString().trim().toLowerCase();
+    if (lower == 'on' || lower == 'true' || lower == 'enable' || lower == 'start' || lower == 'aktif') {
+      return 'on';
+    }
+    if (lower == 'off' || lower == 'false' || lower == 'disable' || lower == 'stop' || lower == 'mati') {
+      return 'off';
+    }
+    return 'toggle';
+  }
+
+  void _handleClientAudioOutput(String rawMode) {
+    final mode = _normalizeAudioOutputMode(rawMode);
+    final now = DateTime.now();
+    if (_lastAudioOutputKey == mode && now.difference(_lastAudioOutputAt).inMilliseconds < 350) {
+      return;
+    }
+    _lastAudioOutputKey = mode;
+    _lastAudioOutputAt = now;
+    audioOutputRequest.value = (mode: mode, seq: ++_audioOutputSeq);
+    final cb = onSetAudioOutput;
+    if (cb != null) {
+      unawaited(cb(mode).catchError((_) {}));
+    }
+  }
+
+  void _handleClientPhoneMic(dynamic rawAction) {
+    final action = _normalizePhoneMicAction(rawAction);
+    final now = DateTime.now();
+    if (_lastPhoneMicKey == action && now.difference(_lastPhoneMicAt).inMilliseconds < 350) {
+      return;
+    }
+    _lastPhoneMicKey = action;
+    _lastPhoneMicAt = now;
+    phoneMicRequest.value = (action: action, seq: ++_phoneMicSeq);
+    final cb = onTogglePhoneMic;
+    if (cb != null) {
+      unawaited(cb(action).catchError((_) {}));
+    }
+  }
+
+  void _dispatchClientDeckAction(String tool, dynamic value) {
+    final name = tool.trim().toLowerCase();
+    if (name == 'set_audio_output' || name == 'setaudiooutput' || name == 'audio_output_changed') {
+      if (value != null && value.toString().trim().isNotEmpty) {
+        _handleClientAudioOutput(value.toString());
+      }
+    } else if (name == 'toggle_phone_mic' || name == 'togglephonemic' || name == 'phone_mic_changed') {
+      _handleClientPhoneMic(value);
+    }
+  }
+
+  void _onGlobalWsDeckEvent(Map<String, dynamic> event) {
+    if (_disposed) return;
+    final type = (event['type'] ?? '').toString().trim().toLowerCase();
+    if (type == 'set_audio_output' || type == 'audio_output_changed') {
+      final mode = (event['mode'] ?? event['output'] ?? event['target'] ?? '').toString().trim();
+      if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+    } else if (type == 'toggle_phone_mic' || type == 'phone_mic_changed') {
+      final act = event['action'] ?? event['state'] ?? event['enabled'] ?? event['target'] ?? 'toggle';
+      _handleClientPhoneMic(act);
+    } else if (type == 'client_action') {
+      final action = (event['action'] ?? event['tool'] ?? '').toString().trim().toLowerCase();
+      if (action == 'set_audio_output') {
+        final mode = (event['mode'] ?? event['output'] ?? event['target'] ?? '').toString().trim();
+        if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+      } else if (action == 'toggle_phone_mic') {
+        final act = event['state'] ?? event['enabled'] ?? event['target'] ?? 'toggle';
+        _handleClientPhoneMic(act);
+      }
+    }
   }
 
   void setPausedByExternalMic(bool paused) {
@@ -322,11 +701,17 @@ class JarvisController extends ChangeNotifier {
 
   JarvisVisualState get visualState => _visualState;
   bool get isActive => _visualState != JarvisVisualState.idle;
+  bool get isThinking =>
+      _visualState == JarvisVisualState.thinking || _visualState == JarvisVisualState.scanning;
   bool get isLiveActive => _liveActive;
   String get liveTranscript => _liveTranscript;
+  String get liveOutputText => _liveOutputBuffer;
   String get responseText => _responseText;
   String get scanningAppName => _scanningAppName;
   double get soundLevel => _soundLevel;
+  String? get activeProvider => _activeProvider;
+  String? get activeModel => _activeModel;
+  String? get activeProviderLabel => formatProviderBadge(_activeProvider, _activeModel);
   JarvisIntent? get pendingConfirmIntent => _pendingConfirmIntent;
   int get confirmCountdownSec => _confirmCountdownSec;
   List<NaraChatMessage> get messages => List.unmodifiable(_messages);
@@ -337,6 +722,9 @@ class JarvisController extends ChangeNotifier {
     if (_disposed || _isChatSheetOpen == open) return;
     _isChatSheetOpen = open;
     notifyListeners();
+    if (open) {
+      unawaited(_peekConfigProviderIfNeeded());
+    }
   }
 
   Future<void> stopLiveActivity() async {
@@ -353,44 +741,61 @@ class JarvisController extends ChangeNotifier {
   void clearHistory() {
     if (_messages.isEmpty) return;
     _messages.clear();
+    _liveCommittedUserMessageId = null;
     notifyListeners();
   }
 
-  void _appendMessage(
+  NaraChatMessage? _appendMessage(
     NaraMessageRole role,
     String text, {
     bool isError = false,
     String? actionsSummary,
+    String? provider,
+    String? model,
   }) {
     final clean = text.trim();
-    if (clean.isEmpty) return;
-    _messages.add(
-      NaraChatMessage(
-        id: 'nara_${++_messageSeq}',
-        role: role,
-        text: clean,
-        timestamp: DateTime.now(),
-        isError: isError,
-        actionsSummary: actionsSummary,
-      ),
+    if (clean.isEmpty) return null;
+    final parsed = role == NaraMessageRole.assistant
+        ? parseProviderAndModel(provider ?? _activeProvider, model ?? _activeModel)
+        : (provider: null, model: null);
+    final msg = NaraChatMessage(
+      id: 'nara_${++_messageSeq}',
+      role: role,
+      text: clean,
+      timestamp: DateTime.now(),
+      isError: isError,
+      actionsSummary: actionsSummary,
+      provider: parsed.provider,
+      model: parsed.model,
     );
+    _messages.add(msg);
     if (_messages.length > _maxHistoryMessages) {
       _messages.removeRange(0, _messages.length - _maxHistoryMessages);
     }
+    return msg;
   }
 
-  List<Map<String, String>> _buildHistoryPayload({int maxItems = 14}) {
+  /// Builds the conversation context payload (last 8-10 full user+assistant turns, default 10 turns = 20 messages)
+  /// sent on every REST `/api/v1/nara/resolve` call, skipping transient error-only system notices.
+  List<Map<String, String>> buildHistoryPayload({int maxTurns = 10}) {
+    return _buildHistoryPayload(maxItems: maxTurns * 2);
+  }
+
+  List<Map<String, String>> _buildHistoryPayload({int maxItems = 20}) {
     if (_messages.isEmpty) return const [];
-    final start = _messages.length > maxItems ? _messages.length - maxItems : 0;
+    final eligible = _messages.where((m) => !m.isError && m.text.trim().isNotEmpty).toList();
+    if (eligible.isEmpty) return const [];
+    final start = eligible.length > maxItems ? eligible.length - maxItems : 0;
+    final actionTag = isEnglish ? 'Action' : 'Aksi';
     return [
-      for (var i = start; i < _messages.length; i++)
+      for (var i = start; i < eligible.length; i++)
         {
-          'role': _messages[i].role == NaraMessageRole.user ? 'user' : 'assistant',
-          'text': (_messages[i].role == NaraMessageRole.assistant &&
-                  _messages[i].actionsSummary != null &&
-                  _messages[i].actionsSummary!.trim().isNotEmpty)
-              ? '${_messages[i].text} [Aksi: ${_messages[i].actionsSummary!.trim()}]'
-              : _messages[i].text,
+          'role': eligible[i].role == NaraMessageRole.user ? 'user' : 'assistant',
+          'text': (eligible[i].role == NaraMessageRole.assistant &&
+                  eligible[i].actionsSummary != null &&
+                  eligible[i].actionsSummary!.trim().isNotEmpty)
+              ? '${eligible[i].text} [$actionTag: ${eligible[i].actionsSummary!.trim()}]'
+              : eligible[i].text,
         },
     ];
   }
@@ -595,14 +1000,17 @@ class JarvisController extends ChangeNotifier {
   }
 
   Future<void> _stopAllSpeech() async {
+    final wasSpeaking = _speechInProgress;
     _speechInProgress = false;
     await NativeMediaBridge.stopTtsAudio();
     try {
       await _tts.stop();
     } catch (_) {}
     _syncMusicDuck();
-    // Brief settle so Android AudioFocus / MediaPlayer releases cleanly before next utterance
-    await Future<void>.delayed(const Duration(milliseconds: 45));
+    if (wasSpeaking) {
+      // Brief settle so Android AudioFocus / MediaPlayer releases cleanly before next utterance
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+    }
   }
 
   void _onNativeSpeechCompleted() {
@@ -777,6 +1185,10 @@ class JarvisController extends ChangeNotifier {
     final clean = text.trim();
     if (clean.isEmpty) return;
 
+    // Bug #6: Never wipe an in-progress spoken Nara bubble when user starts a new typed turn.
+    _commitLiveInputIfNeeded();
+    _commitLiveOutputIfNeeded();
+
     _stopWakeWordListening();
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
@@ -786,15 +1198,21 @@ class JarvisController extends ChangeNotifier {
     _speechRequestId++;
     final gen = ++_sessionGen;
 
-    try {
-      await _stt.cancel();
-    } catch (_) {}
-    await _stopAllSpeech();
+    if (_sttInitialized) {
+      try {
+        await _stt.cancel();
+      } catch (_) {}
+    }
+    if (_speechInProgress) {
+      await _stopAllSpeech();
+    }
     if (gen != _sessionGen) return;
 
-    _liveTranscript = clean;
+    // Bug #5: NEVER echo user text into the left thinking pill; keep liveTranscript empty
+    // while user text lives strictly on the right-aligned user bubble.
+    _liveTranscript = '';
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...';
+    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
     notifyListeners();
 
     await _handleFinalTranscript(clean, gen, speakReply: speakReply);
@@ -887,7 +1305,8 @@ class JarvisController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Slide-left gesture (Trash Bin): cleanly discards recording without sending any turn!
+  /// Slide-down / Trash Bin gesture: cleanly discards the CURRENT voice recording without
+  /// sending any turn, while preserving any previously locked Nara replies in chat history.
   Future<void> cancelHoldToTalk() async {
     _holdReleaseTailTimer?.cancel();
     _holdReleaseTailTimer = null;
@@ -895,8 +1314,10 @@ class JarvisController extends ChangeNotifier {
     _isHoldRecording = false;
     _isHoldLocked = false;
     _holdEndPending = false;
+    // Discard ONLY the aborted user recording buffer; lock any prior assistant output first.
     _liveInputBuffer = '';
     _liveTranscript = '';
+    _liveCommittedUserMessageId = null;
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
     HapticFeedback.mediumImpact();
@@ -909,13 +1330,53 @@ class JarvisController extends ChangeNotifier {
     _collapseToIdle();
   }
 
-  void _commitLiveInputIfNeeded() {
-    if (_liveInputCommitted) return;
-    final clean = _liveInputBuffer.trim();
-    if (clean.isNotEmpty) {
-      _liveInputCommitted = true;
-      _appendMessage(NaraMessageRole.user, clean);
+  void _upsertLiveUserMessage(String raw) {
+    final clean = raw.trim();
+    if (clean.isEmpty) return;
+    if (_liveCommittedUserMessageId != null) {
+      final idx = _messages.lastIndexWhere((m) => m.id == _liveCommittedUserMessageId);
+      if (idx >= 0) {
+        _messages[idx] = _messages[idx].copyWith(text: clean);
+        return;
+      }
     }
+    final appended = _appendMessage(NaraMessageRole.user, clean);
+    if (appended != null) {
+      _liveCommittedUserMessageId = appended.id;
+    }
+  }
+
+  void _commitLiveInputIfNeeded() {
+    final clean = _liveInputBuffer.trim();
+    if (clean.isEmpty) return;
+    _upsertLiveUserMessage(clean);
+  }
+
+  /// Bug #6: Permanently locks/commits any in-progress spoken or displayed Nara live reply
+  /// into chat history so holding the Orb again ONLY stops audio playback and NEVER overwrites
+  /// or wipes the previous assistant bubble.
+  void _commitLiveOutputIfNeeded() {
+    final clean = _liveOutputBuffer.trim();
+    if (clean.isEmpty) {
+      _liveOutputBuffer = '';
+      return;
+    }
+    final last = _messages.isNotEmpty ? _messages.last : null;
+    final alreadyCommitted = last != null &&
+        last.role == NaraMessageRole.assistant &&
+        last.text == clean &&
+        DateTime.now().difference(last.timestamp).inSeconds < 12;
+    if (!alreadyCommitted) {
+      final prov = _liveTurnProvider ?? _activeProvider ?? 'gemini_live';
+      final model = _liveTurnModel ?? _activeModel;
+      _appendMessage(
+        NaraMessageRole.assistant,
+        clean,
+        provider: prov,
+        model: model,
+      );
+    }
+    _liveOutputBuffer = '';
   }
 
   void _enqueuePreConnectPcm(Uint8List pcm) {
@@ -949,6 +1410,8 @@ class JarvisController extends ChangeNotifier {
       try {
         s.add(jsonEncode({'type': _liveManualVad ? 'activity_end' : 'audio_stream_end'}));
       } catch (_) {}
+      _commitLiveInputIfNeeded();
+      _liveTranscript = '';
       _visualState = JarvisVisualState.thinking;
       _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
       _soundLevel = 0.0;
@@ -960,7 +1423,8 @@ class JarvisController extends ChangeNotifier {
   /// Hold-to-Talk (WhatsApp voice-note style):
   /// - Instant 0ms visual feedback + immediate AudioRecord capture into pre-connect buffer
   /// - Parallel fast handshake to `/ws/nara-live?manualVad=true` (reuses open session if available)
-  /// - Zero mid-sentence cutoffs even when pausing or mixing ID + EN!
+  /// - Bug #6: If Nara is currently speaking or displaying an uncommitted live bubble, permanently
+  ///   locks/commits that assistant bubble in history and ONLY stops audio playback.
   Future<void> startHoldToTalk({bool skipHaptic = false}) async {
     if (!_enabled || _isHoldRecording) return;
     _stopWakeWordListening();
@@ -974,6 +1438,10 @@ class JarvisController extends ChangeNotifier {
     _expectFollowUpAfterSpeech = false;
     _speechRequestId++;
 
+    // Bug #6: Lock/commit any existing live user/assistant bubbles BEFORE starting the new hold turn!
+    _commitLiveInputIfNeeded();
+    _commitLiveOutputIfNeeded();
+
     if (!skipHaptic) HapticFeedback.mediumImpact();
 
     // Fast path: reuse existing open manualVad session for 0ms turn start!
@@ -983,10 +1451,13 @@ class JarvisController extends ChangeNotifier {
         existing != null &&
         existing.readyState == WebSocket.open) {
       await NativeMediaBridge.flushNaraAudioPlayback();
+      await _stopAllSpeech();
       _liveAudioPlaying = false;
       _liveInputBuffer = '';
       _liveOutputBuffer = '';
-      _liveInputCommitted = false;
+      _liveCommittedUserMessageId = null;
+      _liveTurnProvider = _activeProvider ?? 'gemini_live';
+      _liveTurnModel = _activeModel;
       _liveSentPcmBytes = 0;
       _livePreConnectPcmQueue.clear();
       _livePreConnectBufferedBytes = 0;
@@ -1033,7 +1504,7 @@ class JarvisController extends ChangeNotifier {
     _startRecordingTelemetry();
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
-    _liveInputCommitted = false;
+    _liveCommittedUserMessageId = null;
     _liveSentPcmBytes = 0;
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
@@ -1141,8 +1612,12 @@ class JarvisController extends ChangeNotifier {
     _stopRecordingTelemetry();
     HapticFeedback.selectionClick();
 
+    // Commit any live user transcript onto the right-aligned user bubble right away,
+    // and clear _liveTranscript so the left thinking pill NEVER echoes user text (Bug #5).
+    _commitLiveInputIfNeeded();
+    _liveTranscript = '';
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Sending...' : 'Mengirim...';
+    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
     _soundLevel = 0.0;
     notifyListeners();
 
@@ -1248,7 +1723,7 @@ class JarvisController extends ChangeNotifier {
       _liveManualVad = manualVad;
       _liveInputBuffer = '';
       _liveOutputBuffer = '';
-      _liveInputCommitted = false;
+      _liveCommittedUserMessageId = null;
       _liveSentPcmBytes = 0;
       _liveZeroByteWatchdog?.cancel();
 
@@ -1262,6 +1737,9 @@ class JarvisController extends ChangeNotifier {
         (event) async {
           if (gen != _sessionGen) return;
           if (event is List<int>) {
+            // While user is actively holding to speak a new turn, ignore stale residual audio
+            // from any previous interrupted turn so audio never glitches over the user's mic.
+            if (_isHoldRecording) return;
             final bytes = event is Uint8List ? event : Uint8List.fromList(event);
             _commitLiveInputIfNeeded();
             if (_muteNaraVoice) {
@@ -1288,8 +1766,27 @@ class JarvisController extends ChangeNotifier {
               final map = jsonDecode(event);
               if (map is! Map<String, dynamic>) return;
               final type = (map['type'] ?? '').toString();
+
+              // Extract live provider/model metadata whenever present on any WS event
+              final evtProv = map['provider']?.toString().trim();
+              final evtModel = map['model']?.toString().trim();
+              if ((evtProv != null && evtProv.isNotEmpty) || (evtModel != null && evtModel.isNotEmpty)) {
+                final parsedMeta = parseProviderAndModel(evtProv, evtModel);
+                if (parsedMeta.provider != null) _liveTurnProvider = parsedMeta.provider;
+                if (parsedMeta.model != null) _liveTurnModel = parsedMeta.model;
+                _updateActiveProvider(parsedMeta.provider, parsedMeta.model);
+              }
+
               if (type == 'live_ready') {
                 _liveManualVad = map['manualVad'] == true;
+                final readyMeta = parseProviderAndModel(
+                  (evtProv != null && evtProv.isNotEmpty) ? evtProv : 'gemini_live',
+                  evtModel,
+                );
+                _liveTurnProvider = readyMeta.provider ?? 'gemini_live';
+                _liveTurnModel = readyMeta.model;
+                _updateActiveProvider(_liveTurnProvider, _liveTurnModel);
+
                 // Strictly isolated 24kHz MONO PCM16 player for Nara (ZERO conflict with 48kHz stereo laptop audio!)
                 if (!_muteNaraVoice) {
                   _naraTrackStarted = await NativeMediaBridge.startNaraAudioPlayback(
@@ -1371,6 +1868,8 @@ class JarvisController extends ChangeNotifier {
                         'type': _liveManualVad ? 'activity_end' : 'audio_stream_end',
                       }));
                     } catch (_) {}
+                    _commitLiveInputIfNeeded();
+                    _liveTranscript = '';
                     _visualState = JarvisVisualState.thinking;
                     _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
                     _soundLevel = 0.0;
@@ -1410,8 +1909,13 @@ class JarvisController extends ChangeNotifier {
                 if (!readyCompleter.isCompleted) {
                   readyCompleter.complete((started: true, error: null, micPermissionNeeded: false));
                 }
+              } else if (type == 'provider_changed' || type == 'provider_info') {
+                notifyListeners();
               } else if (type == 'interrupted') {
                 _liveAudioPlaying = false;
+                // Bug #6: Lock any spoken output so far permanently in history before stopping audio.
+                _commitLiveInputIfNeeded();
+                _commitLiveOutputIfNeeded();
                 await NativeMediaBridge.flushNaraAudioPlayback();
                 if (_isHoldRecording || !_liveManualVad) {
                   _visualState = JarvisVisualState.listening;
@@ -1422,16 +1926,43 @@ class JarvisController extends ChangeNotifier {
                 final txt = (map['text'] ?? '').toString();
                 if (txt.isNotEmpty) {
                   _liveInputBuffer = mergeTranscriptChunk(_liveInputBuffer, txt);
-                  _liveTranscript = _liveInputBuffer;
+                  if (_visualState == JarvisVisualState.listening) {
+                    _liveTranscript = _liveInputBuffer;
+                  } else {
+                    // Bug #5: After release (thinking/speaking), commit/update strictly on the
+                    // right-aligned user bubble — NEVER leak user text into the left thinking pill!
+                    _upsertLiveUserMessage(_liveInputBuffer);
+                    _liveTranscript = '';
+                  }
                   notifyListeners();
                 }
               } else if (type == 'output_transcript') {
+                if (_isHoldRecording) return;
                 final txt = (map['text'] ?? '').toString();
                 if (txt.isNotEmpty) {
                   _commitLiveInputIfNeeded();
+                  _liveTranscript = '';
                   _liveOutputBuffer = mergeTranscriptChunk(_liveOutputBuffer, txt);
                   _responseText = _liveOutputBuffer;
+                  if (_visualState == JarvisVisualState.thinking) {
+                    _visualState = JarvisVisualState.speaking;
+                  }
                   notifyListeners();
+                }
+              } else if (type == 'set_audio_output' || type == 'audio_output_changed') {
+                final mode = (map['mode'] ?? map['output'] ?? map['target'] ?? '').toString().trim();
+                if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+              } else if (type == 'toggle_phone_mic' || type == 'phone_mic_changed') {
+                final act = map['action'] ?? map['state'] ?? map['enabled'] ?? map['target'] ?? 'toggle';
+                _handleClientPhoneMic(act);
+              } else if (type == 'client_action') {
+                final act = (map['action'] ?? map['tool'] ?? '').toString().trim().toLowerCase();
+                if (act == 'set_audio_output') {
+                  final mode = (map['mode'] ?? map['output'] ?? map['target'] ?? '').toString().trim();
+                  if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+                } else if (act == 'toggle_phone_mic') {
+                  final val = map['state'] ?? map['enabled'] ?? map['target'] ?? 'toggle';
+                  _handleClientPhoneMic(val);
                 }
               } else if (type == 'live_activity') {
                 final activeNow = map['active'] == true;
@@ -1454,6 +1985,41 @@ class JarvisController extends ChangeNotifier {
                 notifyListeners();
               } else if (type == 'tool_executed') {
                 final toolName = (map['tool'] ?? '').toString().trim().toLowerCase();
+                final args = map['args'] is Map ? map['args'] as Map : null;
+                final resObj = map['result'] is Map ? map['result'] as Map : null;
+
+                // Sync client-side Deck tools seamlessly when Nara triggers them
+                if (toolName == 'set_audio_output') {
+                  final mode = (map['mode'] ??
+                          map['output'] ??
+                          map['target'] ??
+                          args?['mode'] ??
+                          resObj?['mode'] ??
+                          '')
+                      .toString()
+                      .trim();
+                  if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+                } else if (toolName == 'toggle_phone_mic') {
+                  final act = map['action'] ??
+                      map['state'] ??
+                      map['enabled'] ??
+                      args?['action'] ??
+                      args?['state'] ??
+                      args?['enabled'] ??
+                      resObj?['action'] ??
+                      resObj?['enabled'] ??
+                      'toggle';
+                  _handleClientPhoneMic(act);
+                } else if (toolName == 'switch_display' || toolName == 'switch_monitor') {
+                  final rawIdx = map['displayIndex'] ??
+                      map['index'] ??
+                      args?['displayIndex'] ??
+                      args?['index'] ??
+                      resObj?['displayIndex'];
+                  final idx = rawIdx is int ? rawIdx : int.tryParse('$rawIdx');
+                  if (idx != null) monitorSwitchRequest.value = idx.clamp(0, 1);
+                }
+
                 final silent = map['silent'] == true ||
                     map['isLiveActivity'] == true ||
                     toolName == 'auto_scroll';
@@ -1467,7 +2033,12 @@ class JarvisController extends ChangeNotifier {
                       last.text == summary &&
                       DateTime.now().difference(last.timestamp).inSeconds < 3;
                   if (!isRecentDup) {
-                    _appendMessage(NaraMessageRole.assistant, summary);
+                    _appendMessage(
+                      NaraMessageRole.assistant,
+                      summary,
+                      provider: _liveTurnProvider ?? _activeProvider ?? 'gemini_live',
+                      model: _liveTurnModel ?? _activeModel,
+                    );
                   }
                   notifyListeners();
                 }
@@ -1477,12 +2048,11 @@ class JarvisController extends ChangeNotifier {
                 _commitLiveInputIfNeeded();
                 final finalReply = _liveOutputBuffer.trim();
                 if (finalReply.isNotEmpty) {
-                  _appendMessage(NaraMessageRole.assistant, finalReply);
+                  _commitLiveOutputIfNeeded();
                   _responseText = finalReply;
-                  _liveOutputBuffer = '';
                 }
                 _liveInputBuffer = '';
-                _liveInputCommitted = false;
+                _liveCommittedUserMessageId = null;
 
                 // Strictly 1 reply per turn (anti-spam): stop mic capture & move to calm ready/success state!
                 if (!_isHoldRecording) {
@@ -1589,6 +2159,10 @@ class JarvisController extends ChangeNotifier {
   }
 
   Future<void> _stopLiveSession() async {
+    // Bug #6: Lock any uncommitted spoken reply permanently into history before tearing down session.
+    _commitLiveInputIfNeeded();
+    _commitLiveOutputIfNeeded();
+
     _liveZeroByteWatchdog?.cancel();
     _liveZeroByteWatchdog = null;
     _holdReleaseTailTimer?.cancel();
@@ -1604,7 +2178,7 @@ class JarvisController extends ChangeNotifier {
     _holdEndPending = false;
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
-    _liveInputCommitted = false;
+    _liveCommittedUserMessageId = null;
     _liveSentPcmBytes = 0;
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
@@ -1936,27 +2510,35 @@ class JarvisController extends ChangeNotifier {
     _lastHandledKey = dedupKey;
     _lastHandledAt = now;
 
-    // Record user turn before invoking AI fallback (history payload keeps full prior context + action summaries)
-    final priorHistory = _buildHistoryPayload(maxItems: 14);
+    // Record user turn before invoking AI fallback (history payload keeps last 10 full turns = 20 messages)
+    final priorHistory = _buildHistoryPayload(maxItems: 20);
     _appendMessage(NaraMessageRole.user, clean);
+    // Bug #5: Clear liveTranscript immediately once committed to the right-aligned user bubble
+    // so the left thinking pill NEVER duplicates user text!
+    _liveTranscript = '';
     notifyListeners();
 
-    try {
-      await _stt.stop();
-    } catch (_) {}
+    if (_sttInitialized) {
+      try {
+        await _stt.stop();
+      } catch (_) {}
+    }
     if (_visualState == JarvisVisualState.listening) {
       _visualState = JarvisVisualState.thinking;
+      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
       _syncMusicDuck();
       notifyListeners();
     }
 
     // 1. Instant offline local parser first
     var intent = JarvisIntentParser.parseLocal(clean);
+    String? resolvedProvider = intent.isKnown ? 'local' : null;
+    String? resolvedModel;
 
-    // 2. If local parser missed (or multi-step chain), SILENTLY query Nara AI (Gemini Flash / Groq)
+    // 2. If local parser missed (or multi-step chain), SILENTLY query Nara AI (Groq / OpenRouter / Gemini)
     if (!intent.isKnown && fallback.isEnabled) {
       _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Nara is thinking...' : 'Nara sedang memproses...';
+      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
       notifyListeners();
 
       final resolved = await fallback.resolve(
@@ -1968,6 +2550,19 @@ class JarvisController extends ChangeNotifier {
         _isHandlingCommand = false;
         return;
       }
+
+      if (fallback is AgentNaraVoiceFallback) {
+        final cloudFb = fallback as AgentNaraVoiceFallback;
+        if (cloudFb.lastProvider != null || cloudFb.lastModel != null) {
+          resolvedProvider = cloudFb.lastProvider;
+          resolvedModel = cloudFb.lastModel;
+          _updateActiveProvider(resolvedProvider, resolvedModel);
+        }
+        for (final act in cloudFb.lastClientDeckActions) {
+          _dispatchClientDeckAction(act.tool, act.value);
+        }
+      }
+
       if (resolved != null && resolved.isKnown) {
         intent = resolved;
       }
@@ -1991,6 +2586,8 @@ class JarvisController extends ChangeNotifier {
                 : 'Maaf, Nara belum menangkap perintahnya.'),
         speak: speakReply,
         gen: gen,
+        provider: resolvedProvider,
+        model: resolvedModel,
       );
       return;
     }
@@ -2002,7 +2599,14 @@ class JarvisController extends ChangeNotifier {
               ? intent.secondaryTarget!.trim()
               : (isEnglish ? 'Nara is ready.' : 'Nara siap membantu.'));
       _isHandlingCommand = false;
-      _showResult(JarvisVisualState.success, reply, speak: speakReply, gen: gen);
+      _showResult(
+        JarvisVisualState.success,
+        reply,
+        speak: speakReply,
+        gen: gen,
+        provider: resolvedProvider,
+        model: resolvedModel,
+      );
       return;
     }
 
@@ -2015,6 +2619,7 @@ class JarvisController extends ChangeNotifier {
             : 'Laptop sedang offline. Hubungkan via USB atau LAN dulu ya.',
         speak: speakReply,
         gen: gen,
+        provider: 'local',
       );
       return;
     }
@@ -2026,7 +2631,13 @@ class JarvisController extends ChangeNotifier {
       return;
     }
 
-    await _executeIntent(intent, gen, speakReply: speakReply);
+    await _executeIntent(
+      intent,
+      gen,
+      speakReply: speakReply,
+      provider: resolvedProvider,
+      model: resolvedModel,
+    );
     _isHandlingCommand = false;
   }
 
@@ -2092,6 +2703,8 @@ class JarvisController extends ChangeNotifier {
     JarvisIntent intent,
     int gen, {
     required bool speakReply,
+    String? provider,
+    String? model,
   }) async {
     final deck = DeckService(connectionManager);
     try {
@@ -2134,6 +2747,8 @@ class JarvisController extends ChangeNotifier {
           speak: speakReply,
           gen: gen,
           actionsSummary: summary.isNotEmpty ? summary : null,
+          provider: provider,
+          model: model,
         );
         return;
       }
@@ -2152,13 +2767,19 @@ class JarvisController extends ChangeNotifier {
         speak: speakReply,
         gen: gen,
         actionsSummary: outcome.label.isNotEmpty ? outcome.label : null,
+        provider: provider,
+        model: model,
       );
     } catch (e) {
       _showResult(
         JarvisVisualState.warning,
-        'Gagal menjalankan perintah: ${e.toString().replaceFirst("Exception: ", "")}',
+        isEnglish
+            ? 'Failed to run command: ${e.toString().replaceFirst("Exception: ", "")}'
+            : 'Gagal menjalankan perintah: ${e.toString().replaceFirst("Exception: ", "")}',
         speak: speakReply,
         gen: gen,
+        provider: provider,
+        model: model,
       );
     }
   }
@@ -2575,6 +3196,8 @@ class JarvisController extends ChangeNotifier {
     bool speak = true,
     bool recordInHistory = true,
     String? actionsSummary,
+    String? provider,
+    String? model,
     required int gen,
     int autoHideMs = 2800,
   }) {
@@ -2589,6 +3212,8 @@ class JarvisController extends ChangeNotifier {
         message,
         isError: state == JarvisVisualState.warning,
         actionsSummary: actionsSummary,
+        provider: provider,
+        model: model,
       );
     }
     notifyListeners();
@@ -2624,9 +3249,82 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
+  /// Exposes live WebSocket JSON event processing for unit testing provider/model
+  /// attribution, Bug #5, Bug #6, and client-side Deck tool hooks.
+  @visibleForTesting
+  void handleLiveEventForTest(Map<String, dynamic> map) {
+    final type = (map['type'] ?? '').toString();
+    final evtProv = map['provider']?.toString().trim();
+    final evtModel = map['model']?.toString().trim();
+    if ((evtProv != null && evtProv.isNotEmpty) || (evtModel != null && evtModel.isNotEmpty)) {
+      final parsedMeta = parseProviderAndModel(evtProv, evtModel);
+      if (parsedMeta.provider != null) _liveTurnProvider = parsedMeta.provider;
+      if (parsedMeta.model != null) _liveTurnModel = parsedMeta.model;
+      _updateActiveProvider(parsedMeta.provider, parsedMeta.model);
+    }
+    if (type == 'live_ready') {
+      final readyMeta = parseProviderAndModel(
+        (evtProv != null && evtProv.isNotEmpty) ? evtProv : 'gemini_live',
+        evtModel,
+      );
+      _liveTurnProvider = readyMeta.provider ?? 'gemini_live';
+      _liveTurnModel = readyMeta.model;
+      _updateActiveProvider(_liveTurnProvider, _liveTurnModel, notify: true);
+    } else if (type == 'input_transcript') {
+      final txt = (map['text'] ?? '').toString();
+      if (txt.isNotEmpty) {
+        _liveInputBuffer = mergeTranscriptChunk(_liveInputBuffer, txt);
+        if (_visualState == JarvisVisualState.listening) {
+          _liveTranscript = _liveInputBuffer;
+        } else {
+          _upsertLiveUserMessage(_liveInputBuffer);
+          _liveTranscript = '';
+        }
+        notifyListeners();
+      }
+    } else if (type == 'output_transcript') {
+      if (_isHoldRecording) return;
+      final txt = (map['text'] ?? '').toString();
+      if (txt.isNotEmpty) {
+        _commitLiveInputIfNeeded();
+        _liveTranscript = '';
+        _liveOutputBuffer = mergeTranscriptChunk(_liveOutputBuffer, txt);
+        _responseText = _liveOutputBuffer;
+        _visualState = JarvisVisualState.speaking;
+        notifyListeners();
+      }
+    } else if (type == 'interrupted') {
+      _liveAudioPlaying = false;
+      _commitLiveInputIfNeeded();
+      _commitLiveOutputIfNeeded();
+      notifyListeners();
+    } else if (type == 'turn_complete') {
+      _liveAudioPlaying = false;
+      _commitLiveInputIfNeeded();
+      _commitLiveOutputIfNeeded();
+      _liveInputBuffer = '';
+      _liveCommittedUserMessageId = null;
+      _visualState = JarvisVisualState.ready;
+      notifyListeners();
+    } else if (type == 'tool_executed') {
+      final toolName = (map['tool'] ?? '').toString().trim().toLowerCase();
+      final args = map['args'] is Map ? map['args'] as Map : null;
+      if (toolName == 'set_audio_output') {
+        final mode = (map['mode'] ?? map['target'] ?? args?['mode'] ?? '').toString().trim();
+        if (mode.isNotEmpty) _handleClientAudioOutput(mode);
+      } else if (toolName == 'toggle_phone_mic') {
+        final act = map['action'] ?? map['state'] ?? args?['action'] ?? args?['state'] ?? 'toggle';
+        _handleClientPhoneMic(act);
+      }
+    } else if (type == 'set_audio_output' || type == 'toggle_phone_mic' || type == 'client_action') {
+      _onGlobalWsDeckEvent(map);
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _wsDeckEventsSub?.cancel();
     NativeMediaBridge.setNaraTtsDoneCallback(null);
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
@@ -2639,6 +3337,8 @@ class JarvisController extends ChangeNotifier {
     monitorSwitchRequest.dispose();
     activeVideoBounds.dispose();
     latestClipDropScreenshot.dispose();
+    audioOutputRequest.dispose();
+    phoneMicRequest.dispose();
     try {
       unawaited(_stt.cancel().catchError((_) {}));
       unawaited(_tts.stop().catchError((_) {}));

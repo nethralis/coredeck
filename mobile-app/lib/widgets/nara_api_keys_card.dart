@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
@@ -10,8 +11,13 @@ import 'glass_surface.dart';
 import 'tactile_press.dart';
 
 /// Multi-provider AI configuration & live quota/usage card for Nara:
-/// Gemini (Live Voice + Text/Vision), OpenRouter (:free models), and Groq (fast text/routing),
-/// persisted via Windows DPAPI on the paired PC Agent.
+/// - Routing Mode (`Smart Hybrid` or force single provider) + Auto-Fallback toggle
+/// - Separate cards for **Gemini**, **Groq**, and **OpenRouter**
+/// - Password-masked API key input + Show/Hide + Copy (backed by `FlutterSecureStorage`
+///   locally on device in addition to PC DPAPI)
+/// - Model selector dropdown per provider
+/// - Live `Test Connection` button with latency & status feedback
+/// - Per-provider Usage `%` bar + token counter + reset countdown
 class NaraApiKeysCard extends StatefulWidget {
   final ConnectionManager connectionManager;
 
@@ -24,33 +30,106 @@ class NaraApiKeysCard extends StatefulWidget {
   State<NaraApiKeysCard> createState() => _NaraApiKeysCardState();
 }
 
-class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
-  late final DeckService _deckService;
-  final TextEditingController _geminiCtrl = TextEditingController();
-  final TextEditingController _openRouterCtrl = TextEditingController();
-  final TextEditingController _groqCtrl = TextEditingController();
+class _ProviderTestResult {
+  final bool ok;
+  final int? latencyMs;
+  final String message;
 
-  NaraConfigModel? _config;
-  List<NaraProviderUsageModel> _usage = const [];
+  const _ProviderTestResult({
+    required this.ok,
+    required this.message,
+    this.latencyMs,
+  });
+}
+
+class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
+  static const _secKeyGemini = 'coredeck_nara_api_key_gemini_v1';
+  static const _secKeyGroq = 'coredeck_nara_api_key_groq_v1';
+  static const _secKeyOpenRouter = 'coredeck_nara_api_key_openrouter_v1';
+
+  static const List<String> _defaultGeminiModels = [
+    'gemini-3.8-flash',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+  ];
+
+  static const List<String> _defaultGroqModels = [
+    'openai/gpt-oss-120b',
+    'qwen/qwen3-32b',
+    'llama-3.3-70b-versatile',
+  ];
+
+  static const List<String> _defaultOpenRouterModels = [
+    'openrouter/free',
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'google/gemma-3-27b-it:free',
+    'qwen/qwen3-32b:free',
+  ];
+
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+
+  final TextEditingController _geminiCtrl = TextEditingController();
+  final TextEditingController _groqCtrl = TextEditingController();
+  final TextEditingController _openRouterCtrl = TextEditingController();
+
+  // Track whether user actually modified the text field vs preloaded from local secure storage
+  bool _geminiDirty = false;
+  bool _groqDirty = false;
+  bool _openRouterDirty = false;
+
+  // Remote config state
+  String _routingMode = 'smart_hybrid'; // smart_hybrid | single
+  String _preferredProvider = 'auto'; // auto | gemini | groq | openrouter
+  bool _autoFallback = true;
+
+  bool _hasGeminiKey = false;
+  bool _hasGroqKey = false;
+  bool _hasOpenRouterKey = false;
+
+  String? _geminiKeyHint;
+  String? _groqKeyHint;
+  String? _openRouterKeyHint;
+
+  String _geminiModel = _defaultGeminiModels.first;
+  String _groqModel = _defaultGroqModels.first;
+  String _openRouterModel = _defaultOpenRouterModels.first;
+
+  List<String> _geminiModels = List<String>.from(_defaultGeminiModels);
+  List<String> _groqModels = List<String>.from(_defaultGroqModels);
+  List<String> _openRouterModels = List<String>.from(_defaultOpenRouterModels);
+
+  // Local cached copies in FlutterSecureStorage so Show/Hide & Copy always work cleanly
+  String _localGeminiKey = '';
+  String _localGroqKey = '';
+  String _localOpenRouterKey = '';
+
+  // Usage state
+  Map<String, NaraProviderUsageModel> _usageByProvider = const {};
   DateTime _usageFetchedAt = DateTime.now();
   Timer? _countdownTimer;
 
-  String _selectedProvider = 'auto';
+  // UI state
   bool _loading = false;
   bool _saving = false;
   bool _obscureGemini = true;
-  bool _obscureOpenRouter = true;
   bool _obscureGroq = true;
+  bool _obscureOpenRouter = true;
   bool _lastOnline = false;
   String? _statusMessage;
   bool _statusIsError = false;
 
+  final Map<String, bool> _testingProvider = {};
+  final Map<String, _ProviderTestResult> _testResults = {};
+
   @override
   void initState() {
     super.initState();
-    _deckService = DeckService(widget.connectionManager);
     _lastOnline = widget.connectionManager.status.isOnline;
     widget.connectionManager.addListener(_onConnectionChanged);
+    _loadLocalSecureKeys();
     if (_lastOnline) {
       _loadAll();
     }
@@ -61,8 +140,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     _countdownTimer?.cancel();
     widget.connectionManager.removeListener(_onConnectionChanged);
     _geminiCtrl.dispose();
-    _openRouterCtrl.dispose();
     _groqCtrl.dispose();
+    _openRouterCtrl.dispose();
     super.dispose();
   }
 
@@ -75,8 +154,52 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _loadLocalSecureKeys() async {
+    try {
+      final results = await Future.wait<String?>([
+        _secureStorage.read(key: _secKeyGemini),
+        _secureStorage.read(key: _secKeyGroq),
+        _secureStorage.read(key: _secKeyOpenRouter),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _localGeminiKey = (results[0] ?? '').trim();
+        _localGroqKey = (results[1] ?? '').trim();
+        _localOpenRouterKey = (results[2] ?? '').trim();
+        if (!_geminiDirty && _geminiCtrl.text.isEmpty && _localGeminiKey.isNotEmpty) {
+          _geminiCtrl.text = _localGeminiKey;
+        }
+        if (!_groqDirty && _groqCtrl.text.isEmpty && _localGroqKey.isNotEmpty) {
+          _groqCtrl.text = _localGroqKey;
+        }
+        if (!_openRouterDirty &&
+            _openRouterCtrl.text.isEmpty &&
+            _localOpenRouterKey.isNotEmpty) {
+          _openRouterCtrl.text = _localOpenRouterKey;
+        }
+      });
+    } catch (_) {
+      // Ignore secure storage unavailable in unit test environments.
+    }
+  }
+
+  Future<void> _persistLocalSecureKey(String providerId, String value) async {
+    final storageKey = switch (providerId) {
+      'gemini' => _secKeyGemini,
+      'groq' => _secKeyGroq,
+      _ => _secKeyOpenRouter,
+    };
+    try {
+      if (value.isEmpty) {
+        await _secureStorage.delete(key: storageKey);
+      } else {
+        await _secureStorage.write(key: storageKey, value: value);
+      }
+    } catch (_) {}
+  }
+
   void _syncCountdownTimer() {
-    final hasActiveCountdown = _usage.any(
+    final hasActiveCountdown = _usageByProvider.values.any(
       (u) => u.configured && (u.resetAtUtc != null || (u.resetInSeconds ?? 0) > 0),
     );
     if (!hasActiveCountdown) {
@@ -94,31 +217,121 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     });
   }
 
+  static List<String> _mergeModels(dynamic rawList, List<String> defaults, String selected) {
+    final result = <String>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        final v = item.toString().trim();
+        if (v.isNotEmpty && !result.contains(v)) result.add(v);
+      }
+    }
+    for (final d in defaults) {
+      if (!result.contains(d)) result.add(d);
+    }
+    final sel = selected.trim();
+    if (sel.isNotEmpty && !result.contains(sel)) {
+      result.insert(0, sel);
+    }
+    return result;
+  }
+
+  void _applyConfigJson(Map<String, dynamic> json) {
+    final rawRouting = (json['routingMode'] ?? '').toString().trim().toLowerCase();
+    final rawPreferred = (json['preferredProvider'] ?? json['provider'] ?? 'auto')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    if (rawRouting == 'single' || rawRouting == 'forced') {
+      _routingMode = 'single';
+    } else if (rawRouting == 'smart_hybrid' || rawRouting == 'hybrid' || rawRouting == 'auto') {
+      _routingMode = 'smart_hybrid';
+    } else if (rawPreferred == 'gemini' || rawPreferred == 'groq' || rawPreferred == 'openrouter') {
+      _routingMode = 'single';
+    } else {
+      _routingMode = 'smart_hybrid';
+    }
+
+    if (rawPreferred == 'gemini' || rawPreferred == 'groq' || rawPreferred == 'openrouter') {
+      _preferredProvider = rawPreferred;
+    } else {
+      _preferredProvider = 'auto';
+    }
+
+    if (json.containsKey('autoFallback')) {
+      _autoFallback = json['autoFallback'] != false;
+    }
+
+    _hasGeminiKey = json['hasGeminiKey'] == true || json['geminiConfigured'] == true;
+    _hasGroqKey = json['hasGroqKey'] == true || json['groqConfigured'] == true;
+    _hasOpenRouterKey =
+        json['hasOpenRouterKey'] == true || json['openRouterConfigured'] == true;
+
+    _geminiKeyHint = json['geminiKeyHint']?.toString();
+    _groqKeyHint = json['groqKeyHint']?.toString();
+    _openRouterKeyHint = json['openRouterKeyHint']?.toString();
+
+    final gModel = (json['geminiModel'] ?? '').toString().trim();
+    final qModel = (json['groqModel'] ?? '').toString().trim();
+    final oModel = (json['openRouterModel'] ?? '').toString().trim();
+
+    if (gModel.isNotEmpty) _geminiModel = gModel;
+    if (qModel.isNotEmpty) _groqModel = qModel;
+    if (oModel.isNotEmpty) _openRouterModel = oModel;
+
+    final avail = json['availableModels'];
+    if (avail is Map) {
+      _geminiModels = _mergeModels(avail['gemini'], _defaultGeminiModels, _geminiModel);
+      _groqModels = _mergeModels(avail['groq'], _defaultGroqModels, _groqModel);
+      _openRouterModels = _mergeModels(
+        avail['openrouter'] ?? avail['openRouter'],
+        _defaultOpenRouterModels,
+        _openRouterModel,
+      );
+    } else {
+      _geminiModels = _mergeModels(null, _defaultGeminiModels, _geminiModel);
+      _groqModels = _mergeModels(null, _defaultGroqModels, _groqModel);
+      _openRouterModels = _mergeModels(null, _defaultOpenRouterModels, _openRouterModel);
+    }
+  }
+
   Future<void> _loadAll() async {
-    if (!widget.connectionManager.status.isOnline) return;
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
+      return;
+    }
     setState(() {
       _loading = true;
       _statusMessage = null;
     });
     try {
-      final cfg = await _deckService.getNaraConfig();
-      List<NaraProviderUsageModel> usage = _usage;
+      final cfgJson = await widget.connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/config',
+        creds: creds,
+      );
+      Map<String, NaraProviderUsageModel> usageMap = Map.from(_usageByProvider);
       try {
-        usage = await _deckService.getNaraUsage();
+        final usageJson = await widget.connectionManager.apiClient.signedGet(
+          baseUrl: baseUrl,
+          pathAndQuery: '/api/v1/nara/usage',
+          creds: creds,
+        );
+        usageMap = _parseUsageResponse(usageJson);
       } catch (_) {}
       if (!mounted) return;
       setState(() {
-        _config = cfg;
-        _usage = usage;
+        _applyConfigJson(cfgJson);
+        _usageByProvider = usageMap;
         _usageFetchedAt = DateTime.now();
-        _selectedProvider = _normalizeProvider(cfg.provider);
       });
       _syncCountdownTimer();
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _statusMessage =
-            'Gagal memuat status AI: ${e.toString().replaceFirst("Exception: ", "")}';
+            'Gagal memuat konfigurasi AI: ${e.toString().replaceFirst("Exception: ", "")}';
         _statusIsError = true;
       });
     } finally {
@@ -126,70 +339,92 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     }
   }
 
+  Map<String, NaraProviderUsageModel> _parseUsageResponse(Map<String, dynamic> json) {
+    final result = <String, NaraProviderUsageModel>{};
+    final raw = json['providers'];
+    if (raw is List) {
+      for (final item in raw.whereType<Map<String, dynamic>>()) {
+        final model = NaraProviderUsageModel.fromJson(item);
+        final key = model.provider.trim().toLowerCase();
+        if (key.isNotEmpty) result[key] = model;
+      }
+    } else if (raw is Map) {
+      raw.forEach((k, v) {
+        if (v is Map<String, dynamic>) {
+          final merged = {'provider': k.toString(), ...v};
+          final model = NaraProviderUsageModel.fromJson(merged);
+          result[k.toString().trim().toLowerCase()] = model;
+        }
+      });
+    }
+    return result;
+  }
+
   Future<void> _refreshUsageOnly() async {
-    if (!widget.connectionManager.status.isOnline) return;
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
+      return;
+    }
     try {
-      final usage = await _deckService.getNaraUsage();
+      final usageJson = await widget.connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/usage',
+        creds: creds,
+      );
       if (!mounted) return;
       setState(() {
-        _usage = usage;
+        _usageByProvider = _parseUsageResponse(usageJson);
         _usageFetchedAt = DateTime.now();
       });
       _syncCountdownTimer();
     } catch (_) {}
   }
 
-  String _normalizeProvider(String raw) {
-    final v = raw.trim().toLowerCase();
-    if (v == 'gemini' || v == 'openrouter' || v == 'groq' || v == 'auto') {
-      return v;
+  String? _validateKey(String providerId, String key) {
+    if (key.isEmpty) return null;
+    if (key.length < 16) return '${_providerDisplayName(providerId)} API Key terlalu pendek.';
+    if (providerId == 'gemini' && !key.startsWith('AQ') && !key.startsWith('AIza')) {
+      return 'Format Gemini API Key umumnya diawali AIza... atau AQ...';
     }
-    return 'auto';
-  }
-
-  String? _validateKeys({
-    required String gemini,
-    required String openRouter,
-    required String groq,
-  }) {
-    if (gemini.isNotEmpty) {
-      if (gemini.length < 16) return 'Gemini API Key terlalu pendek.';
-      if (!gemini.startsWith('AQ') && !gemini.startsWith('AIza')) {
-        return 'Format Gemini API Key umumnya diawali AQ... atau AIza...';
-      }
+    if (providerId == 'groq' && !key.startsWith('gsk_')) {
+      return 'Format Groq API Key umumnya diawali gsk_...';
     }
-    if (openRouter.isNotEmpty) {
-      if (openRouter.length < 16) return 'OpenRouter API Key terlalu pendek.';
-      if (!openRouter.startsWith('sk-or-')) {
-        return 'Format OpenRouter API Key umumnya diawali sk-or-...';
-      }
-    }
-    if (groq.isNotEmpty) {
-      if (groq.length < 16) return 'Groq API Key terlalu pendek.';
-      if (!groq.startsWith('gsk_')) {
-        return 'Format Groq API Key umumnya diawali gsk_...';
-      }
+    if (providerId == 'openrouter' && !key.startsWith('sk-or-')) {
+      return 'Format OpenRouter API Key umumnya diawali sk-or-...';
     }
     return null;
   }
 
   Future<void> _saveConfig() async {
-    if (!widget.connectionManager.status.isOnline || _saving) return;
-    final geminiInput = _geminiCtrl.text.trim();
-    final openRouterInput = _openRouterCtrl.text.trim();
-    final groqInput = _groqCtrl.text.trim();
-
-    final err = _validateKeys(
-      gemini: geminiInput,
-      openRouter: openRouterInput,
-      groq: groqInput,
-    );
-    if (err != null) {
-      setState(() {
-        _statusMessage = err;
-        _statusIsError = true;
-      });
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline || _saving) {
       return;
+    }
+
+    final geminiInput = _geminiCtrl.text.trim();
+    final groqInput = _groqCtrl.text.trim();
+    final openRouterInput = _openRouterCtrl.text.trim();
+
+    final sendGemini = _geminiDirty || (geminiInput.isNotEmpty && !_hasGeminiKey);
+    final sendGroq = _groqDirty || (groqInput.isNotEmpty && !_hasGroqKey);
+    final sendOpenRouter =
+        _openRouterDirty || (openRouterInput.isNotEmpty && !_hasOpenRouterKey);
+
+    for (final check in [
+      if (sendGemini) ('gemini', geminiInput),
+      if (sendGroq) ('groq', groqInput),
+      if (sendOpenRouter) ('openrouter', openRouterInput),
+    ]) {
+      final err = _validateKey(check.$1, check.$2);
+      if (err != null) {
+        setState(() {
+          _statusMessage = err;
+          _statusIsError = true;
+        });
+        return;
+      }
     }
 
     HapticFeedback.lightImpact();
@@ -199,20 +434,49 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     });
 
     try {
-      final updated = await _deckService.updateNaraConfig(
-        provider: _selectedProvider,
-        geminiApiKey: geminiInput.isNotEmpty ? geminiInput : null,
-        openRouterApiKey: openRouterInput.isNotEmpty ? openRouterInput : null,
-        groqApiKey: groqInput.isNotEmpty ? groqInput : null,
+      final effectivePreferred =
+          _routingMode == 'smart_hybrid' ? 'auto' : _preferredProvider;
+      final payload = <String, dynamic>{
+        'routingMode': _routingMode,
+        'preferredProvider': effectivePreferred,
+        'provider': effectivePreferred,
+        'autoFallback': _autoFallback,
+        'geminiModel': _geminiModel,
+        'groqModel': _groqModel,
+        'openRouterModel': _openRouterModel,
+        if (sendGemini && geminiInput.isNotEmpty) 'geminiApiKey': geminiInput,
+        if (sendGroq && groqInput.isNotEmpty) 'groqApiKey': groqInput,
+        if (sendOpenRouter && openRouterInput.isNotEmpty) 'openRouterApiKey': openRouterInput,
+      };
+
+      final updatedJson = await widget.connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/config',
+        creds: creds,
+        payload: payload,
       );
+
+      // Persist user-entered keys locally in FlutterSecureStorage so Show/Hide & Copy always work
+      if (sendGemini && geminiInput.isNotEmpty) {
+        _localGeminiKey = geminiInput;
+        await _persistLocalSecureKey('gemini', geminiInput);
+      }
+      if (sendGroq && groqInput.isNotEmpty) {
+        _localGroqKey = groqInput;
+        await _persistLocalSecureKey('groq', groqInput);
+      }
+      if (sendOpenRouter && openRouterInput.isNotEmpty) {
+        _localOpenRouterKey = openRouterInput;
+        await _persistLocalSecureKey('openrouter', openRouterInput);
+      }
+
       if (!mounted) return;
-      _geminiCtrl.clear();
-      _openRouterCtrl.clear();
-      _groqCtrl.clear();
       setState(() {
-        _config = updated;
-        _selectedProvider = _normalizeProvider(updated.provider);
-        _statusMessage = 'Pengaturan Nara AI tersimpan aman di PC.';
+        _applyConfigJson(updatedJson);
+        _geminiDirty = false;
+        _groqDirty = false;
+        _openRouterDirty = false;
+        _statusMessage = 'Pengaturan Nara AI tersimpan aman.';
         _statusIsError = false;
       });
       await _refreshUsageOnly();
@@ -229,30 +493,47 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
   }
 
   Future<void> _clearKey(String providerId) async {
-    if (!widget.connectionManager.status.isOnline || _saving) return;
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline || _saving) {
+      return;
+    }
     HapticFeedback.selectionClick();
     setState(() {
       _saving = true;
       _statusMessage = null;
     });
     try {
-      final updated = await _deckService.updateNaraConfig(
-        geminiApiKey: providerId == 'gemini' ? '' : null,
-        openRouterApiKey: providerId == 'openrouter' ? '' : null,
-        groqApiKey: providerId == 'groq' ? '' : null,
-      );
-      if (!mounted) return;
-      if (providerId == 'gemini') _geminiCtrl.clear();
-      if (providerId == 'openrouter') _openRouterCtrl.clear();
-      if (providerId == 'groq') _groqCtrl.clear();
-      final name = switch (providerId) {
-        'gemini' => 'Gemini',
-        'openrouter' => 'OpenRouter',
-        _ => 'Groq',
+      final payload = <String, dynamic>{
+        if (providerId == 'gemini') 'geminiApiKey': '',
+        if (providerId == 'groq') 'groqApiKey': '',
+        if (providerId == 'openrouter') 'openRouterApiKey': '',
       };
+      final updatedJson = await widget.connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/config',
+        creds: creds,
+        payload: payload,
+      );
+      await _persistLocalSecureKey(providerId, '');
+      if (!mounted) return;
+      if (providerId == 'gemini') {
+        _geminiCtrl.clear();
+        _localGeminiKey = '';
+        _geminiDirty = false;
+      } else if (providerId == 'groq') {
+        _groqCtrl.clear();
+        _localGroqKey = '';
+        _groqDirty = false;
+      } else {
+        _openRouterCtrl.clear();
+        _localOpenRouterKey = '';
+        _openRouterDirty = false;
+      }
       setState(() {
-        _config = updated;
-        _statusMessage = '$name API Key dihapus dari PC.';
+        _applyConfigJson(updatedJson);
+        _testResults.remove(providerId);
+        _statusMessage = '${_providerDisplayName(providerId)} API Key dihapus.';
         _statusIsError = false;
       });
       await _refreshUsageOnly();
@@ -266,6 +547,107 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Future<void> _testProvider(String providerId) async {
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
+      return;
+    }
+    if (_testingProvider[providerId] == true) return;
+
+    final rawKey = switch (providerId) {
+      'gemini' => _geminiCtrl.text.trim(),
+      'groq' => _groqCtrl.text.trim(),
+      _ => _openRouterCtrl.text.trim(),
+    };
+    final model = switch (providerId) {
+      'gemini' => _geminiModel,
+      'groq' => _groqModel,
+      _ => _openRouterModel,
+    };
+
+    HapticFeedback.selectionClick();
+    setState(() {
+      _testingProvider[providerId] = true;
+    });
+
+    try {
+      final res = await widget.connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/test-provider',
+        creds: creds,
+        payload: {
+          'provider': providerId,
+          if (rawKey.isNotEmpty) 'apiKey': rawKey,
+          if (model.isNotEmpty) 'model': model,
+        },
+        timeout: const Duration(seconds: 20),
+      );
+      if (!mounted) return;
+      final ok = res['ok'] == true;
+      final latency = res['latencyMs'] is num ? (res['latencyMs'] as num).round() : null;
+      final msg = (res['message'] ?? (ok ? 'Terhubung' : 'Koneksi gagal')).toString();
+      setState(() {
+        _testResults[providerId] = _ProviderTestResult(
+          ok: ok,
+          latencyMs: latency,
+          message: msg,
+        );
+      });
+      if (ok) {
+        await _refreshUsageOnly();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testResults[providerId] = _ProviderTestResult(
+          ok: false,
+          message: e.toString().replaceFirst('CoreDeckApiException', 'HTTP'),
+        );
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _testingProvider[providerId] = false);
+      }
+    }
+  }
+
+  Future<void> _copyKey(String providerId) async {
+    final text = switch (providerId) {
+      'gemini' => _geminiCtrl.text.trim().isNotEmpty
+          ? _geminiCtrl.text.trim()
+          : _localGeminiKey,
+      'groq' =>
+        _groqCtrl.text.trim().isNotEmpty ? _groqCtrl.text.trim() : _localGroqKey,
+      _ => _openRouterCtrl.text.trim().isNotEmpty
+          ? _openRouterCtrl.text.trim()
+          : _localOpenRouterKey,
+    };
+
+    if (text.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Key ${_providerDisplayName(providerId)} belum tersimpan lokal di HP. Masukkan ulang untuk menyimpan.',
+          ),
+          duration: const Duration(milliseconds: 2200),
+        ),
+      );
+      return;
+    }
+
+    HapticFeedback.selectionClick();
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_providerDisplayName(providerId)} API Key disalin.'),
+        duration: const Duration(milliseconds: 1400),
+      ),
+    );
   }
 
   int? _remainingResetSeconds(NaraProviderUsageModel item) {
@@ -305,10 +687,26 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
   static String _providerDisplayName(String raw) {
     return switch (raw.trim().toLowerCase()) {
       'gemini' => 'Gemini',
-      'openrouter' => 'OpenRouter',
       'groq' => 'Groq',
+      'openrouter' => 'OpenRouter',
       _ => raw,
     };
+  }
+
+  String get _activeRoutingChip =>
+      _routingMode == 'smart_hybrid' ? 'smart_hybrid' : _preferredProvider;
+
+  void _selectRouting(String choice) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (choice == 'smart_hybrid') {
+        _routingMode = 'smart_hybrid';
+        _preferredProvider = 'auto';
+      } else {
+        _routingMode = 'single';
+        _preferredProvider = choice;
+      }
+    });
   }
 
   @override
@@ -318,12 +716,11 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
     final online = widget.connectionManager.status.isOnline;
-    final cfg = _config;
 
     final configuredCount = [
-      cfg?.geminiConfigured == true,
-      cfg?.openRouterConfigured == true,
-      cfg?.groqConfigured == true,
+      _hasGeminiKey,
+      _hasGroqKey,
+      _hasOpenRouterKey,
     ].where((e) => e).length;
 
     final badgeText = !online
@@ -335,12 +732,11 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         ? cs.secondary
         : (configuredCount > 0 ? cs.primary : const Color(0xFFF59E0B));
 
-    final visibleUsage = _usage.where((u) => u.configured).toList();
-    final innerSurface = isGlass
+    final hairline = isGlass
         ? (isDark
-            ? Colors.white.withValues(alpha: 0.045)
-            : Colors.white.withValues(alpha: 0.56))
-        : theme.scaffoldBackgroundColor;
+            ? Colors.white.withValues(alpha: 0.08)
+            : theme.dividerColor.withValues(alpha: 0.65))
+        : theme.dividerColor;
 
     return GlassSurface(
       enableBlur: false,
@@ -352,11 +748,11 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           // Header
           Row(
             children: [
-              Icon(Icons.key_rounded, size: 18, color: cs.primary),
+              Icon(Icons.hub_outlined, size: 18, color: cs.primary),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'API Keys & Kuota AI',
+                  'Multi-Provider AI',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
@@ -387,66 +783,11 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             ],
           ),
 
-          // Live Daily Quota Usage Panel
-          if (online && visibleUsage.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: innerSurface,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isGlass
-                      ? (isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.white.withValues(alpha: 0.72))
-                      : theme.dividerColor,
-                  width: 0.85,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.data_usage_rounded, size: 14, color: cs.primary),
-                      const SizedBox(width: 6),
-                      const Expanded(
-                        child: Text(
-                          'Kuota Harian',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  for (int i = 0; i < visibleUsage.length; i++) ...[
-                    if (i > 0) ...[
-                      const SizedBox(height: 10),
-                      Divider(
-                        height: 1,
-                        color: theme.dividerColor.withValues(alpha: 0.55),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                    _buildUsageRow(context, visibleUsage[i]),
-                  ],
-                ],
-              ),
-            ),
-          ],
+          const SizedBox(height: 14),
 
-          const SizedBox(height: 16),
-
-          // Provider Priority Selector (2x2 clean grid)
+          // Routing Mode Selector (2x2 grid: Smart Hybrid + force single provider)
           Text(
-            'Prioritas provider',
+            'Mode routing',
             style: TextStyle(
               fontSize: 12,
               color: cs.secondary,
@@ -457,17 +798,17 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           Row(
             children: [
               _ProviderOptionChip(
-                label: 'Auto',
-                selected: _selectedProvider == 'auto',
+                label: 'Smart Hybrid',
+                selected: _activeRoutingChip == 'smart_hybrid',
                 enabled: online && !_saving,
-                onTap: () => setState(() => _selectedProvider = 'auto'),
+                onTap: () => _selectRouting('smart_hybrid'),
               ),
               const SizedBox(width: 8),
               _ProviderOptionChip(
                 label: 'Gemini',
-                selected: _selectedProvider == 'gemini',
+                selected: _activeRoutingChip == 'gemini',
                 enabled: online && !_saving,
-                onTap: () => setState(() => _selectedProvider = 'gemini'),
+                onTap: () => _selectRouting('gemini'),
               ),
             ],
           ),
@@ -475,80 +816,110 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           Row(
             children: [
               _ProviderOptionChip(
-                label: 'OpenRouter',
-                selected: _selectedProvider == 'openrouter',
+                label: 'Groq',
+                selected: _activeRoutingChip == 'groq',
                 enabled: online && !_saving,
-                onTap: () => setState(() => _selectedProvider = 'openrouter'),
+                onTap: () => _selectRouting('groq'),
               ),
               const SizedBox(width: 8),
               _ProviderOptionChip(
-                label: 'Groq',
-                selected: _selectedProvider == 'groq',
+                label: 'OpenRouter',
+                selected: _activeRoutingChip == 'openrouter',
                 enabled: online && !_saving,
-                onTap: () => setState(() => _selectedProvider = 'groq'),
+                onTap: () => _selectRouting('openrouter'),
               ),
             ],
           ),
 
-          const SizedBox(height: 16),
-
-          // 1. Gemini API Key
-          _buildKeyField(
-            context,
-            title: 'Gemini (Live Voice & Vision)',
-            controller: _geminiCtrl,
-            configured: cfg?.geminiConfigured == true,
-            hint: cfg?.geminiKeyHint,
-            placeholder: 'Key AQ... atau AIza...',
-            icon: Icons.graphic_eq_rounded,
-            obscure: _obscureGemini,
-            enabled: online && !_saving,
-            onToggleObscure: () =>
-                setState(() => _obscureGemini = !_obscureGemini),
-            onClearKey: online && !_saving && cfg?.geminiConfigured == true
-                ? () => _clearKey('gemini')
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text(
+              'Auto-Fallback',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              'Pindah otomatis ke provider cadangan saat limit atau error.',
+              style: TextStyle(fontSize: 11.5, color: cs.secondary),
+            ),
+            value: _autoFallback,
+            onChanged: online && !_saving
+                ? (v) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _autoFallback = v);
+                  }
                 : null,
+          ),
+
+          Divider(height: 18, color: hairline),
+
+          // 1. Gemini Card
+          _buildProviderCard(
+            context,
+            providerId: 'gemini',
+            title: 'Gemini',
+            subtitle: 'Live Voice & Vision',
+            icon: Icons.graphic_eq_rounded,
+            controller: _geminiCtrl,
+            configured: _hasGeminiKey,
+            keyHint: _geminiKeyHint,
+            placeholder: 'AIza... atau AQ...',
+            obscure: _obscureGemini,
+            onToggleObscure: () => setState(() => _obscureGemini = !_obscureGemini),
+            onKeyChanged: () => setState(() => _geminiDirty = true),
+            selectedModel: _geminiModel,
+            models: _geminiModels,
+            onModelChanged: (m) => setState(() => _geminiModel = m),
+            usage: _usageByProvider['gemini'],
+            enabled: online && !_saving,
           ),
 
           const SizedBox(height: 12),
 
-          // 2. OpenRouter API Key
-          _buildKeyField(
+          // 2. Groq Card
+          _buildProviderCard(
             context,
-            title: 'OpenRouter (Model :free)',
-            controller: _openRouterCtrl,
-            configured: cfg?.openRouterConfigured == true,
-            hint: cfg?.openRouterKeyHint,
-            placeholder: 'Key sk-or-...',
-            icon: Icons.hub_outlined,
-            obscure: _obscureOpenRouter,
+            providerId: 'groq',
+            title: 'Groq',
+            subtitle: 'Fast Text & Routing',
+            icon: Icons.bolt_rounded,
+            controller: _groqCtrl,
+            configured: _hasGroqKey,
+            keyHint: _groqKeyHint,
+            placeholder: 'gsk_...',
+            obscure: _obscureGroq,
+            onToggleObscure: () => setState(() => _obscureGroq = !_obscureGroq),
+            onKeyChanged: () => setState(() => _groqDirty = true),
+            selectedModel: _groqModel,
+            models: _groqModels,
+            onModelChanged: (m) => setState(() => _groqModel = m),
+            usage: _usageByProvider['groq'],
             enabled: online && !_saving,
+          ),
+
+          const SizedBox(height: 12),
+
+          // 3. OpenRouter Card
+          _buildProviderCard(
+            context,
+            providerId: 'openrouter',
+            title: 'OpenRouter',
+            subtitle: 'Model :free',
+            icon: Icons.alt_route_rounded,
+            controller: _openRouterCtrl,
+            configured: _hasOpenRouterKey,
+            keyHint: _openRouterKeyHint,
+            placeholder: 'sk-or-...',
+            obscure: _obscureOpenRouter,
             onToggleObscure: () =>
                 setState(() => _obscureOpenRouter = !_obscureOpenRouter),
-            onClearKey:
-                online && !_saving && cfg?.openRouterConfigured == true
-                    ? () => _clearKey('openrouter')
-                    : null,
-          ),
-
-          const SizedBox(height: 12),
-
-          // 3. Groq API Key
-          _buildKeyField(
-            context,
-            title: 'Groq (Fast Text & Routing)',
-            controller: _groqCtrl,
-            configured: cfg?.groqConfigured == true,
-            hint: cfg?.groqKeyHint,
-            placeholder: 'Key gsk_...',
-            icon: Icons.bolt_rounded,
-            obscure: _obscureGroq,
+            onKeyChanged: () => setState(() => _openRouterDirty = true),
+            selectedModel: _openRouterModel,
+            models: _openRouterModels,
+            onModelChanged: (m) => setState(() => _openRouterModel = m),
+            usage: _usageByProvider['openrouter'],
             enabled: online && !_saving,
-            onToggleObscure: () =>
-                setState(() => _obscureGroq = !_obscureGroq),
-            onClearKey: online && !_saving && cfg?.groqConfigured == true
-                ? () => _clearKey('groq')
-                : null,
           ),
 
           if (_statusMessage != null) ...[
@@ -597,7 +968,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Terenkripsi HMAC, tersimpan lokal di Windows DPAPI.',
+                  'Key tersimpan di Android Keystore & PC Windows DPAPI.',
                   style: TextStyle(color: cs.secondary, fontSize: 11),
                 ),
               ),
@@ -652,7 +1023,284 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     );
   }
 
-  Widget _buildUsageRow(BuildContext context, NaraProviderUsageModel item) {
+  Widget _buildProviderCard(
+    BuildContext context, {
+    required String providerId,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required TextEditingController controller,
+    required bool configured,
+    required String? keyHint,
+    required String placeholder,
+    required bool obscure,
+    required VoidCallback onToggleObscure,
+    required VoidCallback onKeyChanged,
+    required String selectedModel,
+    required List<String> models,
+    required ValueChanged<String> onModelChanged,
+    required NaraProviderUsageModel? usage,
+    required bool enabled,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
+    final isTesting = _testingProvider[providerId] == true;
+    final testRes = _testResults[providerId];
+
+    final safeModels = models.contains(selectedModel)
+        ? models
+        : [selectedModel, ...models];
+
+    final innerSurface = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Colors.white.withValues(alpha: 0.56))
+        : theme.scaffoldBackgroundColor;
+    final innerBorder = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.09)
+            : Colors.white.withValues(alpha: 0.78))
+        : theme.dividerColor;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: innerSurface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: innerBorder, width: 0.9),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Provider Header
+          Row(
+            children: [
+              Icon(icon, size: 16, color: configured ? cs.primary : cs.secondary),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: cs.secondary),
+                    ),
+                  ],
+                ),
+              ),
+              if (configured)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    keyHint != null && keyHint.isNotEmpty ? keyHint : 'Aktif',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontFamily: keyHint != null && keyHint.isNotEmpty ? 'monospace' : null,
+                      fontWeight: FontWeight.w600,
+                      color: cs.primary,
+                    ),
+                  ),
+                ),
+              if (enabled && configured) ...[
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: 'Hapus API Key',
+                  child: TactilePress(
+                    onTap: () => _clearKey(providerId),
+                    pressedScale: 0.90,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 16,
+                        color: cs.error,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+
+          const SizedBox(height: 10),
+
+          // Masked API Key Field + Show/Hide + Copy
+          TextField(
+            controller: controller,
+            enabled: enabled,
+            obscureText: obscure,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace'),
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 10,
+              ),
+              hintText: configured
+                  ? 'Tersimpan di PC (isi untuk ganti)'
+                  : placeholder,
+              hintStyle: TextStyle(
+                color: cs.secondary,
+                fontSize: 12,
+                fontFamily: null,
+              ),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: obscure ? 'Tampilkan' : 'Sembunyikan',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 17,
+                    ),
+                    onPressed: onToggleObscure,
+                  ),
+                  IconButton(
+                    tooltip: 'Salin API Key',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    onPressed: () => _copyKey(providerId),
+                  ),
+                ],
+              ),
+            ),
+            onChanged: (_) => onKeyChanged(),
+          ),
+
+          const SizedBox(height: 8),
+
+          // Model Dropdown + Test Connection button
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  initialValue: selectedModel,
+                  isExpanded: true,
+                  isDense: true,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                  ),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  items: [
+                    for (final m in safeModels)
+                      DropdownMenuItem<String>(
+                        value: m,
+                        child: Text(
+                          m,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
+                  onChanged: enabled
+                      ? (v) {
+                          if (v != null) {
+                            HapticFeedback.selectionClick();
+                            onModelChanged(v);
+                          }
+                        }
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                onPressed: enabled && !isTesting && (configured || controller.text.trim().isNotEmpty)
+                    ? () => _testProvider(providerId)
+                    : null,
+                child: isTesting
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: cs.primary,
+                        ),
+                      )
+                    : const Text('Test', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+
+          // Live Test Result Feedback
+          if (testRes != null) ...[
+            const SizedBox(height: 7),
+            Row(
+              children: [
+                Icon(
+                  testRes.ok
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.error_outline_rounded,
+                  size: 13.5,
+                  color: testRes.ok ? cs.primary : cs.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    testRes.latencyMs != null
+                        ? '${testRes.message} (${testRes.latencyMs}ms)'
+                        : testRes.message,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: testRes.ok ? cs.primary : cs.error,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+
+          // Per-provider Usage % Bar + Token Counter + Reset Countdown
+          if (usage != null && (usage.configured || configured)) ...[
+            const SizedBox(height: 10),
+            _buildUsageStrip(context, usage),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUsageStrip(BuildContext context, NaraProviderUsageModel item) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final pct = item.usedPercent.clamp(0.0, 100.0);
@@ -671,12 +1319,13 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
           children: [
             Expanded(
               child: Text(
-                _providerDisplayName(item.provider),
+                tokenStats,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: cs.secondary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -684,7 +1333,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             Text(
               '${pct.round()}%',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11,
                 fontWeight: FontWeight.w600,
                 color: barColor,
                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -692,199 +1341,45 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             ),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 5),
         ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: LinearProgressIndicator(
             value: (pct / 100.0).clamp(0.0, 1.0),
-            minHeight: 5,
-            backgroundColor: theme.dividerColor.withValues(alpha: 0.5),
+            minHeight: 4.5,
+            backgroundColor: theme.dividerColor.withValues(alpha: 0.45),
             valueColor: AlwaysStoppedAnimation<Color>(barColor),
           ),
         ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                tokenStats,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: cs.secondary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-            if (resetSec != null) ...[
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.schedule_rounded, size: 12, color: cs.secondary),
-                  const SizedBox(width: 3),
-                  Text(
-                    'Reset ${_formatCountdown(resetSec)}',
+        if (resetSec != null || item.remainingLabel.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              if (item.remainingLabel.isNotEmpty)
+                Expanded(
+                  child: Text(
+                    item.remainingLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: cs.onSurface.withValues(alpha: 0.80),
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                    style: TextStyle(fontSize: 10.5, color: cs.secondary),
                   ),
-                ],
-              ),
-            ] else if (item.remainingLabel.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  item.remainingLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: cs.secondary),
-                ),
-              ),
-            ],
-          ],
-        ),
-        if (item.detail != null && item.detail!.trim().isNotEmpty) ...[
-          const SizedBox(height: 3),
-          Text(
-            item.detail!.trim(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              color: cs.secondary.withValues(alpha: 0.85),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildKeyField(
-    BuildContext context, {
-    required String title,
-    required TextEditingController controller,
-    required bool configured,
-    required String? hint,
-    required String placeholder,
-    required IconData icon,
-    required bool obscure,
-    required bool enabled,
-    required VoidCallback onToggleObscure,
-    required VoidCallback? onClearKey,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildKeyHeader(
-          context,
-          title: title,
-          configured: configured,
-          hint: hint,
-          onClear: onClearKey,
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          enabled: enabled,
-          obscureText: obscure,
-          autocorrect: false,
-          enableSuggestions: false,
-          style: const TextStyle(fontSize: 13),
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: configured
-                ? 'Ganti key (${hint ?? "tersimpan"})'
-                : placeholder,
-            hintStyle: TextStyle(color: cs.secondary, fontSize: 12),
-            prefixIcon: Icon(icon, size: 17, color: cs.secondary),
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (controller.text.isNotEmpty)
-                  IconButton(
-                    tooltip: 'Bersihkan teks',
-                    icon: const Icon(Icons.close_rounded, size: 17),
-                    onPressed: () => setState(() => controller.clear()),
+                )
+              else
+                const Spacer(),
+              if (resetSec != null) ...[
+                Icon(Icons.schedule_rounded, size: 11.5, color: cs.secondary),
+                const SizedBox(width: 3),
+                Text(
+                  'Reset ${_formatCountdown(resetSec)}',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface.withValues(alpha: 0.80),
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                IconButton(
-                  tooltip: obscure ? 'Tampilkan' : 'Sembunyikan',
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                    size: 18,
-                  ),
-                  onPressed: onToggleObscure,
                 ),
               ],
-            ),
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildKeyHeader(
-    BuildContext context, {
-    required String title,
-    required bool configured,
-    required String? hint,
-    required VoidCallback? onClear,
-  }) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: cs.onSurface,
-            ),
-          ),
-        ),
-        if (configured && hint != null && hint.isNotEmpty) ...[
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: cs.primary.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              hint,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                fontWeight: FontWeight.w600,
-                color: cs.primary,
-              ),
-            ),
-          ),
-        ],
-        if (onClear != null) ...[
-          const SizedBox(width: 4),
-          TactilePress(
-            onTap: onClear,
-            pressedScale: 0.90,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(Icons.delete_outline_rounded, size: 16, color: cs.error),
-            ),
+            ],
           ),
         ],
       ],
