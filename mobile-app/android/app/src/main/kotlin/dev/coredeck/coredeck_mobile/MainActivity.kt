@@ -18,6 +18,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -222,6 +223,10 @@ class MainActivity : FlutterActivity() {
                     val enabled = call.argument<Boolean>("enabled") == true
                     val ok = setWifiLowLatencyLockEnabled(enabled)
                     result.success(ok)
+                }
+
+                "getThermalStatus" -> {
+                    result.success(readThermalStatusLabel())
                 }
 
                 "saveToGallery" -> {
@@ -675,6 +680,25 @@ class MainActivity : FlutterActivity() {
         // Strictly foreground-only offline wake word: stop mic capture immediately on background
         offlineWakeWord?.stop()
         super.onPause()
+    }
+
+    private fun readThermalStatusLabel(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "unsupported"
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return "unknown"
+            when (pm.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> "none"
+                PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+                PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+                PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+                else -> "unknown"
+            }
+        } catch (_: Throwable) {
+            "unknown"
+        }
     }
 
     private fun setWifiLowLatencyLockEnabled(enabled: Boolean): Boolean {

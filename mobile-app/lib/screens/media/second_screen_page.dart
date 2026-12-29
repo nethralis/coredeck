@@ -530,6 +530,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   String _perfSummary = '';
   double? _lastDecodeMs;
   int _lastDecodeDrop = 0;
+  bool _wifiLockHeld = false;
+  int _rxBytesWindow = 0;
+  DateTime _rxWindowStart = DateTime.now();
+  final List<Map<String, dynamic>> _latencyLogBuffer = [];
+  bool _flushingLatencyLog = false;
   Size _lastViewportSize = Size.zero;
   Uint8List? _currentJpegFrame;
 
@@ -585,21 +590,38 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
     unawaited(_refreshSmartContext());
 
-    NativeMediaBridge.setWifiLowLatencyLock(true);
+    unawaited(
+      NativeMediaBridge.setWifiLowLatencyLock(true).then((held) {
+        _wifiLockHeld = held;
+      }),
+    );
     NativeMediaBridge.setCallbacks(
       onDecodeError: _handleH264DecodeError,
       onDecodeStats: (stats) {
         if (!mounted) return;
         final decMs = (stats['avgDecodeMs'] is num) ? (stats['avgDecodeMs'] as num).toDouble() : null;
         final drop = (stats['droppedFrames'] is int) ? stats['droppedFrames'] as int : 0;
+        final qDepth = (stats['queueDepth'] is int) ? stats['queueDepth'] as int : 0;
         final fps = (stats['decodedFps'] is num) ? (stats['decodedFps'] as num).toDouble() : null;
+        final now = DateTime.now();
+        final elapsedMs = math.max(1, now.difference(_rxWindowStart).inMilliseconds);
+        final bitrateKbps = (_rxBytesWindow * 8.0) / elapsedMs;
+        _rxBytesWindow = 0;
+        _rxWindowStart = now;
         setState(() {
           _lastDecodeMs = decMs;
           _lastDecodeDrop = drop;
         });
+        unawaited(_recordClientLatencySample(
+          pingMs: widget.connectionManager.status.latencyMs,
+          decodeMs: decMs,
+          queueDepth: qDepth,
+          droppedFrames: drop,
+          bitrateKbps: bitrateKbps,
+        ));
         debugPrint(
           '[CoreDeck Monitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
-          'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop',
+          'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop q=$qDepth kbps=${bitrateKbps.toStringAsFixed(0)}',
         );
       },
       onRequestIdr: () {
@@ -747,8 +769,56 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _pushVideoBoundsToNara(safeVideo, forceNotify: forceNotify);
   }
 
+  Future<void> _recordClientLatencySample({
+    required int? pingMs,
+    required double? decodeMs,
+    required int queueDepth,
+    required int droppedFrames,
+    required double bitrateKbps,
+  }) async {
+    final thermal = await NativeMediaBridge.getThermalStatus();
+    if (!mounted) return;
+    _latencyLogBuffer.add({
+      'pingMs': pingMs ?? -1,
+      'decodeMs': decodeMs != null ? double.parse(decodeMs.toStringAsFixed(1)) : -1,
+      'queueDepth': queueDepth,
+      'droppedFrames': droppedFrames,
+      'bitrateKbps': bitrateKbps.round(),
+      'wifiLock': _wifiLockHeld,
+      'thermalStatus': thermal,
+      'transport': widget.connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan',
+    });
+    if (_latencyLogBuffer.length >= 3) {
+      await _flushClientLatencyBatch();
+    }
+  }
+
+  Future<void> _flushClientLatencyBatch() async {
+    if (_flushingLatencyLog || _latencyLogBuffer.isEmpty) return;
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) return;
+    _flushingLatencyLog = true;
+    final batch = List<Map<String, dynamic>>.from(_latencyLogBuffer);
+    _latencyLogBuffer.clear();
+    try {
+      await widget.connectionManager.apiClient.signedPost(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/debug/client-latency',
+        creds: creds,
+        payload: {'samples': batch},
+        timeout: const Duration(seconds: 3),
+      );
+    } catch (_) {
+      // Best-effort telemetry; never block or interrupt Monitor streaming.
+    } finally {
+      _flushingLatencyLog = false;
+    }
+  }
+
   @override
   void dispose() {
+    unawaited(_flushClientLatencyBatch());
     _endMonitorAltTab();
     widget.jarvisController?.monitorSwitchRequest.removeListener(_onJarvisMonitorSwitch);
     widget.jarvisController?.activeVideoBounds.value = null;
@@ -1292,6 +1362,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           if (event is Uint8List || event is List<int>) {
             final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
             if (bytes.length < 4) return;
+            _rxBytesWindow += bytes.length;
 
             final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
             if (isJpeg) {

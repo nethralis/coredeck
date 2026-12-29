@@ -1,16 +1,19 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.19.0';
+const EXTENSION_VERSION = '0.19.1';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
 const KEEPALIVE_PING_MS = 16000;
 const STALE_PONG_THRESHOLD_MS = 45000;
+const SW_STARTED_AT = Date.now();
 
 let ws = null;
 let reconnectTimer = null;
 let keepAliveInterval = null;
 let reconnectAttempts = 0;
 let lastActivityTs = Date.now();
+let lastPongTs = Date.now();
+let lastExecFrameStats = { ok: 0, failed: 0 };
 let currentState = { connected: false, lastError: null, browserName: 'Helium / Chromium' };
 
 function detectBrowserName() {
@@ -101,8 +104,12 @@ async function connectWs() {
       return;
     }
 
-    if (msg?.type === 'pong') return;
+    if (msg?.type === 'pong') {
+      lastPongTs = Date.now();
+      return;
+    }
     if (msg?.type === 'ping') {
+      lastPongTs = Date.now();
       try {
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
@@ -118,6 +125,7 @@ async function connectWs() {
 
     // Special instant-response handler so reload never drops/refreshes tabs and replies before reloading
     if (command === 'reload_extension') {
+      sendExtLog({ reqId, command, ok: true, durationMs: 0, framesOk: 0, framesFailed: 0 });
       sendResponse(reqId, { ok: true, message: 'Extension reloading...' }, msg?.id);
       setTimeout(() => {
         try { chrome.runtime.reload(); } catch (_) {}
@@ -125,11 +133,31 @@ async function connectWs() {
       return;
     }
 
+    const cmdStartTs = Date.now();
+    lastExecFrameStats = { ok: 0, failed: 0 };
     try {
       const result = await withTimeout(handleCommand(command, payload), COMMAND_TIMEOUT_MS);
+      sendExtLog({
+        reqId,
+        command,
+        ok: true,
+        durationMs: Date.now() - cmdStartTs,
+        framesOk: lastExecFrameStats.ok,
+        framesFailed: lastExecFrameStats.failed
+      });
       sendResponse(reqId, { ok: true, ...result }, msg?.id);
     } catch (err) {
-      sendResponse(reqId, { ok: false, error: err?.message || String(err) }, msg?.id);
+      const errText = err?.message || String(err);
+      sendExtLog({
+        reqId,
+        command,
+        ok: false,
+        durationMs: Date.now() - cmdStartTs,
+        framesOk: lastExecFrameStats.ok,
+        framesFailed: lastExecFrameStats.failed,
+        error: errText
+      });
+      sendResponse(reqId, { ok: false, error: errText }, msg?.id);
     }
   };
 
@@ -142,6 +170,25 @@ async function connectWs() {
     currentState = { ...currentState, connected: false };
     scheduleReconnect(false);
   };
+}
+
+function sendExtLog(entry) {
+  try {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    ws.send(JSON.stringify({
+      type: 'ext_log',
+      reqId: entry.reqId || '-',
+      command: entry.command || '-',
+      ok: entry.ok !== false,
+      durationMs: Math.max(0, Number(entry.durationMs || 0)),
+      framesOk: Number(entry.framesOk || 0),
+      framesFailed: Number(entry.framesFailed || 0),
+      swAgeMs: Math.max(0, now - SW_STARTED_AT),
+      lastPongMs: Math.max(0, now - lastPongTs),
+      error: entry.error ? String(entry.error).slice(0, 160) : undefined
+    }));
+  } catch (_) {}
 }
 
 function withTimeout(promise, ms) {
@@ -337,17 +384,26 @@ async function execAllFramesSafe(tabId, func, args = []) {
           )
         );
         const merged = [];
+        let okCount = 0;
+        let failCount = 0;
         for (let i = 0; i < settled.length; i++) {
           const item = settled[i];
           if (item.status === 'fulfilled' && Array.isArray(item.value)) {
+            okCount++;
             for (const r of item.value) {
               if (r && r.result && typeof r.result === 'object') {
                 r.result.frameId = validFrames[i].frameId;
               }
               merged.push(r);
             }
+          } else {
+            failCount++;
           }
         }
+        lastExecFrameStats = {
+          ok: lastExecFrameStats.ok + okCount,
+          failed: lastExecFrameStats.failed + failCount
+        };
         if (merged.length > 0) return merged;
       }
     } catch (_) {

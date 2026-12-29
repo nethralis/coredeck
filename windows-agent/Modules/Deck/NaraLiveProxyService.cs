@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CoreDeck.Agent.Core.Network;
+using CoreDeck.Agent.Core.Diagnostics;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.Apps;
@@ -455,7 +456,7 @@ public sealed class NaraLiveProxyService
             var path = GetLiveLogPath();
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var safe = message.Replace('\r', ' ').Replace('\n', ' ');
+            var safe = CoreDeckDiagnosticsLogger.Redact(message);
             var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {safe}{Environment.NewLine}";
             lock (LiveLogGate)
             {
@@ -1130,11 +1131,11 @@ public sealed class NaraLiveProxyService
                             {
                                 RecordRollingTurn(lastUserUtterance, lastAssistantOutput);
                             }
+                            var finishedRounds = Interlocked.Exchange(ref turnToolRounds, 0);
                             lastUserUtterance = null;
                             lastAssistantOutput = string.Empty;
                             Volatile.Write(ref holdTurnActive, 0);
-                            Interlocked.Exchange(ref turnToolRounds, 0);
-                            AppendLiveLog($"[{sessionId}] TURN_COMPLETE");
+                            AppendLiveLog($"[{sessionId}] STATE_TRANSITION to=ready reason=turn_complete toolRounds={finishedRounds}");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
                                 type = "turn_complete",
@@ -1149,12 +1150,18 @@ public sealed class NaraLiveProxyService
                         fcs.ValueKind == JsonValueKind.Array)
                     {
                         var round = Interlocked.Increment(ref turnToolRounds);
+                        var turnId = $"{sessionId}-r{round}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 100000}";
                         var responses = new List<object>();
                         foreach (var fc in fcs.EnumerateArray())
                         {
                             var callId = fc.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                            var reqId = string.IsNullOrWhiteSpace(callId) ? Guid.NewGuid().ToString("N")[..8] : callId;
                             var name = fc.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                             JsonElement? args = fc.TryGetProperty("args", out var argsEl) ? argsEl.Clone() : null;
+                            var argsSnippet = args.HasValue
+                                ? CoreDeckDiagnosticsLogger.TrimSnippet(args.Value.GetRawText(), 140)
+                                : "{}";
+                            var toolSw = Stopwatch.StartNew();
 
                             bool ok;
                             string summary;
@@ -1165,7 +1172,7 @@ public sealed class NaraLiveProxyService
                                 summary = sessionIsEn
                                     ? "Ignored background noise or unclear speech — did not execute tool."
                                     : "Suara tidak jelas atau noise latar — aksi dibatalkan demi keamanan.";
-                                AppendLiveLog($"[{sessionId}] TOOL_BLOCKED_NOISE name={name} utterance=\"{lastUserUtterance}\"");
+                                AppendLiveLog($"[{sessionId}] TOOL_BLOCKED_NOISE turnId={turnId} reqId={reqId} name={name} utterance=\"{CoreDeckDiagnosticsLogger.TrimSnippet(lastUserUtterance, 80)}\"");
                             }
                             else if (round > NaraAssistantService.MaxAdaptiveSteps)
                             {
@@ -1185,7 +1192,8 @@ public sealed class NaraLiveProxyService
                                     lastUserUtterance: lastUserUtterance);
                             }
 
-                            AppendLiveLog($"[{sessionId}] TOOL_CALL round={round} name={name} id={callId} ok={ok} summary=\"{summary}\"");
+                            var resultSnippet = CoreDeckDiagnosticsLogger.TrimSnippet(summary, 180);
+                            AppendLiveLog($"[{sessionId}] TOOL_CALL turnId={turnId} reqId={reqId} round={round} name={name} ms={toolSw.ElapsedMilliseconds} ok={ok} args={argsSnippet} result=\"{resultSnippet}\"");
 
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {
@@ -2650,16 +2658,19 @@ public sealed class NaraLiveProxyService
                                  ?? _nara?.TryMatchCachedScanElement("Video", 0, fg);
                     if (cached is { Found: true } && _touch is not null)
                     {
+                        AppendLiveLog($"[fallback] VISION_FALLBACK tool=player_control action={action} via=scan_cache x={cached.X:0.00} y={cached.Y:0.00}");
                         _touch.InjectTouch(0, "tap", cached.X, cached.Y);
                         return (true, isEn ? "Toggled playback on the player." : "Udah gue klik player-nya ya.");
                     }
                     if (_touch is not null)
                     {
+                        AppendLiveLog($"[fallback] VISION_FALLBACK tool=player_control action={action} via=center_tap");
                         _touch.InjectTouch(0, "tap", 0.50, 0.48);
                         return (true, isEn ? "Clicked the center of the player." : "Udah gue klik tengah player-nya.");
                     }
                     if (_input.SendKeyCombo(new[] { "SPACE" }))
                     {
+                        AppendLiveLog($"[fallback] VISION_FALLBACK tool=player_control action={action} via=space_key");
                         return (true, isEn ? "Pressed Space to toggle playback." : "Udah gue pencet Space buat play/pause.");
                     }
                 }

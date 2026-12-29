@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../core/auto_hide_tab_prefs.dart';
 import '../core/connection_manager.dart';
@@ -52,10 +54,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.19.0';
-  static const String _appBuildLabel = 'v0.19.0 (build 36)';
+  static const String _appVersion = '0.19.1';
+  static const String _appBuildLabel = 'v0.19.1 (build 37)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
+  bool _exportingDebugLogs = false;
 
   late final TabController _tabController;
   late AppThemePreset _selectedPreset;
@@ -1385,7 +1388,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'CoreDeck v0.18.0',
+                      'CoreDeck v$_appVersion',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1478,11 +1481,77 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ],
                 ],
               ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('settings_export_debug_log_btn'),
+                  onPressed: (_exportingDebugLogs || !widget.connectionManager.status.isOnline)
+                      ? null
+                      : _exportDebugLogs,
+                  icon: _exportingDebugLogs
+                      ? SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: accent,
+                          ),
+                        )
+                      : const Icon(Icons.bug_report_outlined, size: 17),
+                  label: Text(
+                    _exportingDebugLogs ? 'Menyiapkan Log ZIP...' : 'Export Debug Log',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
       ],
     );
+  }
+
+  Future<void> _exportDebugLogs() async {
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('PC sedang offline, tidak bisa export log.')),
+        );
+      }
+      return;
+    }
+
+    setState(() => _exportingDebugLogs = true);
+    try {
+      final zipBytes = await widget.connectionManager.apiClient.signedGetBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/debug/logs/export',
+        creds: creds,
+        timeout: const Duration(seconds: 12),
+      );
+      final tempDir = await getTemporaryDirectory();
+      final ts = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
+      final file = File('${tempDir.path}/coredeck-debug-v$_appVersion-$ts.zip');
+      await file.writeAsBytes(zipBytes, flush: true);
+
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/zip')],
+        subject: 'CoreDeck Debug Log v$_appVersion',
+        text: 'CoreDeck v$_appVersion Debug Logs (200 baris terakhir, semua secret sudah di-redact).',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal export debug log: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingDebugLogs = false);
+    }
   }
 }
 

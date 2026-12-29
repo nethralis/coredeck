@@ -440,12 +440,14 @@ class H264SurfaceDecoder(
             ),
         )
 
+        val qDepth = synchronized(queueLock) { pendingFrames.size }
         onStats?.invoke(
             mapOf(
                 "decodedFps" to Math.round(fps * 10.0) / 10.0,
                 "avgDecodeMs" to Math.round(avgDecodeMs * 10.0) / 10.0,
                 "avgQueueMs" to Math.round(avgQueueMs * 10.0) / 10.0,
                 "droppedFrames" to dropped,
+                "queueDepth" to qDepth,
             ),
         )
 

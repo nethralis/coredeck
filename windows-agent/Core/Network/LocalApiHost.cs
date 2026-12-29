@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using CoreDeck.Agent.Core.Diagnostics;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.Apps;
@@ -25,7 +26,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.19.0";
+    public const string AgentVersion = "0.19.1";
     public const int MaxControlMessageBytes = 64 * 1024;
 
     private readonly DpapiSecretStore _secretStore;
@@ -185,6 +186,28 @@ public sealed class LocalApiHost : IAsyncDisposable
 
             await DisconnectClientSocketsAsync(clientId);
             return Results.Ok(new { ok = true, revokedClientId = clientId });
+        });
+
+        // Unified debug logging: Android client latency batch + redacted ZIP export (last 200 lines/file)
+        app.MapPost("/api/v1/debug/client-latency", async (HttpContext ctx) =>
+        {
+            try
+            {
+                using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
+                var count = CoreDeckDiagnosticsLogger.AppendClientLatencyBatch(doc.RootElement);
+                return Results.Ok(new { ok = true, written = count });
+            }
+            catch
+            {
+                return Results.BadRequest(new { ok = false, error = "invalid_payload" });
+            }
+        });
+
+        app.MapGet("/api/v1/debug/logs/export", () =>
+        {
+            var zipBytes = CoreDeckDiagnosticsLogger.BuildExportZipBytes(AgentVersion, maxLinesPerFile: 200);
+            var fileName = $"coredeck-debug-v{AgentVersion}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip";
+            return Results.File(zipBytes, "application/zip", fileName);
         });
 
         // Protected bidirectional control WebSocket
