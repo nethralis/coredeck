@@ -344,8 +344,13 @@ public sealed class BrowserBridgeService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _pendingRpcs.TryRemove(reqId, out _);
-            // Retry once if the socket went stale/closed or timed out on a dead connection
-            var allowRetry = !string.Equals(command, "reload_extension", StringComparison.OrdinalIgnoreCase)
+            // Fast media/click commands fail fast (2.5-3s) so Nara can immediately auto-fallback
+            // to Vision SCAN_CACHE / center click / Space key in the same turn without stacking retries.
+            var isFastMediaCmd = string.Equals(command, "player_control", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(command, "skip_ad", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(command, "click_element", StringComparison.OrdinalIgnoreCase);
+            var allowRetry = !isFastMediaCmd
+                             && !string.Equals(command, "reload_extension", StringComparison.OrdinalIgnoreCase)
                              && !string.Equals(command, "whatsapp_send", StringComparison.OrdinalIgnoreCase);
             return (false, null, "Browser Extension timeout merespons perintah.", allowRetry, ws);
         }

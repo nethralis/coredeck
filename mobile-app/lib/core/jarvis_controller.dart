@@ -2932,6 +2932,33 @@ class JarvisController extends ChangeNotifier {
                 } else {
                   if (id.isEmpty || _activeLiveActivity?.id == id) {
                     _activeLiveActivity = null;
+                    // Task finished: if Nara was waiting in ready state, arm gentle collapse now.
+                    if (_visualState == JarvisVisualState.ready &&
+                        !_isHoldRecording &&
+                        !_isHandsFreeActiveTurn &&
+                        !_liveAudioPlaying &&
+                        !_isHandlingCommand) {
+                      final keepHandsFree =
+                          _inputMode == NaraInputMode.handsFree && !_handsFreeQuickMuted;
+                      _autoCollapseTimer?.cancel();
+                      _autoCollapseTimer = Timer(
+                        Duration(milliseconds: keepHandsFree ? 1800 : 4200),
+                        () {
+                          if (!_isHoldRecording &&
+                              !_isHandsFreeActiveTurn &&
+                              !_liveAudioPlaying &&
+                              _activeLiveActivity == null &&
+                              !_isHandlingCommand &&
+                              _visualState == JarvisVisualState.ready) {
+                            if (keepHandsFree) {
+                              _collapseToIdle();
+                            } else {
+                              cancel();
+                            }
+                          }
+                        },
+                      );
+                    }
                   }
                 }
                 notifyListeners();
@@ -3038,22 +3065,27 @@ class JarvisController extends ChangeNotifier {
                     _reconcileHandsFreeMonitor();
                   }
                   _autoCollapseTimer?.cancel();
-                  _autoCollapseTimer = Timer(
-                    Duration(milliseconds: keepHandsFree ? 1800 : 5200),
-                    () {
-                      if (gen == _sessionGen &&
-                          !_isHoldRecording &&
-                          !_isHandsFreeActiveTurn &&
-                          !_liveAudioPlaying &&
-                          _visualState == JarvisVisualState.ready) {
-                        if (keepHandsFree) {
-                          _collapseToIdle();
-                        } else {
-                          cancel();
+                  // Keep active/ready state while a background task/tool is still running!
+                  if (_activeLiveActivity == null && !_isHandlingCommand) {
+                    _autoCollapseTimer = Timer(
+                      Duration(milliseconds: keepHandsFree ? 1800 : 5200),
+                      () {
+                        if (gen == _sessionGen &&
+                            !_isHoldRecording &&
+                            !_isHandsFreeActiveTurn &&
+                            !_liveAudioPlaying &&
+                            _activeLiveActivity == null &&
+                            !_isHandlingCommand &&
+                            _visualState == JarvisVisualState.ready) {
+                          if (keepHandsFree) {
+                            _collapseToIdle();
+                          } else {
+                            cancel();
+                          }
                         }
-                      }
-                    },
-                  );
+                      },
+                    );
+                  }
                 }
               } else if (type == 'live_error') {
                 final msg = (map['message'] ?? 'Koneksi Nara terputus.').toString();
@@ -3456,7 +3488,7 @@ class JarvisController extends ChangeNotifier {
       await _stt.cancel();
     } catch (_) {}
     await _stopAllSpeech();
-    _collapseToIdle();
+    _collapseToIdle(force: true);
   }
 
   Future<void> _handleFinalTranscript(
@@ -4315,7 +4347,10 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  void _collapseToIdle() {
+  void _collapseToIdle({bool force = false}) {
+    if (!force && (_activeLiveActivity != null || _isHandlingCommand)) {
+      return;
+    }
     _autoCollapseTimer?.cancel();
     _confirmTimer?.cancel();
     _followUpSilenceTimer?.cancel();

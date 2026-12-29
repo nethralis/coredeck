@@ -96,8 +96,32 @@ class _AppsScreenState extends State<AppsScreen> {
     return RefreshIndicator(
       edgeOffset: topPad,
       onRefresh: _loadQuickBadges,
-      child: ListView(
-        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
+      child: ShaderMask(
+        key: const ValueKey('apps_screen_top_feathered_mask'),
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (Rect bounds) {
+          final h = bounds.height <= 0 ? 1.0 : bounds.height;
+          final fadeStart = ((topPad - 18.0).clamp(0.0, h) / h).clamp(0.0, 0.30);
+          final fadeEnd = ((topPad + 16.0).clamp(1.0, h) / h).clamp(fadeStart + 0.02, 0.38);
+          return LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: const [
+              Colors.transparent,
+              Color(0x99FFFFFF),
+              Colors.white,
+              Colors.white,
+            ],
+            stops: [
+              0.0,
+              fadeStart + (fadeEnd - fadeStart) * 0.45,
+              fadeEnd,
+              1.0,
+            ],
+          ).createShader(bounds);
+        },
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
         children: [
           Text(
             'Integrasi Aplikasi PC',
@@ -318,6 +342,7 @@ class _AppsScreenState extends State<AppsScreen> {
             },
           ),
         ],
+      ),
       ),
     );
   }

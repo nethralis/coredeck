@@ -473,11 +473,11 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   scrolledUnderElevation: 0,
                   flexibleSpace: transparentScaffold
                       ? CoreDeckFrostedAppBarBackground(
-                          blurSigma: 16.0,
+                          blurSigma: 20.0,
                           feathered: true,
                           curtainHeight: math.max(
-                            112.0,
-                            MediaQuery.paddingOf(context).top + kToolbarHeight + 24.0,
+                            120.0,
+                            MediaQuery.paddingOf(context).top + kToolbarHeight + 30.0,
                           ),
                         )
                       : null,

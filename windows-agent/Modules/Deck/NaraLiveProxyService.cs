@@ -1631,10 +1631,20 @@ public sealed class NaraLiveProxyService
                     {
                         return (false, isEn ? "Browser extension is offline." : "Extension browser lagi offline.");
                     }
-                    var durationMs = Math.Clamp(GetInt(args, "durationMs") ?? 7000, 2500, 15000);
-                    var (ok, data, err) = await _browser.SendCommandAsync("show_som_badges", new { durationMs }, 6500, ct);
+                    var (ok, data, err) = await _browser.SendCommandAsync("show_som_badges", new { persistent = true }, 5000, ct);
                     if (!ok) return (false, err ?? (isEn ? "Failed to show numbers." : "Gagal nampilin nomor di layar."));
-                    return (true, data.HasValue ? data.Value.GetRawText() : (isEn ? "Numbers shown on screen." : "Nomor udah tampil di layar."));
+                    return (true, data.HasValue ? data.Value.GetRawText() : (isEn ? "Numbers shown on screen. Say 'hide numbers' or click × to dismiss." : "Nomor udah tampil di layar. Bilang 'matikan angka' atau klik × buat tutup."));
+                }
+
+                case "hide_screen_numbers":
+                {
+                    if (_browser is null || !_browser.IsConnected)
+                    {
+                        return (false, isEn ? "Browser extension is offline." : "Extension browser lagi offline.");
+                    }
+                    var (ok, data, err) = await _browser.SendCommandAsync("hide_som_badges", null, 4000, ct);
+                    if (!ok) return (false, err ?? (isEn ? "Failed to hide numbers." : "Gagal matiin nomor di layar."));
+                    return (true, isEn ? "Screen numbers hidden." : "Oke, nomor di layar udah dimatiin.");
                 }
 
                 case "click_numbered_element":
@@ -2624,9 +2634,78 @@ public sealed class NaraLiveProxyService
             _ => null
         };
 
-        var (ok, data, err) = await _browser.SendCommandAsync(toolName, payload, 9500, ct);
+        var isFastMediaTool = toolName is "player_control" or "skip_ad" or "click_element";
+        var cmdTimeoutMs = isFastMediaTool ? 2800 : 7500;
+        var (ok, data, err) = await _browser.SendCommandAsync(toolName, payload, cmdTimeoutMs, ct);
         if (!ok)
         {
+            // Instant same-turn auto-fallback for player_control / skip_ad / click_element
+            // (e.g., cross-origin iframe timeout or blocked DOM play) -> NEVER stall 11s and fail!
+            if (toolName == "player_control")
+            {
+                var action = (GetStr(args, "action") ?? "toggle_play").Trim().ToLowerInvariant();
+                if (action is "play" or "pause" or "toggle_play" or "resume")
+                {
+                    var cached = _nara?.TryMatchCachedScanElement("Play", 0, fg)
+                                 ?? _nara?.TryMatchCachedScanElement("Video", 0, fg);
+                    if (cached is { Found: true } && _touch is not null)
+                    {
+                        _touch.InjectTouch(0, "tap", cached.X, cached.Y);
+                        return (true, isEn ? "Toggled playback on the player." : "Udah gue klik player-nya ya.");
+                    }
+                    if (_touch is not null)
+                    {
+                        _touch.InjectTouch(0, "tap", 0.50, 0.48);
+                        return (true, isEn ? "Clicked the center of the player." : "Udah gue klik tengah player-nya.");
+                    }
+                    if (_input.SendKeyCombo(new[] { "SPACE" }))
+                    {
+                        return (true, isEn ? "Pressed Space to toggle playback." : "Udah gue pencet Space buat play/pause.");
+                    }
+                }
+                else if (action is "fullscreen" or "toggle_fullscreen")
+                {
+                    if (_input.SendKeyCombo(new[] { "F" }))
+                    {
+                        return (true, isEn ? "Toggled fullscreen." : "Udah gue toggle fullscreen.");
+                    }
+                }
+                else if (action is "mute" or "unmute" or "toggle_mute")
+                {
+                    if (_input.SendKeyCombo(new[] { "M" }))
+                    {
+                        return (true, isEn ? "Toggled mute." : "Udah gue toggle mute.");
+                    }
+                }
+                else if (action is "skip_forward" or "seek_forward" or "forward")
+                {
+                    if (_input.SendKeyCombo(new[] { "RIGHT" }))
+                    {
+                        return (true, isEn ? "Skipped forward." : "Udah gue majuin videonya.");
+                    }
+                }
+                else if (action is "skip_backward" or "seek_backward" or "backward" or "rewind")
+                {
+                    if (_input.SendKeyCombo(new[] { "LEFT" }))
+                    {
+                        return (true, isEn ? "Rewound playback." : "Udah gue mundurin videonya.");
+                    }
+                }
+            }
+            else if (toolName == "click_element")
+            {
+                var query = GetStr(args, "query") ?? GetStr(args, "text") ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(query))
+                {
+                    var cached = _nara?.TryMatchCachedScanElement(query, 0, fg);
+                    if (cached is { Found: true } && _touch is not null)
+                    {
+                        _touch.InjectTouch(0, "tap", cached.X, cached.Y);
+                        return (true, isEn ? $"Clicked {query} on screen." : $"Udah gue klik {query}.");
+                    }
+                }
+            }
+
             var errMsg = err ?? (isEn ? "Browser action couldn't run." : "Aksi di browser gagal jalan.");
             return (false, errMsg);
         }
