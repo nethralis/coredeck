@@ -148,15 +148,10 @@ class H264SurfaceDecoder(
                     (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
 
                 try {
-                    if (shouldRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        try {
-                            mcRef.releaseOutputBuffer(index, System.nanoTime())
-                        } catch (_: Throwable) {
-                            mcRef.releaseOutputBuffer(index, true)
-                        }
-                    } else {
-                        mcRef.releaseOutputBuffer(index, shouldRender)
-                    }
+                    // Use VSync-aligned immediate release (boolean render) instead of System.nanoTime(),
+                    // which can arrive 1-2ms late at SurfaceFlinger on MediaTek c2.mtk / 120Hz panels
+                    // and cause 60fps micro-stutter / visual flicker.
+                    mcRef.releaseOutputBuffer(index, shouldRender)
                 } catch (_: Throwable) {
                     attemptInPlaceRecoveryOrFail("releaseOutputBuffer failed")
                     return

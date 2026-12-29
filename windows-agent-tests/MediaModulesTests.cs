@@ -112,11 +112,11 @@ public sealed class MediaModulesTests
     [Fact]
     public void IntelQsvStreamRunner_LowLatencyH264Args_OptimizeUsbAndLanWithStrictIntelEcoPinning()
     {
-        // 1. ResolveEncodingProfile: USB ultra-thin VBV (bitrate/2) vs LAN moderate VBV (~bitrate)
+        // 1. ResolveEncodingProfile: USB QSV anti-flicker (1.0x VBV) vs USB Turbo NVENC (bitrate/2) vs LAN (2x VBV)
         var usbEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 6000, transport: "usb", turboNvenc: false);
         Assert.Equal("usb", usbEco30.Transport);
         Assert.Equal(30, usbEco30.Fps);
-        Assert.Equal(3000, usbEco30.BufSizeKbps); // bitrateKbps / 2
+        Assert.Equal(6000, usbEco30.BufSizeKbps);
         Assert.Equal(4, usbEco30.ExtraHwFrames);
         Assert.Equal("veryfast", usbEco30.QsvPreset);
         Assert.Equal("p1", usbEco30.NvencPreset);
@@ -163,9 +163,9 @@ public sealed class MediaModulesTests
         }
 
         Assert.Contains("extra_hw_frames=4", ddaUsb);
-        Assert.Contains("-low_delay_brc 1", ddaUsb);
+        Assert.DoesNotContain("-low_delay_brc", ddaUsb);
         Assert.Contains("extra_hw_frames=4", gdiUsb);
-        Assert.Contains("-low_delay_brc 1", gdiUsb);
+        Assert.DoesNotContain("-low_delay_brc", gdiUsb);
         Assert.Contains($"-b:v {usbEco30.BitrateKbps}k -maxrate {usbEco30.MaxRateKbps}k -bufsize {usbEco30.BufSizeKbps}k", ddaUsb);
         Assert.Contains("extra_hw_frames=4", ddaLan);
         Assert.DoesNotContain("-low_delay_brc", ddaLan);
