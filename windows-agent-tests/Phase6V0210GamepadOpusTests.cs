@@ -435,7 +435,7 @@ public sealed class Phase6V0210GamepadOpusTests
         Assert.Equal(AudioStreamService.OpusFrameSamplesPerChannel, decodedSamples);
 
         // 2. Service Subscribe with codec="opus" vs default Subscribe(mode) backward compatibility
-        using var svc = new AudioStreamService();
+        using var svc = new AudioStreamService(enableHardwareAudio: false);
         var (opusId, opusReader, opusStatus) = svc.Subscribe(AudioRoutingMode.Both, codec: "opus", bitrateKbps: 96);
         var (pcmId, pcmReader, pcmStatus) = svc.Subscribe(AudioRoutingMode.Both); // legacy 1-arg defaults to pcm16
         try
@@ -460,7 +460,7 @@ public sealed class Phase6V0210GamepadOpusTests
         }
 
         // 3. Safe fallback to "pcm16" if Opus encoder initialization fails
-        using var failingSvc = new AudioStreamService(opusEncoderFactory: _ => throw new InvalidOperationException("Simulated Opus init failure"));
+        using var failingSvc = new AudioStreamService(opusEncoderFactory: _ => throw new InvalidOperationException("Simulated Opus init failure"), enableHardwareAudio: false);
         var (fbId, fbReader, fbStatus) = failingSvc.Subscribe(AudioRoutingMode.Both, codec: "opus", bitrateKbps: 96);
         try
         {

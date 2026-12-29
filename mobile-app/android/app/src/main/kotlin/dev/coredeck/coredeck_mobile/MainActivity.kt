@@ -555,11 +555,13 @@ class MainActivity : FlutterActivity() {
                     val sampleRate = call.argument<Int>("sampleRate") ?: 48000
                     val channels = call.argument<Int>("channels") ?: 2
                     val encoding = call.argument<String>("encoding") ?: "pcm16"
+                    val transport = call.argument<String>("transport") ?: "lan"
                     val ok = musicAudioPlayer.start(
                         sampleRate = sampleRate,
                         channels = channels,
                         speechMode = false,
                         encoding = encoding,
+                        transport = transport,
                     )
                     result.success(ok)
                 }
@@ -700,6 +702,7 @@ class MainActivity : FlutterActivity() {
                     if (wasWakeRunning) {
                         try { Thread.sleep(45) } catch (_: Exception) {}
                     }
+                    val sampleRate = call.argument<Int>("sampleRate") ?: PhoneMicStreamer.SAMPLE_RATE
                     val streamer = PhoneMicStreamer(
                         onPcmChunk = { chunk ->
                             runOnUiThread {
@@ -720,7 +723,7 @@ class MainActivity : FlutterActivity() {
                             }
                         },
                     )
-                    val ok = streamer.start()
+                    val ok = streamer.start(sampleRate)
                     if (ok) {
                         phoneMicStreamer = streamer
                     }
@@ -731,6 +734,10 @@ class MainActivity : FlutterActivity() {
                     phoneMicStreamer?.stop()
                     phoneMicStreamer = null
                     result.success(true)
+                }
+
+                "micGetSampleRate" -> {
+                    result.success(phoneMicStreamer?.activeSampleRate() ?: PhoneMicStreamer.SAMPLE_RATE)
                 }
 
                 "micGetPreRoll" -> {

@@ -117,7 +117,7 @@ public sealed class Phase5V0200Tests
     public void AudioStreamService_BoundedQueueDropsOldestWithSmallCapacity()
     {
         Assert.InRange(AudioStreamService.SubscriberQueueCapacity, 2, 6);
-        using var svc = new AudioStreamService();
+        using var svc = new AudioStreamService(enableHardwareAudio: false);
         var (subId, reader, _) = svc.Subscribe(AudioRoutingMode.Both);
         try
         {

@@ -197,6 +197,9 @@ public static class IntelQsvStreamRunner
             else
             {
                 // USB Intel QSV anti-flicker tuning: 1.35x maxrate, 1.25x VBV bufsize, 1.0s GOP.
+                // Live Intel UHD 630 benchmark confirmed ExtraHwFrames=4 (and 8 for vpp_qsv) is optimal:
+                // extra_hw_frames is GPU surface pool capacity (not encode delay since -async_depth 1 -bf 0
+                // MaxDecFrameBuffering=1), whereas lowering to 2 slightly throttled 1080p60 vpp_qsv (55-56fps vs 58fps).
                 var maxRate = Math.Max(clampedBitrate + 1000, (int)Math.Round(clampedBitrate * 1.35));
                 var bufSize = Math.Max(2000, (int)Math.Round(clampedBitrate * 1.25));
                 return new StreamEncodingProfile(
@@ -1681,12 +1684,18 @@ public static class IntelQsvStreamRunner
         double AvgSendMs,
         double AvgFrameKb,
         int SentFrames,
-        int DroppedFrames);
+        int DroppedFrames,
+        string VideoTransport = UdpVideoTransport.TransportWsTcp,
+        int? UdpPort = null,
+        string? TransportReason = null);
 
     public sealed class StreamPerfTracker
     {
         private readonly object _gate = new();
         private string _engine = "unknown";
+        private string _videoTransport = UdpVideoTransport.TransportWsTcp;
+        private int? _udpPort;
+        private string? _transportReason;
         private double _sumCaptureMs;
         private int _producedCount;
         private double _sumQueueMs;
@@ -1699,6 +1708,18 @@ public static class IntelQsvStreamRunner
         public void SetEngine(string engine)
         {
             lock (_gate) _engine = engine;
+        }
+
+        public void SetVideoTransport(string videoTransport, int? udpPort = null, string? reason = null)
+        {
+            lock (_gate)
+            {
+                _videoTransport = string.IsNullOrWhiteSpace(videoTransport)
+                    ? UdpVideoTransport.TransportWsTcp
+                    : videoTransport;
+                _udpPort = udpPort;
+                _transportReason = reason;
+            }
         }
 
         public void RecordProduced(double intervalMs, int bytes, int dropped)
@@ -1744,7 +1765,10 @@ public static class IntelQsvStreamRunner
                     AvgSendMs: _sentCount > 0 ? Math.Round(_sumSendMs / _sentCount, 1) : 0,
                     AvgFrameKb: _producedCount > 0 ? Math.Round((_sumBytes / (double)_producedCount) / 1024.0, 1) : 0,
                     SentFrames: _sentCount,
-                    DroppedFrames: _droppedCount);
+                    DroppedFrames: _droppedCount,
+                    VideoTransport: _videoTransport,
+                    UdpPort: _udpPort,
+                    TransportReason: _transportReason);
 
                 _sumCaptureMs = 0;
                 _producedCount = 0;
@@ -1772,8 +1796,10 @@ public static class IntelQsvStreamRunner
                 {
                     File.WriteAllText(logPath, string.Empty);
                 }
+                var transportTag = UdpVideoTransport.FormatTransportLogEntry(
+                    snap.VideoTransport, snap.UdpPort, snap.TransportReason);
                 var line =
-                    $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{snap.Engine}] " +
+                    $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [{snap.Engine}] {transportTag} " +
                     $"cap={snap.AvgCaptureIntervalMs:F1}ms queue={snap.AvgQueueWaitMs:F1}ms " +
                     $"send={snap.AvgSendMs:F1}ms frame={snap.AvgFrameKb:F1}KB sent={snap.SentFrames} drop={snap.DroppedFrames}{Environment.NewLine}";
                 File.AppendAllText(logPath, line);
@@ -1782,6 +1808,29 @@ public static class IntelQsvStreamRunner
             {
                 // Logging must never disrupt streaming.
             }
+        }
+
+        public static void AppendTransportEventLog(string videoTransport, int? udpPort = null, string? reason = null)
+        {
+            var transportTag = UdpVideoTransport.FormatTransportLogEntry(videoTransport, udpPort, reason);
+            var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [TRANSPORT] {transportTag}{Environment.NewLine}";
+            try
+            {
+                var dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CoreDeck",
+                    "logs");
+                Directory.CreateDirectory(dir);
+                var perfPath = Path.Combine(dir, "stream_perf.log");
+                if (File.Exists(perfPath) && new FileInfo(perfPath).Length > 512 * 1024)
+                {
+                    File.WriteAllText(perfPath, string.Empty);
+                }
+                File.AppendAllText(perfPath, line);
+            }
+            catch { }
+
+            AppendFfmpegRuntimeLog(line);
         }
     }
 

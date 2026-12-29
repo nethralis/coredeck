@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -38,6 +39,22 @@ public readonly record struct UdpVideoDatagramHeader(
 /// </summary>
 public sealed class UdpVideoTransport : IDisposable
 {
+    public const int DefaultUdpPort = 51821;
+    public const int DefaultPortFallbackAttempts = 8;
+    public const int BurstPacingThresholdShards = 8;
+    public const int BurstGroupSize = 6;
+    public const double BurstPauseMilliseconds = 0.5;
+
+    public const string TransportUdpFec = "udp_fec";
+    public const string TransportWsTcp = "ws_tcp";
+    public const string ReasonUsbOrLoopback = "usb_or_loopback";
+    public const string ReasonUdpOfferDisabled = "udp_offer_disabled";
+    public const string ReasonUdpBindFailed = "udp_bind_failed";
+    public const string ReasonUdpTimeout = "udp_timeout";
+    public const string ReasonUdpFallbackTcp = "udp_fallback_tcp";
+    public const string ReasonUdpSendError = "udp_send_error";
+    public const string ReasonNonH264Codec = "non_h264_codec";
+
     public const int HeaderSize = 20;
     public const int MaxShardPayload = 1360;
     public const int MaxDataShards = 240;
@@ -60,17 +77,24 @@ public sealed class UdpVideoTransport : IDisposable
     private readonly UdpClient _udpClient;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly object _stateGate = new();
+    private readonly bool _enableBurstPacing;
     private volatile IPEndPoint? _remoteEndPoint;
     private volatile bool _udpActive;
     private volatile bool _fallbackToTcp;
+    private volatile string? _fallbackReason;
     private volatile bool _disposed;
     private uint _frameSeq;
     private Task? _listenTask;
 
+    public int RequestedPort { get; }
     public int LocalPort { get; }
+    public bool UsedPortFallback => RequestedPort > 0 && LocalPort != RequestedPort;
+    public bool EnableBurstPacing => _enableBurstPacing;
     public uint SessionToken { get; }
     public bool IsActive => _udpActive && !_fallbackToTcp && !_disposed && _remoteEndPoint is not null;
     public bool IsFallbackToTcp => _fallbackToTcp;
+    public string? FallbackReason => _fallbackReason;
+    public string ActiveVideoTransport => IsActive ? TransportUdpFec : TransportWsTcp;
     public IPEndPoint? RemoteEndPoint => _remoteEndPoint;
 
     /// <summary>
@@ -78,10 +102,20 @@ public sealed class UdpVideoTransport : IDisposable
     /// </summary>
     public event Action<IPEndPoint>? ClientActivated;
 
-    public UdpVideoTransport(uint? sessionTokenOverride = null, int bindPort = 0)
+    /// <summary>
+    /// Raised once when UDP permanently falls back to WS/TCP for this session, passing the reason code.
+    /// </summary>
+    public event Action<string>? FallbackTriggered;
+
+    public UdpVideoTransport(
+        uint? sessionTokenOverride = null,
+        int bindPort = DefaultUdpPort,
+        bool enableBurstPacing = true)
     {
         SessionToken = sessionTokenOverride ?? GenerateSessionToken();
-        _udpClient = new UdpClient(new IPEndPoint(IPAddress.Any, bindPort));
+        RequestedPort = Math.Clamp(bindPort, 0, 65535);
+        _enableBurstPacing = enableBurstPacing;
+        _udpClient = BindUdpClientWithFallback(RequestedPort);
         try
         {
             _udpClient.Client.SendBufferSize = 512 * 1024;
@@ -98,6 +132,103 @@ public sealed class UdpVideoTransport : IDisposable
         }
 
         LocalPort = ((IPEndPoint)_udpClient.Client.LocalEndPoint!).Port;
+    }
+
+    private static UdpClient BindUdpClientWithFallback(int requestedPort)
+    {
+        if (requestedPort == 0)
+        {
+            return new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+        }
+
+        for (int offset = 0; offset <= DefaultPortFallbackAttempts; offset++)
+        {
+            int candidate = requestedPort + offset;
+            if (candidate > 65535) break;
+            try
+            {
+                return new UdpClient(new IPEndPoint(IPAddress.Any, candidate));
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                // Port busy or reserved — try next sequential port before ephemeral fallback.
+            }
+        }
+
+        return new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+    }
+
+    public static string ResolveUdpNotOfferedReason(bool wantH264, bool isUsbTransport, IPAddress? remoteIp)
+    {
+        if (!wantH264)
+        {
+            return ReasonNonH264Codec;
+        }
+        if (isUsbTransport)
+        {
+            return ReasonUsbOrLoopback;
+        }
+        if (remoteIp is not null)
+        {
+            if (IPAddress.IsLoopback(remoteIp))
+            {
+                return ReasonUsbOrLoopback;
+            }
+            if (remoteIp.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(remoteIp.MapToIPv4()))
+            {
+                return ReasonUsbOrLoopback;
+            }
+        }
+        return ReasonUdpOfferDisabled;
+    }
+
+    public static string FormatTransportLogEntry(string videoTransport, int? udpPort = null, string? reason = null)
+    {
+        if (string.Equals(videoTransport, TransportUdpFec, StringComparison.OrdinalIgnoreCase))
+        {
+            return udpPort.HasValue && udpPort.Value > 0
+                ? $"videoTransport={TransportUdpFec} port={udpPort.Value}"
+                : $"videoTransport={TransportUdpFec}";
+        }
+
+        var safeReason = string.IsNullOrWhiteSpace(reason) ? ReasonUdpOfferDisabled : reason.Trim();
+        return $"videoTransport={TransportWsTcp} reason={safeReason}";
+    }
+
+    public static bool ShouldPaceBurst(int totalShards, int thresholdShards = BurstPacingThresholdShards) =>
+        totalShards > Math.Max(1, thresholdShards);
+
+    /// <summary>
+    /// Computes contiguous shard send groups for a frame. Small frames (&lt;= threshold) send in a
+    /// single unpaced burst; large multi-shard IDR/P frames (&gt; threshold) are grouped into chunks
+    /// of <paramref name="groupSize"/> shards with micro-pacing pauses between groups to prevent
+    /// saturating 2.4 GHz Wi-Fi router queues and spiking ping.
+    /// </summary>
+    public static IReadOnlyList<(int StartIndex, int Count)> PlanBurstGroups(
+        int totalShards,
+        int thresholdShards = BurstPacingThresholdShards,
+        int groupSize = BurstGroupSize)
+    {
+        if (totalShards <= 0)
+        {
+            return Array.Empty<(int, int)>();
+        }
+
+        int clampedThreshold = Math.Max(1, thresholdShards);
+        if (totalShards <= clampedThreshold)
+        {
+            return new[] { (0, totalShards) };
+        }
+
+        int clampedGroup = Math.Max(1, groupSize);
+        int groupCount = (totalShards + clampedGroup - 1) / clampedGroup;
+        var groups = new List<(int StartIndex, int Count)>(groupCount);
+        for (int start = 0; start < totalShards; start += clampedGroup)
+        {
+            int count = Math.Min(clampedGroup, totalShards - start);
+            groups.Add((start, count));
+        }
+        return groups;
     }
 
     public static bool ShouldOfferUdpVideo(bool wantH264, bool isUsbTransport, IPAddress? remoteIp)
@@ -323,7 +454,7 @@ public sealed class UdpVideoTransport : IDisposable
         {
             try
             {
-                while (!_disposed && !ct.IsCancellationRequested)
+                while (!_disposed && !_fallbackToTcp && !ct.IsCancellationRequested)
                 {
                     UdpReceiveResult received;
                     try
@@ -340,8 +471,13 @@ public sealed class UdpVideoTransport : IDisposable
                     }
                     catch (SocketException)
                     {
-                        if (_disposed || ct.IsCancellationRequested) break;
+                        if (_disposed || _fallbackToTcp || ct.IsCancellationRequested) break;
                         continue;
+                    }
+
+                    if (_fallbackToTcp || _disposed)
+                    {
+                        break;
                     }
 
                     if (!TryParseHelloPacket(received.Buffer, out var token) || token != SessionToken)
@@ -354,7 +490,7 @@ public sealed class UdpVideoTransport : IDisposable
                     {
                         if (_fallbackToTcp || _disposed)
                         {
-                            continue;
+                            break;
                         }
                         _remoteEndPoint = received.RemoteEndPoint;
                         if (!_udpActive)
@@ -380,17 +516,64 @@ public sealed class UdpVideoTransport : IDisposable
     /// <summary>
     /// Permanently disables UDP for this session and switches H.264 delivery back to WebSocket TCP.
     /// </summary>
-    public void FallbackToTcp()
+    public void FallbackToTcp() => FallbackToTcp(ReasonUdpFallbackTcp);
+
+    /// <summary>
+    /// Permanently disables UDP for this session with an explicit reason code and switches to WebSocket TCP.
+    /// Once latched, any late or stray "UDPH" packets are ignored and cannot re-enable UDP mid-session.
+    /// </summary>
+    public void FallbackToTcp(string reason)
     {
+        var safeReason = string.IsNullOrWhiteSpace(reason) ? ReasonUdpFallbackTcp : reason.Trim();
+        bool shouldNotify = false;
         lock (_stateGate)
         {
-            _fallbackToTcp = true;
-            _udpActive = false;
+            if (!_fallbackToTcp && !_disposed)
+            {
+                _fallbackToTcp = true;
+                _udpActive = false;
+                _fallbackReason = safeReason;
+                shouldNotify = true;
+            }
+        }
+
+        if (shouldNotify)
+        {
+            try { FallbackTriggered?.Invoke(safeReason); } catch { }
         }
     }
 
     /// <summary>
+    /// Atomically latches TCP fallback only if UDP has not yet activated (used by handshake timeout watchdogs
+    /// so an active handshake cannot race with timeout fallback).
+    /// </summary>
+    public bool TryFallbackToTcpIfInactive(string reason)
+    {
+        var safeReason = string.IsNullOrWhiteSpace(reason) ? ReasonUdpTimeout : reason.Trim();
+        bool shouldNotify = false;
+        lock (_stateGate)
+        {
+            if (_udpActive || _fallbackToTcp || _disposed)
+            {
+                return false;
+            }
+            _fallbackToTcp = true;
+            _udpActive = false;
+            _fallbackReason = safeReason;
+            shouldNotify = true;
+        }
+
+        if (shouldNotify)
+        {
+            try { FallbackTriggered?.Invoke(safeReason); } catch { }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// Sends a single Annex-B Access Unit over UDP with 1 XOR FEC parity shard.
+    /// Large multi-shard frames (&gt; <see cref="BurstPacingThresholdShards"/>) are paced in groups of
+    /// <see cref="BurstGroupSize"/> shards with sub-millisecond inter-burst gaps to avoid Wi-Fi queue spikes.
     /// Returns false (so caller seamlessly falls back to WS TCP) when UDP is inactive,
     /// the frame exceeds <see cref="MaxUdpFrameBytes"/>, or a socket send error occurs.
     /// </summary>
@@ -421,9 +604,28 @@ public sealed class UdpVideoTransport : IDisposable
                 return false;
             }
             var target = _remoteEndPoint;
-            for (int i = 0; i < datagrams.Count; i++)
+            if (_enableBurstPacing && ShouldPaceBurst(datagrams.Count))
             {
-                await _udpClient.SendAsync(datagrams[i], target, ct);
+                var groups = PlanBurstGroups(datagrams.Count);
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    var (startIdx, count) = groups[g];
+                    for (int i = 0; i < count; i++)
+                    {
+                        await _udpClient.SendAsync(datagrams[startIdx + i], target, ct);
+                    }
+                    if (g + 1 < groups.Count)
+                    {
+                        MicroPaceBurst(BurstPauseMilliseconds, ct);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < datagrams.Count; i++)
+                {
+                    await _udpClient.SendAsync(datagrams[i], target, ct);
+                }
             }
             return true;
         }
@@ -433,12 +635,26 @@ public sealed class UdpVideoTransport : IDisposable
         }
         catch (Exception)
         {
-            FallbackToTcp();
+            FallbackToTcp(ReasonUdpSendError);
             return false;
         }
         finally
         {
             try { _sendLock.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private static void MicroPaceBurst(double pauseMs, CancellationToken ct)
+    {
+        if (pauseMs <= 0) return;
+        long targetTicks = (long)(pauseMs * Stopwatch.Frequency / 1000.0);
+        if (targetTicks <= 0) return;
+
+        long start = Stopwatch.GetTimestamp();
+        while ((Stopwatch.GetTimestamp() - start) < targetTicks)
+        {
+            ct.ThrowIfCancellationRequested();
+            Thread.Yield();
         }
     }
 
