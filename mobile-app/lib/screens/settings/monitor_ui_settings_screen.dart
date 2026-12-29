@@ -544,6 +544,30 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               muted: muted,
               onChanged: tabPrefs.setOpacity,
             ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Auto-Hide Cursor PC',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: tabPrefs.autoHideCursor,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    tabPrefs.setAutoHideCursor(v);
+                  },
+                ),
+              ],
+            ),
           ],
         );
     }

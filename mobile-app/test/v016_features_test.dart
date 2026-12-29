@@ -130,15 +130,15 @@ void main() {
           expect(orbFinder, findsOneWidget);
           expect(find.byIcon(Icons.mic_rounded), findsNothing);
 
-          // Hold centered orb -> shows ↑ Kunci and ↓ Buang cues cleanly with zero errors
+          // Hold centered orb -> shows horizontal Buang (left) and Kunci (right) cues cleanly with zero errors
           final center = tester.getCenter(orbFinder);
           final gesture = await tester.startGesture(center);
           await tester.pump(const Duration(milliseconds: 180));
 
           expect(find.byType(ErrorWidget), findsNothing);
           expect(errors, isEmpty, reason: errors.map((e) => e.exceptionAsString()).join('\n'));
-          expect(find.text('↑ Kunci'), findsOneWidget);
-          expect(find.text('↓ Buang'), findsOneWidget);
+          expect(find.text('Kunci'), findsOneWidget);
+          expect(find.text('Buang'), findsOneWidget);
 
           // Release gesture cleanly
           await gesture.up();

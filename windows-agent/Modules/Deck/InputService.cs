@@ -22,6 +22,7 @@ public sealed class InputService
     private const uint MouseEventfWheel = 0x0800;
     private const uint MouseEventfHWheel = 0x1000;
 
+    private const uint KeyEventfExtendedKey = 0x0001;
     private const uint KeyEventfKeyUp = 0x0002;
     private const uint KeyEventfUnicode = 0x0004;
 
@@ -239,6 +240,23 @@ public sealed class InputService
     }
 
     /// <summary>
+    /// Returns true for Win32 extended keys (arrows, navigation cluster, media/volume/browser keys,
+    /// right Ctrl/Alt, Win keys, PrintScreen) that require KEYEVENTF_EXTENDEDKEY in SendInput so
+    /// media players and full-screen apps reliably process synthetic key presses.
+    /// </summary>
+    public static bool IsExtendedVirtualKey(ushort vk) => vk switch
+    {
+        0x21 or 0x22 or 0x23 or 0x24 => true, // PGUP, PGDN, END, HOME
+        0x25 or 0x26 or 0x27 or 0x28 => true, // LEFT, UP, RIGHT, DOWN
+        0x2C or 0x2D or 0x2E => true,         // PRINTSCREEN, INSERT, DELETE
+        0x5B or 0x5C or 0x5D => true,         // LWIN, RWIN, APPS
+        0xA3 or 0xA5 => true,                 // RCTRL, RALT
+        >= 0xA6 and <= 0xB3 => true,          // BROWSER_*, VOLUME_*, MEDIA_*
+        0x6F => true,                         // NUMPAD_DIVIDE
+        _ => false
+    };
+
+    /// <summary>
     /// Closes ONLY the active tab (Ctrl+W) — never closes the entire application window.
     /// </summary>
     public bool SendCloseTab() => SendKeyCombo(new[] { "CTRL", "W" });
@@ -257,19 +275,21 @@ public sealed class InputService
         var inputs = new List<INPUT>(vks.Count * 2);
         foreach (var vk in vks)
         {
+            uint ext = IsExtendedVirtualKey(vk) ? KeyEventfExtendedKey : 0u;
             inputs.Add(new INPUT
             {
                 type = InputKeyboard,
-                u = new InputUnion { ki = new KEYBDINPUT { wVk = vk } }
+                u = new InputUnion { ki = new KEYBDINPUT { wVk = vk, dwFlags = ext } }
             });
         }
 
         for (int i = vks.Count - 1; i >= 0; i--)
         {
+            uint ext = IsExtendedVirtualKey(vks[i]) ? KeyEventfExtendedKey : 0u;
             inputs.Add(new INPUT
             {
                 type = InputKeyboard,
-                u = new InputUnion { ki = new KEYBDINPUT { wVk = vks[i], dwFlags = KeyEventfKeyUp } }
+                u = new InputUnion { ki = new KEYBDINPUT { wVk = vks[i], dwFlags = ext | KeyEventfKeyUp } }
             });
         }
 
@@ -296,6 +316,7 @@ public sealed class InputService
     public bool SendKeyState(string keyName, bool keyDown)
     {
         if (!TryResolveVirtualKey(keyName, out var vk)) return false;
+        uint ext = IsExtendedVirtualKey(vk) ? KeyEventfExtendedKey : 0u;
         var input = new INPUT
         {
             type = InputKeyboard,
@@ -304,7 +325,7 @@ public sealed class InputService
                 ki = new KEYBDINPUT
                 {
                     wVk = vk,
-                    dwFlags = keyDown ? 0u : KeyEventfKeyUp
+                    dwFlags = keyDown ? ext : (ext | KeyEventfKeyUp)
                 }
             }
         };

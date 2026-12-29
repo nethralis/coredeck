@@ -1803,7 +1803,36 @@ class _DeckScreenState extends State<DeckScreen> {
           await _refreshDeckData();
         }
       },
-      child: ListView(
+      child: ShaderMask(
+        key: const ValueKey('deck_screen_top_feathered_mask'),
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (Rect bounds) {
+          final h = bounds.height <= 0 ? 1.0 : bounds.height;
+          if (topPad <= 24.0) {
+            return const LinearGradient(
+              colors: [Colors.white, Colors.white],
+            ).createShader(bounds);
+          }
+          final fadeStart = ((topPad - 18.0).clamp(0.0, h) / h).clamp(0.0, 0.30);
+          final fadeEnd = ((topPad + 16.0).clamp(1.0, h) / h).clamp(fadeStart + 0.02, 0.38);
+          return LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: const [
+              Colors.transparent,
+              Color(0x99FFFFFF),
+              Colors.white,
+              Colors.white,
+            ],
+            stops: [
+              0.0,
+              fadeStart + (fadeEnd - fadeStart) * 0.45,
+              fadeEnd,
+              1.0,
+            ],
+          ).createShader(bounds);
+        },
+        child: ListView(
         padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, bottomPad),
         children: [
           // =================================================================
@@ -2362,6 +2391,7 @@ class _DeckScreenState extends State<DeckScreen> {
             ],
           ],
         ],
+      ),
       ),
     );
   }

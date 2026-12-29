@@ -351,6 +351,7 @@ class JarvisController extends ChangeNotifier {
   double _handsFreeNoiseFloorDb = -54.0;
   bool _handsFreeQuickMuted = false;
   bool _handsFreeMonitoring = false;
+  int _handsFreeMonitorGen = 0;
   bool _handsFreeGateOpen = false;
   bool _isHandsFreeActiveTurn = false;
   bool _handsFreeTurnEndPending = false;
@@ -1116,23 +1117,32 @@ class JarvisController extends ChangeNotifier {
   void setHandsFreeQuickMuted(bool muted) {
     if (_handsFreeQuickMuted == muted) return;
     _handsFreeQuickMuted = muted;
+    _handsFreeMonitorGen++;
     if (muted) {
-      _handsFreeSilenceTimer?.cancel();
-      _handsFreeSilenceTimer = null;
-      _handsFreeOnsetFrames = 0;
-      _handsFreeBargeInFrames = 0;
-      _handsFreeSpeakingStartedAt = null;
-      if (_handsFreeGateOpen || _isHandsFreeActiveTurn) {
-        _handsFreeGateOpen = false;
-        _isHandsFreeActiveTurn = false;
-        _handsFreeTurnEndPending = false;
-        _handsFreeUsesGroqStt = false;
-        unawaited(_abortHandsFreeTurn());
+      final hadActiveTurn = _handsFreeGateOpen || _isHandsFreeActiveTurn;
+      _resetHandsFreeTurnFlags();
+      if (hadActiveTurn) {
+        unawaited(_abortHandsFreeTurn(expectedGen: _handsFreeMonitorGen));
       }
       _stopHandsFreeMonitor();
       _liveMicDb = -60.0;
     } else {
-      _reconcileHandsFreeMonitor();
+      // Reset any stuck Hands-Free gate, silence/endpointing timers, and visual/command state
+      // before force-rearming mic capture so Nara immediately listens after Mute -> Unmute.
+      _resetHandsFreeTurnFlags();
+      _handsFreeNoiseFloorDb = -54.0;
+      _liveMicDb = -60.0;
+      if (!_isHoldRecording) {
+        _isHandlingCommand = false;
+        _liveAudioPlaying = false;
+        _speechInProgress = false;
+        if (_visualState != JarvisVisualState.idle && _visualState != JarvisVisualState.ready) {
+          _visualState = JarvisVisualState.idle;
+          _liveTranscript = '';
+          _soundLevel = 0.0;
+        }
+      }
+      _reconcileHandsFreeMonitor(forceRestart: true);
     }
     notifyListeners();
   }
@@ -1149,7 +1159,7 @@ class JarvisController extends ChangeNotifier {
     _handsFreeSpeakingStartedAt = null;
   }
 
-  void _reconcileHandsFreeMonitor() {
+  void _reconcileHandsFreeMonitor({bool forceRestart = false}) {
     final shouldMonitor = _enabled &&
         _inputMode == NaraInputMode.handsFree &&
         _appForeground &&
@@ -1160,14 +1170,19 @@ class JarvisController extends ChangeNotifier {
       _stopHandsFreeMonitor();
       return;
     }
-    if (_handsFreeMonitoring || _isHoldRecording) {
+    if (_isHoldRecording) {
       return;
     }
-    _startHandsFreeMonitor();
+    if (_handsFreeMonitoring && !forceRestart) {
+      return;
+    }
+    _startHandsFreeMonitor(forceRestart: forceRestart);
   }
 
-  void _startHandsFreeMonitor() {
-    if (_handsFreeMonitoring || _disposed) return;
+  void _startHandsFreeMonitor({bool forceRestart = false}) {
+    if (_disposed) return;
+    if (_handsFreeMonitoring && !forceRestart) return;
+    final gen = ++_handsFreeMonitorGen;
     _handsFreeMonitoring = true;
     _handsFreeOnsetFrames = 0;
     _handsFreeBargeInFrames = 0;
@@ -1198,7 +1213,7 @@ class JarvisController extends ChangeNotifier {
     );
     unawaited(
       NativeMediaBridge.startPhoneMicCapture().then((ok) {
-        if (!ok && !_disposed) {
+        if (!ok && !_disposed && gen == _handsFreeMonitorGen) {
           _handsFreeMonitoring = false;
           _resetHandsFreeTurnFlags();
           _liveMicDb = -60.0;
@@ -1209,6 +1224,7 @@ class JarvisController extends ChangeNotifier {
   }
 
   void _stopHandsFreeMonitor() {
+    _handsFreeMonitorGen++;
     _resetHandsFreeTurnFlags();
     if (!_handsFreeMonitoring) return;
     _handsFreeMonitoring = false;
@@ -1219,7 +1235,7 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  Future<void> _abortHandsFreeTurn() async {
+  Future<void> _abortHandsFreeTurn({int? expectedGen}) async {
     _stopRecordingTelemetry();
     _resetHandsFreeTurnFlags();
     _liveInputBuffer = '';
@@ -1229,8 +1245,12 @@ class JarvisController extends ChangeNotifier {
     _clearHoldSttPcm();
     _livePreConnectPcmQueue.clear();
     _livePreConnectBufferedBytes = 0;
-    await _stopLiveSession(keepHandsFreeMic: _handsFreeMonitoring);
-    _collapseToIdle();
+    final stillSameMuteEpoch = expectedGen == null || expectedGen == _handsFreeMonitorGen;
+    final preserveMic = _handsFreeMonitoring || !_handsFreeQuickMuted || !stillSameMuteEpoch;
+    await _stopLiveSession(keepHandsFreeMic: preserveMic);
+    if (stillSameMuteEpoch) {
+      _collapseToIdle();
+    }
   }
 
   /// True Barge-In: immediately flushes Nara's audio playback, locks whatever Nara already spoke
@@ -1951,12 +1971,117 @@ class JarvisController extends ChangeNotifier {
     return stripped.replaceAll(RegExp(r' {2,}'), ' ');
   }
 
-  /// Removes hidden internal tags (`[Active: ...]`) and stray non-Latin scripts
-  /// before displaying text to the user.
+  static final RegExp _fencedJsonBlockRegex = RegExp(
+    r'```(?:json)?\s*[\{\[][\s\S]*?[\}\]]\s*```',
+    caseSensitive: false,
+  );
+  static final RegExp _knownSnakeToolCallRegex = RegExp(
+    r'\b(?:player_control|switch_tab|open_url|click_element|get_page_snapshot|scan_screen|click_on_screen|scroll_container|show_som_badges|hide_som_badges|auto_scroll|set_audio_output|toggle_phone_mic|set_phone_mic_loopback|list_tabs|close_tab|window_action|press_key|type_text|sleep_timer|skip_ad|skip_intro)\b(?:\s*\([^)]*\))?',
+    caseSensitive: false,
+  );
+  static final RegExp _genericSnakeCallRegex = RegExp(
+    r'\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\s*\([^)]*\)',
+  );
+  static final RegExp _jsonLeakKeyHintRegex = RegExp(
+    r'"(?:reqId|ok|tool|action|result|args|tabId|acted|needsTrustedClick|elements|snapshot|pinned|status|error|message|command|payload)"\s*:',
+    caseSensitive: false,
+  );
+
+  static String _stripEmbeddedJsonPayloads(String input) {
+    if (!input.contains('{') && !input.contains('[')) return input;
+
+    // Fast path: if entire trimmed payload parses as a JSON object or JSON array, suppress it.
+    final trimmed = input.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map || decoded is List) return '';
+      } catch (_) {
+        if (_jsonLeakKeyHintRegex.hasMatch(trimmed)) return '';
+      }
+    }
+
+    final out = StringBuffer();
+    int i = 0;
+    while (i < input.length) {
+      final ch = input[i];
+      if (ch == '{' || ch == '[') {
+        final open = ch;
+        final close = ch == '{' ? '}' : ']';
+        int depth = 0;
+        bool inStr = false;
+        bool escape = false;
+        int end = -1;
+        for (int j = i; j < input.length; j++) {
+          final c = input[j];
+          if (inStr) {
+            if (escape) {
+              escape = false;
+            } else if (c == r'\') {
+              escape = true;
+            } else if (c == '"') {
+              inStr = false;
+            }
+            continue;
+          }
+          if (c == '"') {
+            inStr = true;
+          } else if (c == open) {
+            depth++;
+          } else if (c == close) {
+            depth--;
+            if (depth == 0) {
+              end = j;
+              break;
+            }
+          }
+        }
+        if (end != -1) {
+          final slice = input.substring(i, end + 1);
+          bool isJsonPayload = false;
+          if (_jsonLeakKeyHintRegex.hasMatch(slice)) {
+            isJsonPayload = true;
+          } else if (slice.contains('":')) {
+            try {
+              final decoded = jsonDecode(slice);
+              if (decoded is Map || (decoded is List && decoded.isNotEmpty && decoded.first is Map)) {
+                isJsonPayload = true;
+              }
+            } catch (_) {}
+          }
+          if (isJsonPayload) {
+            i = end + 1;
+            continue;
+          }
+        } else if (_jsonLeakKeyHintRegex.hasMatch(input.substring(i))) {
+          // Truncated streaming JSON payload like `{"reqId":"abc"...` — drop the leaked tail.
+          break;
+        }
+      }
+      out.write(ch);
+      i++;
+    }
+    return out.toString();
+  }
+
+  /// Removes hidden internal tags (`[Active: ...]`), raw JSON tool payloads (`{"reqId":...}`),
+  /// raw `snake_case` tool names/calls, and stray non-Latin scripts before displaying text to the user.
   static String sanitizeVisibleText(String text) {
     if (text.isEmpty) return '';
-    final noTags = text.replaceAll(_hiddenActiveTagRegex, '');
-    return stripNonLatinScript(noTags);
+    var cleaned = text
+        .replaceAll(_hiddenActiveTagRegex, '')
+        .replaceAll(_fencedJsonBlockRegex, '');
+    cleaned = _stripEmbeddedJsonPayloads(cleaned);
+    cleaned = cleaned
+        .replaceAll(_knownSnakeToolCallRegex, '')
+        .replaceAll(_genericSnakeCallRegex, '');
+    cleaned = stripNonLatinScript(cleaned);
+    if (cleaned.trim().isEmpty) return '';
+    return cleaned
+        .replaceAll(RegExp(r'\s+([,.;!?])'), r'$1')
+        .replaceAll(RegExp(r' {2,}'), ' ')
+        .trim();
   }
 
   /// Appends incremental Gemini Live transcription chunks cleanly:
@@ -2880,11 +3005,14 @@ class JarvisController extends ChangeNotifier {
                   final nextOut = mergeTranscriptChunk(_liveOutputBuffer, txt);
                   if (nextOut != _liveOutputBuffer) {
                     _liveOutputBuffer = nextOut;
-                    _responseText = _liveOutputBuffer;
-                    if (_visualState == JarvisVisualState.thinking) {
-                      _visualState = JarvisVisualState.speaking;
+                    final visibleOut = sanitizeVisibleText(_liveOutputBuffer);
+                    if (visibleOut.isNotEmpty) {
+                      _responseText = visibleOut;
+                      if (_visualState == JarvisVisualState.thinking) {
+                        _visualState = JarvisVisualState.speaking;
+                      }
+                      notifyListeners();
                     }
-                    notifyListeners();
                   }
                 }
               } else if (type == 'set_audio_output' || type == 'audio_output_changed') {
@@ -4413,9 +4541,12 @@ class JarvisController extends ChangeNotifier {
         _commitLiveInputIfNeeded();
         _liveTranscript = '';
         _liveOutputBuffer = mergeTranscriptChunk(_liveOutputBuffer, txt);
-        _responseText = _liveOutputBuffer;
-        _visualState = JarvisVisualState.speaking;
-        notifyListeners();
+        final visibleOut = sanitizeVisibleText(_liveOutputBuffer);
+        if (visibleOut.isNotEmpty) {
+          _responseText = visibleOut;
+          _visualState = JarvisVisualState.speaking;
+          notifyListeners();
+        }
       }
     } else if (type == 'interrupted') {
       _liveAudioPlaying = false;

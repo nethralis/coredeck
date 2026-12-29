@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -223,6 +224,18 @@ class MainActivity : FlutterActivity() {
                     val enabled = call.argument<Boolean>("enabled") == true
                     val ok = setWifiLowLatencyLockEnabled(enabled)
                     result.success(ok)
+                }
+
+                "setKeepScreenOn" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    runOnUiThread {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
                 }
 
                 "getThermalStatus" -> {
@@ -735,6 +748,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Exception) {}
         setWifiLowLatencyLockEnabled(false)
         offlineWakeWord?.stop()
         offlineWakeWord = null

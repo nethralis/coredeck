@@ -23,6 +23,7 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefExitIconStyleKey = 'coredeck_exit_icon_style_v1';
   static const _prefToolbarIconStyleKey = 'coredeck_toolbar_icon_style_v1';
   static const _prefShowLatencyBadgeKey = 'coredeck_show_latency_badge_v1';
+  static const _prefAutoHideCursorKey = 'coredeck_monitor_auto_hide_cursor_v1';
 
   static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
   static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
@@ -105,6 +106,7 @@ class AutoHideTabController extends ChangeNotifier {
   static const MonitorIconStyle defaultToolbarIconStyle =
       MonitorIconStyle.glassOutline;
   static const bool defaultShowLatencyBadge = true;
+  static const bool defaultAutoHideCursor = true;
 
   static const Offset defaultToolbarNormPos = Offset(0.02, 0.03);
   // Top-right black bar, safe from Xiaomi 15T curved corner.
@@ -127,6 +129,7 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle _exitIconStyle = defaultExitIconStyle;
   MonitorIconStyle _toolbarIconStyle = defaultToolbarIconStyle;
   bool _showLatencyBadge = defaultShowLatencyBadge;
+  bool _autoHideCursor = defaultAutoHideCursor;
 
   double _rightBarNormY = defaultRightBarNormY;
   double _rightBarScale = defaultRightBarScale;
@@ -156,6 +159,7 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle get exitIconStyle => _exitIconStyle;
   MonitorIconStyle get toolbarIconStyle => _toolbarIconStyle;
   bool get showLatencyBadge => _showLatencyBadge;
+  bool get autoHideCursor => _autoHideCursor;
 
   double get rightBarNormY => _rightBarNormY;
   double get rightBarScale => _rightBarScale;
@@ -213,6 +217,8 @@ class AutoHideTabController extends ChangeNotifier {
     );
     _showLatencyBadge =
         prefs.getBool(_prefShowLatencyBadgeKey) ?? defaultShowLatencyBadge;
+    _autoHideCursor =
+        prefs.getBool(_prefAutoHideCursorKey) ?? defaultAutoHideCursor;
 
     _rightBarNormY =
         (prefs.getDouble(_prefRightBarNormYKey) ?? defaultRightBarNormY)
@@ -354,6 +360,14 @@ class AutoHideTabController extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefShowLatencyBadgeKey, value);
+  }
+
+  Future<void> setAutoHideCursor(bool value) async {
+    if (_autoHideCursor == value) return;
+    _autoHideCursor = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefAutoHideCursorKey, value);
   }
 
   Future<void> setRightBarNormY(double value) async {
@@ -501,6 +515,7 @@ class AutoHideTabController extends ChangeNotifier {
     _exitIconStyle = defaultExitIconStyle;
     _toolbarIconStyle = defaultToolbarIconStyle;
     _showLatencyBadge = defaultShowLatencyBadge;
+    _autoHideCursor = defaultAutoHideCursor;
     _rightBarNormY = defaultRightBarNormY;
     _rightBarScale = defaultRightBarScale;
     _rightBarOpacity = defaultRightBarOpacity;
@@ -527,6 +542,7 @@ class AutoHideTabController extends ChangeNotifier {
       defaultToolbarIconStyle.name,
     );
     await prefs.setBool(_prefShowLatencyBadgeKey, defaultShowLatencyBadge);
+    await prefs.setBool(_prefAutoHideCursorKey, defaultAutoHideCursor);
     await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);
     await prefs.setDouble(_prefRightBarScaleKey, defaultRightBarScale);
     await prefs.setDouble(_prefRightBarOpacityKey, defaultRightBarOpacity);

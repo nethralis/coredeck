@@ -3,6 +3,7 @@ const browserEl = document.getElementById('browserName');
 const badgeEl = document.getElementById('badge');
 const badgeTextEl = document.getElementById('badgeText');
 const statusEl = document.getElementById('status');
+const brandSubEl = document.getElementById('brandSub');
 const saveBtn = document.getElementById('saveBtn');
 const reconnectBtn = document.getElementById('reconnectBtn');
 const toggleTokenBtn = document.getElementById('toggleTokenBtn');
@@ -31,10 +32,18 @@ async function refresh() {
   browserEl.value = saved.browserName || 'Helium';
   if (mediaGuardianToggle) mediaGuardianToggle.checked = !!saved.mediaGuardianEnabled;
 
+  const manifestVer = chrome.runtime?.getManifest?.()?.version;
+  if (brandSubEl && manifestVer) {
+    brandSubEl.textContent = `127.0.0.1:51820 · v${manifestVer}`;
+  }
+
   chrome.runtime.sendMessage({ type: 'get_status' }, (res) => {
     if (chrome.runtime.lastError || !res) {
       setConnectedState(false, 'Service worker belum siap.');
       return;
+    }
+    if (brandSubEl && res.version) {
+      brandSubEl.textContent = `127.0.0.1:51820 · v${res.version}`;
     }
     setConnectedState(Boolean(res.connected), res.connected ? '' : (res.lastError || 'Belum terhubung.'));
   });
@@ -57,6 +66,9 @@ saveBtn.addEventListener('click', async () => {
   await chrome.storage.local.set({ token, browserName });
   setStatus('Menghubungkan ke 127.0.0.1:51820...');
   chrome.runtime.sendMessage({ type: 'reconnect' }, () => {
+    if (chrome.runtime.lastError) {
+      setStatus('Menunggu service worker siap...', '');
+    }
     setTimeout(refresh, 650);
   });
 });
@@ -64,6 +76,9 @@ saveBtn.addEventListener('click', async () => {
 reconnectBtn.addEventListener('click', () => {
   setStatus('Menyambung ulang...');
   chrome.runtime.sendMessage({ type: 'reconnect' }, () => {
+    if (chrome.runtime.lastError) {
+      setStatus('Menunggu service worker siap...', '');
+    }
     setTimeout(refresh, 650);
   });
 });
@@ -72,6 +87,10 @@ if (mediaGuardianToggle) {
   mediaGuardianToggle.addEventListener('change', () => {
     const enabled = !!mediaGuardianToggle.checked;
     chrome.runtime.sendMessage({ type: 'set_media_guardian', enabled }, () => {
+      if (chrome.runtime.lastError) {
+        setStatus('Gagal mengubah Media Guardian, coba lagi.', 'err');
+        return;
+      }
       setStatus(enabled ? 'Media Guardian aktif (0-token auto skip).' : 'Media Guardian dimatikan.', enabled ? 'ok' : '');
     });
   });
