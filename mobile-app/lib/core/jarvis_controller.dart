@@ -10,6 +10,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import 'api_client.dart';
 import 'clipdrop_service.dart';
 import 'connection_manager.dart';
 import 'deck_service.dart';
@@ -4004,15 +4005,91 @@ class JarvisController extends ChangeNotifier {
     } catch (e) {
       _showResult(
         JarvisVisualState.warning,
-        isEnglish
-            ? 'Failed to run command: ${e.toString().replaceFirst("Exception: ", "")}'
-            : 'Gagal menjalankan perintah: ${e.toString().replaceFirst("Exception: ", "")}',
+        formatUserFriendlyError(e, isEnglish: isEnglish),
         speak: speakReply,
         gen: gen,
         provider: provider,
         model: model,
       );
     }
+  }
+
+  /// Extracts a clean human-readable message from [CoreDeckApiException] JSON payloads
+  /// (or wrapped exception strings) so raw `CoreDeckApiException(400): {...}` never leaks
+  /// into Nara chat bubbles.
+  static String formatUserFriendlyError(Object error, {bool isEnglish = false}) {
+    int? statusCode;
+    String rawBody;
+
+    if (error is CoreDeckApiException) {
+      statusCode = error.statusCode;
+      rawBody = error.message.trim();
+    } else {
+      rawBody = error.toString().trim();
+      final apiMatch = RegExp(r'^Exception:\s*').firstMatch(rawBody);
+      if (apiMatch != null) {
+        rawBody = rawBody.substring(apiMatch.end).trim();
+      }
+      final wrappedApi = RegExp(
+        r'^CoreDeckApiException\((\d+)\):\s*(.*)$',
+        dotAll: true,
+      ).firstMatch(rawBody);
+      if (wrappedApi != null) {
+        statusCode = int.tryParse(wrappedApi.group(1) ?? '');
+        rawBody = (wrappedApi.group(2) ?? '').trim();
+      }
+    }
+
+    // Attempt to parse JSON error payload (either full body or embedded {...})
+    final jsonStart = rawBody.indexOf('{');
+    final jsonEnd = rawBody.lastIndexOf('}');
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      final candidate = rawBody.substring(jsonStart, jsonEnd + 1);
+      try {
+        final decoded = jsonDecode(candidate);
+        if (decoded is Map) {
+          for (final key in const ['message', 'error', 'reply', 'detail', 'title']) {
+            final val = decoded[key]?.toString().trim();
+            if (val != null && val.isNotEmpty && !val.startsWith('{')) {
+              return val;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (statusCode != null) {
+      // If plain non-JSON short message exists, surface it cleanly
+      if (rawBody.isNotEmpty && !rawBody.contains('{') && rawBody.length <= 160) {
+        return rawBody;
+      }
+      return switch (statusCode) {
+        400 => isEnglish
+            ? 'Command could not be run because parameters are incomplete.'
+            : 'Perintah tidak dapat dijalankan karena target belum lengkap.',
+        401 || 403 => isEnglish
+            ? 'Session expired. Reconnect to your PC.'
+            : 'Sesi otorisasi tidak valid. Hubungkan ulang ke PC.',
+        404 => isEnglish
+            ? 'Requested feature is not available on the PC agent.'
+            : 'Fitur yang diminta belum tersedia di agent PC.',
+        >= 500 => isEnglish
+            ? 'PC agent encountered an internal error. Try again.'
+            : 'Agent PC mengalami kendala sementara. Coba lagi sebentar.',
+        _ => isEnglish
+            ? 'Command failed (HTTP $statusCode).'
+            : 'Perintah gagal dijalankan (HTTP $statusCode).',
+      };
+    }
+
+    if (rawBody.isNotEmpty && !rawBody.contains('{')) {
+      return isEnglish
+          ? 'Failed to run command: $rawBody'
+          : 'Gagal menjalankan perintah: $rawBody';
+    }
+    return isEnglish
+        ? 'Failed to run command. Please try again.'
+        : 'Gagal menjalankan perintah. Coba lagi ya.';
   }
 
   Future<({bool ok, String label, String message})> _executeSingleAction(

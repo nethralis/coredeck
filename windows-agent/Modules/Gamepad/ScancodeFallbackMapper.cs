@@ -203,6 +203,8 @@ public sealed class ScancodeFallbackMapper : IDisposable
 
     private readonly HashSet<ushort> _heldKeys = new();
     private readonly HashSet<GamepadMouseButton> _heldMouseButtons = new();
+    private readonly HashSet<ushort> _heldDirectKeys = new();
+    private readonly HashSet<GamepadMouseButton> _heldDirectMouseButtons = new();
 
     private float _rightVelocityX;
     private float _rightVelocityY;
@@ -321,6 +323,60 @@ public sealed class ScancodeFallbackMapper : IDisposable
     }
 
     /// <summary>
+    /// Injects a tracked direct PC keyboard virtual-key or mouse button press/release (0x4B contract).
+    /// All held direct keys and mouse buttons are tracked so ReleaseAll() and the 1500ms staleness
+    /// watchdog cleanly release every held key/button with zero stuck inputs.
+    /// </summary>
+    public bool InjectDirectInput(byte kind, byte code, bool pressed)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+
+            _lastPacketTickMs = _clockMs();
+
+            if (kind == GamepadState.DirectInputKindReleaseAll)
+            {
+                ReleaseDirectInputsLocked();
+                return true;
+            }
+
+            if (kind == GamepadState.DirectInputKindKey)
+            {
+                if (code == 0) return false;
+                ushort vk = code;
+                SetDirectKeyStateLocked(vk, pressed);
+                if (pressed && _startBackgroundTimer && HasActiveInputLocked())
+                {
+                    EnsureLoopRunningLocked();
+                }
+                return true;
+            }
+
+            if (kind == GamepadState.DirectInputKindMouseButton)
+            {
+                GamepadMouseButton? btn = code switch
+                {
+                    1 => GamepadMouseButton.Left,
+                    2 => GamepadMouseButton.Right,
+                    3 => GamepadMouseButton.Middle,
+                    _ => null
+                };
+                if (btn is null) return false;
+
+                SetDirectMouseButtonStateLocked(btn.Value, pressed);
+                if (pressed && _startBackgroundTimer && HasActiveInputLocked())
+                {
+                    EnsureLoopRunningLocked();
+                }
+                return true;
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Advances the right-stick sub-pixel mouse accumulator by <paramref name="deltaSeconds"/>
     /// and emits integer relative MOUSEEVENTF_MOVE deltas only when >= 1 pixel accumulates.
     /// </summary>
@@ -391,6 +447,8 @@ public sealed class ScancodeFallbackMapper : IDisposable
     private bool HasActiveInputLocked() =>
         _heldKeys.Count > 0 ||
         _heldMouseButtons.Count > 0 ||
+        _heldDirectKeys.Count > 0 ||
+        _heldDirectMouseButtons.Count > 0 ||
         _rightVelocityX != 0f ||
         _rightVelocityY != 0f;
 
@@ -425,10 +483,30 @@ public sealed class ScancodeFallbackMapper : IDisposable
         if (pressed)
         {
             if (!_heldKeys.Add(vk)) return;
+            if (_heldDirectKeys.Contains(vk)) return;
         }
         else
         {
             if (!_heldKeys.Remove(vk)) return;
+            if (_heldDirectKeys.Contains(vk)) return;
+        }
+
+        var (scanCode, isExtended) = ResolveHardwareScanCode(vk);
+        uint flags = BuildScanCodeFlags(pressed, isExtended);
+        _dispatcher.SendScanCodeKey(vk, scanCode, isExtended, flags, pressed);
+    }
+
+    private void SetDirectKeyStateLocked(ushort vk, bool pressed)
+    {
+        if (pressed)
+        {
+            if (!_heldDirectKeys.Add(vk)) return;
+            if (_heldKeys.Contains(vk)) return;
+        }
+        else
+        {
+            if (!_heldDirectKeys.Remove(vk)) return;
+            if (_heldKeys.Contains(vk)) return;
         }
 
         var (scanCode, isExtended) = ResolveHardwareScanCode(vk);
@@ -441,35 +519,88 @@ public sealed class ScancodeFallbackMapper : IDisposable
         if (pressed)
         {
             if (!_heldMouseButtons.Add(button)) return;
+            if (_heldDirectMouseButtons.Contains(button)) return;
         }
         else
         {
             if (!_heldMouseButtons.Remove(button)) return;
+            if (_heldDirectMouseButtons.Contains(button)) return;
         }
 
         _dispatcher.SendMouseButton(button, pressed);
     }
 
+    private void SetDirectMouseButtonStateLocked(GamepadMouseButton button, bool pressed)
+    {
+        if (pressed)
+        {
+            if (!_heldDirectMouseButtons.Add(button)) return;
+            if (_heldMouseButtons.Contains(button)) return;
+        }
+        else
+        {
+            if (!_heldDirectMouseButtons.Remove(button)) return;
+            if (_heldMouseButtons.Contains(button)) return;
+        }
+
+        _dispatcher.SendMouseButton(button, pressed);
+    }
+
+    private void ReleaseDirectInputsLocked()
+    {
+        if (_heldDirectKeys.Count > 0)
+        {
+            foreach (var vk in _heldDirectKeys.ToArray())
+            {
+                if (!_heldKeys.Contains(vk))
+                {
+                    var (scanCode, isExtended) = ResolveHardwareScanCode(vk);
+                    uint flags = BuildScanCodeFlags(keyDown: false, isExtended);
+                    _dispatcher.SendScanCodeKey(vk, scanCode, isExtended, flags, keyDown: false);
+                }
+            }
+            _heldDirectKeys.Clear();
+        }
+
+        if (_heldDirectMouseButtons.Count > 0)
+        {
+            foreach (var btn in _heldDirectMouseButtons.ToArray())
+            {
+                if (!_heldMouseButtons.Contains(btn))
+                {
+                    _dispatcher.SendMouseButton(btn, isDown: false);
+                }
+            }
+            _heldDirectMouseButtons.Clear();
+        }
+    }
+
     private void ReleaseAllLocked()
     {
-        if (_heldKeys.Count > 0)
+        if (_heldKeys.Count > 0 || _heldDirectKeys.Count > 0)
         {
-            foreach (var vk in _heldKeys.ToArray())
+            var allKeys = new HashSet<ushort>(_heldKeys);
+            allKeys.UnionWith(_heldDirectKeys);
+            foreach (var vk in allKeys)
             {
                 var (scanCode, isExtended) = ResolveHardwareScanCode(vk);
                 uint flags = BuildScanCodeFlags(keyDown: false, isExtended);
                 _dispatcher.SendScanCodeKey(vk, scanCode, isExtended, flags, keyDown: false);
             }
             _heldKeys.Clear();
+            _heldDirectKeys.Clear();
         }
 
-        if (_heldMouseButtons.Count > 0)
+        if (_heldMouseButtons.Count > 0 || _heldDirectMouseButtons.Count > 0)
         {
-            foreach (var btn in _heldMouseButtons.ToArray())
+            var allMouse = new HashSet<GamepadMouseButton>(_heldMouseButtons);
+            allMouse.UnionWith(_heldDirectMouseButtons);
+            foreach (var btn in allMouse)
             {
                 _dispatcher.SendMouseButton(btn, isDown: false);
             }
             _heldMouseButtons.Clear();
+            _heldDirectMouseButtons.Clear();
         }
 
         _rightVelocityX = 0f;

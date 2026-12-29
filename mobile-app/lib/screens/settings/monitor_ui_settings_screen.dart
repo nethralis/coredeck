@@ -8,13 +8,19 @@ import '../../core/connection_manager.dart';
 import '../../core/ui_style_prefs.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
+import 'virtual_gamepad_editor_screen.dart';
 
 enum _HudElement { rightBar, exit, orb, latency, toolbar }
 
 /// Standalone route wrapper for Monitor UI Customizer (kept backward-compatible
 /// alongside the embedded [MonitorUiSettingsView] tab inside Settings).
 class MonitorUiSettingsScreen extends StatelessWidget {
-  const MonitorUiSettingsScreen({super.key});
+  final VoidCallback? onOpenVirtualPadEditor;
+
+  const MonitorUiSettingsScreen({
+    super.key,
+    this.onOpenVirtualPadEditor,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +41,9 @@ class MonitorUiSettingsScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: const MonitorUiSettingsView(),
+      body: MonitorUiSettingsView(
+        onOpenVirtualPadEditor: onOpenVirtualPadEditor,
+      ),
     );
   }
 }
@@ -51,8 +59,13 @@ class MonitorUiSettingsScreen extends StatelessWidget {
 /// - Element selector chips + focused Size/Scale, Opacity, Style, and Reset controls.
 class MonitorUiSettingsView extends StatefulWidget {
   final ConnectionManager? connectionManager;
+  final VoidCallback? onOpenVirtualPadEditor;
 
-  const MonitorUiSettingsView({super.key, this.connectionManager});
+  const MonitorUiSettingsView({
+    super.key,
+    this.connectionManager,
+    this.onOpenVirtualPadEditor,
+  });
 
   @override
   State<MonitorUiSettingsView> createState() => _MonitorUiSettingsViewState();
@@ -882,7 +895,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           Divider(height: 1, color: hairline),
           const SizedBox(height: 10),
 
-          // Gyro Aiming Selector + Sensitivity Slider
+          // Gyro Aiming Selector + Full Tuning Controls
           Row(
             children: [
               const Expanded(
@@ -893,8 +906,8 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               ),
               Text(
                 switch (tabPrefs.gyroAimMode) {
-                  'hold_lt' => 'Hold LT',
-                  'always' => 'Always',
+                  'hold_lt' => 'Hold-to-Aim',
+                  'always' => 'Always-On',
                   _ => 'Off',
                 },
                 style: TextStyle(
@@ -917,11 +930,11 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                 ),
                 ButtonSegment(
                   value: 'hold_lt',
-                  label: Text('Hold LT', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  label: Text('Hold-to-Aim', maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
                 ButtonSegment(
                   value: 'always',
-                  label: Text('Always', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  label: Text('Always-On', maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
               ],
               selected: {tabPrefs.gyroAimMode},
@@ -944,7 +957,84 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               muted: muted,
               onChanged: tabPrefs.setGyroSensitivity,
             ),
+            _MonitorSliderRow(
+              label: 'Deadzone Gyro',
+              valueLabel: '${tabPrefs.gyroDeadzone.toStringAsFixed(3)} rad/s',
+              value: tabPrefs.gyroDeadzone,
+              min: AutoHideTabController.minGyroDeadzone,
+              max: AutoHideTabController.maxGyroDeadzone,
+              divisions: 15,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setGyroDeadzone,
+            ),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Invert X (Horizontal)',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                  ),
+                ),
+                Switch(
+                  key: const Key('gyro_invert_x_switch'),
+                  value: tabPrefs.gyroInvertX,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    tabPrefs.setGyroInvertX(v);
+                  },
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Invert Y (Vertikal)',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                  ),
+                ),
+                Switch(
+                  key: const Key('gyro_invert_y_switch'),
+                  value: tabPrefs.gyroInvertY,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    tabPrefs.setGyroInvertY(v);
+                  },
+                ),
+              ],
+            ),
           ],
+
+          const SizedBox(height: 10),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 10),
+
+          // Virtual Pad Fullscreen Layout & Remap Editor Entry
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const Key('open_virtual_pad_editor_btn'),
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                if (widget.onOpenVirtualPadEditor != null) {
+                  widget.onOpenVirtualPadEditor!.call();
+                } else {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => VirtualGamepadEditorScreen(accent: accent),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.tune_rounded, size: 17),
+              label: const Text(
+                'Atur Layout & Remap Virtual Pad',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
 
           const SizedBox(height: 10),
           Divider(height: 1, color: hairline),

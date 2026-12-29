@@ -64,6 +64,8 @@ class PcmAudioPlayer(
     @Volatile
     private var allowDrop: Boolean = true
     @Volatile
+    private var frameBytes: Int = 4
+    @Volatile
     private var activeEncoding: String = "pcm16"
     @Volatile
     private var opusDecoder: OpusAudioDecoder? = null
@@ -259,6 +261,7 @@ class PcmAudioPlayer(
         if (minBuf <= 0) return false
 
         val bytesPerFrame = effectiveChannels * SPEECH_BYTES_PER_SAMPLE
+        frameBytes = bytesPerFrame
         val bufferBytes = if (speechMode) {
             val target240ms = (SPEECH_SAMPLE_RATE * bytesPerFrame * SPEECH_BUFFER_MS) / 1000
             val raw = maxOf(minBuf * 2, target240ms)
@@ -476,14 +479,23 @@ class PcmAudioPlayer(
     }
 
     private fun writeFully(track: AudioTrack, data: ByteArray, expectedFlushGen: Int): Boolean {
+        val align = frameBytes.coerceAtLeast(2)
         var offset = 0
         val total = data.size
         while (offset < total && running.get()) {
             if (flushGeneration.get() != expectedFlushGen) {
                 return false
             }
+            val remaining = total - offset
+            if (remaining < align) {
+                // Drop misaligned trailing bytes so AudioTrack.write NEVER returns 0 / ERROR_BAD_VALUE (-2)
+                // and kills runMusicPlaybackLoop permanently.
+                break
+            }
+            val toWrite = (remaining / align) * align
+            if (toWrite <= 0) break
             val written = try {
-                track.write(data, offset, total - offset, AudioTrack.WRITE_BLOCKING)
+                track.write(data, offset, toWrite, AudioTrack.WRITE_BLOCKING)
             } catch (_: Exception) {
                 return false
             }
@@ -547,7 +559,12 @@ class PcmAudioPlayer(
         val payload = if (isSpeechMode) {
             alignPcm16Mono(pcmBytes) ?: return
         } else {
-            pcmBytes
+            // Enforce strict PCM16 frame alignment (multiple of effectiveChannels * 2, e.g. 4 bytes for stereo)
+            // so misaligned trailing bytes never poison AudioTrack.write.
+            val align = frameBytes.coerceAtLeast(2)
+            val alignedLen = (pcmBytes.size / align) * align
+            if (alignedLen <= 0) return
+            if (alignedLen == pcmBytes.size) pcmBytes else pcmBytes.copyOf(alignedLen)
         }
         val q = queue
         if (allowDrop) {

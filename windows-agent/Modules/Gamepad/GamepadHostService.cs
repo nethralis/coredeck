@@ -150,6 +150,7 @@ public sealed class GamepadHostService : IDisposable
 {
     public const int RumbleThrottleIntervalMs = 25; // ~40Hz (within 30-50Hz target)
     public const int StalenessWatchdogMs = ScancodeFallbackMapper.StalenessWatchdogMs; // 1500ms
+    public static readonly TimeSpan DefaultReconnectGrace = TimeSpan.FromSeconds(5);
 
     private readonly object _gate = new();
     private readonly Func<bool> _vigemProbe;
@@ -170,6 +171,8 @@ public sealed class GamepadHostService : IDisposable
     private bool _xinputHasNonNeutralInput;
     private CancellationTokenSource? _xinputWatchdogCts;
     private Task? _xinputWatchdogTask;
+    private CancellationTokenSource? _disconnectGraceCts;
+    private long? _disconnectGraceDeadlineMs;
     private bool _disposed;
 
     public event Action<byte[]>? RumblePacketReady;
@@ -264,7 +267,9 @@ public sealed class GamepadHostService : IDisposable
 
             if (!string.Equals(prevEffective, nextEffective, StringComparison.Ordinal))
             {
-                if (prevEffective == "wasd")
+                CancelPendingDisconnectGraceLocked();
+
+                if (prevEffective == "wasd" || nextEffective == "off")
                 {
                     _wasdMapper.ReleaseAll();
                 }
@@ -291,10 +296,171 @@ public sealed class GamepadHostService : IDisposable
         return status;
     }
 
+    public bool IsDisconnectGracePending
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _disconnectGraceDeadlineMs.HasValue;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Eagerly connects the virtual Xbox 360 controller as soon as Monitor Mode opens
+    /// when effective mode is "xinput" (ViGEm installed in "auto" or "xinput" mode),
+    /// canceling any pending reconnect grace timer.
+    /// </summary>
+    public bool EnsureConnectedIfXInput()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            CancelPendingDisconnectGraceLocked();
+
+            if (ResolveEffectiveModeLocked() != "xinput")
+            {
+                return false;
+            }
+
+            if (!EnsureXboxConnectedLocked())
+            {
+                _vigemInstalled = false;
+                return false;
+            }
+
+            _connected = true;
+            try
+            {
+                _xboxController!.ResetReport();
+                _xboxController.SubmitReport();
+            }
+            catch
+            {
+                DisconnectXboxLocked();
+                _connected = false;
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Immediately releases all active keys/mouse/sticks to neutral on WS drop,
+    /// while keeping the virtual Xbox 360 controller plugged in during a brief reconnect
+    /// grace window (default 5s) so Wi-Fi/4G blips don't trigger Windows USB disconnect/reconnect.
+    /// </summary>
+    public void ScheduleDisconnectWithGrace(TimeSpan? grace = null)
+    {
+        byte[]? stopRumble = null;
+        TimeSpan effectiveGrace = grace ?? DefaultReconnectGrace;
+        if (effectiveGrace < TimeSpan.Zero)
+        {
+            effectiveGrace = TimeSpan.Zero;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed) return;
+
+            _wasdMapper.ReleaseAll();
+            CancelPendingDisconnectGraceLocked();
+
+            if (_xboxController is not null && _xboxController.IsConnected)
+            {
+                try
+                {
+                    _xboxController.ResetReport();
+                    _xboxController.SubmitReport();
+                }
+                catch { }
+            }
+
+            _xinputHasNonNeutralInput = false;
+            StopXInputWatchdogLocked();
+
+            if (_lastRumbleLarge != 0 || _lastRumbleSmall != 0)
+            {
+                _lastRumbleLarge = 0;
+                _lastRumbleSmall = 0;
+                stopRumble = BuildRumblePacket(0, 0);
+            }
+
+            if (effectiveGrace == TimeSpan.Zero)
+            {
+                var disconnectRumble = DisconnectXboxLocked();
+                stopRumble ??= disconnectRumble;
+                _connected = false;
+            }
+            else if (_xboxController is not null && _xboxController.IsConnected)
+            {
+                long graceMs = Math.Max(1L, (long)Math.Ceiling(effectiveGrace.TotalMilliseconds));
+                _disconnectGraceDeadlineMs = _clockMs() + graceMs;
+                var cts = new CancellationTokenSource();
+                _disconnectGraceCts = cts;
+                _ = Task.Run(() => RunDisconnectGraceAsync(cts, effectiveGrace));
+            }
+            else
+            {
+                _connected = false;
+            }
+        }
+
+        if (stopRumble is not null)
+        {
+            EmitRumbleSafe(stopRumble);
+        }
+    }
+
+    /// <summary>
+    /// Cancels a pending reconnect grace timer (e.g., when the client reconnects in time).
+    /// Returns true if a pending grace timer was cancelled.
+    /// </summary>
+    public bool CancelPendingDisconnectGrace()
+    {
+        lock (_gate)
+        {
+            return CancelPendingDisconnectGraceLocked();
+        }
+    }
+
+    /// <summary>
+    /// Deterministically checks whether the reconnect grace deadline has expired
+    /// against <paramref name="nowTickMs"/> (or the injected clock) and unplugs if elapsed.
+    /// </summary>
+    public bool CheckDisconnectGrace(long? nowTickMs = null)
+    {
+        byte[]? stopRumble = null;
+        bool expired = false;
+
+        lock (_gate)
+        {
+            if (_disposed || !_disconnectGraceDeadlineMs.HasValue) return false;
+            long now = nowTickMs ?? _clockMs();
+            if (now < _disconnectGraceDeadlineMs.Value) return false;
+
+            CancelPendingDisconnectGraceLocked();
+            _wasdMapper.ReleaseAll();
+            stopRumble = DisconnectXboxLocked();
+            _connected = false;
+            expired = true;
+        }
+
+        if (stopRumble is not null)
+        {
+            EmitRumbleSafe(stopRumble);
+        }
+
+        return expired;
+    }
+
     /// <summary>
     /// Handles incoming binary gamepad packets from `/ws/display/stream`:
     /// - 13-byte `[0x47, ...]` Gamepad State packet (routed to XInput or WASD fallback)
-    /// - 5-byte `[0x4D, dx, dy]` Gyro Mouse Delta packet (dispatched as relative mouse move)
+    /// - 5-byte `[0x4D, dx, dy]` Gyro/Camera Mouse Delta packet (dispatched as relative mouse move)
+    /// - 4-byte `[0x4B, kind, code, pressed]` Direct Keyboard/Mouse Input packet (always active unless mode=="off")
     /// </summary>
     public bool HandleBinaryPacket(ReadOnlySpan<byte> packet)
     {
@@ -302,6 +468,12 @@ public sealed class GamepadHostService : IDisposable
             packet[0] == GamepadState.GyroMousePacketMagic)
         {
             return HandleGyroMousePacket(packet);
+        }
+
+        if (packet.Length == GamepadState.DirectInputPacketLength &&
+            packet[0] == GamepadState.DirectInputPacketMagic)
+        {
+            return HandleDirectInputPacket(packet);
         }
 
         if (!GamepadState.TryParsePacket(packet, out var state))
@@ -318,6 +490,8 @@ public sealed class GamepadHostService : IDisposable
             {
                 return false;
             }
+
+            CancelPendingDisconnectGraceLocked();
 
             if (effective == "xinput")
             {
@@ -363,6 +537,54 @@ public sealed class GamepadHostService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Handles 4-byte `[0x4B, kind, code, pressed]` direct keyboard/mouse packets.
+    /// Works in ALL active modes ("auto", "xinput", "wasd") so remapped PC keys and Desktop
+    /// presets operate seamlessly on Windows Desktop & Launchers even with ViGEm installed.
+    /// </summary>
+    public bool HandleDirectInputPacket(ReadOnlySpan<byte> packet)
+    {
+        if (!GamepadState.TryParseDirectInputPacket(packet, out byte kind, out byte code, out bool pressed))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed) return false;
+
+            if (ResolveEffectiveModeLocked() == "off")
+            {
+                return false;
+            }
+
+            CancelPendingDisconnectGraceLocked();
+
+            bool handled = _wasdMapper.InjectDirectInput(kind, code, pressed);
+            if (!handled) return false;
+
+            if (kind == GamepadState.DirectInputKindReleaseAll)
+            {
+                if (_xboxController is not null && _xboxController.IsConnected)
+                {
+                    try
+                    {
+                        _xboxController.ResetReport();
+                        _xboxController.SubmitReport();
+                    }
+                    catch { }
+                    _xinputHasNonNeutralInput = false;
+                }
+            }
+            else
+            {
+                _connected = true;
+            }
+
+            return true;
+        }
+    }
+
     public bool HandleGyroMousePacket(ReadOnlySpan<byte> packet)
     {
         if (!GamepadState.TryParseGyroMousePacket(packet, out short dx, out short dy))
@@ -370,7 +592,11 @@ public sealed class GamepadHostService : IDisposable
             return false;
         }
 
-        if (_disposed) return false;
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            CancelPendingDisconnectGraceLocked();
+        }
         _wasdMapper.SendRelativeMouseDelta(dx, dy);
         return true;
     }
@@ -380,6 +606,7 @@ public sealed class GamepadHostService : IDisposable
         byte[]? stopRumble;
         lock (_gate)
         {
+            CancelPendingDisconnectGraceLocked();
             _wasdMapper.ReleaseAll();
             stopRumble = DisconnectXboxLocked();
             _connected = false;
@@ -618,6 +845,56 @@ public sealed class GamepadHostService : IDisposable
         }
     }
 
+    private bool CancelPendingDisconnectGraceLocked()
+    {
+        bool hadPending = _disconnectGraceDeadlineMs.HasValue || _disconnectGraceCts is not null;
+        _disconnectGraceDeadlineMs = null;
+        var cts = _disconnectGraceCts;
+        _disconnectGraceCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
+        return hadPending;
+    }
+
+    private async Task RunDisconnectGraceAsync(CancellationTokenSource myCts, TimeSpan grace)
+    {
+        byte[]? stopRumble = null;
+        try
+        {
+            await Task.Delay(grace, myCts.Token).ConfigureAwait(false);
+
+            lock (_gate)
+            {
+                if (_disposed || !ReferenceEquals(_disconnectGraceCts, myCts))
+                {
+                    return;
+                }
+
+                _disconnectGraceCts = null;
+                _disconnectGraceDeadlineMs = null;
+                _wasdMapper.ReleaseAll();
+                stopRumble = DisconnectXboxLocked();
+                _connected = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when client reconnects or disposes before grace elapses.
+        }
+        finally
+        {
+            try { myCts.Dispose(); } catch { }
+        }
+
+        if (stopRumble is not null)
+        {
+            EmitRumbleSafe(stopRumble);
+        }
+    }
+
     public void Dispose()
     {
         byte[]? stopRumble;
@@ -625,6 +902,7 @@ public sealed class GamepadHostService : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            CancelPendingDisconnectGraceLocked();
             _wasdMapper.Dispose();
             stopRumble = DisconnectXboxLocked();
             _connected = false;

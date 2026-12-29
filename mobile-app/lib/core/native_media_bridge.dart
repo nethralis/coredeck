@@ -218,6 +218,31 @@ class NativeMediaBridge {
     }
   }
 
+  /// Sends an arbitrary binary packet (`0x4B` direct key/mouse, `0x4D` camera/mouse delta,
+  /// or `0x47` gamepad state) through the native Kotlin TCP_NODELAY display WebSocket.
+  static Future<bool> sendDisplayBinaryPacket(Uint8List packet) async {
+    if (packet.isEmpty) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('displayStreamSendBinary', {
+        'packet': packet,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns `true` when at least one non-virtual physical Bluetooth/USB gamepad or joystick
+  /// (`SOURCE_GAMEPAD` or `SOURCE_JOYSTICK`) is currently connected to Android.
+  static Future<bool> hasPhysicalGamepad() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('hasPhysicalGamepad');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> stopNativeDisplayStream() async {
     try {
       await _channel.invokeMethod<bool>('displayStreamStop');
@@ -248,15 +273,22 @@ class NativeMediaBridge {
     }
   }
 
-  /// Configures native Kotlin gyroscope aiming (`mode`: 'off' | 'hold_lt' | 'always', `sensitivity`: 0.25..3.0).
+  /// Configures native Kotlin gyroscope aiming (`mode`: 'off' | 'hold_lt' | 'always',
+  /// `sensitivity`: 0.25..3.0, `invertX`, `invertY`, `deadzone`: 0.0..0.15 rad/s).
   static Future<bool> setGyroAimConfig({
     required String mode,
     required double sensitivity,
+    bool invertX = false,
+    bool invertY = false,
+    double deadzone = 0.02,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('setGyroAimConfig', {
         'mode': mode,
         'sensitivity': sensitivity.clamp(0.25, 3.0),
+        'invertX': invertX,
+        'invertY': invertY,
+        'deadzone': deadzone.clamp(0.0, 0.15),
       });
       return ok == true;
     } catch (_) {

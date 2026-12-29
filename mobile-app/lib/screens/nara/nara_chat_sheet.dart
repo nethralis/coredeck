@@ -786,7 +786,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
               Positioned.fill(
                 child: messages.isEmpty && !hasLiveBubble
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 54, 12, 62),
+                        padding: const EdgeInsets.fromLTRB(12, 66, 12, 62),
                         child: _buildEmptyState(context, ctrl, isDark: isDark),
                       )
                     : _buildFeatheredChatList(
@@ -797,9 +797,10 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                         isSpeaking: isSpeaking,
                         showLiveSpeakingBubble: showLiveSpeakingBubble,
                         lastMsgMatchesSpoken: lastMsgMatchesSpoken,
+                        topFadePx: 76.0,
                         padding: EdgeInsets.fromLTRB(
                           14,
-                          liveActivity != null ? 86 : 56,
+                          liveActivity != null ? 100 : 70,
                           14,
                           68,
                         ),
@@ -1241,13 +1242,14 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     required bool showLiveSpeakingBubble,
     required bool lastMsgMatchesSpoken,
     required EdgeInsets padding,
+    double topFadePx = 64.0,
   }) {
     return ShaderMask(
       key: const ValueKey('nara_chat_scroll_shader_mask'),
       blendMode: BlendMode.dstIn,
       shaderCallback: (Rect bounds) {
         final h = math.max(1.0, bounds.height);
-        final topFade = (64.0 / h).clamp(0.09, 0.22);
+        final topFade = (topFadePx / h).clamp(0.10, 0.26);
         final bottomFade = (72.0 / h).clamp(0.10, 0.26);
         return LinearGradient(
           begin: Alignment.topCenter,
