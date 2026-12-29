@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/auto_hide_tab_prefs.dart';
 import '../../core/connection_manager.dart';
 import '../../core/ui_style_prefs.dart';
+import '../../models/virtual_gamepad_layout.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 import 'virtual_gamepad_editor_screen.dart';
@@ -86,6 +87,9 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
   void initState() {
     super.initState();
     widget.connectionManager?.addListener(_onConnChanged);
+    if (!VirtualGamepadLayoutController.instance.isLoaded) {
+      unawaited(VirtualGamepadLayoutController.instance.load());
+    }
     unawaited(_refreshGamepadHostStatus());
   }
 
@@ -196,9 +200,10 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
     final tabPrefs = AutoHideTabController.instance;
+    final vpadCtrl = VirtualGamepadLayoutController.instance;
 
     return AnimatedBuilder(
-      animation: tabPrefs,
+      animation: Listenable.merge([tabPrefs, vpadCtrl]),
       builder: (context, _) {
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
@@ -1005,6 +1010,145 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               ],
             ),
           ],
+
+          const SizedBox(height: 10),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 6),
+
+          // Mode Default (Tampilkan Semua VPad) Toggle
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Mode Default (Tampilkan Semua VPad)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Tampilkan semua kontrol termasuk L3/R3, D-Pad, RS, dan 4 shoulder',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                key: const Key('vpad_default_all_switch'),
+                value: tabPrefs.defaultFullVpadMode,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  tabPrefs.setDefaultFullVpadMode(v);
+                },
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 6),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 6),
+
+          // Auto-hide saat controller fisik nyambung Toggle (wired live to VirtualGamepadLayoutController)
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Auto-hide saat controller fisik nyambung',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Sembunyikan Virtual Pad otomatis ketika gamepad USB/Bluetooth aktif',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                key: const Key('vpad_autohide_physical_switch'),
+                value: VirtualGamepadLayoutController
+                    .instance.activePreset.settings.autoHideWithPhysicalGamepad,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  final vpadCtrl = VirtualGamepadLayoutController.instance;
+                  vpadCtrl.updateSettings(
+                    vpadCtrl.activePreset.settings.copyWith(
+                      autoHideWithPhysicalGamepad: v,
+                    ),
+                  );
+                  unawaited(vpadCtrl.saveCurrentPreset());
+                },
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 8),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 10),
+
+          // Mode Shoulder Selector (Biasa 4 tombol vs Slide 2 tombol)
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Mode Shoulder',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text(
+                VirtualGamepadLayoutController
+                        .instance.activePreset.settings.isSlideShoulderMode
+                    ? 'Slide (2)'
+                    : 'Biasa (4)',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              key: const Key('vpad_shoulder_mode_selector'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: VirtualPadSettings.shoulderModeNormal,
+                  label: Text('Biasa (4)', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                ButtonSegment(
+                  value: VirtualPadSettings.shoulderModeSlide,
+                  label: Text('Slide (2)', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ],
+              selected: {
+                VirtualGamepadLayoutController
+                    .instance.activePreset.settings.shoulderMode,
+              },
+              onSelectionChanged: (set) {
+                final next = set.first;
+                HapticFeedback.selectionClick();
+                final vpadCtrl = VirtualGamepadLayoutController.instance;
+                vpadCtrl.updateSettings(
+                  vpadCtrl.activePreset.settings.copyWith(shoulderMode: next),
+                );
+                unawaited(vpadCtrl.saveCurrentPreset());
+                if (next == VirtualPadSettings.shoulderModeSlide &&
+                    tabPrefs.defaultFullVpadMode) {
+                  unawaited(tabPrefs.setDefaultFullVpadMode(false));
+                }
+              },
+            ),
+          ),
 
           const SizedBox(height: 10),
           Divider(height: 1, color: hairline),

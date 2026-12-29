@@ -484,6 +484,48 @@ class SecondScreenPage extends StatefulWidget {
     this.phoneMicController,
   });
 
+  /// Resolves Monitor stream profile strictly honoring the selected resolution
+  /// (`480p` | `720p` | `900p` | `1080p`) for both Wi-Fi (LAN) and USB.
+  static ({int fps, int maxWidth, int quality, int bitrateKbps, String resolution})
+      resolveStreamProfileFor({
+    required String resolution,
+    required int fps,
+    required bool isUsb,
+  }) {
+    final res = AutoHideTabController.normalizeMonitorResolution(resolution);
+    final is60 = fps >= 60;
+    return switch (res) {
+      '480p' => (
+          fps: is60 ? 60 : 30,
+          maxWidth: 854,
+          quality: is60 ? 82 : 74,
+          bitrateKbps: is60 ? 4000 : 2200,
+          resolution: '480p',
+        ),
+      '720p' => (
+          fps: is60 ? 60 : 30,
+          maxWidth: 1280,
+          quality: is60 ? 84 : 76,
+          bitrateKbps: is60 ? 7500 : 4000,
+          resolution: '720p',
+        ),
+      '1080p' => (
+          fps: is60 ? 60 : 30,
+          maxWidth: 1920,
+          quality: is60 ? 86 : 80,
+          bitrateKbps: is60 ? (isUsb ? 16000 : 14000) : 7500,
+          resolution: '1080p',
+        ),
+      _ => (
+          fps: is60 ? 60 : 30,
+          maxWidth: 1600,
+          quality: is60 ? 85 : 78,
+          bitrateKbps: is60 ? 10500 : 5500,
+          resolution: '900p',
+        ),
+    };
+  }
+
   @override
   State<SecondScreenPage> createState() => _SecondScreenPageState();
 }
@@ -1571,6 +1613,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   Future<void> _initPrefsAndConnect() async {
+    if (!AutoHideTabController.instance.isLoaded) {
+      await AutoHideTabController.instance.load();
+    }
     unawaited(VirtualGamepadLayoutController.instance.load());
     unawaited(_refreshPhysicalGamepadStatus());
     final prefs = await SharedPreferences.getInstance();
@@ -1615,24 +1660,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       DisplayFpsOverride.fps30 => false,
       DisplayFpsOverride.auto => isUsb,
     };
-
-    if (useHigh60) {
-      return (
-        fps: 60,
-        maxWidth: 1920,
-        quality: 86,
-        bitrateKbps: isUsb ? 16000 : 12000,
-        label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto' : '60',
-      );
-    }
-    // Wi-Fi/LAN Eco 30fps uses crisp lightweight 900p (1600x900) to minimize Wi-Fi jitter
-    // while keeping USB Turbo 60fps untouched at full 1080p!
+    final resolved = SecondScreenPage.resolveStreamProfileFor(
+      resolution: AutoHideTabController.instance.monitorResolution,
+      fps: useHigh60 ? 60 : 30,
+      isUsb: isUsb,
+    );
+    final fpsLabel = _fpsOverride == DisplayFpsOverride.auto
+        ? 'Auto'
+        : (useHigh60 ? '60' : '30');
     return (
-      fps: 30,
-      maxWidth: isUsb ? 1280 : 1600,
-      quality: 74,
-      bitrateKbps: isUsb ? 7500 : 5500,
-      label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto' : '30',
+      fps: resolved.fps,
+      maxWidth: resolved.maxWidth,
+      quality: resolved.quality,
+      bitrateKbps: resolved.bitrateKbps,
+      label: fpsLabel,
     );
   }
 
@@ -2248,6 +2289,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     await _openStream(
       _selectedDisplay,
       transitionLabel: 'Mengatur ${nextProfile.fps} FPS...',
+    );
+  }
+
+  Future<void> _setMonitorResolution(String next) async {
+    final normalized = AutoHideTabController.normalizeMonitorResolution(next);
+    if (AutoHideTabController.instance.monitorResolution == normalized) return;
+    HapticFeedback.selectionClick();
+    await AutoHideTabController.instance.setMonitorResolution(normalized);
+    if (mounted) setState(() {});
+    _scheduleToolbarAutoHide();
+    await _openStream(
+      _selectedDisplay,
+      transitionLabel: 'Beralih ke $normalized...',
     );
   }
 
@@ -2951,6 +3005,57 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             );
             if (picked != null && mounted) {
               await _setFpsOverride(picked);
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResolutionPicker(Color accent) {
+    final currentRes = AutoHideTabController.instance.monitorResolution;
+    return Builder(
+      builder: (triggerCtx) => Tooltip(
+        message: 'Resolusi Stream ($currentRes)',
+        child: _CompactToolbarChip(
+          key: const ValueKey('monitor_resolution_picker'),
+          label: currentRes,
+          highlighted: false,
+          accent: accent,
+          onTap: () async {
+            final picked = await _showFrostedAnchoredMenu<String>(
+              triggerContext: triggerCtx,
+              menuWidth: 176,
+              accent: accent,
+              items: [
+                (
+                  value: '480p',
+                  title: '480p',
+                  subtitle: '854×480',
+                  selected: currentRes == '480p',
+                ),
+                (
+                  value: '720p',
+                  title: '720p',
+                  subtitle: '1280×720',
+                  selected: currentRes == '720p',
+                ),
+                (
+                  value: '900p',
+                  title: '900p',
+                  subtitle: '1600×900',
+                  selected: currentRes == '900p',
+                ),
+                (
+                  value: '1080p',
+                  title: '1080p',
+                  subtitle: '1920×1080',
+                  selected: currentRes == '1080p',
+                ),
+              ],
+            );
+            if (picked != null && mounted) {
+              await _setMonitorResolution(picked);
             }
           },
         ),
@@ -4076,7 +4181,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           final rumbleOn = prefs.rumbleEnabled;
                           final hudOn = prefs.showMiniLiveHud;
                           final vpadOn = prefs.virtualGamepadEnabled;
-                          final vpadPreset = prefs.virtualGamepadPreset;
 
                           return Column(
                             mainAxisSize: MainAxisSize.min,
@@ -4271,7 +4375,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         child: Text(
                                           VirtualGamepadLayoutController.instance.isLoaded
                                               ? VirtualGamepadLayoutController.instance.activePreset.name
-                                              : (vpadPreset == 'wuwa' ? 'WuWa' : 'Xbox'),
+                                              : 'Default',
                                           style: TextStyle(
                                             color: accent,
                                             fontSize: 10.5,
@@ -5278,6 +5382,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             preset: tabPrefs.virtualGamepadPreset,
                             layoutController: VirtualGamepadLayoutController.instance,
                             physicalGamepadConnected: _hasPhysicalGamepad,
+                            forceFullDefaultMode: tabPrefs.defaultFullVpadMode,
                             onSendPacket: _sendDisplayBinary,
                           ),
                         ),
@@ -5627,6 +5732,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 _buildToolbarDivider(),
                                                 _buildFpsPicker(profile.label, accent),
                                                 _buildToolbarDivider(),
+                                                _buildResolutionPicker(accent),
+                                                _buildToolbarDivider(),
                                                 _CompactToolbarIconBtn(
                                                   tooltip: _showKeyboard
                                                       ? 'Tutup Keyboard'
@@ -5880,6 +5987,7 @@ class _CompactToolbarChip extends StatelessWidget {
   final VoidCallback onTap;
 
   const _CompactToolbarChip({
+    super.key,
     required this.label,
     required this.highlighted,
     required this.accent,

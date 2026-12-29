@@ -137,15 +137,17 @@ class VirtualGamepadOverlay extends StatefulWidget {
   final ValueChanged<Uint8List> onSendPacket;
   final VirtualGamepadLayoutController? layoutController;
   final bool physicalGamepadConnected;
+  final bool forceFullDefaultMode;
 
   const VirtualGamepadOverlay({
     super.key,
     required this.safeVideoRect,
     required this.accent,
-    this.preset = 'xbox',
+    this.preset = VirtualPadBuiltInPresets.defaultId,
     required this.onSendPacket,
     this.layoutController,
     this.physicalGamepadConnected = false,
+    this.forceFullDefaultMode = false,
   });
 
   @override
@@ -160,6 +162,8 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
   static const double _baseFaceBtnSize = 46.0;
   static const double _baseShoulderW = 60.0;
   static const double _baseShoulderH = 30.0;
+  static const double _baseSlideShoulderW = 78.0;
+  static const double _baseSlideShoulderH = 34.0;
   static const double _baseUtilW = 58.0;
   static const double _baseUtilH = 24.0;
   static const double _baseThumbBtnSize = 34.0;
@@ -168,14 +172,25 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
 
   static const Duration _idleDimDelay = Duration(seconds: 3);
   static const Duration _turboHalfPeriod = Duration(milliseconds: 42); // ~11.9Hz
+  static const Duration _centerHoldDuration = Duration(milliseconds: 350);
+  static const Duration _doubleTapWindow = Duration(milliseconds: 300);
+  static const double _slideShoulderThresholdPx = 18.0;
+  static const Color _rsAccentColor = Color(0xFF06B6D4);
 
   // Isolated ValueNotifiers (ZERO setState on 120Hz touch input!)
   final ValueNotifier<Offset> _leftStickNorm = ValueNotifier<Offset>(Offset.zero);
   final ValueNotifier<bool> _leftStickActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _leftStickAsRight = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _leftStickCenterHold = ValueNotifier<bool>(false);
   final ValueNotifier<Offset?> _floatingStickCenter = ValueNotifier<Offset?>(null);
 
   final ValueNotifier<Offset> _rightStickNorm = ValueNotifier<Offset>(Offset.zero);
   final ValueNotifier<bool> _rightStickActive = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _rightStickCenterHold = ValueNotifier<bool>(false);
+
+  // Slide-shoulder states: 0 = idle, 1 = LB/RB active, 2 = LT/RT slid active
+  final ValueNotifier<int> _leftSlideShoulderState = ValueNotifier<int>(0);
+  final ValueNotifier<int> _rightSlideShoulderState = ValueNotifier<int>(0);
 
   final ValueNotifier<int> _pressedVisualMask = ValueNotifier<int>(0);
   final ValueNotifier<int> _toggledVisualMask = ValueNotifier<int>(0);
@@ -188,11 +203,31 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
   int? _leftStickPointerId;
   Offset _leftStickOriginGlobal = Offset.zero;
   double _leftStickMaxRadius = 37.0;
+  bool _leftStickMovedOut = false;
+  Timer? _leftCenterHoldTimer;
+  VirtualControlBinding? _leftCenterHoldBinding;
+  Timer? _leftDoubleTapWindowTimer;
+  bool _awaitingLeftSecondTap = false;
+  bool _leftTapIsSecondTap = false;
   final Set<int> _leftStickHeldKeyCodes = <int>{};
 
   int? _rightStickPointerId;
   Offset _rightStickOriginGlobal = Offset.zero;
   double _rightStickMaxRadius = 29.0;
+  bool _rightStickMovedOut = false;
+  Timer? _rightCenterHoldTimer;
+  VirtualControlBinding? _rightCenterHoldBinding;
+
+  // Slide shoulder active pointer state
+  int? _leftSlidePointerId;
+  Offset _leftSlideOriginGlobal = Offset.zero;
+  VirtualControlBinding? _leftSlideActiveBinding;
+  bool _leftSlideSwitched = false;
+
+  int? _rightSlidePointerId;
+  Offset _rightSlideOriginGlobal = Offset.zero;
+  VirtualControlBinding? _rightSlideActiveBinding;
+  bool _rightSlideSwitched = false;
 
   int? _cameraPointerId;
   Offset _cameraLastGlobal = Offset.zero;
@@ -276,6 +311,12 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     widget.layoutController?.removeListener(_onLayoutChanged);
     _idleDimTimer?.cancel();
     _idleDimTimer = null;
+    _leftCenterHoldTimer?.cancel();
+    _leftCenterHoldTimer = null;
+    _leftDoubleTapWindowTimer?.cancel();
+    _leftDoubleTapWindowTimer = null;
+    _rightCenterHoldTimer?.cancel();
+    _rightCenterHoldTimer = null;
     _cancelAllTurboTimersOnly();
     // Emit 0x4B release-all FIRST, then 13-byte 0x47 neutral SECOND so BOTH
     // direct keys/mouse and Xbox sticks/buttons reset cleanly (and last packet is 0x47 neutral).
@@ -284,9 +325,14 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
 
     _leftStickNorm.dispose();
     _leftStickActive.dispose();
+    _leftStickAsRight.dispose();
+    _leftStickCenterHold.dispose();
     _floatingStickCenter.dispose();
     _rightStickNorm.dispose();
     _rightStickActive.dispose();
+    _rightStickCenterHold.dispose();
+    _leftSlideShoulderState.dispose();
+    _rightSlideShoulderState.dispose();
     _pressedVisualMask.dispose();
     _toggledVisualMask.dispose();
     _dpadVisualMask.dispose();
@@ -310,6 +356,12 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
   void _releaseAllActiveInputs({required bool emitNeutralPackets}) {
     _idleDimTimer?.cancel();
     _idleDimTimer = null;
+    _leftCenterHoldTimer?.cancel();
+    _leftCenterHoldTimer = null;
+    _leftDoubleTapWindowTimer?.cancel();
+    _leftDoubleTapWindowTimer = null;
+    _rightCenterHoldTimer?.cancel();
+    _rightCenterHoldTimer = null;
     _cancelAllTurboTimersOnly();
     _activeHoldPointers.clear();
     _toggledButtons.clear();
@@ -320,7 +372,19 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     _directMouseRefCount.clear();
     _leftStickHeldKeyCodes.clear();
     _leftStickPointerId = null;
+    _leftStickMovedOut = false;
+    _leftCenterHoldBinding = null;
+    _awaitingLeftSecondTap = false;
+    _leftTapIsSecondTap = false;
     _rightStickPointerId = null;
+    _rightStickMovedOut = false;
+    _rightCenterHoldBinding = null;
+    _leftSlidePointerId = null;
+    _leftSlideActiveBinding = null;
+    _leftSlideSwitched = false;
+    _rightSlidePointerId = null;
+    _rightSlideActiveBinding = null;
+    _rightSlideSwitched = false;
     _cameraPointerId = null;
     _dpadPointerId = null;
     _dpadHeldMask = 0;
@@ -339,9 +403,13 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     if (!_disposed) {
       _leftStickNorm.value = Offset.zero;
       _leftStickActive.value = false;
+      _leftStickCenterHold.value = false;
       _floatingStickCenter.value = null;
       _rightStickNorm.value = Offset.zero;
       _rightStickActive.value = false;
+      _rightStickCenterHold.value = false;
+      _leftSlideShoulderState.value = 0;
+      _rightSlideShoulderState.value = 0;
       _pressedVisualMask.value = 0;
       _toggledVisualMask.value = 0;
       _dpadVisualMask.value = 0;
@@ -614,7 +682,29 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     }
   }
 
-  // ---------------- Left Stick (Fixed or Floating) ----------------
+  // ---------------- Left Stick (Fixed or Floating, Double-Tap LS<->RS, Hold Center L3/R3) ----------------
+
+  double _centerHoldRadiusFor(double maxRadius) {
+    return math.max(10.0, maxRadius * math.max(_settings.deadzone + 0.14, 0.28));
+  }
+
+  void _activateLeftCenterHold() {
+    if (_disposed || _leftStickPointerId == null || _leftStickMovedOut) return;
+    _leftDoubleTapWindowTimer?.cancel();
+    _leftDoubleTapWindowTimer = null;
+    _awaitingLeftSecondTap = false;
+    _leftTapIsSecondTap = false;
+
+    final binding = _leftStickAsRight.value
+        ? const VirtualControlBinding.xinput(VirtualGamepadPacketBuilder.btnR3, 'R3')
+        : const VirtualControlBinding.xinput(VirtualGamepadPacketBuilder.btnL3, 'L3');
+    _leftCenterHoldBinding = binding;
+    _pressBinding(binding);
+    _leftStickCenterHold.value = true;
+    if (_settings.hapticEnabled) {
+      HapticFeedback.mediumImpact();
+    }
+  }
 
   void _onLeftStickDown(
     PointerDownEvent e,
@@ -633,13 +723,36 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     if (floatingCenterInStack != null) {
       _floatingStickCenter.value = floatingCenterInStack;
       _leftStickOriginGlobal = e.position;
-      _updateLeftStickFromGlobal(e.position, cfg);
     } else {
       // Fixed stick center in global coordinates derived from localPosition
       final localCenter = Offset(stickSize / 2.0, stickSize / 2.0);
       _leftStickOriginGlobal = e.position - (e.localPosition - localCenter);
-      _updateLeftStickFromGlobal(e.position, cfg);
     }
+
+    final distFromCenter = (e.position - _leftStickOriginGlobal).distance;
+    final nearCenter = distFromCenter <= _centerHoldRadiusFor(_leftStickMaxRadius);
+    _leftStickMovedOut = !nearCenter;
+
+    _leftCenterHoldTimer?.cancel();
+    _leftCenterHoldTimer = null;
+    if (nearCenter) {
+      if (_awaitingLeftSecondTap) {
+        _leftDoubleTapWindowTimer?.cancel();
+        _leftDoubleTapWindowTimer = null;
+        _awaitingLeftSecondTap = false;
+        _leftTapIsSecondTap = true;
+      } else {
+        _leftTapIsSecondTap = false;
+      }
+      _leftCenterHoldTimer = Timer(_centerHoldDuration, _activateLeftCenterHold);
+    } else {
+      _leftDoubleTapWindowTimer?.cancel();
+      _leftDoubleTapWindowTimer = null;
+      _awaitingLeftSecondTap = false;
+      _leftTapIsSecondTap = false;
+    }
+
+    _updateLeftStickFromGlobal(e.position, cfg);
   }
 
   void _updateLeftStickFromGlobal(Offset globalPos, VirtualControlConfig cfg) {
@@ -647,6 +760,13 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     final delta = globalPos - _leftStickOriginGlobal;
     final dist = delta.distance;
     final deadzone = _settings.deadzone;
+
+    if (dist > _centerHoldRadiusFor(_leftStickMaxRadius)) {
+      _leftStickMovedOut = true;
+      _leftCenterHoldTimer?.cancel();
+      _leftCenterHoldTimer = null;
+      _leftTapIsSecondTap = false;
+    }
 
     double nextX = 0.0;
     double nextY = 0.0;
@@ -663,6 +783,18 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     }
 
     _leftStickNorm.value = Offset(nextX, nextY);
+
+    if (_leftStickAsRight.value) {
+      if ((nextX - _rx).abs() >= 0.015 ||
+          (nextY - _ry).abs() >= 0.015 ||
+          (nextX == 0.0 && _rx != 0.0) ||
+          (nextY == 0.0 && _ry != 0.0)) {
+        _rx = nextX;
+        _ry = nextY;
+        _emitXInputPacket();
+      }
+      return;
+    }
 
     if (cfg.binding.isKey) {
       _applyLeftStickAsDirectKeys(nextX, nextY, cfg.binding.code == 0x26);
@@ -703,6 +835,16 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     if (_disposed || !mounted || pointerId != _leftStickPointerId) return;
     _leftStickPointerId = null;
     _onTouchEnd();
+
+    _leftCenterHoldTimer?.cancel();
+    _leftCenterHoldTimer = null;
+    final hadCenterHold = _leftCenterHoldBinding != null;
+    if (_leftCenterHoldBinding != null) {
+      _releaseBinding(_leftCenterHoldBinding!);
+      _leftCenterHoldBinding = null;
+      _leftStickCenterHold.value = false;
+    }
+
     _leftStickActive.value = false;
     _leftStickNorm.value = Offset.zero;
     _floatingStickCenter.value = null;
@@ -714,14 +856,53 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
       _leftStickHeldKeyCodes.clear();
     }
 
-    if (_lx != 0.0 || _ly != 0.0) {
+    if (_leftStickAsRight.value) {
+      if (_rx != 0.0 || _ry != 0.0) {
+        _rx = 0.0;
+        _ry = 0.0;
+        _emitXInputPacket();
+      }
+    } else if (_lx != 0.0 || _ly != 0.0) {
       _lx = 0.0;
       _ly = 0.0;
       _emitXInputPacket();
     }
+
+    // Quick double-tap near center without dragging switches LS <-> RS
+    if (!hadCenterHold && !_leftStickMovedOut) {
+      if (_leftTapIsSecondTap) {
+        _leftTapIsSecondTap = false;
+        _awaitingLeftSecondTap = false;
+        _leftDoubleTapWindowTimer?.cancel();
+        _leftDoubleTapWindowTimer = null;
+        _leftStickAsRight.value = !_leftStickAsRight.value;
+        if (_settings.hapticEnabled) {
+          HapticFeedback.mediumImpact();
+        }
+      } else {
+        _awaitingLeftSecondTap = true;
+        _leftDoubleTapWindowTimer?.cancel();
+        _leftDoubleTapWindowTimer = Timer(_doubleTapWindow, () {
+          _awaitingLeftSecondTap = false;
+        });
+      }
+    } else {
+      _leftTapIsSecondTap = false;
+    }
   }
 
-  // ---------------- Right Stick ----------------
+  // ---------------- Right Stick (with Hold Center = R3) ----------------
+
+  void _activateRightCenterHold() {
+    if (_disposed || _rightStickPointerId == null || _rightStickMovedOut) return;
+    const binding = VirtualControlBinding.xinput(VirtualGamepadPacketBuilder.btnR3, 'R3');
+    _rightCenterHoldBinding = binding;
+    _pressBinding(binding);
+    _rightStickCenterHold.value = true;
+    if (_settings.hapticEnabled) {
+      HapticFeedback.mediumImpact();
+    }
+  }
 
   void _onRightStickDown(
     PointerDownEvent e,
@@ -736,6 +917,16 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     final localCenter = Offset(stickSize / 2.0, stickSize / 2.0);
     _rightStickOriginGlobal = e.position - (e.localPosition - localCenter);
     _rightStickActive.value = true;
+
+    final distFromCenter = (e.position - _rightStickOriginGlobal).distance;
+    final nearCenter = distFromCenter <= _centerHoldRadiusFor(_rightStickMaxRadius);
+    _rightStickMovedOut = !nearCenter;
+    _rightCenterHoldTimer?.cancel();
+    _rightCenterHoldTimer = null;
+    if (nearCenter) {
+      _rightCenterHoldTimer = Timer(_centerHoldDuration, _activateRightCenterHold);
+    }
+
     _updateRightStickFromGlobal(e.position);
   }
 
@@ -744,6 +935,12 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     final delta = globalPos - _rightStickOriginGlobal;
     final dist = delta.distance;
     final deadzone = _settings.deadzone;
+
+    if (dist > _centerHoldRadiusFor(_rightStickMaxRadius)) {
+      _rightStickMovedOut = true;
+      _rightCenterHoldTimer?.cancel();
+      _rightCenterHoldTimer = null;
+    }
 
     double nextX = 0.0;
     double nextY = 0.0;
@@ -773,12 +970,117 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     if (_disposed || !mounted || pointerId != _rightStickPointerId) return;
     _rightStickPointerId = null;
     _onTouchEnd();
+    _rightCenterHoldTimer?.cancel();
+    _rightCenterHoldTimer = null;
+    if (_rightCenterHoldBinding != null) {
+      _releaseBinding(_rightCenterHoldBinding!);
+      _rightCenterHoldBinding = null;
+      _rightStickCenterHold.value = false;
+    }
     _rightStickActive.value = false;
     _rightStickNorm.value = Offset.zero;
     if (_rx != 0.0 || _ry != 0.0) {
       _rx = 0.0;
       _ry = 0.0;
       _emitXInputPacket();
+    }
+  }
+
+  // ---------------- Slide Shoulders (Top-Left LB/LT & Top-Right RB/RT) ----------------
+
+  void _onSlideShoulderDown({
+    required PointerDownEvent event,
+    required bool isLeft,
+    required VirtualControlConfig primaryCfg,
+  }) {
+    if (_disposed || !mounted) return;
+    if (isLeft && _leftSlidePointerId != null) return;
+    if (!isLeft && _rightSlidePointerId != null) return;
+
+    _onTouchStart();
+    _triggerHaptic();
+    if (isLeft) {
+      _leftSlidePointerId = event.pointer;
+      _leftSlideOriginGlobal = event.position;
+      _leftSlideSwitched = false;
+      _leftSlideActiveBinding = primaryCfg.binding;
+      _pressBinding(primaryCfg.binding);
+      _leftSlideShoulderState.value = 1;
+    } else {
+      _rightSlidePointerId = event.pointer;
+      _rightSlideOriginGlobal = event.position;
+      _rightSlideSwitched = false;
+      _rightSlideActiveBinding = primaryCfg.binding;
+      _pressBinding(primaryCfg.binding);
+      _rightSlideShoulderState.value = 1;
+    }
+  }
+
+  void _onSlideShoulderMove({
+    required PointerMoveEvent event,
+    required bool isLeft,
+    required VirtualControlConfig secondaryCfg,
+  }) {
+    if (_disposed || !mounted) return;
+    if (isLeft) {
+      if (event.pointer != _leftSlidePointerId || _leftSlideSwitched) return;
+      final delta = event.position - _leftSlideOriginGlobal;
+      // Slide slightly downward or inward (rightward for top-left button)
+      if (delta.dy >= _slideShoulderThresholdPx ||
+          delta.dx >= _slideShoulderThresholdPx) {
+        _leftSlideSwitched = true;
+        if (_leftSlideActiveBinding != null) {
+          _releaseBinding(_leftSlideActiveBinding!);
+        }
+        _leftSlideActiveBinding = secondaryCfg.binding;
+        _pressBinding(secondaryCfg.binding);
+        _leftSlideShoulderState.value = 2;
+        if (_settings.hapticEnabled) {
+          HapticFeedback.lightImpact();
+        }
+      }
+    } else {
+      if (event.pointer != _rightSlidePointerId || _rightSlideSwitched) return;
+      final delta = event.position - _rightSlideOriginGlobal;
+      // Slide slightly downward or inward (leftward for top-right button)
+      if (delta.dy >= _slideShoulderThresholdPx ||
+          delta.dx <= -_slideShoulderThresholdPx) {
+        _rightSlideSwitched = true;
+        if (_rightSlideActiveBinding != null) {
+          _releaseBinding(_rightSlideActiveBinding!);
+        }
+        _rightSlideActiveBinding = secondaryCfg.binding;
+        _pressBinding(secondaryCfg.binding);
+        _rightSlideShoulderState.value = 2;
+        if (_settings.hapticEnabled) {
+          HapticFeedback.lightImpact();
+        }
+      }
+    }
+  }
+
+  void _onSlideShoulderUp({required int pointerId, required bool isLeft}) {
+    if (_disposed || !mounted) return;
+    if (isLeft) {
+      if (pointerId != _leftSlidePointerId) return;
+      _leftSlidePointerId = null;
+      _leftSlideSwitched = false;
+      _onTouchEnd();
+      if (_leftSlideActiveBinding != null) {
+        _releaseBinding(_leftSlideActiveBinding!);
+        _leftSlideActiveBinding = null;
+      }
+      _leftSlideShoulderState.value = 0;
+    } else {
+      if (pointerId != _rightSlidePointerId) return;
+      _rightSlidePointerId = null;
+      _rightSlideSwitched = false;
+      _onTouchEnd();
+      if (_rightSlideActiveBinding != null) {
+        _releaseBinding(_rightSlideActiveBinding!);
+        _rightSlideActiveBinding = null;
+      }
+      _rightSlideShoulderState.value = 0;
     }
   }
 
@@ -977,6 +1279,20 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     );
   }
 
+  bool _isVisible(VirtualControlConfig cfg) =>
+      widget.forceFullDefaultMode ? true : cfg.visible;
+
+  Rect _cameraZoneRect(VirtualControlConfig cfg, Rect video) {
+    final w = (video.width * 0.50 * cfg.scale)
+        .clamp(video.width * 0.25, video.width * 0.65);
+    final h = (video.height * 0.72 * cfg.scale)
+        .clamp(video.height * 0.35, video.height * 0.92);
+    final center = _centerOf(cfg);
+    final left = (center.dx - w / 2.0).clamp(video.left, video.right - w);
+    final top = (center.dy - h / 2.0).clamp(video.top, video.bottom - h);
+    return Rect.fromLTWH(left, top, w, h);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isAutoHidden) {
@@ -988,6 +1304,8 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
     final video = widget.safeVideoRect;
     final accent = widget.accent;
     final globalAlpha = settings.globalOpacity;
+    final isSlideShoulder =
+        !widget.forceFullDefaultMode && settings.isSlideShoulderMode;
 
     final leftStickCfg = preset.control(VirtualControlId.leftStick);
     final rightStickCfg = preset.control(VirtualControlId.rightStick);
@@ -997,6 +1315,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
 
     final leftStickSize = _baseStickSize * leftStickCfg.scale;
     final leftKnobSize = _baseKnobSize * leftStickCfg.scale;
+    final camRect = _cameraZoneRect(cameraZoneCfg, video);
 
     return RepaintBoundary(
       key: const ValueKey('virtual_gamepad_overlay'),
@@ -1014,7 +1333,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
           clipBehavior: Clip.none,
           children: [
             // 1. Floating Left Stick Touch Catcher (underneath left buttons!)
-            if (leftStickCfg.visible && settings.floatingLeftStick)
+            if (_isVisible(leftStickCfg) && settings.floatingLeftStick)
               Positioned(
                 left: video.left,
                 top: video.top + video.height * 0.24,
@@ -1053,13 +1372,13 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                 ),
               ),
 
-            // 2. Right-Side Camera Touch-Look Zone (underneath right buttons!)
-            if (settings.rightCameraLookEnabled && cameraZoneCfg.visible)
+            // 2. Right-Side Camera Touch-Look Zone (honors Editor position & scale, underneath right buttons!)
+            if (settings.rightCameraLookEnabled && _isVisible(cameraZoneCfg))
               Positioned(
-                left: video.left + video.width * 0.45,
-                top: video.top + video.height * 0.20,
-                width: video.width * 0.55,
-                height: video.height * 0.80,
+                left: camRect.left,
+                top: camRect.top,
+                width: camRect.width,
+                height: camRect.height,
                 child: Listener(
                   key: const ValueKey('vpad_camera_zone'),
                   behavior: HitTestBehavior.translucent,
@@ -1071,8 +1390,8 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                 ),
               ),
 
-            // 3. Left Analog Stick (Fixed or Floating visual)
-            if (leftStickCfg.visible)
+            // 3. Left Analog Stick (Fixed or Floating visual, double-tap LS<->RS, center-hold L3/R3)
+            if (_isVisible(leftStickCfg))
               _buildLeftStickWidget(
                 cfg: leftStickCfg,
                 stickSize: leftStickSize,
@@ -1081,8 +1400,8 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                 alpha: (leftStickCfg.opacity * globalAlpha).clamp(0.10, 1.0),
               ),
 
-            // 4. Optional Right Analog Stick
-            if (rightStickCfg.visible)
+            // 4. Optional Right Analog Stick (center-hold R3)
+            if (_isVisible(rightStickCfg))
               _buildRightStickWidget(
                 cfg: rightStickCfg,
                 accent: accent,
@@ -1090,35 +1409,58 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               ),
 
             // 5. Optional Standalone D-Pad
-            if (dpadCfg.visible)
+            if (_isVisible(dpadCfg))
               _buildDpadWidget(
                 cfg: dpadCfg,
                 accent: accent,
                 alpha: (dpadCfg.opacity * globalAlpha).clamp(0.10, 1.0),
               ),
 
-            // 6. Shoulder & Trigger Buttons: LT, LB, RB, RT
-            for (final id in const [
-              VirtualControlId.btnLt,
-              VirtualControlId.btnLb,
-              VirtualControlId.btnRb,
-              VirtualControlId.btnRt,
-            ])
-              if (preset.control(id).visible)
-                _buildPillButton(
-                  cfg: preset.control(id),
-                  width: _baseShoulderW,
-                  height: _baseShoulderH,
+            // 6. Shoulder & Trigger Buttons: either Slide (2 compact LB/LT & RB/RT) or Biasa (4 separate)
+            if (isSlideShoulder) ...[
+              if (_isVisible(preset.control(VirtualControlId.btnLb)) ||
+                  _isVisible(preset.control(VirtualControlId.btnLt)))
+                _buildSlideShoulderButton(
+                  isLeft: true,
+                  primaryCfg: preset.control(VirtualControlId.btnLb),
+                  secondaryCfg: preset.control(VirtualControlId.btnLt),
                   accent: accent,
-                  alpha: (preset.control(id).opacity * globalAlpha).clamp(0.10, 1.0),
+                  alpha: (preset.control(VirtualControlId.btnLb).opacity * globalAlpha)
+                      .clamp(0.10, 1.0),
                 ),
+              if (_isVisible(preset.control(VirtualControlId.btnRb)) ||
+                  _isVisible(preset.control(VirtualControlId.btnRt)))
+                _buildSlideShoulderButton(
+                  isLeft: false,
+                  primaryCfg: preset.control(VirtualControlId.btnRb),
+                  secondaryCfg: preset.control(VirtualControlId.btnRt),
+                  accent: accent,
+                  alpha: (preset.control(VirtualControlId.btnRb).opacity * globalAlpha)
+                      .clamp(0.10, 1.0),
+                ),
+            ] else ...[
+              for (final id in const [
+                VirtualControlId.btnLt,
+                VirtualControlId.btnLb,
+                VirtualControlId.btnRb,
+                VirtualControlId.btnRt,
+              ])
+                if (_isVisible(preset.control(id)))
+                  _buildPillButton(
+                    cfg: preset.control(id),
+                    width: _baseShoulderW,
+                    height: _baseShoulderH,
+                    accent: accent,
+                    alpha: (preset.control(id).opacity * globalAlpha).clamp(0.10, 1.0),
+                  ),
+            ],
 
             // 7. Utility Buttons: Select, Start
             for (final id in const [
               VirtualControlId.btnSelect,
               VirtualControlId.btnStart,
             ])
-              if (preset.control(id).visible)
+              if (_isVisible(preset.control(id)))
                 _buildPillButton(
                   cfg: preset.control(id),
                   width: _baseUtilW,
@@ -1133,7 +1475,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               VirtualControlId.btnL3,
               VirtualControlId.btnR3,
             ])
-              if (preset.control(id).visible)
+              if (_isVisible(preset.control(id)))
                 _buildCircleButton(
                   cfg: preset.control(id),
                   baseSize: _baseThumbBtnSize,
@@ -1143,7 +1485,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                 ),
 
             // 9. Diamond Face Buttons: Y, X, B, A
-            if (preset.control(VirtualControlId.btnY).visible)
+            if (_isVisible(preset.control(VirtualControlId.btnY)))
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnY),
                 baseSize: _baseFaceBtnSize,
@@ -1152,7 +1494,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'Y',
               ),
-            if (preset.control(VirtualControlId.btnX).visible)
+            if (_isVisible(preset.control(VirtualControlId.btnX)))
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnX),
                 baseSize: _baseFaceBtnSize,
@@ -1161,7 +1503,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'X',
               ),
-            if (preset.control(VirtualControlId.btnB).visible)
+            if (_isVisible(preset.control(VirtualControlId.btnB)))
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnB),
                 baseSize: _baseFaceBtnSize,
@@ -1170,7 +1512,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'B',
               ),
-            if (preset.control(VirtualControlId.btnA).visible)
+            if (_isVisible(preset.control(VirtualControlId.btnA)))
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnA),
                 baseSize: _baseFaceBtnSize,
@@ -1181,7 +1523,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               ),
 
             // 10. Center Hold-and-Drag Radial D-Pad (right at center of Y/X/B/A diamond!)
-            if (radialCfg.visible)
+            if (_isVisible(radialCfg))
               _buildCenterRadialDpad(
                 cfg: radialCfg,
                 accent: accent,
@@ -1229,75 +1571,106 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                 onPointerUp: (e) => _onLeftStickUp(e.pointer),
                 onPointerCancel: (e) => _onLeftStickUp(e.pointer),
                 child: ValueListenableBuilder<bool>(
-                  valueListenable: _leftStickActive,
-                  builder: (_, active, __) {
-                    return DecoratedBox(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color.fromRGBO(14, 18, 28, 0.34),
-                        border: Border.all(
-                          color: active
-                              ? accent.withValues(alpha: 0.72)
-                              : Colors.white.withValues(alpha: 0.22),
-                          width: 1.2,
-                        ),
-                      ),
-                      child: Stack(
-                        children: [
-                          Center(
-                            child: Container(
-                              width: stickSize * 0.44,
-                              height: stickSize * 0.44,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                  width: 1,
-                                ),
-                              ),
+                  valueListenable: _leftStickAsRight,
+                  builder: (_, asRight, __) {
+                    final stickAccent = asRight ? _rsAccentColor : accent;
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: _leftStickActive,
+                      builder: (_, active, __) {
+                        return DecoratedBox(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: asRight
+                                ? _rsAccentColor.withValues(alpha: 0.14)
+                                : const Color.fromRGBO(14, 18, 28, 0.34),
+                            border: Border.all(
+                              color: active
+                                  ? stickAccent.withValues(alpha: 0.80)
+                                  : (asRight
+                                      ? _rsAccentColor.withValues(alpha: 0.62)
+                                      : Colors.white.withValues(alpha: 0.22)),
+                              width: asRight ? 1.4 : 1.2,
                             ),
                           ),
-                          ValueListenableBuilder<Offset>(
-                            valueListenable: _leftStickNorm,
-                            builder: (_, norm, __) {
-                              return Positioned(
-                                left: (stickSize - knobSize) / 2.0 +
-                                    norm.dx * maxKnobOffset,
-                                top: (stickSize - knobSize) / 2.0 -
-                                    norm.dy * maxKnobOffset,
-                                width: knobSize,
-                                height: knobSize,
-                                child: DecoratedBox(
+                          child: Stack(
+                            children: [
+                              Center(
+                                child: Container(
+                                  width: stickSize * 0.44,
+                                  height: stickSize * 0.44,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: active
-                                        ? accent.withValues(alpha: 0.46)
-                                        : const Color.fromRGBO(241, 245, 249, 0.24),
                                     border: Border.all(
-                                      color: active
-                                          ? accent.withValues(alpha: 0.90)
-                                          : Colors.white.withValues(alpha: 0.38),
-                                      width: 1.2,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.clip,
-                                      style: TextStyle(
-                                        color: Colors.white.withValues(alpha: 0.84),
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                      color: Colors.white.withValues(alpha: 0.08),
+                                      width: 1,
                                     ),
                                   ),
                                 ),
-                              );
-                            },
+                              ),
+                              ValueListenableBuilder<Offset>(
+                                valueListenable: _leftStickNorm,
+                                builder: (_, norm, __) {
+                                  return ValueListenableBuilder<bool>(
+                                    valueListenable: _leftStickCenterHold,
+                                    builder: (_, centerHeld, __) {
+                                      final badgeLabel = centerHeld
+                                          ? (asRight ? 'R3' : 'L3')
+                                          : (asRight ? 'RS' : label);
+                                      return Positioned(
+                                        left: (stickSize - knobSize) / 2.0 +
+                                            norm.dx * maxKnobOffset,
+                                        top: (stickSize - knobSize) / 2.0 -
+                                            norm.dy * maxKnobOffset,
+                                        width: knobSize,
+                                        height: knobSize,
+                                        child: AnimatedScale(
+                                          scale: centerHeld ? 1.12 : 1.0,
+                                          duration: const Duration(milliseconds: 140),
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: centerHeld
+                                                  ? stickAccent.withValues(alpha: 0.72)
+                                                  : (active
+                                                      ? stickAccent.withValues(alpha: 0.48)
+                                                      : (asRight
+                                                          ? _rsAccentColor.withValues(alpha: 0.34)
+                                                          : const Color.fromRGBO(241, 245, 249, 0.24))),
+                                              border: Border.all(
+                                                color: centerHeld
+                                                    ? Colors.white.withValues(alpha: 0.96)
+                                                    : (active || asRight
+                                                        ? stickAccent.withValues(alpha: 0.92)
+                                                        : Colors.white.withValues(alpha: 0.38)),
+                                                width: centerHeld ? 1.8 : 1.2,
+                                              ),
+                                            ),
+                                            child: Center(
+                                              child: Text(
+                                                badgeLabel,
+                                                key: const ValueKey('vpad_left_stick_mode_badge'),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.clip,
+                                                style: TextStyle(
+                                                  color: Colors.white.withValues(
+                                                    alpha: centerHeld || asRight ? 1.0 : 0.86,
+                                                  ),
+                                                  fontSize: asRight || centerHeld ? 10.5 : 9.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  );
+                                },
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     );
                   },
                 ),
@@ -1357,37 +1730,52 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                       ValueListenableBuilder<Offset>(
                         valueListenable: _rightStickNorm,
                         builder: (_, norm, __) {
-                          return Positioned(
-                            left: (stickSize - knobSize) / 2.0 +
-                                norm.dx * maxKnobOffset,
-                            top: (stickSize - knobSize) / 2.0 -
-                                norm.dy * maxKnobOffset,
-                            width: knobSize,
-                            height: knobSize,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: active
-                                    ? accent.withValues(alpha: 0.46)
-                                    : const Color.fromRGBO(241, 245, 249, 0.24),
-                                border: Border.all(
-                                  color: active
-                                      ? accent.withValues(alpha: 0.90)
-                                      : Colors.white.withValues(alpha: 0.38),
-                                  width: 1.2,
-                                ),
-                              ),
-                              child: Center(
-                                child: Text(
-                                  cfg.displayLabel,
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.84),
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w600,
+                          return ValueListenableBuilder<bool>(
+                            valueListenable: _rightStickCenterHold,
+                            builder: (_, centerHeld, __) {
+                              return Positioned(
+                                left: (stickSize - knobSize) / 2.0 +
+                                    norm.dx * maxKnobOffset,
+                                top: (stickSize - knobSize) / 2.0 -
+                                    norm.dy * maxKnobOffset,
+                                width: knobSize,
+                                height: knobSize,
+                                child: AnimatedScale(
+                                  scale: centerHeld ? 1.12 : 1.0,
+                                  duration: const Duration(milliseconds: 140),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: centerHeld
+                                          ? accent.withValues(alpha: 0.72)
+                                          : (active
+                                              ? accent.withValues(alpha: 0.46)
+                                              : const Color.fromRGBO(241, 245, 249, 0.24)),
+                                      border: Border.all(
+                                        color: centerHeld
+                                            ? Colors.white.withValues(alpha: 0.96)
+                                            : (active
+                                                ? accent.withValues(alpha: 0.90)
+                                                : Colors.white.withValues(alpha: 0.38)),
+                                        width: centerHeld ? 1.8 : 1.2,
+                                      ),
+                                    ),
+                                    child: Center(
+                                      child: Text(
+                                        centerHeld ? 'R3' : cfg.displayLabel,
+                                        style: TextStyle(
+                                          color: Colors.white.withValues(
+                                            alpha: centerHeld ? 1.0 : 0.84,
+                                          ),
+                                          fontSize: centerHeld ? 10.5 : 9.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                           );
                         },
                       ),
@@ -1721,6 +2109,111 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                       ),
                     );
                   },
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlideShoulderButton({
+    required bool isLeft,
+    required VirtualControlConfig primaryCfg,
+    required VirtualControlConfig secondaryCfg,
+    required Color accent,
+    required double alpha,
+  }) {
+    final scale = primaryCfg.scale;
+    final w = _baseSlideShoulderW * scale;
+    final h = _baseSlideShoulderH * scale;
+    final p1 = _centerOf(primaryCfg);
+    final p2 = _centerOf(secondaryCfg);
+    final center = Offset((p1.dx + p2.dx) / 2.0, (p1.dy + p2.dy) / 2.0);
+    final primaryLabel = primaryCfg.displayLabel;
+    final secondaryLabel = secondaryCfg.displayLabel;
+    final listenable =
+        isLeft ? _leftSlideShoulderState : _rightSlideShoulderState;
+
+    return Positioned(
+      left: center.dx - w / 2.0,
+      top: center.dy - h / 2.0,
+      width: w,
+      height: h,
+      child: RepaintBoundary(
+        child: Opacity(
+          opacity: alpha,
+          child: Listener(
+            key: ValueKey(
+              isLeft
+                  ? 'vpad_shoulder_slide_left'
+                  : 'vpad_shoulder_slide_right',
+            ),
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (e) => _onSlideShoulderDown(
+              event: e,
+              isLeft: isLeft,
+              primaryCfg: primaryCfg,
+            ),
+            onPointerMove: (e) => _onSlideShoulderMove(
+              event: e,
+              isLeft: isLeft,
+              secondaryCfg: secondaryCfg,
+            ),
+            onPointerUp: (e) =>
+                _onSlideShoulderUp(pointerId: e.pointer, isLeft: isLeft),
+            onPointerCancel: (e) =>
+                _onSlideShoulderUp(pointerId: e.pointer, isLeft: isLeft),
+            child: ValueListenableBuilder<int>(
+              valueListenable: listenable,
+              builder: (_, state, __) {
+                final isPrimary = state == 1;
+                final isSecondary = state == 2;
+                final activeColor = isSecondary ? _rsAccentColor : accent;
+                final displayText = isSecondary
+                    ? secondaryLabel
+                    : (isPrimary
+                        ? primaryLabel
+                        : '$primaryLabel / $secondaryLabel');
+
+                return DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    color: isSecondary
+                        ? _rsAccentColor.withValues(alpha: 0.50)
+                        : (isPrimary
+                            ? accent.withValues(alpha: 0.44)
+                            : const Color.fromRGBO(14, 18, 28, 0.40)),
+                    border: Border.all(
+                      color: isSecondary
+                          ? Colors.white.withValues(alpha: 0.92)
+                          : (isPrimary
+                              ? activeColor.withValues(alpha: 0.90)
+                              : Colors.white.withValues(alpha: 0.26)),
+                      width: isSecondary ? 1.5 : 1.1,
+                    ),
+                  ),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          displayText,
+                          maxLines: 1,
+                          overflow: TextOverflow.clip,
+                          style: TextStyle(
+                            color: Colors.white.withValues(
+                              alpha: state != 0 ? 1.0 : 0.88,
+                            ),
+                            fontSize: state != 0 ? 11.5 : 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 );
               },
             ),

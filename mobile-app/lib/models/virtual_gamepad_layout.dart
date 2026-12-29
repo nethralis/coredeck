@@ -368,6 +368,13 @@ class VirtualPadSettings {
   static const double maxCameraSensitivity = 2.50;
   static const double minGlobalOpacity = 0.25;
   static const double maxGlobalOpacity = 1.00;
+  static const String shoulderModeNormal = 'normal';
+  static const String shoulderModeSlide = 'slide';
+
+  static String normalizeShoulderMode(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    return cleaned == shoulderModeSlide ? shoulderModeSlide : shoulderModeNormal;
+  }
 
   final bool floatingLeftStick;
   final bool rightCameraLookEnabled;
@@ -378,6 +385,9 @@ class VirtualPadSettings {
   final double cameraSensitivity;
   final double globalOpacity;
   final bool hapticEnabled;
+  final String shoulderMode; // 'slide' | 'normal'
+
+  bool get isSlideShoulderMode => shoulderMode == shoulderModeSlide;
 
   VirtualPadSettings({
     this.floatingLeftStick = false,
@@ -389,11 +399,13 @@ class VirtualPadSettings {
     double cameraSensitivity = 1.0,
     double globalOpacity = 0.88,
     this.hapticEnabled = true,
+    String shoulderMode = shoulderModeNormal,
   })  : deadzone = deadzone.clamp(minDeadzone, maxDeadzone),
         cameraSensitivity =
             cameraSensitivity.clamp(minCameraSensitivity, maxCameraSensitivity),
         globalOpacity =
-            globalOpacity.clamp(minGlobalOpacity, maxGlobalOpacity);
+            globalOpacity.clamp(minGlobalOpacity, maxGlobalOpacity),
+        shoulderMode = normalizeShoulderMode(shoulderMode);
 
   VirtualPadSettings copyWith({
     bool? floatingLeftStick,
@@ -405,6 +417,7 @@ class VirtualPadSettings {
     double? cameraSensitivity,
     double? globalOpacity,
     bool? hapticEnabled,
+    String? shoulderMode,
   }) {
     return VirtualPadSettings(
       floatingLeftStick: floatingLeftStick ?? this.floatingLeftStick,
@@ -418,6 +431,7 @@ class VirtualPadSettings {
       cameraSensitivity: cameraSensitivity ?? this.cameraSensitivity,
       globalOpacity: globalOpacity ?? this.globalOpacity,
       hapticEnabled: hapticEnabled ?? this.hapticEnabled,
+      shoulderMode: shoulderMode ?? this.shoulderMode,
     );
   }
 
@@ -431,6 +445,7 @@ class VirtualPadSettings {
         'cameraSensitivity': cameraSensitivity,
         'globalOpacity': globalOpacity,
         'hapticEnabled': hapticEnabled,
+        'shoulderMode': shoulderMode,
       };
 
   factory VirtualPadSettings.fromJson(Map<String, dynamic> json) {
@@ -444,6 +459,7 @@ class VirtualPadSettings {
       cameraSensitivity: (json['cameraSensitivity'] as num?)?.toDouble() ?? 1.0,
       globalOpacity: (json['globalOpacity'] as num?)?.toDouble() ?? 0.88,
       hapticEnabled: json['hapticEnabled'] != false,
+      shoulderMode: normalizeShoulderMode(json['shoulderMode']?.toString()),
     );
   }
 
@@ -458,7 +474,8 @@ class VirtualPadSettings {
       other.deadzone == deadzone &&
       other.cameraSensitivity == cameraSensitivity &&
       other.globalOpacity == globalOpacity &&
-      other.hapticEnabled == hapticEnabled;
+      other.hapticEnabled == hapticEnabled &&
+      other.shoulderMode == shoulderMode;
 
   @override
   int get hashCode => Object.hash(
@@ -471,6 +488,7 @@ class VirtualPadSettings {
         cameraSensitivity,
         globalOpacity,
         hapticEnabled,
+        shoulderMode,
       );
 }
 
@@ -491,7 +509,7 @@ class VirtualPadPreset {
   });
 
   VirtualControlConfig control(VirtualControlId id) {
-    return controls[id] ?? VirtualPadBuiltInPresets.xbox().controls[id]!;
+    return controls[id] ?? VirtualPadBuiltInPresets.defaultPreset().controls[id]!;
   }
 
   VirtualPadPreset copyWith({
@@ -552,19 +570,25 @@ class VirtualPadPreset {
   }
 }
 
-/// Factory definitions for the 5 built-in CoreDeck v0.21.2 presets:
-/// `xbox`, `wuwa`, `genshin`, `fps`, `desktop`.
+/// Factory definition for CoreDeck v0.22.0 clean built-in Virtual Pad preset (`Default` only).
 class VirtualPadBuiltInPresets {
-  static const List<String> builtInIds = [
+  static const String defaultId = 'default';
+
+  static const List<String> builtInIds = <String>[
+    defaultId,
+  ];
+
+  /// Legacy v0.21.x built-in preset IDs removed in v0.22.0 (migrated gracefully to `default`).
+  static const Set<String> legacyRemovedIds = <String>{
     'xbox',
     'wuwa',
     'genshin',
     'fps',
     'desktop',
-  ];
+  };
 
   static Map<VirtualControlId, VirtualControlConfig> _baseControls({
-    bool showRightStick = false,
+    bool showRightStick = true,
     bool showDpad = true,
     bool showCameraZone = true,
     bool showL3R3 = true,
@@ -685,240 +709,31 @@ class VirtualPadBuiltInPresets {
     };
   }
 
-  static VirtualPadPreset xbox() {
+  static VirtualPadPreset defaultPreset() {
     return VirtualPadPreset(
-      id: 'xbox',
-      name: 'Xbox',
+      id: defaultId,
+      name: 'Default',
       isBuiltIn: true,
       controls: _baseControls(
         showRightStick: true,
         showDpad: true,
         showCameraZone: true,
+        showL3R3: true,
       ),
       settings: VirtualPadSettings(
         floatingLeftStick: false,
         rightCameraLookEnabled: true,
         cameraLookUsesMouse: true,
-      ),
-    );
-  }
-
-  static VirtualPadPreset wuwa() {
-    final c = _baseControls(
-      showRightStick: false,
-      showDpad: false,
-      showCameraZone: true,
-      radialBinding: const VirtualControlBinding.key(0x31, '1-4'),
-      radialDirs: const [
-        VirtualControlBinding.key(0x31, '1'),
-        VirtualControlBinding.key(0x32, '2'),
-        VirtualControlBinding.key(0x33, '3'),
-        VirtualControlBinding.key(0x34, '4'),
-      ],
-    );
-    c[VirtualControlId.leftStick] =
-        c[VirtualControlId.leftStick]!.copyWith(customLabel: 'WASD');
-    c[VirtualControlId.btnA] =
-        c[VirtualControlId.btnA]!.copyWith(customLabel: 'Space');
-    c[VirtualControlId.btnB] =
-        c[VirtualControlId.btnB]!.copyWith(customLabel: 'Dash');
-    c[VirtualControlId.btnX] =
-        c[VirtualControlId.btnX]!.copyWith(customLabel: 'Atk');
-    c[VirtualControlId.btnY] =
-        c[VirtualControlId.btnY]!.copyWith(customLabel: 'E');
-    c[VirtualControlId.btnLb] =
-        c[VirtualControlId.btnLb]!.copyWith(customLabel: 'Q');
-    c[VirtualControlId.btnRb] =
-        c[VirtualControlId.btnRb]!.copyWith(customLabel: 'R');
-    c[VirtualControlId.btnLt] =
-        c[VirtualControlId.btnLt]!.copyWith(customLabel: 'RMB');
-    c[VirtualControlId.btnRt] =
-        c[VirtualControlId.btnRt]!.copyWith(customLabel: 'LMB');
-
-    return VirtualPadPreset(
-      id: 'wuwa',
-      name: 'WuWa',
-      isBuiltIn: true,
-      controls: c,
-      settings: VirtualPadSettings(
-        floatingLeftStick: true,
-        rightCameraLookEnabled: true,
-        cameraLookUsesMouse: true,
-        cameraSensitivity: 1.15,
-      ),
-    );
-  }
-
-  static VirtualPadPreset genshin() {
-    final c = _baseControls(
-      showRightStick: false,
-      showDpad: false,
-      showCameraZone: true,
-      radialBinding: const VirtualControlBinding.key(0x31, '1-4'),
-      radialDirs: const [
-        VirtualControlBinding.key(0x31, '1'),
-        VirtualControlBinding.key(0x32, '2'),
-        VirtualControlBinding.key(0x33, '3'),
-        VirtualControlBinding.key(0x34, '4'),
-      ],
-    );
-    c[VirtualControlId.btnA] =
-        c[VirtualControlId.btnA]!.copyWith(customLabel: 'Jump');
-    c[VirtualControlId.btnB] =
-        c[VirtualControlId.btnB]!.copyWith(customLabel: 'Sprint');
-    c[VirtualControlId.btnX] =
-        c[VirtualControlId.btnX]!.copyWith(customLabel: 'Atk');
-    c[VirtualControlId.btnY] =
-        c[VirtualControlId.btnY]!.copyWith(customLabel: 'Skill');
-    c[VirtualControlId.btnLb] =
-        c[VirtualControlId.btnLb]!.copyWith(customLabel: 'Wheel');
-    c[VirtualControlId.btnRb] =
-        c[VirtualControlId.btnRb]!.copyWith(customLabel: 'Burst');
-    c[VirtualControlId.btnLt] =
-        c[VirtualControlId.btnLt]!.copyWith(customLabel: 'Aim');
-    c[VirtualControlId.btnRt] =
-        c[VirtualControlId.btnRt]!.copyWith(customLabel: 'Dash');
-
-    return VirtualPadPreset(
-      id: 'genshin',
-      name: 'Genshin',
-      isBuiltIn: true,
-      controls: c,
-      settings: VirtualPadSettings(
-        floatingLeftStick: true,
-        rightCameraLookEnabled: true,
-        cameraLookUsesMouse: true,
-        cameraSensitivity: 1.10,
-      ),
-    );
-  }
-
-  static VirtualPadPreset fps() {
-    final c = _baseControls(
-      showRightStick: false,
-      showDpad: true,
-      showCameraZone: true,
-    );
-    c[VirtualControlId.btnRt] =
-        c[VirtualControlId.btnRt]!.copyWith(customLabel: 'Fire');
-    c[VirtualControlId.btnLt] =
-        c[VirtualControlId.btnLt]!.copyWith(customLabel: 'ADS');
-    c[VirtualControlId.btnA] =
-        c[VirtualControlId.btnA]!.copyWith(customLabel: 'Jump');
-    c[VirtualControlId.btnB] =
-        c[VirtualControlId.btnB]!.copyWith(customLabel: 'Crouch');
-    c[VirtualControlId.btnX] =
-        c[VirtualControlId.btnX]!.copyWith(customLabel: 'Reload');
-    c[VirtualControlId.btnY] =
-        c[VirtualControlId.btnY]!.copyWith(customLabel: 'Swap');
-    c[VirtualControlId.btnL3] = c[VirtualControlId.btnL3]!.copyWith(
-      customLabel: 'Sprint',
-      behavior: VirtualButtonBehavior.toggle,
-    );
-
-    return VirtualPadPreset(
-      id: 'fps',
-      name: 'FPS',
-      isBuiltIn: true,
-      controls: c,
-      settings: VirtualPadSettings(
-        floatingLeftStick: true,
-        rightCameraLookEnabled: true,
-        cameraLookUsesMouse: true,
-        cameraSensitivity: 1.40,
-        deadzone: 0.06,
-      ),
-    );
-  }
-
-  /// Desktop / Launcher preset: sends 0x4B direct PC keyboard/mouse inputs + 0x4D mouse look
-  /// so users can navigate Windows Desktop & Game Launchers before opening any game!
-  static VirtualPadPreset desktop() {
-    final c = _baseControls(
-      showRightStick: false,
-      showDpad: true,
-      showCameraZone: true,
-      radialBinding: const VirtualControlBinding.key(0x26, 'Arrows'),
-      radialDirs: const [
-        VirtualControlBinding.key(0x26, '↑'),
-        VirtualControlBinding.key(0x27, '→'),
-        VirtualControlBinding.key(0x28, '↓'),
-        VirtualControlBinding.key(0x25, '←'),
-      ],
-    );
-    c[VirtualControlId.leftStick] = c[VirtualControlId.leftStick]!.copyWith(
-      binding: const VirtualControlBinding.key(0x57, 'WASD'),
-      customLabel: 'WASD',
-    );
-    c[VirtualControlId.dpad] = c[VirtualControlId.dpad]!.copyWith(
-      binding: const VirtualControlBinding.key(0x26, 'Arrows'),
-    );
-    c[VirtualControlId.btnA] = c[VirtualControlId.btnA]!.copyWith(
-      binding: const VirtualControlBinding.key(0x20, 'Space'),
-    );
-    c[VirtualControlId.btnB] = c[VirtualControlId.btnB]!.copyWith(
-      binding: const VirtualControlBinding.key(0x1B, 'Esc'),
-    );
-    c[VirtualControlId.btnX] = c[VirtualControlId.btnX]!.copyWith(
-      binding: const VirtualControlBinding.key(0x0D, 'Enter'),
-    );
-    c[VirtualControlId.btnY] = c[VirtualControlId.btnY]!.copyWith(
-      binding: const VirtualControlBinding.key(0x09, 'Tab'),
-    );
-    c[VirtualControlId.btnRt] = c[VirtualControlId.btnRt]!.copyWith(
-      binding: const VirtualControlBinding.mouse(1, 'LMB'),
-    );
-    c[VirtualControlId.btnLt] = c[VirtualControlId.btnLt]!.copyWith(
-      binding: const VirtualControlBinding.mouse(2, 'RMB'),
-    );
-    c[VirtualControlId.btnLb] = c[VirtualControlId.btnLb]!.copyWith(
-      binding: const VirtualControlBinding.key(0x11, 'Ctrl'),
-    );
-    c[VirtualControlId.btnRb] = c[VirtualControlId.btnRb]!.copyWith(
-      binding: const VirtualControlBinding.key(0x12, 'Alt'),
-    );
-    c[VirtualControlId.btnStart] = c[VirtualControlId.btnStart]!.copyWith(
-      binding: const VirtualControlBinding.key(0x1B, 'Esc'),
-    );
-    c[VirtualControlId.btnSelect] = c[VirtualControlId.btnSelect]!.copyWith(
-      binding: const VirtualControlBinding.key(0x09, 'Tab'),
-    );
-    c[VirtualControlId.btnL3] = c[VirtualControlId.btnL3]!.copyWith(
-      binding: const VirtualControlBinding.key(0x10, 'Shift'),
-    );
-    c[VirtualControlId.btnR3] = c[VirtualControlId.btnR3]!.copyWith(
-      binding: const VirtualControlBinding.mouse(3, 'MMB'),
-    );
-
-    return VirtualPadPreset(
-      id: 'desktop',
-      name: 'Desktop',
-      isBuiltIn: true,
-      controls: c,
-      settings: VirtualPadSettings(
-        floatingLeftStick: false,
-        rightCameraLookEnabled: true,
-        cameraLookUsesMouse: true,
-        cameraSensitivity: 1.0,
+        shoulderMode: VirtualPadSettings.shoulderModeNormal,
       ),
     );
   }
 
   static List<VirtualPadPreset> all() => <VirtualPadPreset>[
-        xbox(),
-        wuwa(),
-        genshin(),
-        fps(),
-        desktop(),
+        defaultPreset(),
       ];
 
-  static VirtualPadPreset byId(String id) => switch (id) {
-        'wuwa' => wuwa(),
-        'genshin' => genshin(),
-        'fps' => fps(),
-        'desktop' => desktop(),
-        _ => xbox(),
-      };
+  static VirtualPadPreset byId(String id) => defaultPreset();
 }
 
 /// Persistent CRUD manager for Virtual Pad layouts, remaps, and pro settings.
@@ -932,7 +747,7 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
 
   final String _storageKey;
   final Map<String, VirtualPadPreset> _presets = <String, VirtualPadPreset>{};
-  String _activePresetId = 'xbox';
+  String _activePresetId = VirtualPadBuiltInPresets.defaultId;
   bool _loaded = false;
 
   VirtualGamepadLayoutController._() : _storageKey = _defaultStorageKey {
@@ -951,7 +766,9 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
   List<VirtualPadPreset> get presets => List<VirtualPadPreset>.unmodifiable(_presets.values);
 
   VirtualPadPreset get activePreset =>
-      _presets[_activePresetId] ?? _presets['xbox'] ?? VirtualPadBuiltInPresets.xbox();
+      _presets[_activePresetId] ??
+      _presets[VirtualPadBuiltInPresets.defaultId] ??
+      VirtualPadBuiltInPresets.defaultPreset();
 
   VirtualPadPreset? presetById(String id) => _presets[id];
 
@@ -960,7 +777,7 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
     for (final preset in VirtualPadBuiltInPresets.all()) {
       _presets[preset.id] = preset;
     }
-    _activePresetId = 'xbox';
+    _activePresetId = VirtualPadBuiltInPresets.defaultId;
   }
 
   Future<void> load() async {
@@ -976,20 +793,34 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
             for (final item in presetsList) {
               if (item is Map<String, dynamic>) {
                 final parsed = VirtualPadPreset.fromJson(item);
-                if (parsed != null) {
-                  _presets[parsed.id] = parsed;
+                if (parsed == null) continue;
+                // Skip removed legacy built-in presets while preserving user custom presets.
+                if (VirtualPadBuiltInPresets.legacyRemovedIds.contains(parsed.id)) {
+                  continue;
+                }
+                if (parsed.id == VirtualPadBuiltInPresets.defaultId) {
+                  _presets[parsed.id] = parsed.copyWith(
+                    name: 'Default',
+                    isBuiltIn: true,
+                  );
+                } else {
+                  _presets[parsed.id] = parsed.copyWith(isBuiltIn: false);
                 }
               }
             }
           }
           final savedActive = decoded['activePresetId']?.toString();
-          if (savedActive != null && _presets.containsKey(savedActive)) {
+          if (savedActive != null &&
+              !VirtualPadBuiltInPresets.legacyRemovedIds.contains(savedActive) &&
+              _presets.containsKey(savedActive)) {
             _activePresetId = savedActive;
+          } else {
+            _activePresetId = VirtualPadBuiltInPresets.defaultId;
           }
         }
       }
     } catch (_) {
-      // Keep clean built-in defaults if persisted JSON is corrupt.
+      // Keep clean built-in Default if persisted JSON is corrupt.
     }
     _loaded = true;
     notifyListeners();
@@ -999,7 +830,7 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       final payload = <String, dynamic>{
-        'version': 1,
+        'version': 2,
         'activePresetId': _activePresetId,
         'presets': _presets.values.map((p) => p.toJson()).toList(),
       };
@@ -1080,7 +911,7 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
     }
     _presets.remove(id);
     if (_activePresetId == id) {
-      _activePresetId = 'xbox';
+      _activePresetId = VirtualPadBuiltInPresets.defaultId;
     }
     notifyListeners();
     await _persist();
@@ -1089,13 +920,13 @@ class VirtualGamepadLayoutController extends ChangeNotifier {
 
   Future<void> resetCurrentPreset() async {
     final current = activePreset;
+    final factoryDefault = VirtualPadBuiltInPresets.defaultPreset();
     if (current.isBuiltIn) {
-      _presets[current.id] = VirtualPadBuiltInPresets.byId(current.id);
+      _presets[current.id] = factoryDefault;
     } else {
-      final factoryXbox = VirtualPadBuiltInPresets.xbox();
       _presets[current.id] = current.copyWith(
-        controls: factoryXbox.controls,
-        settings: factoryXbox.settings,
+        controls: factoryDefault.controls,
+        settings: factoryDefault.settings,
       );
     }
     notifyListeners();

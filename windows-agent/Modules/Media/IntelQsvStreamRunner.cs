@@ -99,24 +99,89 @@ public static class IntelQsvStreamRunner
         string QsvPreset,
         string NvencPreset);
 
+    /// <summary>
+    /// Smooth zero-flicker recommended H.264 bitrate (kbps) scaled proportionally to resolution and FPS:
+    ///   - 480p (<= 900w):  30fps = 2200k, 60fps = 4000k
+    ///   - 720p (<= 1360w): 30fps = 4000k, 60fps = 7500k
+    ///   - 900p (<= 1680w): 30fps = 5500k, 60fps = 10500k
+    ///   - 1080p (> 1680w): 30fps = 7500k, 60fps = 14000k (LAN) / 16000k (USB)
+    /// </summary>
+    public static int RecommendBitrateKbps(int targetWidth, int fps, string? transport = TransportLan)
+    {
+        var normTransport = NormalizeTransport(transport);
+        var isHighFps = Math.Clamp(fps, 15, 60) >= 45;
+        var w = Math.Max(320, targetWidth);
+
+        if (w <= 900)
+        {
+            return isHighFps ? 4000 : 2200;
+        }
+        if (w <= 1360)
+        {
+            return isHighFps ? 7500 : 4000;
+        }
+        if (w <= 1680)
+        {
+            return isHighFps ? 10500 : 5500;
+        }
+        if (isHighFps)
+        {
+            return normTransport == TransportUsb ? 16000 : 14000;
+        }
+        return 7500;
+    }
+
+    private static (int MinKbps, int MaxKbps) ResolveAntiFlickerBitrateBounds(
+        int targetWidth,
+        int clampedFps,
+        string normTransport)
+    {
+        var isHighFps = clampedFps >= 45;
+        var isUsb = normTransport == TransportUsb;
+        var w = Math.Max(320, targetWidth);
+
+        if (w <= 900) // 480p
+        {
+            return isHighFps ? (2500, isUsb ? 8000 : 7000) : (1500, 4500);
+        }
+        if (w <= 1360) // 720p
+        {
+            return isHighFps ? (4500, isUsb ? 14000 : 12000) : (2500, 7000);
+        }
+        if (w <= 1680) // 900p
+        {
+            return isHighFps ? (6500, isUsb ? 20000 : 16000) : (3500, 10000);
+        }
+        // 1080p
+        return isHighFps ? (9000, isUsb ? 20000 : 16000) : (5000, 12000);
+    }
+
     public static StreamEncodingProfile ResolveEncodingProfile(
         int fps,
         int bitrateKbps,
         string? transport = TransportLan,
-        bool turboNvenc = false)
+        bool turboNvenc = false,
+        int targetWidth = 1600)
     {
         var normTransport = NormalizeTransport(transport);
         var clampedFps = Math.Clamp(fps, 15, 60);
+        var effectiveInputBitrate = bitrateKbps > 0
+            ? bitrateKbps
+            : RecommendBitrateKbps(targetWidth, clampedFps, normTransport);
+        var (minBitrate, maxBitrate) = ResolveAntiFlickerBitrateBounds(targetWidth, clampedFps, normTransport);
+        var clampedBitrate = Math.Clamp(effectiveInputBitrate, minBitrate, maxBitrate);
+
+        // Stable 1.0s GOP across ALL modes (30 at 30fps, 60 at 60fps) eliminates 2Hz IDR QP pulsing.
+        var gop = clampedFps;
 
         if (normTransport == TransportUsb)
         {
-            var clampedBitrate = Math.Clamp(bitrateKbps, 2000, 20000);
             if (turboNvenc)
             {
-                // USB Turbo NVENC: ultra-thin VBV buffer (bitrateKbps / 2) for instant zero-queue flush over ADB/USB.
-                var gop = clampedFps <= 35 ? 15 : 30;
-                var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.15));
-                var bufSize = Math.Max(1000, clampedBitrate / 2);
+                // USB Turbo NVENC: smooth zero-flicker VBR (1.25x maxrate, 1.0x VBV bufsize, 1.0s GOP)
+                // without 0.5s VBV choking while keeping sub-10ms USB decode latency.
+                var maxRate = Math.Max(clampedBitrate + 1000, (int)Math.Round(clampedBitrate * 1.25));
+                var bufSize = Math.Max(2000, clampedBitrate);
                 return new StreamEncodingProfile(
                     Transport: TransportUsb,
                     Fps: clampedFps,
@@ -131,11 +196,9 @@ public static class IntelQsvStreamRunner
             }
             else
             {
-                // USB Intel QSV anti-flicker tuning: 1.0s GOP (60 at 60fps, 30 at 30fps) & 1.0x VBV bufsize
-                // prevents Intel UHD 630 2Hz IDR/QP pulsing while keeping sub-10ms USB decode latency.
-                var gop = clampedFps >= 45 ? 60 : 30;
-                var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.25));
-                var bufSize = Math.Max(2000, clampedBitrate);
+                // USB Intel QSV anti-flicker tuning: 1.35x maxrate, 1.25x VBV bufsize, 1.0s GOP.
+                var maxRate = Math.Max(clampedBitrate + 1000, (int)Math.Round(clampedBitrate * 1.35));
+                var bufSize = Math.Max(2000, (int)Math.Round(clampedBitrate * 1.25));
                 return new StreamEncodingProfile(
                     Transport: TransportUsb,
                     Fps: clampedFps,
@@ -151,14 +214,10 @@ public static class IntelQsvStreamRunner
         }
         else
         {
-            // LAN/Wi-Fi Eco anti-flicker tuning:
-            // Looser VBV headroom (1.5x maxrate, 2x bufsize) + 1.0s GOP (60 at 60fps, 30 at 30fps) prevents
-            // Intel QSV BRC bitrate pumping while staying D3cold-safe on Intel UHD with 4 hw frames.
-            var maxLanBitrate = turboNvenc || clampedFps >= 45 ? 16000 : 12000;
-            var clampedBitrate = Math.Clamp(bitrateKbps, 1500, maxLanBitrate);
+            // LAN/Wi-Fi anti-flicker tuning (both Eco QSV & Turbo NVENC):
+            // Generous non-pumping VBV headroom (1.5x maxrate, 2.0x bufsize) + 1.0s GOP.
             var maxRate = Math.Max(clampedBitrate + 1000, (int)Math.Round(clampedBitrate * 1.5));
             var bufSize = Math.Max(2000, clampedBitrate * 2);
-            var gop = clampedFps >= 45 ? 60 : 30;
             return new StreamEncodingProfile(
                 Transport: TransportLan,
                 Fps: clampedFps,
@@ -200,7 +259,7 @@ public static class IntelQsvStreamRunner
         var clampedFps = Math.Clamp(requestedFps, 15, 60);
         var safeRtt = Math.Max(0, rttMs);
 
-        var baseProfile = ResolveEncodingProfile(clampedFps, requestedBitrateKbps, normTransport, turboNvenc);
+        var baseProfile = ResolveEncodingProfile(clampedFps, requestedBitrateKbps, normTransport, turboNvenc, targetWidth: clampedWidth);
         return new DynamicRttStreamProfile(
             RttMs: safeRtt,
             TargetMaxWidth: clampedWidth,
@@ -471,7 +530,7 @@ public static class IntelQsvStreamRunner
         targetH = Math.Clamp(targetH, 360, 2160);
         if (targetH % 2 != 0) targetH--;
 
-        var profile = ResolveEncodingProfile(fps, bitrateKbps, transport, turboNvenc);
+        var profile = ResolveEncodingProfile(fps, bitrateKbps, transport, turboNvenc, targetWidth: targetW);
         var boostPriority = !(gamingActive || GamingCompanionService.IsGameActive());
 
         var ddaOutputIdx = intel.IntelDdaOutputIndex ?? intel.MatchedOutputIndex;

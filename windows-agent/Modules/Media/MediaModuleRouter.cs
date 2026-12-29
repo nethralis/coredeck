@@ -689,13 +689,13 @@ public sealed class MediaModuleRouter
             int maxWidth = int.TryParse(ctx.Request.Query["maxWidth"].FirstOrDefault(), out var mw) ? mw : 1280;
             long quality = long.TryParse(ctx.Request.Query["quality"].FirstOrDefault(), out var q) ? q : 72L;
             int fps = int.TryParse(ctx.Request.Query["fps"].FirstOrDefault(), out var f) ? Math.Clamp(f, 5, 60) : 30;
-            int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
-                ? Math.Clamp(br, 1500, 20000)
-                : (fps >= 45 ? 12000 : 5500);
             var requestedCodec = (ctx.Request.Query["codec"].FirstOrDefault() ?? "mjpeg").Trim().ToLowerInvariant();
             var requestedGpuMode = (ctx.Request.Query["gpuMode"].FirstOrDefault() ?? "eco").Trim().ToLowerInvariant();
             var transportMode = IntelQsvStreamRunner.NormalizeTransport(ctx.Request.Query["transport"].FirstOrDefault());
             bool isUsbTransport = transportMode == IntelQsvStreamRunner.TransportUsb;
+            int bitrateKbps = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var br)
+                ? Math.Clamp(br, 1500, 20000)
+                : IntelQsvStreamRunner.RecommendBitrateKbps(maxWidth, fps, transportMode);
             bool wantTurboNvenc = requestedGpuMode == "turbo";
             bool wantH264 = requestedCodec == "h264";
             bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
@@ -708,6 +708,42 @@ public sealed class MediaModuleRouter
             var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
             var autoHideCursor = new MonitorAutoHideCursorController(enabled: initialAutoHideCursor);
             var wsSendLock = new SemaphoreSlim(1, 1);
+
+            // Moonlight-style LAN UDP + XOR FEC transport for H.264 video only (never on USB/loopback).
+            // WS TCP streams immediately from frame #1; switches seamlessly to UDP once phone sends "UDPH" punch.
+            UdpVideoTransport? udpTransport = null;
+            if (UdpVideoTransport.ShouldOfferUdpVideo(wantH264, isUsbTransport, ctx.Connection.RemoteIpAddress))
+            {
+                try
+                {
+                    udpTransport = new UdpVideoTransport();
+                    var activeUdp = udpTransport;
+                    activeUdp.ClientActivated += ep =>
+                    {
+                        _ = ep;
+                        _ = SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "display_udp_active",
+                            udpPort = activeUdp.LocalPort
+                        }), linkedCts.Token);
+                    };
+                    activeUdp.StartListening(linkedCts.Token);
+
+                    await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                    {
+                        type = "display_udp_offer",
+                        udpPort = activeUdp.LocalPort,
+                        sessionToken = activeUdp.SessionToken,
+                        mtuPayload = UdpVideoTransport.MaxShardPayload,
+                        fec = "xor"
+                    }), linkedCts.Token);
+                }
+                catch
+                {
+                    try { udpTransport?.Dispose(); } catch { }
+                    udpTransport = null;
+                }
+            }
 
         var mjpegChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
         {
@@ -837,7 +873,8 @@ public sealed class MediaModuleRouter
                         : (hasDdaOut ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv");
                     perfTracker.SetEngine(engineName);
 
-                    var profile = IntelQsvStreamRunner.ResolveEncodingProfile(currentFps, currentBitrate, transportMode, wantTurboNvenc);
+                    var profile = IntelQsvStreamRunner.ResolveEncodingProfile(
+                        currentFps, currentBitrate, transportMode, wantTurboNvenc, targetWidth: outW);
                     h264Queue.ResetForStreamTransition();
 
                     await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
@@ -983,15 +1020,25 @@ public sealed class MediaModuleRouter
                     }
 
                     var sendStart = Stopwatch.GetTimestamp();
-                    await wsSendLock.WaitAsync(linkedCts.Token);
-                    try
+                    bool sentViaUdp = false;
+                    if (udpTransport is not null && udpTransport.IsActive)
                     {
-                        if (socket.State != WebSocketState.Open) break;
-                        await socket.SendAsync(packet.Value.Data, WebSocketMessageType.Binary, true, linkedCts.Token);
+                        sentViaUdp = await udpTransport.TrySendFrameAsync(
+                            packet.Value.Data, packet.Value.IsKeyFrame, linkedCts.Token);
                     }
-                    finally
+
+                    if (!sentViaUdp)
                     {
-                        wsSendLock.Release();
+                        await wsSendLock.WaitAsync(linkedCts.Token);
+                        try
+                        {
+                            if (socket.State != WebSocketState.Open) break;
+                            await socket.SendAsync(packet.Value.Data, WebSocketMessageType.Binary, true, linkedCts.Token);
+                        }
+                        finally
+                        {
+                            wsSendLock.Release();
+                        }
                     }
 
                     var sendMs = Stopwatch.GetElapsedTime(sendStart).TotalMilliseconds;
@@ -1231,6 +1278,10 @@ public sealed class MediaModuleRouter
                         // Auto dynamic RTT step-down is permanently disabled:
                         // strictly lock resolution/FPS/bitrate to user's selection and never restart FFmpeg on ping spikes.
                     }
+                    else if (type == "udp_fallback_tcp")
+                    {
+                        udpTransport?.FallbackToTcp();
+                    }
                     else if (type == "request_idr")
                     {
                         // On-demand IDR / keyframe recovery requested by Android after a hard frame-drop:
@@ -1265,6 +1316,7 @@ public sealed class MediaModuleRouter
             h264Queue.Complete();
             mjpegChannel.Writer.TryComplete();
             try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, sendRumbleTask, recvTask, autoHideTask); } catch { }
+            try { udpTransport?.Dispose(); } catch { }
             try { displaySwitchCts.Dispose(); } catch { }
             wsSendLock.Dispose();
         }

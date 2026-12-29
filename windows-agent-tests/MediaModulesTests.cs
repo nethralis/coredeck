@@ -112,11 +112,14 @@ public sealed class MediaModulesTests
     [Fact]
     public void IntelQsvStreamRunner_LowLatencyH264Args_OptimizeUsbAndLanWithStrictIntelEcoPinning()
     {
-        // 1. ResolveEncodingProfile: USB QSV anti-flicker (1.0x VBV) vs USB Turbo NVENC (bitrate/2) vs LAN (2x VBV)
+        // 1. ResolveEncodingProfile: USB QSV anti-flicker (1.25x VBV, 1.35x maxrate, 1.0s GOP)
+        //    vs USB Turbo NVENC (1.0x VBV, 1.25x maxrate, 1.0s GOP) vs LAN (2x VBV, 1.5x maxrate, 1.0s GOP)
         var usbEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 6000, transport: "usb", turboNvenc: false);
         Assert.Equal("usb", usbEco30.Transport);
         Assert.Equal(30, usbEco30.Fps);
-        Assert.Equal(6000, usbEco30.BufSizeKbps);
+        Assert.Equal(7500, usbEco30.BufSizeKbps);
+        Assert.Equal(8100, usbEco30.MaxRateKbps);
+        Assert.Equal(30, usbEco30.Gop);
         Assert.Equal(4, usbEco30.ExtraHwFrames);
         Assert.Equal("veryfast", usbEco30.QsvPreset);
         Assert.Equal("p1", usbEco30.NvencPreset);
@@ -131,7 +134,9 @@ public sealed class MediaModulesTests
         var usbTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
         Assert.Equal("usb", usbTurbo60.Transport);
         Assert.Equal(60, usbTurbo60.Fps);
-        Assert.Equal(6000, usbTurbo60.BufSizeKbps);
+        Assert.Equal(12000, usbTurbo60.BufSizeKbps); // 1.0x non-choking VBV on USB Turbo NVENC
+        Assert.Equal(15000, usbTurbo60.MaxRateKbps); // 1.25x headroom on USB Turbo NVENC
+        Assert.Equal(60, usbTurbo60.Gop); // Stable 1.0s GOP across all modes
         Assert.Equal("p1", usbTurbo60.NvencPreset);
 
         // 2. USB & LAN QSV Eco args: zero-latency flags, Intel UHD pinned (zero cuda/nvenc), no mbbrc/rdo encode delay

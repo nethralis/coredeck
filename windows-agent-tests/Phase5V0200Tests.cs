@@ -18,23 +18,27 @@ public sealed class Phase5V0200Tests
         Assert.Equal(4, lanEco30.ExtraHwFrames);
         Assert.Equal(30, lanEco30.Gop);
 
-        // USB Eco 30fps (Intel QSV anti-flicker: 1.0x VBV, 1.0s GOP) vs USB Turbo 60fps (NVENC: bitrate/2 VBV untouched)
+        // USB Eco 30fps (Intel QSV anti-flicker: 1.25x VBV, 1.35x maxrate, 1.0s GOP)
         var usbEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 6000, transport: "usb", turboNvenc: false);
         Assert.Equal("usb", usbEco30.Transport);
-        Assert.Equal(6000, usbEco30.BufSizeKbps);
+        Assert.Equal(7500, usbEco30.BufSizeKbps);
+        Assert.Equal(8100, usbEco30.MaxRateKbps);
         Assert.Equal(4, usbEco30.ExtraHwFrames);
         Assert.Equal(30, usbEco30.Gop);
 
         var usbEco60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: false);
         Assert.Equal(60, usbEco60.Fps);
-        Assert.Equal(12000, usbEco60.BufSizeKbps);
+        Assert.Equal(15000, usbEco60.BufSizeKbps);
+        Assert.Equal(16200, usbEco60.MaxRateKbps);
         Assert.Equal(60, usbEco60.Gop);
 
+        // USB Turbo 60fps (NVENC zero-flicker: 1.0x VBV, 1.25x maxrate, 1.0s GOP)
         var usbTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
         Assert.Equal(60, usbTurbo60.Fps);
-        Assert.Equal(6000, usbTurbo60.BufSizeKbps);
+        Assert.Equal(12000, usbTurbo60.BufSizeKbps);
+        Assert.Equal(15000, usbTurbo60.MaxRateKbps);
         Assert.Equal(4, usbTurbo60.ExtraHwFrames);
-        Assert.Equal(30, usbTurbo60.Gop);
+        Assert.Equal(60, usbTurbo60.Gop);
 
         var lanTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "lan", turboNvenc: true);
         Assert.Equal(24000, lanTurbo60.BufSizeKbps); // 2x VBV on LAN
