@@ -505,6 +505,9 @@ class JarvisController extends ChangeNotifier {
     if (p == 'local' || p == 'offline' || p == 'local_parser') {
       return 'Local';
     }
+    if (p == 'auto' || p == 'smart_hybrid') {
+      return 'Auto · Smart Hybrid';
+    }
 
     String stripOrgPrefix(String raw) {
       final slash = raw.indexOf('/');
@@ -702,7 +705,13 @@ class JarvisController extends ChangeNotifier {
     } else if (type == 'set_phone_mic_loopback' || type == 'phone_mic_loopback_changed') {
       final val = event['enabled'] ?? event['state'] ?? event['target'] ?? false;
       _handleClientPhoneMicLoopback(val);
-    } else if (type == 'client_action') {
+    } else if (type == 'provider_changed') {
+      final prov = event['provider']?.toString().trim();
+      final mod = event['model']?.toString().trim();
+      if ((prov != null && prov.isNotEmpty) || (mod != null && mod.isNotEmpty)) {
+        _updateActiveProvider(prov, mod, notify: true);
+      }
+    } else if (type == 'client_action' || type == 'deck_action') {
       final action = (event['action'] ?? event['tool'] ?? '').toString().trim().toLowerCase();
       if (action == 'set_audio_output') {
         final mode = (event['mode'] ?? event['output'] ?? event['target'] ?? '').toString().trim();
@@ -2285,7 +2294,15 @@ class JarvisController extends ChangeNotifier {
               } else if (type == 'set_phone_mic_loopback' || type == 'phone_mic_loopback_changed') {
                 final val = map['enabled'] ?? map['state'] ?? map['target'] ?? false;
                 _handleClientPhoneMicLoopback(val);
-              } else if (type == 'client_action') {
+              } else if (type == 'provider_changed') {
+                final prov = map['provider']?.toString().trim();
+                final mod = map['model']?.toString().trim();
+                if ((prov != null && prov.isNotEmpty) || (mod != null && mod.isNotEmpty)) {
+                  _liveTurnProvider = prov ?? _liveTurnProvider;
+                  _liveTurnModel = mod;
+                  _updateActiveProvider(prov, mod, notify: true);
+                }
+              } else if (type == 'client_action' || type == 'deck_action') {
                 final act = (map['action'] ?? map['tool'] ?? '').toString().trim().toLowerCase();
                 if (act == 'set_audio_output') {
                   final mode = (map['mode'] ?? map['output'] ?? map['target'] ?? '').toString().trim();
@@ -2877,7 +2894,10 @@ class JarvisController extends ChangeNotifier {
     // 1. Instant offline local parser first
     var intent = JarvisIntentParser.parseLocal(clean);
     String? resolvedProvider = intent.isKnown ? 'local' : null;
-    String? resolvedModel;
+    String? resolvedModel = intent.isKnown ? 'fast-path' : null;
+    if (intent.isKnown && intent.type != JarvisIntentType.setAiProvider) {
+      _updateActiveProvider(resolvedProvider, resolvedModel);
+    }
 
     // 2. If local parser missed (or multi-step chain), SILENTLY query Nara AI (Groq / OpenRouter / Gemini)
     if (!intent.isKnown && fallback.isEnabled) {
@@ -3101,6 +3121,12 @@ class JarvisController extends ChangeNotifier {
       final single = intent.actions.length == 1 ? intent.actions.first : intent;
       final outcome = await _executeSingleAction(single, deck);
       if (gen != _sessionGen) return;
+      final effectiveProvider = single.type == JarvisIntentType.setAiProvider
+          ? (_activeProvider ?? provider)
+          : provider;
+      final effectiveModel = single.type == JarvisIntentType.setAiProvider
+          ? (_activeModel ?? model)
+          : model;
       final customReply = intent.reply?.trim();
       final msg = (outcome.ok && customReply != null && customReply.isNotEmpty)
           ? customReply
@@ -3111,8 +3137,8 @@ class JarvisController extends ChangeNotifier {
         speak: speakReply,
         gen: gen,
         actionsSummary: outcome.label.isNotEmpty ? outcome.label : null,
-        provider: provider,
-        model: model,
+        provider: effectiveProvider,
+        model: effectiveModel,
       );
     } catch (e) {
       _showResult(
@@ -3186,6 +3212,74 @@ class JarvisController extends ChangeNotifier {
           ok: true,
           label: 'Volume $next%',
           message: isEnglish ? 'Volume lowered to $next percent.' : 'Volume diturunkan ke $next persen.',
+        );
+
+      case JarvisIntentType.setAudioOutput:
+        final mode = _normalizeAudioOutputMode(intent.target ?? 'pc');
+        _handleClientAudioOutput(mode);
+        final modeLabel = switch (mode) {
+          'phone' => isEnglish ? 'Phone Speaker' : 'Speaker HP',
+          'both' => 'PC + HP',
+          _ => isEnglish ? 'PC Speaker' : 'Speaker PC',
+        };
+        return (
+          ok: true,
+          label: 'Audio · $modeLabel',
+          message: isEnglish
+              ? 'Switched audio output to $modeLabel.'
+              : 'Output audio dipindah ke $modeLabel.',
+        );
+
+      case JarvisIntentType.reloadExtension:
+        final res = await deck.reloadBrowserExtension();
+        return (
+          ok: res.ok,
+          label: 'Reload Extension',
+          message: res.ok
+              ? (isEnglish
+                  ? 'Reloading CoreDeck browser extension cleanly.'
+                  : 'Extension CoreDeck lagi direload tanpa nutup tab.')
+              : res.message,
+        );
+
+      case JarvisIntentType.setAiProvider:
+        final rawProv = (intent.target ?? 'auto').trim().toLowerCase();
+        final res = await deck.setNaraProvider(rawProv);
+        if (res.ok) {
+          _configuredRoutingMode = res.routingMode;
+          _configuredPreferredProvider = res.provider;
+          _updateActiveProvider(res.provider, res.model, notify: true);
+        }
+        final provLabel = switch (res.provider) {
+          'groq' => 'Groq',
+          'gemini' => 'Gemini',
+          'openrouter' => 'OpenRouter',
+          _ => 'Auto (Smart Hybrid)',
+        };
+        return (
+          ok: res.ok,
+          label: 'AI · $provLabel',
+          message: res.ok
+              ? (isEnglish
+                  ? 'Switched AI provider to $provLabel.'
+                  : 'Provider AI diganti ke $provLabel.')
+              : (isEnglish
+                  ? 'Failed to switch AI provider.'
+                  : 'Gagal mengganti provider AI.'),
+        );
+
+      case JarvisIntentType.togglePhoneMic:
+        final state = _normalizePhoneMicAction(intent.target ?? 'toggle');
+        _handleClientPhoneMic(state);
+        final msg = switch (state) {
+          'on' => isEnglish ? 'Phone microphone turned on.' : 'Mic HP dinyalakan.',
+          'off' => isEnglish ? 'Phone microphone turned off.' : 'Mic HP dimatikan.',
+          _ => isEnglish ? 'Toggled phone microphone.' : 'Status mic HP diubah.',
+        };
+        return (
+          ok: true,
+          label: state == 'off' ? 'Mic HP Off' : 'Mic HP On',
+          message: msg,
         );
 
       case JarvisIntentType.lockPc:

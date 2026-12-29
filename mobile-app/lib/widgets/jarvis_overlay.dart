@@ -314,10 +314,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     );
   }
 
-  void _snapToEdge(Offset current, Rect bounds, double orbSize) {
-    final centerX = current.dx + orbSize / 2.0;
-    final snapLeft = centerX < (bounds.left + bounds.right + orbSize) / 2.0;
-    final targetX = snapLeft ? bounds.left : bounds.right;
+  void _snapToEdge(Offset current, Rect bounds, double orbSize, {bool freeHorizontal = false}) {
+    final targetX = freeHorizontal
+        ? _safeClamp(current.dx, bounds.left, bounds.right)
+        : ((current.dx + orbSize / 2.0) < (bounds.left + bounds.right + orbSize) / 2.0
+            ? bounds.left
+            : bounds.right);
     final targetY = _safeClamp(current.dy, bounds.top, bounds.bottom);
     final target = Offset(targetX, targetY);
 
@@ -329,7 +331,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     final normX = bounds.width > 0 ? ((target.dx - bounds.left) / bounds.width).clamp(0.0, 1.0) : 0.0;
     final normY = bounds.height > 0 ? ((target.dy - bounds.top) / bounds.height).clamp(0.0, 1.0) : 0.84;
     widget.controller.savePosition(normX, normY);
-    if (AutoHideTabController.instance.customOrbNormPos != null) {
+    if (AutoHideTabController.instance.customOrbNormPos != null || freeHorizontal) {
       AutoHideTabController.instance.setCustomOrbNormPos(Offset(normX, normY));
     }
     _armIdleDimTimer();
@@ -501,7 +503,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 ? const Color(0xFF22D3EE)
                 : themePrimary);
 
-        // Strictly clamp active orb INSIDE 16:9 videoRect (when present) and SafeArea
+        // Strictly clamp active orb INSIDE 16:9 videoRect (when present) and SafeArea.
+        // In Monitor Mode, honor the user's horizontal drag position (normX) so the orb
+        // and its adaptive text pill stay docked where the user moved them instead of snapping back!
         final double activeSize = state == JarvisVisualState.listening
             ? _orbCanvasSize
             : _orbCanvasSize * 0.90;
@@ -510,8 +514,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
             ? math.max(activeMinLeft, videoRect.right - activeSize)
             : math.max(activeMinLeft, viewport.width - activeSize - safePad.right - 8.0);
         final double activeCenterX = videoRect != null ? videoRect.center.dx : (viewport.width / 2.0);
+        final double savedNormX = (tabPrefs.customOrbNormPos?.dx ?? ctrl.normX).clamp(0.0, 1.0);
+        final double defaultActiveLeft = videoRect != null
+            ? activeMinLeft + savedNormX * (activeMaxLeft - activeMinLeft)
+            : (activeCenterX - activeSize / 2.0);
         final double activeLeft = _safeClamp(
-          activeCenterX - activeSize / 2.0,
+          defaultActiveLeft,
           activeMinLeft,
           activeMaxLeft,
         );
@@ -540,6 +548,12 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   _safeClamp(idlePos.dx, bounds.left, bounds.right),
                   _safeClamp(idlePos.dy, bounds.top, bounds.bottom),
                 );
+                final clampedActiveDrag = dragPos != null
+                    ? Offset(
+                        _safeClamp(dragPos.dx, activeMinLeft, activeMaxLeft),
+                        _safeClamp(dragPos.dy, activeMinTop, activeMaxTop),
+                      )
+                    : Offset(activeLeft, activeTop);
 
                 final bool hiddenToEdgeStrip = !isActive && _idleDimmed && !_isDragging;
                 final double effectiveNormX = tabPrefs.customOrbNormPos?.dx ?? ctrl.normX;
@@ -562,10 +576,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 );
 
                 final double rawTargetLeft = isActive
-                    ? activeLeft
+                    ? (_isDragging ? clampedActiveDrag.dx : activeLeft)
                     : (hiddenToEdgeStrip ? hiddenStripLeft : clampedIdle.dx);
                 final double rawTargetTop = isActive
-                    ? activeTop
+                    ? (_isDragging ? clampedActiveDrag.dy : activeTop)
                     : (hiddenToEdgeStrip ? hiddenStripTop : clampedIdle.dy);
                 final double targetWidth = isActive
                     ? activeSize
@@ -652,6 +666,23 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 final double pillRegionRight = videoRect != null
                     ? (viewport.width - videoRect.right + 10.0).clamp(0.0, viewport.width)
                     : safePad.right + 14.0;
+                final double availPillRegionW = math.max(
+                  140.0,
+                  viewport.width - pillRegionLeft - pillRegionRight,
+                );
+                final double adaptivePillWidth = math.min(360.0, availPillRegionW);
+                final double orbCenterX = targetLeft + targetWidth / 2.0;
+                final double adaptivePillLeft = _safeClamp(
+                  orbCenterX - adaptivePillWidth / 2.0,
+                  pillRegionLeft,
+                  math.max(pillRegionLeft, viewport.width - pillRegionRight - adaptivePillWidth),
+                );
+                final double pillAnchorRatio = availPillRegionW > 1.0
+                    ? ((orbCenterX - pillRegionLeft) / availPillRegionW).clamp(0.0, 1.0)
+                    : 0.5;
+                final Alignment adaptivePillAlign = pillAnchorRatio < 0.30
+                    ? Alignment.centerLeft
+                    : (pillAnchorRatio > 0.70 ? Alignment.centerRight : Alignment.center);
 
                 return Stack(
                   fit: StackFit.expand,
@@ -672,15 +703,22 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         ),
                       ),
 
-                    // Floating live activity pill (directly above) + Nara response/transcript pill above active orb
+                    // Adaptive Text Pill glued right above the Nara Orb — tracks horizontal drag smoothly
+                    // and clamps strictly inside the 16:9 display edges so it never clips!
                     if (isActive)
-                      Positioned(
-                        left: pillRegionLeft,
-                        right: pillRegionRight,
+                      AnimatedPositioned(
+                        key: const ValueKey('nara_adaptive_text_pill'),
+                        duration: _isDragging
+                            ? Duration.zero
+                            : const Duration(milliseconds: 220),
+                        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                        left: adaptivePillLeft,
+                        width: adaptivePillWidth,
                         bottom: (viewport.height - targetTop + 8.0).clamp(8.0, viewport.height),
-                        child: Center(
+                        child: Align(
+                          alignment: adaptivePillAlign,
                           child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 380),
+                            constraints: BoxConstraints(maxWidth: adaptivePillWidth),
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -924,8 +962,13 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                             if (isActive) {
                               if (ctrl.isHoldToTalk && state != JarvisVisualState.confirming) {
-                                _orbHoldStarted = true;
-                                ctrl.startHoldToTalk();
+                                // Short 145ms delay so horizontal dragging the active orb in Monitor Mode
+                                // cleanly moves orb + text pill without accidentally starting Hold-to-Talk!
+                                _orbHoldTimer = Timer(const Duration(milliseconds: 145), () {
+                                  if (!mounted || _orbPointerId != e.pointer || _isDragging) return;
+                                  _orbHoldStarted = true;
+                                  ctrl.startHoldToTalk();
+                                });
                               }
                               return;
                             }
@@ -951,7 +994,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             final delta = e.position - _orbLastGlobal;
                             _orbLastGlobal = e.position;
 
-                            if (_orbWasActiveOnDown || _orbHoldStarted || _orbLongPressChatFired) {
+                            if (_orbHoldStarted || _orbLongPressChatFired) {
                               return;
                             }
 
@@ -964,17 +1007,28 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 _isDragging = true;
                                 _idleDimmed = false;
                               });
-                              _liveDragPos.value = clampedIdle;
+                              _liveDragPos.value = _orbWasActiveOnDown
+                                  ? Offset(targetLeft, targetTop)
+                                  : clampedIdle;
                               return;
                             }
 
                             if (_isDragging) {
-                              final prev = _liveDragPos.value ?? clampedIdle;
-                              final next = Offset(
-                                _safeClamp(prev.dx + delta.dx, bounds.left, bounds.right),
-                                _safeClamp(prev.dy + delta.dy, bounds.top, bounds.bottom),
-                              );
-                              _liveDragPos.value = next;
+                              if (_orbWasActiveOnDown) {
+                                final prev = _liveDragPos.value ?? Offset(targetLeft, targetTop);
+                                final next = Offset(
+                                  _safeClamp(prev.dx + delta.dx, activeMinLeft, activeMaxLeft),
+                                  _safeClamp(prev.dy + delta.dy, activeMinTop, activeMaxTop),
+                                );
+                                _liveDragPos.value = next;
+                              } else {
+                                final prev = _liveDragPos.value ?? clampedIdle;
+                                final next = Offset(
+                                  _safeClamp(prev.dx + delta.dx, bounds.left, bounds.right),
+                                  _safeClamp(prev.dy + delta.dy, bounds.top, bounds.bottom),
+                                );
+                                _liveDragPos.value = next;
+                              }
                             }
                           },
                           onPointerUp: (e) {
@@ -992,9 +1046,25 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               return;
                             }
                             if (_isDragging) {
+                              if (_orbWasActiveOnDown) {
+                                final cur = _liveDragPos.value ?? Offset(targetLeft, targetTop);
+                                final activeBoundsW = activeMaxLeft - activeMinLeft;
+                                final normX = activeBoundsW > 0
+                                    ? ((cur.dx - activeMinLeft) / activeBoundsW).clamp(0.0, 1.0)
+                                    : 0.5;
+                                final normY = bounds.height > 0
+                                    ? ((cur.dy - bounds.top) / bounds.height).clamp(0.0, 1.0)
+                                    : 0.84;
+                                setState(() => _isDragging = false);
+                                _liveDragPos.value = null;
+                                widget.controller.savePosition(normX, normY);
+                                AutoHideTabController.instance
+                                    .setCustomOrbNormPos(Offset(normX, normY));
+                                return;
+                              }
                               final cur = _liveDragPos.value ?? clampedIdle;
                               setState(() => _isDragging = false);
-                              _snapToEdge(cur, bounds, orbSize);
+                              _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
                               return;
                             }
 
@@ -1031,7 +1101,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (_isDragging) {
                               final cur = _liveDragPos.value ?? clampedIdle;
                               setState(() => _isDragging = false);
-                              _snapToEdge(cur, bounds, orbSize);
+                              _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
                             }
                           },
                           child: hiddenToEdgeStrip

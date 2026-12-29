@@ -9,6 +9,7 @@ import '../core/auto_hide_tab_prefs.dart';
 import '../core/connection_manager.dart';
 import '../core/jarvis_controller.dart';
 import '../core/native_media_bridge.dart';
+import '../core/phone_mic_controller.dart';
 import '../core/quick_access_prefs.dart';
 import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
@@ -28,6 +29,7 @@ class SettingsScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final QuickAccessController quickAccessController;
   final JarvisController? jarvisController;
+  final PhoneMicController? phoneMicController;
   final AppThemePreset themePreset;
   final ValueChanged<AppThemePreset> onThemePresetChanged;
   final VoidCallback onScanQr;
@@ -37,6 +39,7 @@ class SettingsScreen extends StatefulWidget {
     required this.connectionManager,
     required this.quickAccessController,
     this.jarvisController,
+    this.phoneMicController,
     required this.themePreset,
     required this.onThemePresetChanged,
     required this.onScanQr,
@@ -48,8 +51,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.18.0';
-  static const String _appBuildLabel = 'v0.18.0 (build 33)';
+  static const String _appVersion = '0.18.1';
+  static const String _appBuildLabel = 'v0.18.1 (build 34)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
 
@@ -1143,7 +1146,22 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
 
-        // 2. Automations PC
+        // 2. Phone Mic & VB-Cable Status (clear alert when VB-Cable is not installed)
+        if (widget.phoneMicController != null) ...[
+          const SizedBox(height: 20),
+          _SettingsSectionTitle(title: 'Phone Mic & VB-Cable', muted: muted),
+          const SizedBox(height: 10),
+          _buildPhoneMicStatusCard(
+            context,
+            mic: widget.phoneMicController!,
+            online: widget.connectionManager.status.isOnline,
+            accent: accent,
+            muted: muted,
+            hairline: hairline,
+          ),
+        ],
+
+        // 3. Automations PC
         const SizedBox(height: 20),
         _SettingsSectionTitle(title: 'Otomasi PC', muted: muted),
         const SizedBox(height: 10),
@@ -1263,6 +1281,127 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildPhoneMicStatusCard(
+    BuildContext context, {
+    required PhoneMicController mic,
+    required bool online,
+    required Color accent,
+    required Color muted,
+    required Color hairline,
+  }) {
+    const amber = Color(0xFFF59E0B);
+    const emerald = Color(0xFF10B981);
+    final vbOk = mic.vbCableDetected;
+    final badgeColor = !online ? muted : (vbOk ? emerald : amber);
+    final badgeText = !online
+        ? 'PC Offline'
+        : (vbOk ? 'VB-Cable Siap' : 'VB-Cable Belum Terpasang');
+
+    return GlassSurface(
+      enableBlur: false,
+      borderRadius: BorderRadius.circular(20),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: badgeColor.withValues(alpha: 0.42)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      !online
+                          ? Icons.cloud_off_rounded
+                          : (vbOk ? Icons.check_circle_rounded : Icons.warning_amber_rounded),
+                      size: 13.5,
+                      color: badgeColor,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      badgeText,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: badgeColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Periksa ulang status VB-Cable',
+                visualDensity: VisualDensity.compact,
+                onPressed: online
+                    ? () {
+                        HapticFeedback.selectionClick();
+                        mic.refreshStatus();
+                      }
+                    : null,
+                icon: Icon(Icons.refresh_rounded, size: 18, color: online ? accent : muted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            !online
+                ? 'Hubungkan ke PC untuk memeriksa status VB-Cable & mikrofon Windows.'
+                : (mic.statusMessage ??
+                    (vbOk
+                        ? 'Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output dan kembali otomatis saat OFF.'
+                        : 'VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).')),
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.42,
+              color: (!online || vbOk) ? muted : amber,
+            ),
+          ),
+          if (online) ...[
+            const SizedBox(height: 12),
+            Divider(height: 1, color: hairline),
+            const SizedBox(height: 10),
+            _InfoRow(
+              label: 'CABLE Input (Output)',
+              value: mic.cableInputDetected ? 'Terdeteksi' : 'Tidak ada',
+            ),
+            Divider(height: 14, color: hairline),
+            _InfoRow(
+              label: 'CABLE Output (Mic)',
+              value: mic.cableOutputDetected ? 'Terdeteksi' : 'Tidak ada',
+            ),
+            if (mic.activeDefaultCaptureDevice != null) ...[
+              Divider(height: 14, color: hairline),
+              _InfoRow(
+                label: 'Default Mic Windows',
+                value: mic.activeDefaultCaptureDevice!,
+              ),
+            ],
+            if (!vbOk) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    NativeMediaBridge.openExternalUrl('https://vb-audio.com/Cable/');
+                  },
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('Buka Situs VB-Audio Virtual Cable'),
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
     );
   }
 }

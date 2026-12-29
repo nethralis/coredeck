@@ -18,6 +18,7 @@ import '../../core/native_media_bridge.dart';
 import '../../core/phone_mic_controller.dart';
 import '../../models/deck_feature_models.dart';
 import '../../models/deck_models.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/liquid_hold_button.dart';
 import '../../widgets/status_badge.dart';
 import '../../widgets/tactile_press.dart';
@@ -1594,16 +1595,28 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(14),
                   child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    filter: ImageFilter.blur(
+                      sigmaX: GlassDialogTokens.blurSigma,
+                      sigmaY: GlassDialogTokens.blurSigma,
+                    ),
                     child: Material(
                       color: Colors.transparent,
                       child: Container(
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
-                          color: _frostedGlassFill,
+                          color: GlassDialogTokens.surfaceBase,
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              GlassDialogTokens.surfaceTop,
+                              GlassDialogTokens.surfaceBase,
+                              GlassDialogTokens.surfaceBottom,
+                            ],
+                          ),
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14),
+                            color: GlassDialogTokens.hairline,
                             width: 1,
                           ),
                           boxShadow: [
@@ -1715,138 +1728,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Future<void> _confirmExitSecondScreen() async {
     if (!mounted) return;
     _toolbarAutoHideTimer?.cancel();
-    final accent = Theme.of(context).colorScheme.primary;
-    final shouldExit = await showGeneralDialog<bool>(
+    final shouldExit = await showGlassConfirmDialog(
       context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Batal',
-      barrierColor: Colors.black.withValues(alpha: 0.56),
-      transitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (ctx, _, __) {
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 320),
-            child: RepaintBoundary(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-                      decoration: BoxDecoration(
-                        color: _frostedGlassFill,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          width: 1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.60),
-                            blurRadius: 28,
-                            offset: const Offset(0, 14),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Keluar dari Monitor?',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Stream layar ke HP akan dihentikan dan tampilan PC dikembalikan.',
-                            style: TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 12.5,
-                              height: 1.4,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              TactilePress(
-                                pressedScale: 0.96,
-                                haptic: TactileHaptic.selection,
-                                onTap: () => Navigator.of(ctx).pop(false),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.07),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.12),
-                                    ),
-                                  ),
-                                  child: const Text(
-                                    'Batal',
-                                    style: TextStyle(
-                                      color: Color(0xFFE2E8F0),
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              TactilePress(
-                                pressedScale: 0.96,
-                                haptic: TactileHaptic.selection,
-                                onTap: () => Navigator.of(ctx).pop(true),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: accent,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: const Text(
-                                    'Keluar',
-                                    style: TextStyle(
-                                      color: Color(0xFF05070B),
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-      transitionBuilder: (ctx, anim, _, child) {
-        final curved = CurvedAnimation(parent: anim, curve: _emilEaseOut);
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.95, end: 1.0).animate(curved),
-            child: child,
-          ),
-        );
-      },
+      title: 'Keluar dari Monitor?',
+      message:
+          'Stream layar ke HP akan dihentikan dan tampilan PC dikembalikan.',
+      icon: Icons.cast_connected_rounded,
+      cancelLabel: 'Batal',
+      confirmLabel: 'Keluar',
     );
     if (shouldExit == true && mounted) {
       Navigator.of(context).pop();

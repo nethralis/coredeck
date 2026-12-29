@@ -84,6 +84,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly ScreenshotService _screenshot;
     private readonly TouchInputService _touch;
     private readonly AutomationsService _automations;
+    private CoreDeck.Agent.Core.Network.LocalApiHost? _apiHost;
     private NaraLiveProxyService? _naraLive;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
@@ -124,6 +125,7 @@ public sealed class DeckModuleRouter : IDisposable
 
     public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
     {
+        _apiHost = apiHost;
         _automations.AttachApiHost(apiHost);
     }
 
@@ -780,6 +782,37 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/nara/resolve", async (NaraResolveRequest req, CancellationToken ct) =>
         {
             var res = await _nara.ResolveIntentAsync(req.Transcript, req.Locale, req.History, ct);
+            if (res.Ok && _apiHost is not null)
+            {
+                if (string.Equals(res.Intent, "setAudioOutput", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(res.Target))
+                {
+                    _apiHost.BroadcastState(JsonSerializer.Serialize(new
+                    {
+                        type = "client_action",
+                        action = "set_audio_output",
+                        mode = res.Target
+                    }));
+                }
+                else if (string.Equals(res.Intent, "togglePhoneMic", StringComparison.OrdinalIgnoreCase))
+                {
+                    _apiHost.BroadcastState(JsonSerializer.Serialize(new
+                    {
+                        type = "client_action",
+                        action = "toggle_phone_mic",
+                        state = res.Target ?? "toggle"
+                    }));
+                }
+                else if (string.Equals(res.Intent, "setAiProvider", StringComparison.OrdinalIgnoreCase))
+                {
+                    _apiHost.BroadcastState(JsonSerializer.Serialize(new
+                    {
+                        type = "provider_changed",
+                        provider = res.Provider ?? res.Target ?? "auto",
+                        model = res.Model ?? res.SecondaryTarget ?? "smart_hybrid"
+                    }));
+                }
+            }
             return Results.Ok(res);
         });
 

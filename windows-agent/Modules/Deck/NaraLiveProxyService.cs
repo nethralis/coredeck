@@ -71,6 +71,7 @@ public sealed class NaraLiveProxyService
     private Func<string, Task<object>>? _bridgeSetDisplayMode;
     private Func<string, Task<object>>? _bridgeSearchFiles;
     private Func<Task<object>>? _bridgeReloadExtension;
+    private Func<object, Task>? _bridgeBroadcastControl;
 
     public const int MinAutoScrollSpeed = 15;
     public const int MaxAutoScrollSpeed = 600;
@@ -131,7 +132,8 @@ public sealed class NaraLiveProxyService
         Func<bool?, Task<object>>? toggleCameraRecord = null,
         Func<string, Task<object>>? setDisplayMode = null,
         Func<string, Task<object>>? searchFiles = null,
-        Func<Task<object>>? reloadExtension = null)
+        Func<Task<object>>? reloadExtension = null,
+        Func<object, Task>? broadcastControl = null)
     {
         if (getStatus is not null) _bridgeGetStatus = getStatus;
         if (setLoopback is not null) _bridgeSetLoopback = setLoopback;
@@ -140,6 +142,7 @@ public sealed class NaraLiveProxyService
         if (setDisplayMode is not null) _bridgeSetDisplayMode = setDisplayMode;
         if (searchFiles is not null) _bridgeSearchFiles = searchFiles;
         if (reloadExtension is not null) _bridgeReloadExtension = reloadExtension;
+        if (broadcastControl is not null) _bridgeBroadcastControl = broadcastControl;
 
         _nara?.AttachCoreDeckBridge(
             getStatus: getStatus,
@@ -683,6 +686,75 @@ public sealed class NaraLiveProxyService
                                 lastUserUtterance = userText;
                                 sessionIsEn = NaraAssistantService.DetectIsEnglish(userText, locale);
                                 Interlocked.Exchange(ref turnToolRounds, 0);
+
+                                // Deterministic 0-token (~1ms) local fast-path BEFORE sending to Gemini Live
+                                var fastHit = NaraAssistantService.TryMatchDeterministicFastPath(userText, sessionIsEn);
+                                if (fastHit is not null)
+                                {
+                                    var fastToolName = fastHit.Intent switch
+                                    {
+                                        "setAudioOutput" => "set_audio_output",
+                                        "reloadExtension" => "reload_extension",
+                                        "setAiProvider" => "set_ai_provider",
+                                        "togglePhoneMic" => "toggle_phone_mic",
+                                        _ => null
+                                    };
+                                    if (fastToolName is not null)
+                                    {
+                                        JsonElement? fastArgs = fastToolName switch
+                                        {
+                                            "set_audio_output" => JsonSerializer.SerializeToElement(new { mode = fastHit.Target ?? "pc" }),
+                                            "set_ai_provider" => JsonSerializer.SerializeToElement(new { provider = fastHit.Target ?? "auto" }),
+                                            "toggle_phone_mic" => JsonSerializer.SerializeToElement(new { state = fastHit.Target ?? "toggle" }),
+                                            _ => null
+                                        };
+                                        var (fastOk, fastSummary) = await ExecuteLiveToolAsync(
+                                            fastToolName, fastArgs, sessionCts.Token, sessionId, isEn: sessionIsEn, lastUserUtterance: userText);
+
+                                        var badgeProvider = "local";
+                                        var badgeModel = "fast-path";
+                                        if (fastToolName == "set_ai_provider" && _nara is not null)
+                                        {
+                                            var updatedCfg = _nara.GetPublicConfig();
+                                            var reqProv = (fastHit.Target ?? "auto").Trim().ToLowerInvariant();
+                                            badgeProvider = reqProv == "auto" ? "auto" : reqProv;
+                                            badgeModel = reqProv switch
+                                            {
+                                                "groq" => updatedCfg.GroqModel,
+                                                "gemini" => updatedCfg.GeminiModel,
+                                                "openrouter" => updatedCfg.OpenRouterModel,
+                                                _ => "smart_hybrid"
+                                            };
+                                        }
+
+                                        AppendLiveLog($"[{sessionId}] FAST_PATH tool={fastToolName} ok={fastOk} provider={badgeProvider} model={badgeModel}");
+                                        await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                                        {
+                                            type = "tool_executed",
+                                            name = fastToolName,
+                                            ok = fastOk,
+                                            summary = fastSummary,
+                                            suppressRawToolBubble = true,
+                                            provider = badgeProvider,
+                                            model = badgeModel
+                                        }, sessionCts.Token);
+                                        await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                                        {
+                                            type = "output_transcript",
+                                            text = fastSummary,
+                                            provider = badgeProvider,
+                                            model = badgeModel
+                                        }, sessionCts.Token);
+                                        await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
+                                        {
+                                            type = "turn_complete",
+                                            provider = badgeProvider,
+                                            model = badgeModel
+                                        }, sessionCts.Token);
+                                        continue;
+                                    }
+                                }
+
                                 AppendLiveLog($"[{sessionId}] PHONE_TEXT len={userText.Length} isEn={sessionIsEn}");
                                 SyncSessionPinnedWindow(_windows.GetForegroundWindowMeta(), null, sessionId);
                                 var pinnedNote = GetPinnedTracker(sessionId).FormatPinnedPromptBlock();
@@ -1242,6 +1314,7 @@ public sealed class NaraLiveProxyService
                 case "read_page_text":
                 case "search_on_page":
                 case "player_control":
+                case "scroll_container":
                 {
                     return await ExecuteUniversalBrowserToolAsync(name.Trim().ToLowerInvariant(), args, pinned, ct, isEn);
                 }
@@ -1324,6 +1397,55 @@ public sealed class NaraLiveProxyService
                     return (ok, message);
                 }
 
+                case "set_ai_provider":
+                {
+                    var rawProv = (GetStr(args, "provider") ?? GetStr(args, "mode") ?? "auto").Trim().ToLowerInvariant();
+                    var normProv = rawProv switch
+                    {
+                        "groq" => "groq",
+                        "gemini" => "gemini",
+                        "openrouter" or "open_router" => "openrouter",
+                        _ => "auto"
+                    };
+                    var normRouting = normProv == "auto" ? "smart_hybrid" : normProv;
+                    NaraPublicConfig? cfg = null;
+                    if (_nara is not null)
+                    {
+                        var (_, updatedCfg, _) = _nara.UpdateConfig(
+                            provider: normProv,
+                            geminiApiKey: null,
+                            groqApiKey: null,
+                            routingMode: normRouting,
+                            preferredProvider: normProv);
+                        cfg = updatedCfg;
+                    }
+                    var activeModel = normProv switch
+                    {
+                        "groq" => cfg?.GroqModel ?? NaraAssistantService.GroqDefaultModel,
+                        "gemini" => cfg?.GeminiModel ?? NaraAssistantService.GeminiPrimaryModel,
+                        "openrouter" => cfg?.OpenRouterModel ?? NaraAssistantService.OpenRouterPrimaryModel,
+                        _ => "smart_hybrid"
+                    };
+                    await EmitDeckActionAsync(new
+                    {
+                        type = "provider_changed",
+                        routingMode = normRouting,
+                        preferredProvider = normProv,
+                        provider = normProv,
+                        model = activeModel
+                    });
+                    var label = normProv switch
+                    {
+                        "groq" => "Groq",
+                        "gemini" => "Gemini",
+                        "openrouter" => "OpenRouter",
+                        _ => "Auto (Smart Hybrid)"
+                    };
+                    return (true, isEn
+                        ? $"Switched AI provider to {label}."
+                        : $"Provider AI diganti ke {label}.");
+                }
+
                 case "set_audio_output":
                 {
                     var rawMode = (GetStr(args, "mode") ?? "pc").Trim().ToLowerInvariant();
@@ -1349,9 +1471,9 @@ public sealed class NaraLiveProxyService
 
                     var label = wireMode switch
                     {
-                        "phone" => isEn ? "Phone only" : "HP saja",
+                        "phone" => isEn ? "Phone only" : "speaker HP",
                         "both" => isEn ? "PC + Phone" : "PC + HP",
-                        _ => isEn ? "PC only" : "PC saja"
+                        _ => isEn ? "PC only" : "speaker PC"
                     };
                     return (true, isEn ? $"Audio output switched to {label}." : $"Output audio dipindah ke {label}.");
                 }
@@ -1971,6 +2093,12 @@ public sealed class NaraLiveProxyService
         {
             "click_video" => new { index = GetInt(args, "index"), clickRef = GetStr(args, "clickRef") },
             "search_on_page" => new { query = GetStr(args, "query") ?? string.Empty },
+            "scroll_container" => new
+            {
+                query = GetStr(args, "query") ?? string.Empty,
+                direction = GetStr(args, "direction") ?? "down",
+                amount = GetInt(args, "amount")
+            },
             "player_control" => new
             {
                 action = GetStr(args, "action") ?? "toggle_play",
@@ -2051,10 +2179,16 @@ public sealed class NaraLiveProxyService
 
     private async Task EmitDeckActionAsync(object payload)
     {
-        if (_activeLiveEmitters.IsEmpty) return;
-        foreach (var kv in _activeLiveEmitters)
+        if (!_activeLiveEmitters.IsEmpty)
         {
-            try { await kv.Value(payload); } catch { }
+            foreach (var kv in _activeLiveEmitters)
+            {
+                try { await kv.Value(payload); } catch { }
+            }
+        }
+        if (_bridgeBroadcastControl is not null)
+        {
+            try { await _bridgeBroadcastControl(payload); } catch { }
         }
     }
 
@@ -2509,10 +2643,10 @@ public sealed class NaraLiveProxyService
               "ANTI-HALLUCINATION: Wait for real tool results (ok=true/false) before claiming done. If user speech is unclear, cut off, empty, gibberish, or rejected as non-Latin, ask back briefly ('Didn't catch that, say again?') and NEVER guess destructive tools like close_tabs, close_app, or mute. " +
               "DIRECT CONTEXT RULE: When asked to explain, summarize, or translate text already discussed in chat or pinned context, answer directly without calling browser_dom_action or searching Google/Wikipedia. " +
               "TOOL ROUTING (2-LAYER DESKTOP + UNIVERSAL BROWSER): " +
-              "(1) On browsers (Helium, Chrome, Edge, Brave), prefer universal extension tools (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, close_tab, close_tabs, reload_extension, browser_dom_action). For TikTok bookmark/save use browser_dom_action(action='bookmark_video') or player_control(action='save'), never CTRL+D. " +
+              "(1) On browsers (Helium, Chrome, Edge, Brave), prefer universal extension tools (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, scroll_container, close_tab, close_tabs, reload_extension, browser_dom_action). Use scroll_container for inner lists like anime episode lists (Miruro TV) or comments. NEVER tell the user to press F5 to reload the extension; always call reload_extension. For TikTok bookmark/save use browser_dom_action(action='bookmark_video') or player_control(action='save'), never CTRL+D. " +
               "(2) On desktop apps (Antigravity, Discord, Spotify, Refryt, Explorer, VS Code), try desktop_ui_inspect / desktop_ui_click (~10ms, 0 Vision tokens) FIRST; fall back to Vision click_on_screen / scan_screen only if UIA finds no match. " +
               "(3) Use type_text for words/sentences; press_key only for keys/shortcuts (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(4) Full CoreDeck tools available: list_coredeck_status, set_audio_output, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
+              "(4) Full CoreDeck tools available: list_coredeck_status, set_audio_output (pc/phone/both — NEVER use mute for speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
               "(5) PROACTIVE SUGGESTION: When a command fails or a faster/more accurate tool exists (e.g. search_on_page, read_page_text, desktop_ui_click, or a keyboard shortcut instead of Vision), include 1 crisp sentence suggesting that better path. " +
               "(6) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal window metadata only. Never echo '[Active: ...]' aloud or in text. Prefer Helium unless user says Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet
@@ -2523,10 +2657,10 @@ public sealed class NaraLiveProxyService
               "ANTI HALUSINASI: Tunggu hasil tool (ok=true/false) sebelum bilang selesai. Kalau suara user tidak jelas, terpotong, kosong, ngaco, atau non-Latin, tanya balik singkat ('Tadi kurang jelas, mau ngapain?') dan JANGAN PERNAH nebak tool destruktif seperti close_tabs, close_app, atau mute. " +
               "KONTEKS LANGSUNG: Kalau user minta jelasin, ringkas, atau terjemahin teks yang baru dibahas di chat/pinned context, jawab langsung tanpa panggil browser_dom_action atau cari di Google/Wikipedia. " +
               "ROUTING TOOL (DESKTOP 2-LAYER + UNIVERSAL BROWSER): " +
-              "(1) Di browser (Helium, Chrome, Edge, Brave), utamakan tool extension (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, close_tab, close_tabs, reload_extension, browser_dom_action). Buat bookmark TikTok pakai browser_dom_action(action='bookmark_video') atau player_control(action='save'), bukan CTRL+D. " +
+              "(1) Di browser (Helium, Chrome, Edge, Brave), utamakan tool extension (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, scroll_container, close_tab, close_tabs, reload_extension, browser_dom_action). Pakai scroll_container untuk scroll daftar episode (Miruro TV) atau kolom komentar. JANGAN PERNAH suruh user tekan F5 buat reload extension; selalu panggil reload_extension. Buat bookmark TikTok pakai browser_dom_action(action='bookmark_video') atau player_control(action='save'), bukan CTRL+D. " +
               "(2) Di desktop app (Antigravity, Discord, Spotify, Refryt, Explorer, VS Code), coba desktop_ui_inspect / desktop_ui_click (~10ms, 0 token Vision) DULU; baru pakai Vision click_on_screen / scan_screen kalau UIA tidak nemu kontrolnya. " +
               "(3) Pakai type_text untuk ketik kalimat; press_key khusus tombol/shortcut (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(4) Tool CoreDeck lengkap tersedia: list_coredeck_status, set_audio_output, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
+              "(4) Tool CoreDeck lengkap tersedia: list_coredeck_status, set_audio_output (pc/phone/both — JANGAN pakai mute buat speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
               "(5) SARAN PROAKTIF: Kalau perintah gagal atau ada cara yang lebih cepat/akurat (misalnya search_on_page, read_page_text, desktop_ui_click, atau shortcut keyboard daripada Vision), tambahkan 1 kalimat singkat menyarankan cara itu. " +
               "(6) KONTEKS AKTIF TERSEMBUNYI: Baris '[Active: ...]' hanya info internal window aktif. Jangan pernah sebut atau tulis '[Active: ...]' ke user. Utamakan Helium kecuali user sebut Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet;

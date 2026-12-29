@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>CoreDeck.Agent</AssemblyName>
     <RootNamespace>CoreDeck.Agent</RootNamespace>
-    <Version>0.18.0</Version>
+    <Version>0.18.1</Version>
     <ApplicationIcon>Assets\coredeck.ico</ApplicationIcon>
   </PropertyGroup>
 

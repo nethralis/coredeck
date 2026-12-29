@@ -72,6 +72,7 @@ class _DeckScreenState extends State<DeckScreen> {
   bool _stoppingSunshine = false;
   bool _altTabHoldActive = false;
   double _altTabLastStepX = 0;
+  DateTime _lastReorderSwapAt = DateTime.fromMillisecondsSinceEpoch(0);
   static const double _altTabStepThresholdPx = 36.0;
 
   static const List<({String key, String label, IconData icon})> _profileIconChoices = [
@@ -135,10 +136,13 @@ class _DeckScreenState extends State<DeckScreen> {
 
   void _reorderBentoLive(String draggedId, String targetId) {
     if (draggedId == targetId) return;
+    final now = DateTime.now();
+    if (now.difference(_lastReorderSwapAt).inMilliseconds < 150) return;
     final current = List<String>.of(_layoutPrefs.bentoOrder);
     final fromIdx = current.indexOf(draggedId);
     final toIdx = current.indexOf(targetId);
     if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return;
+    _lastReorderSwapAt = now;
     HapticFeedback.selectionClick();
     final item = current.removeAt(fromIdx);
     current.insert(toIdx, item);
@@ -224,9 +228,12 @@ class _DeckScreenState extends State<DeckScreen> {
 
   void _reorderShortcutLive(String draggedId, String targetId) {
     if (draggedId == targetId) return;
+    final now = DateTime.now();
+    if (now.difference(_lastReorderSwapAt).inMilliseconds < 150) return;
     final fromIdx = _shortcuts.indexWhere((s) => s.id == draggedId);
     final toIdx = _shortcuts.indexWhere((s) => s.id == targetId);
     if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return;
+    _lastReorderSwapAt = now;
     HapticFeedback.selectionClick();
     final updated = List<DeckShortcut>.of(_shortcuts);
     final item = updated.removeAt(fromIdx);
@@ -411,6 +418,45 @@ class _DeckScreenState extends State<DeckScreen> {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (online && !mic.vbCableDetected) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.42),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(
+                              Icons.warning_amber_rounded,
+                              size: 16,
+                              color: Color(0xFFF59E0B),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              mic.statusMessage ??
+                                  'VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows.',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                height: 1.38,
+                                color: Color(0xFFFDE68A),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
@@ -3066,9 +3112,12 @@ class _CustomizableBentoGrid extends StatelessWidget {
         }
         return false;
       },
-      builder: (_, __, ___) => Draggable<String>(
+      onAcceptWithDetails: (_) => onReorderDone(),
+      builder: (_, candidateData, __) => LongPressDraggable<String>(
+        delay: const Duration(milliseconds: 110),
         data: id,
-        onDragStarted: () => HapticFeedback.lightImpact(),
+        onDragStarted: () => HapticFeedback.mediumImpact(),
+        onDragCompleted: onReorderDone,
         onDragEnd: (_) => onReorderDone(),
         onDraggableCanceled: (_, __) => onReorderDone(),
         feedback: Material(
@@ -4252,6 +4301,15 @@ class _ReorderableShortcutGrid extends StatelessWidget {
                 ),
               ),
             ),
+            Positioned(
+              bottom: 5,
+              right: 6,
+              child: Icon(
+                Icons.drag_indicator_rounded,
+                size: 15,
+                color: muted.withValues(alpha: 0.82),
+              ),
+            ),
           ],
         ],
       ),
@@ -4340,10 +4398,13 @@ class _ReorderableShortcutGrid extends StatelessWidget {
           }
           return false;
         },
+        onAcceptWithDetails: (_) => onReorderDone(),
         builder: (context, candidateData, rejectedData) {
-          return Draggable<String>(
+          return LongPressDraggable<String>(
+            delay: const Duration(milliseconds: 110),
             data: sc.id,
-            onDragStarted: () => HapticFeedback.lightImpact(),
+            onDragStarted: () => HapticFeedback.mediumImpact(),
+            onDragCompleted: onReorderDone,
             onDragEnd: (_) => onReorderDone(),
             onDraggableCanceled: (_, __) => onReorderDone(),
             feedback: Material(

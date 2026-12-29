@@ -358,6 +358,11 @@ public static class NaraToolRegistry
             {
                 new("mode", "string", "pc, phone, or both", Required: true)
             }),
+        new("set_ai_provider", "deck_controls", "Switch Nara AI routing mode between auto (smart_hybrid), groq, gemini, or openrouter.",
+            new NaraToolParamSpec[]
+            {
+                new("provider", "string", "auto, groq, gemini, or openrouter", Required: true)
+            }),
         new("toggle_phone_mic", "deck_controls", "Turn Phone-as-Mic streaming on, off, or toggle.",
             new NaraToolParamSpec[]
             {
@@ -453,6 +458,13 @@ public static class NaraToolRegistry
             }),
         new("reload_extension", "browser_extension", "Reload CoreDeck Browser Extension cleanly without closing or refreshing any browser tabs.",
             Array.Empty<NaraToolParamSpec>()),
+        new("scroll_container", "browser_extension", "Scroll an inner scrollable container on the active browser page (e.g. episode list on Miruro TV, comments, chat, sidebar).",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Container hint e.g. episode, comments, chat, sidebar (optional)."),
+                new("direction", "string", "down, up, top, bottom, left, or right (default down)"),
+                new("amount", "integer", "Optional scroll distance in pixels (e.g. 420).")
+            }),
         new("close_tab", "browser_extension", "Close active, indexed, or named browser tab via extension (protects pinned tabs).",
             new NaraToolParamSpec[]
             {
@@ -694,6 +706,8 @@ public sealed class NaraAssistantService
     public const string GeminiPrimaryModel = "gemini-3.8-flash";
     public const string GeminiFallbackModel = "gemini-3.5-flash-lite";
     public const string GeminiLatestFallbackModel = "gemini-flash-latest";
+    public const int GeminiPrimaryTextTimeoutSec = 5;
+    public const int GeminiPrimaryVisionTimeoutSec = 5;
 
     public const string GroqDefaultModel = "openai/gpt-oss-120b";
     public const string GroqFallbackModel = "qwen/qwen3-32b";
@@ -802,7 +816,8 @@ public sealed class NaraAssistantService
     {
         "muteMic", "unmuteMic", "toggleMic",
         "setVolume", "volumeUp", "volumeDown", "mute",
-        "setAudioOutput", "togglePhoneMic", "toggleGamingMode",
+        "setAudioOutput", "setAiProvider", "reloadExtension", "scrollContainer",
+        "togglePhoneMic", "toggleGamingMode",
         "switchDisplay", "runDeckShortcut", "listDeckShortcuts",
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
         "screenshot", "screenshotAll", "applyProfile",
@@ -2001,6 +2016,179 @@ public sealed class NaraAssistantService
         return audioOut.ToArray();
     }
 
+    /// <summary>
+    /// Deterministic 0-token (~1ms) fast-path intent matcher executed BEFORE calling any cloud AI.
+    /// Guarantees high-precision routing for critical local commands without hallucination:
+    /// - Audio output routing (`setAudioOutput`: pc / phone / both — NEVER `mute`!)
+    /// - Browser extension reload (`reloadExtension` -> `chrome.runtime.reload()`)
+    /// - AI provider switching (`setAiProvider`: auto / groq / gemini / openrouter)
+    /// - Phone-as-Mic toggle (`togglePhoneMic`: on / off / toggle)
+    /// </summary>
+    public static NaraResolveResult? TryMatchDeterministicFastPath(string? rawTranscript, bool isEn)
+    {
+        var original = (rawTranscript ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(original)) return null;
+
+        var clean = Regex.Replace(original.ToLowerInvariant(), @"[^\w\s+]", " ");
+        clean = WhitespaceCollapseRegex.Replace(clean, " ").Trim();
+        clean = Regex.Replace(clean, @"^(?:hey|hai|halo|oke|ok|hi)\s+", string.Empty).Trim();
+        clean = Regex.Replace(clean, @"^(?:nara|jarvis)\s+", string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+
+        // 1. Browser Extension Reload ("reload extension", "muat ulang extension", "refresh extension")
+        if (Regex.IsMatch(clean, @"\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|coredeck\s+)?(?:extension|ekstensi|ext)\b") ||
+            Regex.IsMatch(clean, @"\b(?:extension|ekstensi)\s+(?:reload|refresh|restart)\b"))
+        {
+            var reply = isEn
+                ? "Reloading CoreDeck browser extension cleanly."
+                : "Extension CoreDeck lagi direload tanpa nutup tab.";
+            var step = new NaraActionStep("reloadExtension", null, null, null);
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "reloadExtension",
+                Target: null,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "local",
+                Actions: new[] { step },
+                Model: "fast-path");
+        }
+
+        // 2. AI Provider Switching ("mode auto", "ganti ke groq", "mode gemini", "ganti ke openrouter")
+        string? targetProvider = null;
+        if (Regex.IsMatch(clean, @"^(?:(?:mode|provider|ai)\s+(?:auto|smart\s+hybrid)|(?:auto|smart\s+hybrid)\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?(?:auto|smart\s+hybrid))$"))
+        {
+            targetProvider = "auto";
+        }
+        else if (Regex.IsMatch(clean, @"^(?:(?:mode|provider|ai)\s+groq|groq\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?groq)$"))
+        {
+            targetProvider = "groq";
+        }
+        else if (Regex.IsMatch(clean, @"^(?:(?:mode|provider|ai)\s+gemini|gemini\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?gemini)$"))
+        {
+            targetProvider = "gemini";
+        }
+        else if (Regex.IsMatch(clean, @"^(?:(?:mode|provider|ai)\s+open\s*router|open\s*router\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?open\s*router)$"))
+        {
+            targetProvider = "openrouter";
+        }
+
+        if (targetProvider is not null)
+        {
+            var label = targetProvider switch
+            {
+                "groq" => "Groq",
+                "gemini" => "Gemini",
+                "openrouter" => "OpenRouter",
+                _ => "Auto (Smart Hybrid)"
+            };
+            var reply = isEn
+                ? $"Switched AI provider to {label}."
+                : $"Provider AI diganti ke {label}.";
+            var step = new NaraActionStep("setAiProvider", targetProvider, null, null);
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "setAiProvider",
+                Target: targetProvider,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "local",
+                Actions: new[] { step },
+                Model: "fast-path");
+        }
+
+        // 3. Phone-as-Mic Toggle ("mic HP on/off", "nyalakan mic HP", "phone mic off")
+        bool mentionsPhoneMic =
+            Regex.IsMatch(clean, @"\b(?:mic|mik|mikrofon|microphone)\s+(?:hp|hape|handphone|ponsel|phone)\b") ||
+            Regex.IsMatch(clean, @"\b(?:phone|hp|hape|handphone)\s+(?:mic|mik|mikrofon|microphone)\b");
+        if (mentionsPhoneMic)
+        {
+            string state;
+            if (Regex.IsMatch(clean, @"\b(?:off|mati|matikan|matiin|nonaktif|nonaktifkan|disable|stop|tutup)\b"))
+            {
+                state = "off";
+            }
+            else if (Regex.IsMatch(clean, @"\b(?:on|nyala|nyalakan|nyalain|hidup|hidupkan|aktif|aktifkan|enable|start|buka)\b"))
+            {
+                state = "on";
+            }
+            else
+            {
+                state = "toggle";
+            }
+
+            var reply = state switch
+            {
+                "on" => isEn ? "Phone microphone turned on." : "Mic HP dinyalakan.",
+                "off" => isEn ? "Phone microphone turned off." : "Mic HP dimatikan.",
+                _ => isEn ? "Toggled phone microphone." : "Status mic HP diubah."
+            };
+            var step = new NaraActionStep("togglePhoneMic", state, null, null);
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "togglePhoneMic",
+                Target: state,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "local",
+                Actions: new[] { step },
+                Model: "fast-path");
+        }
+
+        // 4. Audio Output Routing ("pindah ke speaker HP", "audio HP", "speaker PC", "both" — NEVER `mute`!)
+        bool mentionsMicWord = Regex.IsMatch(clean, @"\b(?:mic|mik|mikrofon|microphone)\b");
+        if (!mentionsMicWord)
+        {
+            string? audioMode = null;
+            if (Regex.IsMatch(clean, @"^(?:(?:pindah|ganti|ubah|switch|set|pakai|pake|output|audio|suara|speaker)\s+)*(?:ke\s+|to\s+)?(?:speaker\s+|audio\s+|suara\s+|output\s+)?(?:both|keduanya|pc\s*(?:\+|dan|and)\s*(?:hp|phone)|(?:hp|phone)\s*(?:\+|dan|and)\s*pc)$") ||
+                Regex.IsMatch(clean, @"\b(?:audio|speaker|suara|output)\s+(?:ke\s+|to\s+)?(?:both|keduanya|pc\s*(?:\+|dan|and)\s*(?:hp|phone)|(?:hp|phone)\s*(?:\+|dan|and)\s*pc)\b"))
+            {
+                audioMode = "both";
+            }
+            else if (Regex.IsMatch(clean, @"\b(?:speaker|audio|suara|output)\s+(?:ke\s+|di\s+|to\s+)?(?:hp|hape|phone|handphone|ponsel|mobile)\b") ||
+                     Regex.IsMatch(clean, @"\b(?:pindah|ganti|ubah|switch|set|alihkan|routing|route)\s+(?:(?:output|audio|suara|speaker)\s+)?(?:ke\s+|to\s+)(?:speaker\s+)?(?:hp|hape|phone|handphone|ponsel|mobile)\b") ||
+                     Regex.IsMatch(clean, @"^(?:phone|hp)\s+(?:speaker|audio|output)$"))
+            {
+                audioMode = "phone";
+            }
+            else if (Regex.IsMatch(clean, @"\b(?:speaker|audio|suara|output)\s+(?:ke\s+|di\s+|to\s+)?(?:pc|laptop|komputer|desktop)\b") ||
+                     Regex.IsMatch(clean, @"\b(?:pindah|ganti|ubah|switch|set|alihkan|routing|route)\s+(?:(?:output|audio|suara|speaker)\s+)?(?:ke\s+|to\s+)(?:speaker\s+)?(?:pc|laptop|komputer|desktop)\b") ||
+                     Regex.IsMatch(clean, @"^(?:pc|laptop)\s+(?:speaker|audio|output)$"))
+            {
+                audioMode = "pc";
+            }
+
+            if (audioMode is not null)
+            {
+                var label = audioMode switch
+                {
+                    "phone" => isEn ? "Phone speaker" : "speaker HP",
+                    "both" => isEn ? "PC + Phone" : "PC + HP",
+                    _ => isEn ? "PC speaker" : "speaker PC"
+                };
+                var reply = isEn
+                    ? $"Switched audio output to {label}."
+                    : $"Output audio dipindah ke {label}.";
+                var step = new NaraActionStep("setAudioOutput", audioMode, null, null);
+                return new NaraResolveResult(
+                    Ok: true,
+                    Intent: "setAudioOutput",
+                    Target: audioMode,
+                    SecondaryTarget: null,
+                    NumberValue: null,
+                    Reply: reply,
+                    Provider: "local",
+                    Actions: new[] { step },
+                    Model: "fast-path");
+            }
+        }
+
+        return null;
+    }
+
     public async Task<NaraResolveResult> ResolveIntentAsync(
         string? rawTranscript,
         string? locale,
@@ -2031,6 +2219,60 @@ public sealed class NaraAssistantService
                 Actions: Array.Empty<NaraActionStep>(),
                 Model: null,
                 SuppressRawToolBubble: true);
+        }
+
+        // Deterministic 0-token (~1ms) local fast-path BEFORE invoking any cloud AI
+        var fastSw = Stopwatch.StartNew();
+        var fastHit = TryMatchDeterministicFastPath(transcript, isEn);
+        if (fastHit is not null)
+        {
+            if (string.Equals(fastHit.Intent, "setAiProvider", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(fastHit.Target))
+            {
+                var targetProv = fastHit.Target.Trim().ToLowerInvariant();
+                var routing = targetProv == "auto" ? "smart_hybrid" : targetProv;
+                var (_, updatedCfg, _) = UpdateConfig(
+                    provider: targetProv,
+                    geminiApiKey: null,
+                    groqApiKey: null,
+                    routingMode: routing,
+                    preferredProvider: targetProv);
+                var activeBadgeProvider = targetProv == "auto" ? "auto" : targetProv;
+                var activeBadgeModel = targetProv switch
+                {
+                    "groq" => updatedCfg.GroqModel,
+                    "gemini" => updatedCfg.GeminiModel,
+                    "openrouter" => updatedCfg.OpenRouterModel,
+                    _ => "smart_hybrid"
+                };
+                fastHit = fastHit with
+                {
+                    SecondaryTarget = activeBadgeModel,
+                    Provider = activeBadgeProvider,
+                    Model = activeBadgeModel
+                };
+            }
+            else if (string.Equals(fastHit.Intent, "reloadExtension", StringComparison.OrdinalIgnoreCase) &&
+                     _bridgeReloadExtension is not null)
+            {
+                try
+                {
+                    var resObj = await _bridgeReloadExtension();
+                    using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resObj));
+                    var ok = !doc.RootElement.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.False;
+                    var err = doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
+                        ? errEl.GetString()
+                        : null;
+                    if (!ok && !string.IsNullOrWhiteSpace(err))
+                    {
+                        fastHit = fastHit with { Reply = err };
+                    }
+                }
+                catch { }
+            }
+
+            AppendAiLog($"RESOLVE fast_path ms={fastSw.ElapsedMilliseconds} intent={fastHit.Intent} target={fastHit.Target} provider={fastHit.Provider} model={fastHit.Model}");
+            return fastHit;
         }
 
         var cfg = GetPublicConfig();
@@ -2260,10 +2502,13 @@ public sealed class NaraAssistantService
         CancellationToken ct)
     {
         var primary = NormalizeGeminiModel(preferredModel);
+        var primaryTimeout = primary.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase)
+            ? GeminiPrimaryTextTimeoutSec
+            : 8;
         var rawChain = new List<(string Model, int TimeoutSec)>
         {
-            (primary, 8),
-            (GeminiPrimaryModel, 8),
+            (primary, primaryTimeout),
+            (GeminiPrimaryModel, GeminiPrimaryTextTimeoutSec),
             (GeminiFallbackModel, 10),
             (GeminiLatestFallbackModel, 10)
         };
@@ -2979,6 +3224,30 @@ public sealed class NaraAssistantService
             secondary = null;
             num = null;
         }
+        else if (matchedIntent == "setAiProvider")
+        {
+            target = (target ?? "auto").Trim().ToLowerInvariant() switch
+            {
+                "groq" => "groq",
+                "gemini" => "gemini",
+                "openrouter" or "open_router" => "openrouter",
+                _ => "auto"
+            };
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "reloadExtension")
+        {
+            target = null;
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "scrollContainer")
+        {
+            var scrollDir = (secondary ?? "down").Trim().ToLowerInvariant();
+            secondary = scrollDir is "up" or "top" or "bottom" or "left" or "right" ? scrollDir : "down";
+            if (num.HasValue) num = Math.Clamp(num.Value, 60, 3000);
+        }
         else if (matchedIntent == "togglePhoneMic")
         {
             target = (target ?? "toggle").Trim().ToLowerInvariant() switch
@@ -3361,13 +3630,13 @@ public sealed class NaraAssistantService
 
     private List<(string Model, int TimeoutSec)> BuildVisionModelOrder()
     {
-        // Prioritize gemini-3.8-flash for Vision requests, but immediately skip in 0ms when its
-        // HTTP 503/500/504 circuit breaker is open and route straight to gemini-3.5-flash-lite.
+        // Trim gemini-3.8-flash timeout from 18s -> 5s so timeouts fall back fast to gemini-3.5-flash-lite,
+        // and immediately skip in 0ms when its HTTP 503/500/504 circuit breaker is open.
         var chain = new (string Model, int TimeoutSec)[]
         {
-            (GeminiPrimaryModel, 18),
-            (GeminiFallbackModel, 18),
-            (GeminiLatestFallbackModel, 16),
+            (GeminiPrimaryModel, GeminiPrimaryVisionTimeoutSec),
+            (GeminiFallbackModel, 12),
+            (GeminiLatestFallbackModel, 12),
         };
 
         var now = DateTimeOffset.UtcNow;
@@ -3573,7 +3842,7 @@ public sealed class NaraAssistantService
 
         try
         {
-            var trimmed = StripCodeFences(StripThinkingTags(modelJson));
+            var trimmed = SanitizeVisionJson(modelJson);
             using var doc = JsonDocument.Parse(trimmed);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
@@ -3660,9 +3929,9 @@ public sealed class NaraAssistantService
             "Return STRICTLY ONE valid JSON object:\n" +
             "{\"found\": true|false, \"x\": number, \"y\": number, \"label\": string|null, \"reason\": string|null}\n" +
             "Coordinate Rules (CRITICAL):\n" +
-            "- x and y MUST be normalized floating-point numbers strictly between 0.0 and 1.0 relative to the FULL screenshot size.\n" +
+            "- x and y MUST be plain decimal floating-point numbers strictly between 0.0 and 1.0 relative to the FULL screenshot size (e.g. 0.449). NEVER write division expressions like 485.0 / 1080.0.\n" +
             "- (0.0, 0.0) is top-left corner of the screenshot, (0.5, 0.5) is exact center, (1.0, 1.0) is bottom-right corner.\n" +
-            "- Compute x = center_pixel_x / " + capture.Width + " and y = center_pixel_y / " + capture.Height + ".\n" +
+            "- Compute x = center_pixel_x / " + capture.Width + " and y = center_pixel_y / " + capture.Height + " and output the final decimal float.\n" +
             "- Inspect small icons carefully (Heart/Like, Comment bubble, Share arrow, Bookmark, Up/Down scroll arrows, Play/Pause, Subscribe, Close, Menu).\n" +
             "- For videos/thumbnails (e.g. 'first video', 'second video'), count left-to-right then top-to-bottom in the main content area and return the center of that thumbnail.\n" +
             "- Only return found=false if the requested element is genuinely absent from the screen, with a short explanation in \"reason\".\n" +
@@ -3679,54 +3948,74 @@ public sealed class NaraAssistantService
             var providerTag = $"gemini-vision:{model}";
             try
             {
-                var payload = new
+                async Task<(HttpStatusCode StatusCode, bool IsSuccess, string RawJson)> SendVisionReqAsync(bool withZeroThinking)
                 {
-                    contents = new object[]
-                    {
-                        new
+                    object genCfg = withZeroThinking
+                        ? new
                         {
-                            role = "user",
-                            parts = new object[]
+                            temperature = 0.1,
+                            maxOutputTokens = 384,
+                            responseMimeType = "application/json",
+                            thinkingConfig = new { thinkingBudget = 0 }
+                        }
+                        : new
+                        {
+                            temperature = 0.1,
+                            maxOutputTokens = 384,
+                            responseMimeType = "application/json"
+                        };
+
+                    var payload = new
+                    {
+                        contents = new object[]
+                        {
+                            new
                             {
-                                new { text = visionPrompt },
-                                new
+                                role = "user",
+                                parts = new object[]
                                 {
-                                    inlineData = new
+                                    new { text = visionPrompt },
+                                    new
                                     {
-                                        mimeType = "image/jpeg",
-                                        data = base64Jpeg
+                                        inlineData = new
+                                        {
+                                            mimeType = "image/jpeg",
+                                            data = base64Jpeg
+                                        }
                                     }
                                 }
                             }
-                        }
-                    },
-                    generationConfig = new
+                        },
+                        generationConfig = genCfg
+                    };
+
+                    var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url)
                     {
-                        temperature = 0.1,
-                        maxOutputTokens = 256,
-                        responseMimeType = "application/json"
-                    }
-                };
+                        Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Add("x-goog-api-key", geminiKey);
 
-                var url = $"{GeminiApiBaseUrl}/{model}:generateContent";
-                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                    using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+                    using var resp = await _http.SendAsync(req, attemptCts.Token);
+                    var body = await resp.Content.ReadAsStringAsync(attemptCts.Token);
+                    return (resp.StatusCode, resp.IsSuccessStatusCode, body);
+                }
+
+                var (statusCode, isSuccess, rawJson) = await SendVisionReqAsync(withZeroThinking: true);
+                if (!isSuccess && statusCode == HttpStatusCode.BadRequest)
                 {
-                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
-                };
-                req.Headers.Add("x-goog-api-key", geminiKey);
+                    (statusCode, isSuccess, rawJson) = await SendVisionReqAsync(withZeroThinking: false);
+                }
+                var status = (int)statusCode;
 
-                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attemptCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
-                using var resp = await _http.SendAsync(req, attemptCts.Token);
-                var rawJson = await resp.Content.ReadAsStringAsync(attemptCts.Token);
-                var status = (int)resp.StatusCode;
-
-                if (!resp.IsSuccessStatusCode)
+                if (!isSuccess)
                 {
                     var snippet = rawJson.Length > 240 ? rawJson[..240] : rawJson;
                     AppendAiLog($"VISION http_error model={model} status={status} body={snippet}");
                     lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, $"Gemini Vision HTTP {status}", $"{providerTag}:http_{status}");
-                    if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError or HttpStatusCode.GatewayTimeout)
+                    if (statusCode is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.InternalServerError or HttpStatusCode.GatewayTimeout)
                     {
                         if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase) &&
                             status is 503 or 500 or 504)
@@ -3746,6 +4035,14 @@ public sealed class NaraAssistantService
                 {
                     var rawLog = modelText ?? rawJson;
                     if (rawLog.Length > 400) rawLog = rawLog[..400];
+                    bool isParseOrTruncated = parsed.Provider?.EndsWith(":parse_error", StringComparison.OrdinalIgnoreCase) == true ||
+                                              string.IsNullOrWhiteSpace(modelText);
+                    if (isParseOrTruncated && i + 1 < ordered.Count)
+                    {
+                        AppendAiLog($"VISION parse_fallback model={model} next={ordered[i + 1].Model} target=\"{desc}\" raw={rawLog}");
+                        lastFailure = parsed;
+                        continue;
+                    }
                     AppendAiLog($"VISION not_found model={model} target=\"{desc}\" raw={rawLog}");
                 }
                 else
@@ -3772,6 +4069,127 @@ public sealed class NaraAssistantService
         return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemen tidak ditemukan di layar.", "vision:error");
     }
 
+    private static readonly Regex VisionFractionTokenRegex = new(
+        @"^\(?\s*(?<a>-?\d+(?:\.\d+)?)\s*/\s*(?<b>-?\d+(?:\.\d+)?)\s*\)?",
+        RegexOptions.Compiled);
+
+    private static readonly Regex VisionFoundRegex = new(
+        @"""found""\s*:\s*(true|false)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex VisionAxisRegexX = new(
+        @"""x""\s*:\s*\(?\s*(?<a>-?\d+(?:\.\d+)?)(?:\s*/\s*(?<b>-?\d+(?:\.\d+)?))?\s*\)?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex VisionAxisRegexY = new(
+        @"""y""\s*:\s*\(?\s*(?<a>-?\d+(?:\.\d+)?)(?:\s*/\s*(?<b>-?\d+(?:\.\d+)?))?\s*\)?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex VisionLabelRegex = new(
+        @"""label""\s*:\s*""([^""\\]*(?:\\.[^""\\]*)*)""",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Safely sanitizes Vision model JSON output before parsing:
+    /// 1. Strips `&lt;think&gt;` tags and markdown code fences.
+    /// 2. Evaluates unquoted arithmetic division expressions like `485.0 / 1080.0` strictly outside JSON strings
+    ///    so responses observed in `nara_ai.log` never fail with `VISION not_found`.
+    /// </summary>
+    public static string SanitizeVisionJson(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var s = StripCodeFences(StripThinkingTags(raw));
+        var sb = new StringBuilder(s.Length);
+        bool inString = false;
+        bool escaped = false;
+
+        for (int i = 0; i < s.Length; i++)
+        {
+            var ch = s[i];
+            if (inString)
+            {
+                sb.Append(ch);
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (ch == '\\')
+                {
+                    escaped = true;
+                }
+                else if (ch == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inString = true;
+                sb.Append(ch);
+                continue;
+            }
+
+            // Detect numeric division expressions (e.g. `485.0 / 1080.0` or `(485/1080)`) in JSON value positions
+            if (ch == '(' || ch == '-' || (ch >= '0' && ch <= '9'))
+            {
+                var prev = GetLastNonWhitespaceChar(sb);
+                if (prev is ':' or ',' or '[')
+                {
+                    var m = VisionFractionTokenRegex.Match(s, i);
+                    if (m.Success &&
+                        double.TryParse(m.Groups["a"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) &&
+                        double.TryParse(m.Groups["b"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var den) &&
+                        Math.Abs(den) > 1e-9)
+                    {
+                        var val = num / den;
+                        if (!double.IsNaN(val) && !double.IsInfinity(val))
+                        {
+                            sb.Append(val.ToString("0.######", CultureInfo.InvariantCulture));
+                            i += m.Length - 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            sb.Append(ch);
+        }
+
+        return sb.ToString().Trim();
+    }
+
+    private static char GetLastNonWhitespaceChar(StringBuilder sb)
+    {
+        for (int i = sb.Length - 1; i >= 0; i--)
+        {
+            if (!char.IsWhiteSpace(sb[i])) return sb[i];
+        }
+        return '\0';
+    }
+
+    private static bool TryExtractAxisFromRegex(Regex rx, string text, out double value)
+    {
+        value = 0;
+        var m = rx.Match(text);
+        if (!m.Success) return false;
+        if (!double.TryParse(m.Groups["a"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var a))
+            return false;
+        if (m.Groups["b"].Success && !string.IsNullOrEmpty(m.Groups["b"].Value))
+        {
+            if (!double.TryParse(m.Groups["b"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var b) ||
+                Math.Abs(b) <= 1e-9)
+                return false;
+            value = a / b;
+        }
+        else
+        {
+            value = a;
+        }
+        return !double.IsNaN(value) && !double.IsInfinity(value);
+    }
+
     public static NaraVisionClickResult ParseVisionClickJson(
         string? modelJson,
         string provider = "gemini-vision",
@@ -3780,17 +4198,17 @@ public sealed class NaraAssistantService
     {
         if (string.IsNullOrWhiteSpace(modelJson))
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Empty Vision response.", provider);
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Empty Vision response.", $"{provider}:parse_error");
         }
 
+        var sanitized = SanitizeVisionJson(modelJson);
         try
         {
-            var trimmed = StripCodeFences(StripThinkingTags(modelJson));
-            using var doc = JsonDocument.Parse(trimmed);
+            using var doc = JsonDocument.Parse(sanitized);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return new NaraVisionClickResult(false, false, 0, 0, null, "Invalid Vision response format.", provider);
+                return new NaraVisionClickResult(false, false, 0, 0, null, "Invalid Vision response format.", $"{provider}:parse_error");
             }
 
             var found = root.TryGetProperty("found", out var fEl) && fEl.ValueKind == JsonValueKind.True;
@@ -3801,16 +4219,40 @@ public sealed class NaraAssistantService
                 ? rEl.GetString()?.Trim()
                 : null;
 
-            if (!found || !TryReadNormalizedCoord(root, out var clampedX, out var clampedY, imageWidth, imageHeight))
+            if (!found)
             {
                 return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Element not visible on screen.", provider);
+            }
+
+            if (!TryReadNormalizedCoord(root, out var clampedX, out var clampedY, imageWidth, imageHeight))
+            {
+                return new NaraVisionClickResult(false, false, 0, 0, label, reason ?? "Invalid Vision coordinates.", $"{provider}:parse_error");
             }
 
             return new NaraVisionClickResult(true, true, clampedX, clampedY, label, null, provider);
         }
         catch
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Failed to parse Vision coordinates.", provider);
+            // Truncated JSON recovery: if `"found": true` and BOTH `x` and `y` already arrived before truncation,
+            // extract & normalize them cleanly instead of failing. Otherwise flag `:parse_error` so Vision falls back!
+            var foundMatch = VisionFoundRegex.Match(sanitized);
+            if (foundMatch.Success && string.Equals(foundMatch.Groups[1].Value, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                return new NaraVisionClickResult(false, false, 0, 0, null, "Element not visible on screen.", provider);
+            }
+
+            if (foundMatch.Success &&
+                string.Equals(foundMatch.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase) &&
+                TryExtractAxisFromRegex(VisionAxisRegexX, sanitized, out var rawX) &&
+                TryExtractAxisFromRegex(VisionAxisRegexY, sanitized, out var rawY) &&
+                TryNormalizeCoordinatePair(rawX, rawY, out var normX, out var normY, imageWidth, imageHeight))
+            {
+                var labelMatch = VisionLabelRegex.Match(sanitized);
+                var recoveredLabel = labelMatch.Success ? labelMatch.Groups[1].Value.Trim() : null;
+                return new NaraVisionClickResult(true, true, normX, normY, recoveredLabel, null, provider);
+            }
+
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Failed to parse Vision coordinates (truncated JSON).", $"{provider}:parse_error");
         }
     }
 
@@ -3848,6 +4290,19 @@ public sealed class NaraAssistantService
             return false;
         if (!obj.TryGetProperty("y", out var yEl) || yEl.ValueKind != JsonValueKind.Number || !yEl.TryGetDouble(out var y))
             return false;
+        return TryNormalizeCoordinatePair(x, y, out normX, out normY, imageWidth, imageHeight);
+    }
+
+    public static bool TryNormalizeCoordinatePair(
+        double x,
+        double y,
+        out double normX,
+        out double normY,
+        int imageWidth = 1920,
+        int imageHeight = 1080)
+    {
+        normX = 0;
+        normY = 0;
         if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y))
             return false;
         if (x < -0.05 || y < -0.05)

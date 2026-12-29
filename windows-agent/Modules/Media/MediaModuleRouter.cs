@@ -310,6 +310,12 @@ public sealed class MediaModuleRouter
             channels = status.Channels,
             deviceName = status.SelectedDeviceName,
             vbCableDetected = status.VbCableDetected,
+            cableInputDetected = status.CableInputDetected,
+            cableOutputDetected = status.CableOutputDetected,
+            autoSwitchedDefaultMic = status.AutoSwitchedDefaultMic,
+            activeDefaultCaptureDevice = status.ActiveDefaultCaptureDevice,
+            previousDefaultCaptureDevice = status.PreviousDefaultCaptureDevice,
+            statusMessage = status.StatusMessage,
             loopbackEnabled = status.LoopbackEnabled
         }), ctx.RequestAborted);
 
