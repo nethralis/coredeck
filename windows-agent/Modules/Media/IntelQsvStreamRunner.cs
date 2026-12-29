@@ -503,15 +503,16 @@ public static class IntelQsvStreamRunner
         }
 
         // 1. Eco Mode Primary (and Turbo fallback):
-        //    1a) True GPU Zero-Copy Intel UHD pipeline (ddagrab -> hwmap=direct:derive_device=qsv -> vpp_qsv -> h264_qsv)
-        //        with ZERO hwdownload, ZERO CPU libswscale, ZERO dGPU wake (strictly D3cold-safe!).
+        //    1a) Hardware Intel VPP QSV pipeline (ddagrab -> hwupload -> vpp_qsv BT.709 TV -> h264_qsv)
+        //        offloads 100% of scaling & BGRA->NV12 BT.709 color conversion onto Intel UHD hardware VPP
+        //        (zero CPU libswscale, avoids FFmpeg 7.x dynamic-pool hwmap -22 failure, strictly D3cold-safe!).
         //    1b) Automatic fallback to existing swscale BT.709 BuildH264DdaArgs if Intel driver/filter rejects vpp_qsv.
         // Omit -low_delay_brc 1 on Intel UHD QSV (both LAN & USB) to eliminate 2Hz IDR/QP pulsing flicker.
         const bool useLowDelayBrc = false;
         if (intel.IntelAdapterIndex.HasValue && ddaOutputIdx.HasValue && (intel.IntelDdaOutputIndex.HasValue || ffmpegPowerSavingReady))
         {
             perfTracker?.SetEngine("ddagrab_vpp_qsv");
-            var zeroCopyArgs = BuildH264DdaZeroCopyQsvArgs(
+            var vppQsvArgs = BuildH264DdaVppQsvArgs(
                 ddaAdapterIdx,
                 ddaOutputIdx.Value,
                 monitorBounds,
@@ -526,10 +527,10 @@ public static class IntelQsvStreamRunner
                 profile.Transport,
                 lowDelayBrc: useLowDelayBrc);
 
-            var zeroCopyProduced = await RunFfmpegH264PipeAsync(zeroCopyArgs, frameQueue, perfTracker, ct, boostPriority);
-            if (zeroCopyProduced || ct.IsCancellationRequested)
+            var vppProduced = await RunFfmpegH264PipeAsync(vppQsvArgs, frameQueue, perfTracker, ct, boostPriority);
+            if (vppProduced || ct.IsCancellationRequested)
             {
-                return (zeroCopyProduced, "ddagrab_vpp_qsv");
+                return (vppProduced, "ddagrab_vpp_qsv");
             }
 
             // Automatic fallback to swscale BT.709 DDA -> h264_qsv if Intel driver/filter rejects vpp_qsv
@@ -580,6 +581,48 @@ public static class IntelQsvStreamRunner
 
         var gdiProduced = await RunFfmpegH264PipeAsync(gdiArgs, frameQueue, perfTracker, ct, boostPriority);
         return (gdiProduced, "gdigrab_h264_qsv");
+    }
+
+    /// <summary>
+    /// Hardware Intel UHD VPP QSV pipeline compatible with FFmpeg 7.x ddagrab dynamic pools:
+    /// ddagrab (D3D11) -> hwupload (fixed QSV pool) -> vpp_qsv (NV12 BT.709 TV range) -> h264_qsv.
+    /// Zero CPU libswscale scaling/color conversion, zero cuda/nvenc — strictly D3cold-safe on Intel UHD.
+    /// </summary>
+    public static string BuildH264DdaVppQsvArgs(
+        int intelAdapterIndex,
+        int ddaOutputIndex,
+        Rectangle monitorBounds,
+        int targetWidth,
+        int targetHeight,
+        int fps,
+        int bitrateKbps,
+        int maxRateKbps,
+        int bufSizeKbps,
+        int gop,
+        int? qvbrQuality = null,
+        string transport = TransportLan,
+        bool? lowDelayBrc = null)
+    {
+        _ = NormalizeTransport(transport);
+        var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
+        var enableLowDelayBrc = lowDelayBrc ?? false;
+        var lowDelayFlag = enableLowDelayBrc ? "-low_delay_brc 1 " : string.Empty;
+        var outW = targetWidth > 0 ? targetWidth : monitorBounds.Width;
+        var outH = targetHeight > 0 ? targetHeight : monitorBounds.Height;
+        if (outW % 2 != 0) outW--;
+        if (outH % 2 != 0) outH--;
+
+        return
+            $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
+            $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
+            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
+            $"-vf \"hwupload=extra_hw_frames=8,vpp_qsv=w={outW}:h={outH}:format=nv12:out_range=tv:out_color_matrix=bt709\" " +
+            $"-fps_mode passthrough " +
+            $"-c:v h264_qsv -preset veryfast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
+            $"-async_depth 1 -look_ahead 0 {lowDelayFlag}" +
+            $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv " +
+            $"-flush_packets 1 -f flv pipe:1";
     }
 
     /// <summary>

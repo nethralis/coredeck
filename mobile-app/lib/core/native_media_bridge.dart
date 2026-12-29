@@ -128,16 +128,30 @@ class NativeMediaBridge {
   static Future<int?> createH264Decoder({
     required int width,
     required int height,
+    int fps = 60,
   }) async {
     try {
       final res = await _channel.invokeMethod<dynamic>('h264Create', {
         'width': width,
         'height': height,
+        'fps': fps.clamp(15, 120),
       });
       if (res is int) return res;
       return null;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Updates the active H.264 decoder Surface frame rate hint (API 30+) without reinitializing the Surface.
+  static Future<bool> setH264TargetFps(int fps) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('h264SetTargetFps', {
+        'fps': fps.clamp(15, 120),
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -183,6 +197,20 @@ class NativeMediaBridge {
     try {
       final ok = await _channel.invokeMethod<bool>('displayStreamSendText', {
         'text': text,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Sends a 13-byte `[0x47, ...]` virtual gamepad binary state packet directly through the
+  /// native Kotlin TCP_NODELAY WebSocket writer with AtomicReference coalescing.
+  static Future<bool> sendVirtualGamepadPacket(Uint8List packet) async {
+    if (packet.length != 13) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('displayStreamSendGamepad', {
+        'packet': packet,
       });
       return ok == true;
     } catch (_) {

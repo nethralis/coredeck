@@ -32,6 +32,8 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefGyroSensitivityKey = 'coredeck_gaming_gyro_sens_v1';
   static const _prefShowMiniLiveHudKey = 'coredeck_gaming_mini_live_hud_v1';
   static const _prefAutoPauseOnGameKey = 'coredeck_gaming_auto_pause_game_v1';
+  static const _prefVirtualGamepadEnabledKey = 'coredeck_gaming_virtual_gamepad_v1';
+  static const _prefVirtualGamepadPresetKey = 'coredeck_gaming_virtual_gamepad_preset_v1';
 
   static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
   static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
@@ -124,6 +126,8 @@ class AutoHideTabController extends ChangeNotifier {
   static const double defaultGyroSensitivity = 1.0;
   static const bool defaultShowMiniLiveHud = false; // Strictly D3cold-safe when OFF!
   static const bool defaultAutoPauseOnGame = false;
+  static const bool defaultVirtualGamepadEnabled = false;
+  static const String defaultVirtualGamepadPreset = 'xbox';
 
   static const Offset defaultToolbarNormPos = Offset(0.02, 0.03);
   // Top-right black bar, safe from Xiaomi 15T curved corner.
@@ -154,6 +158,8 @@ class AutoHideTabController extends ChangeNotifier {
   double _gyroSensitivity = defaultGyroSensitivity;
   bool _showMiniLiveHud = defaultShowMiniLiveHud;
   bool _autoPauseOnGame = defaultAutoPauseOnGame;
+  bool _virtualGamepadEnabled = defaultVirtualGamepadEnabled;
+  String _virtualGamepadPreset = defaultVirtualGamepadPreset;
 
   double _rightBarNormY = defaultRightBarNormY;
   double _rightBarScale = defaultRightBarScale;
@@ -191,6 +197,8 @@ class AutoHideTabController extends ChangeNotifier {
   double get gyroSensitivity => _gyroSensitivity;
   bool get showMiniLiveHud => _showMiniLiveHud;
   bool get autoPauseOnGame => _autoPauseOnGame;
+  bool get virtualGamepadEnabled => _virtualGamepadEnabled;
+  String get virtualGamepadPreset => _virtualGamepadPreset;
 
   double get rightBarNormY => _rightBarNormY;
   double get rightBarScale => _rightBarScale;
@@ -236,6 +244,11 @@ class AutoHideTabController extends ChangeNotifier {
     };
   }
 
+  static String _normalizeVirtualGamepadPreset(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    return cleaned == 'wuwa' ? 'wuwa' : defaultVirtualGamepadPreset;
+  }
+
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _height = (prefs.getDouble(_prefHeightKey) ?? defaultHeight)
@@ -278,6 +291,11 @@ class AutoHideTabController extends ChangeNotifier {
         prefs.getBool(_prefShowMiniLiveHudKey) ?? defaultShowMiniLiveHud;
     _autoPauseOnGame =
         prefs.getBool(_prefAutoPauseOnGameKey) ?? defaultAutoPauseOnGame;
+    _virtualGamepadEnabled =
+        prefs.getBool(_prefVirtualGamepadEnabledKey) ?? defaultVirtualGamepadEnabled;
+    _virtualGamepadPreset = _normalizeVirtualGamepadPreset(
+      prefs.getString(_prefVirtualGamepadPresetKey),
+    );
 
     _rightBarNormY =
         (prefs.getDouble(_prefRightBarNormYKey) ?? defaultRightBarNormY)
@@ -478,6 +496,23 @@ class AutoHideTabController extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAutoPauseOnGameKey, value);
+  }
+
+  Future<void> setVirtualGamepadEnabled(bool value) async {
+    if (_virtualGamepadEnabled == value) return;
+    _virtualGamepadEnabled = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefVirtualGamepadEnabledKey, value);
+  }
+
+  Future<void> setVirtualGamepadPreset(String value) async {
+    final next = _normalizeVirtualGamepadPreset(value);
+    if (_virtualGamepadPreset == next) return;
+    _virtualGamepadPreset = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefVirtualGamepadPresetKey, next);
   }
 
   Future<void> setRightBarNormY(double value) async {
