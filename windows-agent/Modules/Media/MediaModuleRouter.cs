@@ -141,6 +141,8 @@ public sealed class MediaModuleRouter
         // --- Phone-as-Mic (Android Mic -> PC Virtual Cable / Output, low-latency PCM16 16kHz) ---
         app.MapGet("/api/v1/media/mic/status", () => Results.Ok(_phoneMic.GetStatus()));
 
+        app.MapGet("/api/v1/media/mic/diagnostic", () => Results.Ok(_phoneMic.GetLiveDiagnostic()));
+
         app.MapPost("/api/v1/media/mic/device", (PhoneMicDeviceRequest req) =>
             Results.Ok(_phoneMic.SelectDevice(req.DeviceNumber)));
 

@@ -816,6 +816,30 @@ public sealed class DeckModuleRouter : IDisposable
             return Results.Ok(res);
         });
 
+        app.MapPost("/api/v1/nara/undo", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (_naraLive is null)
+            {
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+            }
+            var locale = ctx.Request.Query["locale"].FirstOrDefault();
+            var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("undo_last_action", null, ct, isEn: isEn);
+            return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapGet("/api/v1/nara/system-status", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (_naraLive is null)
+            {
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+            }
+            var locale = ctx.Request.Query["locale"].FirstOrDefault();
+            var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("get_system_status", null, ct, isEn: isEn);
+            return Results.Ok(new { ok, message = summary });
+        });
+
         // --- Fast Local Window Action (minimize / maximize / restore / focus / close) ---
         app.MapPost("/api/v1/deck/window-action", (QuickWindowActionRequest req) =>
         {

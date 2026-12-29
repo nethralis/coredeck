@@ -1045,6 +1045,33 @@ class DeckService {
     );
   }
 
+  Future<({bool ok, String message})> undoLastAction({String locale = 'id_ID'}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/undo?locale=${Uri.encodeQueryComponent(locale)}',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Aksi terakhir dibatalkan.').toString(),
+    );
+  }
+
+  Future<({bool ok, String message})> getSystemStatus({String locale = 'id_ID'}) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/system-status?locale=${Uri.encodeQueryComponent(locale)}',
+      creds: creds,
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Status sistem PC tidak tersedia.').toString(),
+    );
+  }
+
   Future<Uint8List?> synthesizeNaraTts(String text, {String locale = 'id_ID'}) async {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;

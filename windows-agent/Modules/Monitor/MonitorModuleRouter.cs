@@ -107,6 +107,7 @@ public sealed class MonitorModuleRouter : IDisposable
         var json = JsonSerializer.Serialize(new
         {
             type = "watcher_finished",
+            @event = "watch_done",
             processName,
             autoSleepTriggered,
             timestampUtc = DateTimeOffset.UtcNow

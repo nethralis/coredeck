@@ -13,6 +13,8 @@ enum JarvisIntentType {
   reloadExtension,
   setAiProvider,
   togglePhoneMic,
+  undoLastAction,
+  getSystemStatus,
   lockPc,
   sleepPc,
   shutdownPc,
@@ -246,6 +248,14 @@ class JarvisIntentParser {
           target: audioMode,
         );
       }
+    }
+
+    // 1c. Deterministic Fast-Path: undo_last_action & get_system_status
+    if (RegExp(r'^(?:undo(?:\s+last(?:\s+action)?)?|batalkan\s+(?:aksi\s+)?(?:terakhir|tadi)|balikin\s+(?:yang\s+)?tadi|buka\s+(?:lagi|ulang)\s+tab\s+(?:tadi|terakhir)|reopen\s+(?:last\s+)?tab)$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.undoLastAction, rawTranscript: original);
+    }
+    if (RegExp(r'^(?:(?:cek|lihat|check|get|show)\s+)?(?:status\s+(?:sistem|system|pc|laptop)|system\s+status|suhu\s+(?:laptop|pc|cpu|gpu)|cek\s+(?:suhu|ram|baterai|battery|cpu|dgpu))$').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.getSystemStatus, rawTranscript: original);
     }
 
     // 2. Universal Screen Scan ("scan", "scan layar", "pindai layar", "scan screen")
@@ -701,6 +711,8 @@ class JarvisIntentParser {
       'reloadExtension' || 'reload_extension' => JarvisIntentType.reloadExtension,
       'setAiProvider' || 'set_ai_provider' => JarvisIntentType.setAiProvider,
       'togglePhoneMic' || 'toggle_phone_mic' => JarvisIntentType.togglePhoneMic,
+      'undoLastAction' || 'undo_last_action' => JarvisIntentType.undoLastAction,
+      'getSystemStatus' || 'get_system_status' => JarvisIntentType.getSystemStatus,
       'lockPc' => JarvisIntentType.lockPc,
       'sleepPc' => JarvisIntentType.sleepPc,
       'shutdownPc' => JarvisIntentType.shutdownPc,

@@ -71,7 +71,37 @@ public sealed class NaraLiveProxyService
     private Func<string, Task<object>>? _bridgeSetDisplayMode;
     private Func<string, Task<object>>? _bridgeSearchFiles;
     private Func<Task<object>>? _bridgeReloadExtension;
+    private Func<Task<object>>? _bridgeGetSystemStatus;
     private Func<object, Task>? _bridgeBroadcastControl;
+
+    private sealed record UndoActionRecord(
+        string Kind,
+        string? PreviousMode = null,
+        int? PreviousVolume = null,
+        bool? PreviousMuted = null,
+        string? Target = null);
+
+    private readonly object _undoGate = new();
+    private readonly Stack<UndoActionRecord> _undoStack = new();
+
+    private void PushUndoRecord(UndoActionRecord record)
+    {
+        lock (_undoGate)
+        {
+            if (_undoStack.Count >= 12)
+            {
+                var recent = _undoStack.Take(11).Reverse().ToList();
+                _undoStack.Clear();
+                foreach (var r in recent) _undoStack.Push(r);
+            }
+            _undoStack.Push(record);
+        }
+    }
+
+    public bool HasUndoAction
+    {
+        get { lock (_undoGate) return _undoStack.Count > 0; }
+    }
 
     public const int MinAutoScrollSpeed = 15;
     public const int MaxAutoScrollSpeed = 600;
@@ -133,7 +163,8 @@ public sealed class NaraLiveProxyService
         Func<string, Task<object>>? setDisplayMode = null,
         Func<string, Task<object>>? searchFiles = null,
         Func<Task<object>>? reloadExtension = null,
-        Func<object, Task>? broadcastControl = null)
+        Func<object, Task>? broadcastControl = null,
+        Func<Task<object>>? getSystemStatus = null)
     {
         if (getStatus is not null) _bridgeGetStatus = getStatus;
         if (setLoopback is not null) _bridgeSetLoopback = setLoopback;
@@ -143,6 +174,7 @@ public sealed class NaraLiveProxyService
         if (searchFiles is not null) _bridgeSearchFiles = searchFiles;
         if (reloadExtension is not null) _bridgeReloadExtension = reloadExtension;
         if (broadcastControl is not null) _bridgeBroadcastControl = broadcastControl;
+        if (getSystemStatus is not null) _bridgeGetSystemStatus = getSystemStatus;
 
         _nara?.AttachCoreDeckBridge(
             getStatus: getStatus,
@@ -151,7 +183,8 @@ public sealed class NaraLiveProxyService
             toggleCameraRecord: toggleCameraRecord,
             setDisplayMode: setDisplayMode,
             searchFiles: searchFiles,
-            reloadExtension: reloadExtension);
+            reloadExtension: reloadExtension,
+            getSystemStatus: getSystemStatus);
     }
 
     /// <summary>
@@ -697,6 +730,8 @@ public sealed class NaraLiveProxyService
                                         "reloadExtension" => "reload_extension",
                                         "setAiProvider" => "set_ai_provider",
                                         "togglePhoneMic" => "toggle_phone_mic",
+                                        "undoLastAction" => "undo_last_action",
+                                        "getSystemStatus" => "get_system_status",
                                         _ => null
                                     };
                                     if (fastToolName is not null)
@@ -1373,7 +1408,12 @@ public sealed class NaraLiveProxyService
                 case "close_tab":
                 case "close_tabs":
                 {
-                    return await ExecuteCloseTabsAsync(args, ct, isEn);
+                    var closeRes = await ExecuteCloseTabsAsync(args, ct, isEn);
+                    if (closeRes.Ok)
+                    {
+                        PushUndoRecord(new UndoActionRecord("reopen_tab"));
+                    }
+                    return closeRes;
                 }
 
                 case "scroll_screen":
@@ -1446,11 +1486,126 @@ public sealed class NaraLiveProxyService
                         : $"Provider AI diganti ke {label}.");
                 }
 
+                case "undo_last_action":
+                {
+                    UndoActionRecord? last;
+                    lock (_undoGate)
+                    {
+                        last = _undoStack.Count > 0 ? _undoStack.Pop() : null;
+                    }
+
+                    if (last is null)
+                    {
+                        return (false, isEn
+                            ? "Nothing to undo yet."
+                            : "Belum ada aksi terakhir yang bisa dibatalkan.");
+                    }
+
+                    switch (last.Kind)
+                    {
+                        case "reopen_tab":
+                        {
+                            var sent = _input.SendKeyCombo(new[] { "CTRL", "SHIFT", "T" });
+                            return (sent, sent
+                                ? (isEn ? "Reopened the last closed browser tab." : "Tab yang barusan ditutup udah dibuka lagi.")
+                                : (isEn ? "Failed to reopen tab." : "Gagal buka ulang tab terakhir."));
+                        }
+                        case "audio_output":
+                        {
+                            var prevMode = last.PreviousMode ?? "pc";
+                            var parsedPrev = AudioStreamService.ParseMode(prevMode);
+                            if (_audioStream is not null) _audioStream.SetMode(parsedPrev);
+                            else _audio.SetMaster(null, parsedPrev == AudioRoutingMode.PhoneOnly);
+                            await EmitDeckActionAsync(new
+                            {
+                                type = "deck_action",
+                                action = "set_audio_output",
+                                mode = prevMode
+                            });
+                            return (true, isEn
+                                ? $"Restored audio output to {prevMode}."
+                                : $"Output audio dibalikin ke {prevMode}.");
+                        }
+                        case "master_volume":
+                        {
+                            var ok = _audio.SetMaster(last.PreviousVolume, last.PreviousMuted);
+                            return (ok, ok
+                                ? (isEn
+                                    ? $"Restored volume to {last.PreviousVolume}%."
+                                    : $"Volume dibalikin ke {last.PreviousVolume}%.")
+                                : (isEn ? "Failed to restore volume." : "Gagal balikin volume."));
+                        }
+                        case "mic_mute":
+                        {
+                            var (ok, _) = _audio.SetMicMute(last.PreviousMuted ?? false, toggle: false);
+                            return (ok, ok
+                                ? (isEn ? "Restored microphone mute state." : "Status mute mic dibalikin.")
+                                : (isEn ? "Failed to restore mic mute state." : "Gagal balikin status mic."));
+                        }
+                        default:
+                            return (false, isEn ? "Unsupported undo record." : "Aksi terakhir nggak bisa dibatalkan.");
+                    }
+                }
+
+                case "get_system_status":
+                {
+                    if (_bridgeGetSystemStatus is not null)
+                    {
+                        var statusObj = await _bridgeGetSystemStatus();
+                        var raw = JsonSerializer.Serialize(statusObj);
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(raw);
+                            var r = doc.RootElement;
+                            var cpuLoad = r.TryGetProperty("cpuLoadPercent", out var cl) ? cl.GetDouble() : 0;
+                            double? cpuTemp = r.TryGetProperty("cpuTempC", out var ctEl) && ctEl.ValueKind == JsonValueKind.Number
+                                ? ctEl.GetDouble()
+                                : null;
+                            var ramPct = r.TryGetProperty("ramUsedPercent", out var rp) ? rp.GetDouble() : 0;
+                            var ramUsed = r.TryGetProperty("ramUsedGb", out var ru) ? ru.GetDouble() : 0;
+                            var ramTotal = r.TryGetProperty("ramTotalGb", out var rt) ? rt.GetDouble() : 0;
+                            var batt = r.TryGetProperty("batteryPercent", out var bp) ? bp.GetInt32() : -1;
+                            var charging = r.TryGetProperty("isCharging", out var ch) && ch.ValueKind == JsonValueKind.True;
+                            var dgpu = r.TryGetProperty("dgpuState", out var dg) && dg.ValueKind == JsonValueKind.String
+                                ? dg.GetString()
+                                : "D3cold";
+
+                            var cpuStr = cpuTemp.HasValue
+                                ? $"CPU {cpuTemp.Value:0.#}C ({cpuLoad:0}%)"
+                                : $"CPU {cpuLoad:0}%";
+                            var ramStr = ramTotal > 0
+                                ? $"RAM {ramPct:0}% ({ramUsed:0.0}/{ramTotal:0.0} GB)"
+                                : $"RAM {ramPct:0}%";
+                            var battStr = batt >= 0
+                                ? (charging ? $"{batt}% charging" : $"{batt}%")
+                                : "AC";
+                            var summary = isEn
+                                ? $"{cpuStr}, {ramStr}, Battery {battStr}, dGPU {dgpu}."
+                                : $"{cpuStr}, {ramStr}, Baterai {battStr}, dGPU {dgpu}.";
+                            return (true, summary);
+                        }
+                        catch
+                        {
+                            return (true, raw);
+                        }
+                    }
+
+                    // Fallback D3cold-safe OS counters (RAM + Battery, zero dGPU wake)
+                    return (true, isEn
+                        ? "System telemetry bridge not attached; dGPU stays D3cold-safe."
+                        : "Bridge telemetri sistem belum terhubung; dGPU aman D3cold.");
+                }
+
                 case "set_audio_output":
                 {
+                    var prevWireMode = _audioStream is not null ? _audioStream.GetStatus().Mode : "pc";
                     var rawMode = (GetStr(args, "mode") ?? "pc").Trim().ToLowerInvariant();
                     var parsedMode = AudioStreamService.ParseMode(rawMode);
                     var wireMode = AudioStreamService.ToWireMode(parsedMode);
+                    if (!string.Equals(prevWireMode, wireMode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        PushUndoRecord(new UndoActionRecord("audio_output", PreviousMode: prevWireMode));
+                    }
                     if (_audioStream is not null)
                     {
                         _audioStream.SetMode(parsedMode);
@@ -1514,21 +1669,23 @@ public sealed class NaraLiveProxyService
 
                 case "set_volume":
                 {
+                    var prevSnap = _audio.GetSnapshot();
                     var vol = GetInt(args, "volumePercent") ?? GetInt(args, "volume");
                     var delta = GetInt(args, "deltaPercent") ?? GetInt(args, "delta");
                     if (vol.HasValue)
                     {
                         var clamped = Math.Clamp(vol.Value, 0, 100);
                         var ok = _audio.SetMaster(clamped, false);
+                        if (ok) PushUndoRecord(new UndoActionRecord("master_volume", PreviousVolume: prevSnap.MasterVolumePercent, PreviousMuted: prevSnap.MasterMuted));
                         return (ok, ok
                             ? (isEn ? $"Volume set to {clamped}%." : $"Volume diatur ke {clamped}%.")
                             : (isEn ? "Failed to set volume." : "Gagal mengatur volume."));
                     }
                     if (delta.HasValue)
                     {
-                        var snap = _audio.GetSnapshot();
-                        var next = Math.Clamp(snap.MasterVolumePercent + delta.Value, 0, 100);
+                        var next = Math.Clamp(prevSnap.MasterVolumePercent + delta.Value, 0, 100);
                         var ok = _audio.SetMaster(next, false);
+                        if (ok) PushUndoRecord(new UndoActionRecord("master_volume", PreviousVolume: prevSnap.MasterVolumePercent, PreviousMuted: prevSnap.MasterMuted));
                         return (ok, ok
                             ? (isEn ? $"Volume adjusted to {next}%." : $"Volume diubah ke {next}%.")
                             : (isEn ? "Failed to adjust volume." : "Gagal mengubah volume."));
@@ -1538,12 +1695,14 @@ public sealed class NaraLiveProxyService
 
                 case "mute":
                 {
+                    var prevSnap = _audio.GetSnapshot();
                     var target = (GetStr(args, "target") ?? "master").Trim().ToLowerInvariant();
                     var muted = GetBool(args, "muted");
                     if (target is "mic" or "microphone")
                     {
                         var (ok, isMuted) = _audio.SetMicMute(muted, toggle: !muted.HasValue);
                         if (!ok) return (false, isEn ? "Microphone not found." : "Mikrofon tidak ditemukan.");
+                        PushUndoRecord(new UndoActionRecord("mic_mute", PreviousMuted: prevSnap.MicMuted));
                         return (true, isMuted
                             ? (isEn ? "Microphone muted." : "Mikrofon dibisukan.")
                             : (isEn ? "Microphone unmuted." : "Mikrofon dinyalakan."));
@@ -1556,10 +1715,10 @@ public sealed class NaraLiveProxyService
                     }
                     else
                     {
-                        var snap = _audio.GetSnapshot();
-                        nextMute = !snap.MasterMuted;
+                        nextMute = !prevSnap.MasterMuted;
                     }
                     var masterOk = _audio.SetMaster(null, nextMute);
+                    if (masterOk) PushUndoRecord(new UndoActionRecord("master_volume", PreviousVolume: prevSnap.MasterVolumePercent, PreviousMuted: prevSnap.MasterMuted));
                     return (masterOk, masterOk
                         ? (nextMute
                             ? (isEn ? "Audio muted." : "Audio dibisukan.")
@@ -2646,7 +2805,7 @@ public sealed class NaraLiveProxyService
               "(1) On browsers (Helium, Chrome, Edge, Brave), prefer universal extension tools (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, scroll_container, close_tab, close_tabs, reload_extension, browser_dom_action). Use scroll_container for inner lists like anime episode lists (Miruro TV) or comments. NEVER tell the user to press F5 to reload the extension; always call reload_extension. For TikTok bookmark/save use browser_dom_action(action='bookmark_video') or player_control(action='save'), never CTRL+D. " +
               "(2) On desktop apps (Antigravity, Discord, Spotify, Refryt, Explorer, VS Code), try desktop_ui_inspect / desktop_ui_click (~10ms, 0 Vision tokens) FIRST; fall back to Vision click_on_screen / scan_screen only if UIA finds no match. " +
               "(3) Use type_text for words/sentences; press_key only for keys/shortcuts (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(4) Full CoreDeck tools available: list_coredeck_status, set_audio_output (pc/phone/both — NEVER use mute for speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
+              "(4) Full CoreDeck tools available: list_coredeck_status, get_system_status (D3cold-safe CPU/RAM/Battery/dGPU), undo_last_action (reopen tab / restore audio output or volume), set_audio_output (pc/phone/both — NEVER use mute for speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
               "(5) PROACTIVE SUGGESTION: When a command fails or a faster/more accurate tool exists (e.g. search_on_page, read_page_text, desktop_ui_click, or a keyboard shortcut instead of Vision), include 1 crisp sentence suggesting that better path. " +
               "(6) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal window metadata only. Never echo '[Active: ...]' aloud or in text. Prefer Helium unless user says Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet
@@ -2660,7 +2819,7 @@ public sealed class NaraLiveProxyService
               "(1) Di browser (Helium, Chrome, Edge, Brave), utamakan tool extension (get_page_snapshot, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control, scroll_container, close_tab, close_tabs, reload_extension, browser_dom_action). Pakai scroll_container untuk scroll daftar episode (Miruro TV) atau kolom komentar. JANGAN PERNAH suruh user tekan F5 buat reload extension; selalu panggil reload_extension. Buat bookmark TikTok pakai browser_dom_action(action='bookmark_video') atau player_control(action='save'), bukan CTRL+D. " +
               "(2) Di desktop app (Antigravity, Discord, Spotify, Refryt, Explorer, VS Code), coba desktop_ui_inspect / desktop_ui_click (~10ms, 0 token Vision) DULU; baru pakai Vision click_on_screen / scan_screen kalau UIA tidak nemu kontrolnya. " +
               "(3) Pakai type_text untuk ketik kalimat; press_key khusus tombol/shortcut (F11, WIN+DOWN, CTRL+SHIFT+T, ALT+TAB, ESC). " +
-              "(4) Tool CoreDeck lengkap tersedia: list_coredeck_status, set_audio_output (pc/phone/both — JANGAN pakai mute buat speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
+              "(4) Tool CoreDeck lengkap tersedia: list_coredeck_status, get_system_status (suhu CPU/RAM/Baterai/dGPU D3cold-safe), undo_last_action (buka ulang tab / balikin audio output atau volume), set_audio_output (pc/phone/both — JANGAN pakai mute buat speaker HP!), set_ai_provider (auto/groq/gemini/openrouter), toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, get_capabilities. " +
               "(5) SARAN PROAKTIF: Kalau perintah gagal atau ada cara yang lebih cepat/akurat (misalnya search_on_page, read_page_text, desktop_ui_click, atau shortcut keyboard daripada Vision), tambahkan 1 kalimat singkat menyarankan cara itu. " +
               "(6) KONTEKS AKTIF TERSEMBUNYI: Baris '[Active: ...]' hanya info internal window aktif. Jangan pernah sebut atau tulis '[Active: ...]' ke user. Utamakan Helium kecuali user sebut Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet;

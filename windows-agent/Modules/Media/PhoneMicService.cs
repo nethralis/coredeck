@@ -8,11 +8,26 @@ public sealed record PhoneMicDeviceInfo(int DeviceNumber, string Name, bool IsVi
 
 public sealed record CaptureDeviceEndpoint(string Id, string FriendlyName);
 
+public sealed record PhoneMicDiagnostic(
+    bool Streaming,
+    bool VbCableDetected,
+    bool CableInputDetected,
+    bool CableOutputDetected,
+    bool AutoSwitchedDefaultMic,
+    bool LoopbackEnabled,
+    string SelectedDeviceName,
+    string? ActiveDefaultCaptureDevice,
+    string? PreviousDefaultCaptureDevice,
+    string? StatusMessage,
+    double LiveLevel,
+    double LiveDb);
+
 public interface IPhoneMicCaptureSwitch
 {
     CaptureDeviceEndpoint? GetDefaultCaptureDevice();
     CaptureDeviceEndpoint? FindCableOutputCaptureDevice();
     bool SetDefaultCaptureDevice(string deviceId);
+    double ReadDefaultCapturePeakLevel() => 0.0;
 }
 
 public sealed class WindowsCaptureDeviceSwitcher : IPhoneMicCaptureSwitch
@@ -75,6 +90,20 @@ public sealed class WindowsCaptureDeviceSwitcher : IPhoneMicCaptureSwitch
         if (string.IsNullOrWhiteSpace(deviceId) || _switcher is null) return false;
         return _switcher.TrySetDefaultEndpointSync(deviceId, timeoutMs: 1500);
     }
+
+    public double ReadDefaultCapturePeakLevel()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var dev = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            return Math.Clamp(dev.AudioMeterInformation.MasterPeakValue, 0.0, 1.0);
+        }
+        catch
+        {
+            return 0.0;
+        }
+    }
 }
 
 public sealed record PhoneMicStatus(
@@ -121,6 +150,8 @@ public sealed class PhoneMicService : IDisposable
     private bool _autoSwitchedDefaultMic;
     private string? _previousCaptureDeviceId;
     private string? _previousCaptureDeviceName;
+    private double _lastInputPeakLevel;
+    private DateTimeOffset _lastInputPeakAtUtc = DateTimeOffset.MinValue;
     private bool _disposed;
 
     public PhoneMicService(
@@ -342,12 +373,74 @@ public sealed class PhoneMicService : IDisposable
         return GetStatus();
     }
 
+    public static double LevelToDbfs(double level)
+    {
+        var clamped = Math.Clamp(level, 0.0, 1.0);
+        if (clamped <= 0.001) return -60.0;
+        return Math.Round(Math.Clamp(20.0 * Math.Log10(clamped), -60.0, 0.0), 1);
+    }
+
+    /// <summary>
+    /// On-demand Live Mic Diagnostic for Settings (0% idle CPU, zero dGPU wake):
+    /// reports VB-Cable status, active Windows default capture device, and real-time peak level + dBFS.
+    /// </summary>
+    public PhoneMicDiagnostic GetLiveDiagnostic()
+    {
+        var status = GetStatus();
+        double osPeak = 0.0;
+        try { osPeak = _captureSwitch?.ReadDefaultCapturePeakLevel() ?? 0.0; } catch { }
+
+        double streamPeak = 0.0;
+        lock (_gate)
+        {
+            if (_streaming && (DateTimeOffset.UtcNow - _lastInputPeakAtUtc).TotalMilliseconds <= 750)
+            {
+                streamPeak = _lastInputPeakLevel;
+            }
+        }
+
+        var liveLevel = Math.Round(Math.Clamp(Math.Max(osPeak, streamPeak), 0.0, 1.0), 3);
+        var liveDb = LevelToDbfs(liveLevel);
+
+        return new PhoneMicDiagnostic(
+            Streaming: status.Streaming,
+            VbCableDetected: status.VbCableDetected,
+            CableInputDetected: status.CableInputDetected,
+            CableOutputDetected: status.CableOutputDetected,
+            AutoSwitchedDefaultMic: status.AutoSwitchedDefaultMic,
+            LoopbackEnabled: status.LoopbackEnabled,
+            SelectedDeviceName: status.SelectedDeviceName,
+            ActiveDefaultCaptureDevice: status.ActiveDefaultCaptureDevice,
+            PreviousDefaultCaptureDevice: status.PreviousDefaultCaptureDevice,
+            StatusMessage: status.StatusMessage,
+            LiveLevel: liveLevel,
+            LiveDb: liveDb);
+    }
+
     public void FeedPcm16(byte[] pcmBytes, int count)
     {
         if (count <= 0) return;
+
+        // Compute normalized RMS/peak level from incoming PCM16 mono samples for Live Mic Diagnostic
+        double peak = 0.0;
+        int samples = count / 2;
+        if (samples > 0)
+        {
+            double sumSq = 0.0;
+            for (int i = 0; i + 1 < count; i += 2)
+            {
+                short s = (short)(pcmBytes[i] | (pcmBytes[i + 1] << 8));
+                double norm = s / 32768.0;
+                sumSq += norm * norm;
+            }
+            peak = Math.Clamp(Math.Sqrt(sumSq / samples) * 2.2, 0.0, 1.0);
+        }
+
         lock (_gate)
         {
             if (!_streaming) return;
+            _lastInputPeakLevel = peak;
+            _lastInputPeakAtUtc = DateTimeOffset.UtcNow;
 
             if (_primaryBuffer is not null)
             {
