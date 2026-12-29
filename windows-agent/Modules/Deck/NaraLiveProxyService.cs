@@ -685,6 +685,9 @@ public sealed class NaraLiveProxyService
         string lastAssistantOutput = string.Empty;
         int turnToolRounds = 0;
         int holdTurnActive = 0;
+        int awaitingTurnComplete = 0;
+        var turnCompleteWaiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        const int TurnCompleteCloseGraceMs = 9000;
 
         _activeLiveEmitters[sessionId] = payload =>
             SendPhoneTextLockedAsync(phoneWs, phoneSendLock, payload, CancellationToken.None);
@@ -785,12 +788,19 @@ public sealed class NaraLiveProxyService
                         var msgType = doc.RootElement.TryGetProperty("type", out var tEl) ? tEl.GetString() : null;
                         if (string.Equals(msgType, "close", StringComparison.OrdinalIgnoreCase))
                         {
+                            if (Volatile.Read(ref awaitingTurnComplete) == 1)
+                            {
+                                AppendLiveLog($"[{sessionId}] PHONE_REQUEST_CLOSE deferred (awaiting TURN_COMPLETE up to {TurnCompleteCloseGraceMs}ms)");
+                                var waiter = Volatile.Read(ref turnCompleteWaiter);
+                                await Task.WhenAny(waiter.Task, Task.Delay(TurnCompleteCloseGraceMs, sessionCts.Token));
+                            }
                             AppendLiveLog($"[{sessionId}] PHONE_REQUEST_CLOSE");
                             return;
                         }
                         if (string.Equals(msgType, "activity_start", StringComparison.OrdinalIgnoreCase))
                         {
                             _audio.DuckPcSpeaker(18);
+                            Volatile.Write(ref awaitingTurnComplete, 0);
                             if (activeManualVad)
                             {
                                 Volatile.Write(ref holdTurnActive, 1);
@@ -805,6 +815,8 @@ public sealed class NaraLiveProxyService
                         if (string.Equals(msgType, "activity_end", StringComparison.OrdinalIgnoreCase))
                         {
                             Volatile.Write(ref holdTurnActive, 0);
+                            Volatile.Write(ref turnCompleteWaiter, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+                            Volatile.Write(ref awaitingTurnComplete, 1);
                             // Stream ~480ms (15,360 bytes at 16kHz 16-bit mono) of zero PCM16 silence frames
                             // right before activityEnd so the final word is never truncated.
                             var padFrames = BuildSilencePaddingFrames(SilencePaddingBytes16kMono);
@@ -1179,6 +1191,8 @@ public sealed class NaraLiveProxyService
                             lastUserUtterance = null;
                             lastAssistantOutput = string.Empty;
                             Volatile.Write(ref holdTurnActive, 0);
+                            Volatile.Write(ref awaitingTurnComplete, 0);
+                            Volatile.Read(ref turnCompleteWaiter).TrySetResult(true);
                             AppendLiveLog($"[{sessionId}] STATE_TRANSITION to=ready reason=turn_complete toolRounds={finishedRounds}");
                             await SendPhoneTextLockedAsync(phoneWs, phoneSendLock, new
                             {

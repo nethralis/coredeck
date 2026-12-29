@@ -1355,7 +1355,7 @@ class JarvisController extends ChangeNotifier {
       notifyListeners();
 
       try {
-        existing.add(jsonEncode({'type': 'activity_start'}));
+        existing.add(jsonEncode({'type': 'activity_start', 'locale': _localeId}));
         if (preRoll.isNotEmpty) {
           existing.add(preRoll);
           _liveSentPcmBytes += preRoll.length;
@@ -2495,8 +2495,14 @@ class JarvisController extends ChangeNotifier {
       _syncMusicDuck();
       notifyListeners();
 
+      final holdPreRoll = await NativeMediaBridge.getPhoneMicPreRoll();
       try {
-        existing.add(jsonEncode({'type': 'activity_start'}));
+        existing.add(jsonEncode({'type': 'activity_start', 'locale': _localeId}));
+        if (holdPreRoll.isNotEmpty) {
+          existing.add(holdPreRoll);
+          _liveSentPcmBytes += holdPreRoll.length;
+          _appendHoldSttPcm(holdPreRoll);
+        }
       } catch (_) {}
 
       final micOk = await NativeMediaBridge.startPhoneMicCapture();
@@ -2944,10 +2950,18 @@ class JarvisController extends ChangeNotifier {
                   }
                 }
 
-                // Signal manual turn start & flush any PCM buffered during handshake
+                // Signal manual turn start & flush full pre-roll + handshake PCM buffer
                 if (_liveManualVad && socket.readyState == WebSocket.open) {
                   try {
-                    socket.add(jsonEncode({'type': 'activity_start'}));
+                    socket.add(jsonEncode({'type': 'activity_start', 'locale': _localeId}));
+                  } catch (_) {}
+                }
+                final extraPreRoll = await NativeMediaBridge.getPhoneMicPreRoll();
+                if (extraPreRoll.isNotEmpty && socket.readyState == WebSocket.open) {
+                  try {
+                    socket.add(extraPreRoll);
+                    _liveSentPcmBytes += extraPreRoll.length;
+                    _appendHoldSttPcm(extraPreRoll);
                   } catch (_) {}
                 }
                 _flushPreConnectPcm(socket);

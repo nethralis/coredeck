@@ -642,9 +642,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         final bitrateKbps = (totalRxBytes * 8.0) / elapsedMs;
         _rxBytesWindow = 0;
         _rxWindowStart = now;
+        final hasActiveVideoStats =
+            _h264TextureId != null &&
+            (decMs != null || (fps != null && fps > 0) || nativeRx > 0);
         setState(() {
           _lastDecodeMs = decMs;
           _lastDecodeDrop = drop;
+          if (hasActiveVideoStats &&
+              (_statusMessage != null ||
+                  _transitionMessage != null ||
+                  _awaitingFreshStreamFrame)) {
+            _awaitingFreshStreamFrame = false;
+            _statusMessage = null;
+            _transitionMessage = null;
+            _pausedForGame = false;
+          }
         });
         unawaited(_recordClientLatencySample(
           pingMs: widget.connectionManager.status.latencyMs,

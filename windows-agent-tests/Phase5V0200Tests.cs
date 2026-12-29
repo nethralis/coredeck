@@ -125,4 +125,15 @@ public sealed class Phase5V0200Tests
             svc.Unsubscribe(subId);
         }
     }
+
+    [Fact]
+    public void SecondScreenService_AutoRestoresInternalOnMonitorDisconnectWhenExtendedOrExternal()
+    {
+        Assert.True(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(true, null, 1));
+        Assert.True(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(false, "extend", 1));
+        Assert.True(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(false, "external", 1));
+        Assert.True(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(false, "internal", 2));
+        Assert.False(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(false, "internal", 1));
+        Assert.False(SecondScreenService.ShouldAutoRestoreInternalOnDisconnect(false, null, 1));
+    }
 }

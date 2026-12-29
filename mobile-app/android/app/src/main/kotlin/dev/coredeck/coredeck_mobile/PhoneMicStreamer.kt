@@ -26,7 +26,7 @@ class PhoneMicStreamer(
         private const val TAG = "CoreDeckPhoneMic"
         const val SAMPLE_RATE = 16000
         private const val CHUNK_SAMPLES = 640 // 40 ms @ 16 kHz = 1280 bytes
-        private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 * 400 / 1000 // 400 ms = 12,800 bytes
+        private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 * 750 / 1000 // 750 ms = 24,000 bytes
     }
 
     private val running = AtomicBoolean(false)

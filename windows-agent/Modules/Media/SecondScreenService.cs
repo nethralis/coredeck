@@ -88,6 +88,45 @@ public sealed class SecondScreenService
         }
     }
 
+    private static readonly object _projectionGate = new();
+    private static string? _lastProjectionMode;
+
+    public static string? LastProjectionMode
+    {
+        get { lock (_projectionGate) return _lastProjectionMode; }
+    }
+
+    public static bool ShouldAutoRestoreInternalOnDisconnect(
+        bool autoExtendedByStream,
+        string? lastProjectionMode,
+        int activeScreenCount)
+    {
+        if (autoExtendedByStream) return true;
+        if (string.Equals(lastProjectionMode, "extend", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(lastProjectionMode, "external", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return activeScreenCount > 1;
+    }
+
+    /// <summary>
+    /// Automatically restores Windows Win+P projection back to PC screen only (/internal)
+    /// when exiting or disconnecting from Monitor Mode if Windows was in extend/external mode.
+    /// </summary>
+    public static bool RestoreInternalIfExtended(bool autoExtendedByStream)
+    {
+        int screenCount = 1;
+        try { screenCount = Screen.AllScreens.Length; } catch { }
+        var lastMode = LastProjectionMode;
+        if (!ShouldAutoRestoreInternalOnDisconnect(autoExtendedByStream, lastMode, screenCount))
+        {
+            return false;
+        }
+        var (ok, _, _) = SetDisplayProjectionMode("internal");
+        return ok;
+    }
+
     /// <summary>
     /// Safe, non-blocking Win+P projection switcher using native Windows DisplaySwitch.exe (zero dGPU wake).
     /// Supports "extend", "internal" (PC screen only), "clone", and "external".
@@ -110,6 +149,10 @@ public sealed class SecondScreenService
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
+            lock (_projectionGate)
+            {
+                _lastProjectionMode = normalizedMode;
+            }
             return (true, normalizedMode, null);
         }
         catch (Exception ex)
