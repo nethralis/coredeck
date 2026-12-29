@@ -1163,19 +1163,21 @@ public sealed class MediaModuleRouter
         }
         finally
         {
-            bool shouldRestoreInternal = false;
+            bool lastStreamEnded = false;
+            bool wasAutoExtended = false;
             lock (_displayAutoExtendGate)
             {
                 _activeDisplayStreamCount = Math.Max(0, _activeDisplayStreamCount - 1);
-                if (_activeDisplayStreamCount == 0 && _autoExtendedByActiveStream)
+                if (_activeDisplayStreamCount == 0)
                 {
+                    lastStreamEnded = true;
+                    wasAutoExtended = _autoExtendedByActiveStream;
                     _autoExtendedByActiveStream = false;
-                    shouldRestoreInternal = true;
                 }
             }
-            if (shouldRestoreInternal)
+            if (lastStreamEnded)
             {
-                SecondScreenService.SetDisplayProjectionMode("internal");
+                SecondScreenService.RestoreInternalIfExtended(wasAutoExtended);
             }
         }
     }

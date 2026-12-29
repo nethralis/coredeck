@@ -54,8 +54,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.20.2';
-  static const String _appBuildLabel = 'v0.20.2 (build 41)';
+  static const String _appVersion = '0.20.3';
+  static const String _appBuildLabel = 'v0.20.3 (build 42)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
   bool _exportingDebugLogs = false;
@@ -1248,16 +1248,33 @@ class _SettingsScreenState extends State<SettingsScreen>
                       animation: AutoHideTabController.instance,
                       builder: (_, __) {
                         final tabPrefs = AutoHideTabController.instance;
-                        return _TabSliderRow(
-                          label: 'Opasitas Nara Orb',
-                          valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
-                          value: tabPrefs.orbOpacity,
-                          min: AutoHideTabController.minOrbOpacity,
-                          max: AutoHideTabController.maxOrbOpacity,
-                          divisions: 15,
-                          accent: accent,
-                          muted: muted,
-                          onChanged: tabPrefs.setOrbOpacity,
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _TabSliderRow(
+                              label: 'Ukuran Nara Orb',
+                              valueLabel: '${tabPrefs.orbSize.round()} dp',
+                              value: tabPrefs.orbSize,
+                              min: AutoHideTabController.minOrbSize,
+                              max: AutoHideTabController.maxOrbSize,
+                              divisions: 22,
+                              accent: accent,
+                              muted: muted,
+                              onChanged: tabPrefs.setOrbSize,
+                            ),
+                            const SizedBox(height: 6),
+                            _TabSliderRow(
+                              label: 'Opasitas Nara Orb',
+                              valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
+                              value: tabPrefs.orbOpacity,
+                              min: AutoHideTabController.minOrbOpacity,
+                              max: AutoHideTabController.maxOrbOpacity,
+                              divisions: 15,
+                              accent: accent,
+                              muted: muted,
+                              onChanged: tabPrefs.setOrbOpacity,
+                            ),
+                          ],
                         );
                       },
                     ),

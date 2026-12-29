@@ -62,8 +62,8 @@ class AutoHideTabController extends ChangeNotifier {
   static const double defaultOrbOpacity = 0.92;
 
   static const double minOrbSize = 40.0;
-  static const double maxOrbSize = 68.0;
-  static const double defaultOrbSize = 52.0;
+  static const double maxOrbSize = 84.0;
+  static const double defaultOrbSize = 58.0;
 
   static const double minExitBtnSize = 28.0;
   static const double maxExitBtnSize = 48.0;

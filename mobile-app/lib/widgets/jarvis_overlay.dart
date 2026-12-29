@@ -42,9 +42,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   static const double _orbCanvasSize = 104.0;
   static const double _edgeMargin = 0.0;
   static const double _navClearance = 82.0;
-  static const double _holdScaleTarget = 1.22;
-  static const int _trailCount = 4;
-  static const Duration _morphDuration = Duration(milliseconds: 320);
+  static const double _holdScaleTarget = 1.24;
+  static const int _trailCount = 5;
+  static const Duration _morphDuration = Duration(milliseconds: 360);
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const SpringDescription _orbHoldSpring = SpringDescription(
     mass: 1.0,
@@ -63,6 +63,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   Offset _trailLeadCenter = Offset.zero;
   double _trailAlpha = 0.0;
   bool _trailInitialized = false;
+  Duration _lastTrailElapsed = Duration.zero;
   Animation<Offset>? _snapAnim;
   bool _isDragging = false;
   bool _idleDimmed = false;
@@ -155,18 +156,27 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       _trailInitialized = true;
     }
     if (!_trailTicker.isActive) {
+      _lastTrailElapsed = Duration.zero;
       _trailTicker.start();
     }
   }
 
-  void _onTrailTick(Duration _) {
-    final targetAlpha = _isDragging ? 0.95 : 0.0;
-    _trailAlpha += (targetAlpha - _trailAlpha) * (_isDragging ? 0.26 : 0.12);
+  void _onTrailTick(Duration elapsed) {
+    final dtSec = _lastTrailElapsed == Duration.zero
+        ? (1.0 / 60.0)
+        : ((elapsed - _lastTrailElapsed).inMicroseconds / 1e6).clamp(0.004, 0.05);
+    _lastTrailElapsed = elapsed;
+    final frameScale = dtSec * 60.0;
+
+    final targetAlpha = _isDragging ? 0.96 : 0.0;
+    final alphaRate = 1.0 - math.pow(1.0 - (_isDragging ? 0.24 : 0.10), frameScale).toDouble();
+    _trailAlpha += (targetAlpha - _trailAlpha) * alphaRate;
 
     var lead = _trailLeadCenter;
     double maxLagDist = 0.0;
     for (int i = 0; i < _trailCount; i++) {
-      final k = (0.24 - i * 0.038).clamp(0.06, 0.30);
+      final baseK = (0.30 - i * 0.042).clamp(0.08, 0.34);
+      final k = 1.0 - math.pow(1.0 - baseK, frameScale).toDouble();
       final cur = _trailCenters[i];
       final next = Offset(
         cur.dx + (lead.dx - cur.dx) * k,
@@ -180,9 +190,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
     _trailTickNotifier.value++;
 
-    if (!_isDragging && _trailAlpha < 0.015 && maxLagDist < 0.8) {
+    if (!_isDragging && _trailAlpha < 0.012 && maxLagDist < 0.6) {
       _trailAlpha = 0.0;
       _trailInitialized = false;
+      _lastTrailElapsed = Duration.zero;
       _trailTicker.stop();
       _trailTickNotifier.value++;
     }
@@ -1196,29 +1207,29 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         if (!_trailInitialized || _trailAlpha <= 0.01) {
                           return const SizedBox.shrink();
                         }
-                        final baseTrailSize = (isActive ? activeSize : orbSize) * 0.80;
+                        final baseTrailSize = (isActive ? activeSize : orbSize) * 0.96;
                         return IgnorePointer(
                           child: Stack(
                             key: const ValueKey('nara_orb_delay_trail'),
                             children: [
                               for (int i = _trailCount - 1; i >= 0; i--)
                                 Positioned(
-                                  left: _trailCenters[i].dx - (baseTrailSize * (0.90 - i * 0.14)) / 2.0,
-                                  top: _trailCenters[i].dy - (baseTrailSize * (0.90 - i * 0.14)) / 2.0,
-                                  width: baseTrailSize * (0.90 - i * 0.14),
-                                  height: baseTrailSize * (0.90 - i * 0.14),
+                                  left: _trailCenters[i].dx - (baseTrailSize * (0.94 - i * 0.12)) / 2.0,
+                                  top: _trailCenters[i].dy - (baseTrailSize * (0.94 - i * 0.12)) / 2.0,
+                                  width: baseTrailSize * (0.94 - i * 0.12),
+                                  height: baseTrailSize * (0.94 - i * 0.12),
                                   child: Opacity(
-                                    opacity: (_trailAlpha * (0.44 - i * 0.09)).clamp(0.0, 0.55),
+                                    opacity: (_trailAlpha * (0.48 - i * 0.08)).clamp(0.0, 0.58),
                                     child: DecoratedBox(
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
                                         gradient: RadialGradient(
                                           colors: [
-                                            const Color(0xFF2DD4BF).withValues(alpha: 0.55),
-                                            const Color(0xFF38BDF8).withValues(alpha: 0.18),
+                                            const Color(0xFF2DD4BF).withValues(alpha: 0.58),
+                                            const Color(0xFF38BDF8).withValues(alpha: 0.22),
                                             Colors.transparent,
                                           ],
-                                          stops: const [0.0, 0.55, 1.0],
+                                          stops: const [0.0, 0.58, 1.0],
                                         ),
                                       ),
                                     ),
