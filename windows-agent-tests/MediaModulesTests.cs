@@ -123,8 +123,8 @@ public sealed class MediaModulesTests
 
         var lanEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
         Assert.Equal("lan", lanEco30.Transport);
-        Assert.Equal(4125, lanEco30.BufSizeKbps); // 0.75x anti-flicker VBV on LAN
-        Assert.Equal(5940, lanEco30.MaxRateKbps); // 1.08x CBR-like smooth maxrate
+        Assert.Equal(11000, lanEco30.BufSizeKbps); // 2x anti-flicker VBV on LAN
+        Assert.Equal(8250, lanEco30.MaxRateKbps); // 1.5x smooth maxrate on LAN
         Assert.Equal(4, lanEco30.ExtraHwFrames);
         Assert.Equal(30, lanEco30.Gop); // -g 30 anti-flicker on LAN Eco
 
@@ -163,10 +163,12 @@ public sealed class MediaModulesTests
         }
 
         Assert.Contains("extra_hw_frames=4", ddaUsb);
+        Assert.Contains("-low_delay_brc 1", ddaUsb);
         Assert.Contains("extra_hw_frames=4", gdiUsb);
+        Assert.Contains("-low_delay_brc 1", gdiUsb);
         Assert.Contains($"-b:v {usbEco30.BitrateKbps}k -maxrate {usbEco30.MaxRateKbps}k -bufsize {usbEco30.BufSizeKbps}k", ddaUsb);
         Assert.Contains("extra_hw_frames=4", ddaLan);
-        Assert.Contains("-low_delay_brc 1", ddaLan);
+        Assert.DoesNotContain("-low_delay_brc", ddaLan);
         Assert.Contains($"-b:v {lanEco30.BitrateKbps}k -maxrate {lanEco30.MaxRateKbps}k -bufsize {lanEco30.BufSizeKbps}k", ddaLan);
         Assert.Contains("scale=1280:720:in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", ddaLan);
 

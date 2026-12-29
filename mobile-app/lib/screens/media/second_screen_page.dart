@@ -2795,25 +2795,45 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     };
   }
 
+  BorderRadius _toolbarBorderRadiusFor(MonitorIconStyle style) {
+    return switch (style) {
+      MonitorIconStyle.plain => BorderRadius.circular(13),
+      MonitorIconStyle.glassOutline => BorderRadius.circular(14),
+      MonitorIconStyle.solidPill => BorderRadius.circular(999),
+    };
+  }
+
   BoxDecoration _toolbarDecorationFor(MonitorIconStyle style) {
+    final radius = _toolbarBorderRadiusFor(style);
     return switch (style) {
       MonitorIconStyle.plain => BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.36),
-          borderRadius: BorderRadius.circular(12),
+          color: GlassDialogTokens.surfaceBase.withValues(alpha: 0.62),
+          borderRadius: radius,
+          border: Border.all(
+            color: GlassDialogTokens.hairline,
+            width: 1,
+          ),
         ),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          color: const Color(0xB8101319),
-          borderRadius: BorderRadius.circular(13),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              GlassDialogTokens.surfaceTop,
+              GlassDialogTokens.surfaceBottom,
+            ],
+          ),
+          borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.22),
+            color: Colors.white.withValues(alpha: 0.14),
             width: 1,
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: const Color(0xF514161B),
-          borderRadius: BorderRadius.circular(999),
+          color: GlassDialogTokens.sheetBase,
+          borderRadius: radius,
           border: Border.all(
-            color: const Color(0xFF2A2E38),
+            color: Colors.white.withValues(alpha: 0.14),
             width: 1,
           ),
         ),
@@ -4640,16 +4660,24 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             switchInCurve: Curves.easeOutCubic,
                             switchOutCurve: Curves.easeOutCubic,
                             child: _draggingToolbar
-                                ? Container(
+                                ? ClipOval(
                                     key: const ValueKey('toolbar_drag_bubble'),
-                                    width: bubbleSize,
-                                    height: bubbleSize,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xEB14161B),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(color: accent, width: 1.2),
+                                    child: BackdropFilter(
+                                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                                      child: Container(
+                                        width: bubbleSize,
+                                        height: bubbleSize,
+                                        decoration: BoxDecoration(
+                                          color: GlassDialogTokens.sheetBase,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: accent.withValues(alpha: 0.72),
+                                            width: 1.2,
+                                          ),
+                                        ),
+                                        child: Icon(Icons.open_with_rounded, size: 19, color: accent),
+                                      ),
                                     ),
-                                    child: Icon(Icons.open_with_rounded, size: 19, color: accent),
                                   )
                                 : (!showFullBar
                                     ? GestureDetector(
@@ -4666,7 +4694,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             width: miniStripW,
                                             height: miniStripH,
                                             decoration: BoxDecoration(
-                                              color: const Color(0xE614161B),
+                                              color: GlassDialogTokens.sheetBase,
                                               borderRadius: collapsedLeftEdge
                                                   ? BorderRadius.horizontal(
                                                       right: Radius.circular(miniStripW),
@@ -4676,23 +4704,23 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     ),
                                               border: Border(
                                                 top: BorderSide(
-                                                  color: Colors.white.withValues(alpha: 0.24),
+                                                  color: Colors.white.withValues(alpha: 0.16),
                                                   width: 1,
                                                 ),
                                                 bottom: BorderSide(
-                                                  color: Colors.white.withValues(alpha: 0.24),
+                                                  color: Colors.white.withValues(alpha: 0.16),
                                                   width: 1,
                                                 ),
                                                 right: collapsedLeftEdge
                                                     ? BorderSide(
-                                                        color: Colors.white.withValues(alpha: 0.24),
+                                                        color: Colors.white.withValues(alpha: 0.16),
                                                         width: 1,
                                                       )
                                                     : BorderSide.none,
                                                 left: collapsedLeftEdge
                                                     ? BorderSide.none
                                                     : BorderSide(
-                                                        color: Colors.white.withValues(alpha: 0.24),
+                                                        color: Colors.white.withValues(alpha: 0.16),
                                                         width: 1,
                                                       ),
                                               ),
@@ -4702,7 +4730,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 width: (miniStripW * 0.24).clamp(2.2, 3.6),
                                                 height: (miniStripH * 0.44).clamp(14.0, 32.0),
                                                 decoration: BoxDecoration(
-                                                  color: Colors.white.withValues(alpha: 0.72),
+                                                  color: GlassDialogTokens.textPrimary.withValues(alpha: 0.72),
                                                   borderRadius: BorderRadius.circular(999),
                                                 ),
                                               ),
@@ -4718,17 +4746,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           child: Transform.scale(
                                             scale: tabPrefs.toolbarScale,
                                             alignment: Alignment.topLeft,
-                                            child: SingleChildScrollView(
-                                              scrollDirection: Axis.horizontal,
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(
-                                                  horizontal: 6,
-                                                  vertical: 4,
-                                                ),
-                                                decoration: _toolbarDecorationFor(toolbarStyle),
-                                                child: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
+                                            child: ClipRRect(
+                                              borderRadius: _toolbarBorderRadiusFor(toolbarStyle),
+                                              child: BackdropFilter(
+                                                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 5,
+                                                  ),
+                                                  decoration: _toolbarDecorationFor(toolbarStyle),
+                                                  child: SingleChildScrollView(
+                                                    scrollDirection: Axis.horizontal,
+                                                    physics: const BouncingScrollPhysics(),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
                                                 // Left collapse control -> collapses toolbar flush to edge tab
                                                 Tooltip(
                                                   message: 'Ciutkan Toolbar ke Tepi',
@@ -4840,7 +4873,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     }
                                                   },
                                                 ),
-                                                  ],
+                                                      ],
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ),

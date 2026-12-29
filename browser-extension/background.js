@@ -2,7 +2,7 @@ const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
 const EXTENSION_VERSION =
   (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function'
     ? chrome.runtime.getManifest()?.version
-    : null) || '0.20.1';
+    : null) || '0.20.2';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
