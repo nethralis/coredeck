@@ -15,6 +15,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -58,6 +59,8 @@ class MainActivity : FlutterActivity() {
     private var ttsMediaPlayer: MediaPlayer? = null
     @Volatile
     private var pendingSharedText: String? = null
+    @Volatile
+    private var wifiLowLatencyLock: WifiManager.WifiLock? = null
     private var mediaChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -183,6 +186,11 @@ class MainActivity : FlutterActivity() {
                                 channel.invokeMethod("h264Stats", stats)
                             }
                         },
+                        onRequestIdr = {
+                            runOnUiThread {
+                                channel.invokeMethod("h264RequestIdr", null)
+                            }
+                        },
                     )
                     if (decoder.start()) {
                         activeDecoder = decoder
@@ -208,6 +216,12 @@ class MainActivity : FlutterActivity() {
                     activeDecoder?.dispose()
                     activeDecoder = null
                     result.success(true)
+                }
+
+                "setWifiLowLatencyLock" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    val ok = setWifiLowLatencyLockEnabled(enabled)
+                    result.success(ok)
                 }
 
                 "saveToGallery" -> {
@@ -663,7 +677,41 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    private fun setWifiLowLatencyLockEnabled(enabled: Boolean): Boolean {
+        return try {
+            if (!enabled) {
+                val existing = wifiLowLatencyLock
+                wifiLowLatencyLock = null
+                if (existing != null && existing.isHeld) {
+                    existing.release()
+                }
+                return true
+            }
+            val existing = wifiLowLatencyLock
+            if (existing != null && existing.isHeld) {
+                return true
+            }
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return false
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(lockMode, "CoreDeck:MonitorLowLatency").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            wifiLowLatencyLock = lock
+            lock.isHeld
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onDestroy() {
+        setWifiLowLatencyLockEnabled(false)
         offlineWakeWord?.stop()
         offlineWakeWord = null
         phoneMicStreamer?.stop()

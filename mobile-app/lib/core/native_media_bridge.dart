@@ -17,6 +17,7 @@ class NativeMediaBridge {
 
   static VoidCallback? _onDecodeError;
   static void Function(Map<String, dynamic> stats)? _onDecodeStats;
+  static VoidCallback? _onRequestIdr;
   static VoidCallback? _onNaraTtsDone;
   static void Function(String sharedText)? _onSharedTextReceived;
   static void Function(Uint8List pcmBytes)? _onMicPcmChunk;
@@ -33,6 +34,8 @@ class NativeMediaBridge {
       } else if (call.method == 'h264Stats' && call.arguments is Map) {
         final map = Map<String, dynamic>.from(call.arguments as Map);
         _onDecodeStats?.call(map);
+      } else if (call.method == 'h264RequestIdr') {
+        _onRequestIdr?.call();
       } else if (call.method == 'naraTtsDone') {
         _onNaraTtsDone?.call();
       } else if (call.method == 'sharedTextReceived' && call.arguments is String) {
@@ -87,10 +90,12 @@ class NativeMediaBridge {
   static void setCallbacks({
     VoidCallback? onDecodeError,
     void Function(Map<String, dynamic> stats)? onDecodeStats,
+    VoidCallback? onRequestIdr,
   }) {
     _ensureHandler();
     _onDecodeError = onDecodeError;
     _onDecodeStats = onDecodeStats;
+    _onRequestIdr = onRequestIdr;
   }
 
   static void setNaraTtsDoneCallback(VoidCallback? onDone) {
@@ -130,6 +135,19 @@ class NativeMediaBridge {
     try {
       await _channel.invokeMethod<void>('h264Dispose');
     } catch (_) {}
+  }
+
+  /// Acquires/releases Android's WIFI_MODE_FULL_LOW_LATENCY lock during Monitor streaming
+  /// so the Wi-Fi radio disables power-save beacon sleep (eliminates 100–400ms RTT spikes).
+  static Future<bool> setWifiLowLatencyLock(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setWifiLowLatencyLock', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<String> saveJpegToGallery({

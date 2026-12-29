@@ -502,6 +502,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   final Map<int, Timer> _appVolumeDebounces = {};
   final Map<int, int> _appHapticSteps = {};
   bool _rightUtilityOpen = false;
+  bool _smartActionsOpen = false;
   bool _audioSectionExpanded = false;
   bool _draggingToolbar = false;
   Offset _toolbarPos = const Offset(12, 10);
@@ -584,6 +585,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
     unawaited(_refreshSmartContext());
 
+    NativeMediaBridge.setWifiLowLatencyLock(true);
     NativeMediaBridge.setCallbacks(
       onDecodeError: _handleH264DecodeError,
       onDecodeStats: (stats) {
@@ -591,12 +593,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         final decMs = (stats['avgDecodeMs'] is num) ? (stats['avgDecodeMs'] as num).toDouble() : null;
         final drop = (stats['droppedFrames'] is int) ? stats['droppedFrames'] as int : 0;
         final fps = (stats['decodedFps'] is num) ? (stats['decodedFps'] as num).toDouble() : null;
-        _lastDecodeMs = decMs;
-        _lastDecodeDrop = drop;
+        setState(() {
+          _lastDecodeMs = decMs;
+          _lastDecodeDrop = drop;
+        });
         debugPrint(
           '[CoreDeck Monitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
           'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop',
         );
+      },
+      onRequestIdr: () {
+        final ws = _ws;
+        if (ws == null) return;
+        try {
+          ws.sink.add(jsonEncode(const {'type': 'request_idr'}));
+        } catch (_) {}
       },
     );
 
@@ -605,6 +616,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _enforceSensorLandscape();
     _scheduleToolbarAutoHide();
     _initPrefsAndConnect();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _recomputeAndPushVideoBounds(forceNotify: true);
+    });
   }
 
   void _enforceSensorLandscape() {
@@ -759,7 +773,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       fbMic.stop();
     }
     widget.connectionManager.removeListener(_onConnectionStateChanged);
-    NativeMediaBridge.setErrorCallback(null);
+    NativeMediaBridge.setWifiLowLatencyLock(false);
+    NativeMediaBridge.setCallbacks(
+      onDecodeError: null,
+      onDecodeStats: null,
+      onRequestIdr: null,
+    );
     NativeMediaBridge.disposeH264Decoder();
     _transformController.dispose();
     _viewportZoomNotifier.dispose();
@@ -2394,6 +2413,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 }
                 setState(() {
                   _rightUtilityOpen = willOpen;
+                  if (willOpen) _smartActionsOpen = false;
                   if (!willOpen) _audioSectionExpanded = false;
                 });
                 if (willOpen) {
@@ -2403,6 +2423,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 }
               },
               child: AnimatedContainer(
+                key: const ValueKey('monitor_quick_controls_btn'),
                 duration: const Duration(milliseconds: 180),
                 curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                 width: handleW,
@@ -2433,6 +2454,53 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
                   ],
+                ),
+              ),
+            ),
+          ),
+          SizedBox(height: gap),
+          Tooltip(
+            message: _smartActionsOpen ? 'Tutup Smart Actions' : 'Buka Smart Actions',
+            child: TactilePress(
+              pressedScale: 0.94,
+              haptic: TactileHaptic.selection,
+              onTap: () {
+                _toolbarAutoHideTimer?.cancel();
+                final willOpen = !_smartActionsOpen;
+                if (willOpen) {
+                  _endMonitorAltTab();
+                }
+                setState(() {
+                  _smartActionsOpen = willOpen;
+                  if (willOpen) {
+                    _rightUtilityOpen = false;
+                    _audioSectionExpanded = false;
+                  }
+                });
+              },
+              child: AnimatedContainer(
+                key: const ValueKey('monitor_smart_actions_btn'),
+                duration: const Duration(milliseconds: 180),
+                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                width: btnSize,
+                height: btnSize,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _smartActionsOpen
+                      ? accent.withValues(alpha: 0.22)
+                      : const Color(0xFF1C2029),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: _smartActionsOpen
+                        ? accent.withValues(alpha: 0.72)
+                        : Colors.white.withValues(alpha: 0.16),
+                    width: 1,
+                  ),
+                ),
+                child: Icon(
+                  Icons.bolt_rounded,
+                  size: (15.5 * scale).clamp(12.5, 20.0),
+                  color: _smartActionsOpen ? accent : const Color(0xFFCBD5E1),
                 ),
               ),
             ),
@@ -2527,91 +2595,117 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     return created;
   }
 
-  Widget _buildContextualSmartPill(Rect safeVideo, Color accent) {
-    final kind = _smartContextKind;
-    if (kind == null) return const SizedBox.shrink();
+  /// Persistent Smart Actions / Media Drawer (dark frosted glass matching Quick Controls).
+  /// NEVER auto-dismisses when tapping the Monitor display — only closes via its own `×` button
+  /// (or toggling the black bar Smart Actions button).
+  Widget _buildSmartActionsDrawer(
+    Rect safeVideo,
+    Size boxSize,
+    Color accent, {
+    required bool dockOnLeft,
+  }) {
+    final actions = <({String label, IconData icon, VoidCallback onTap})>[
+      (
+        label: 'Skip Ad',
+        icon: Icons.fast_forward_rounded,
+        onTap: () => unawaited(
+          _deckService.sendBrowserPlayerControl('skip_ad').catchError((_) => (ok: false, message: '')),
+        ),
+      ),
+      (
+        label: '-10s',
+        icon: Icons.replay_10_rounded,
+        onTap: () => _deckService.sendKeyboardCombo(const ['J']),
+      ),
+      (
+        label: '+10s',
+        icon: Icons.forward_10_rounded,
+        onTap: () => _deckService.sendKeyboardCombo(const ['L']),
+      ),
+      (
+        label: 'Theater',
+        icon: Icons.crop_16_9_rounded,
+        onTap: () => _deckService.sendKeyboardCombo(const ['T']),
+      ),
+      (
+        label: 'Next Ep',
+        icon: Icons.skip_next_rounded,
+        onTap: () => unawaited(
+          _deckService.sendBrowserPlayerControl('next').catchError((_) => (ok: false, message: '')),
+        ),
+      ),
+      (
+        label: 'Fullscreen',
+        icon: Icons.fullscreen_rounded,
+        onTap: () => _deckService.sendKeyboardCombo(const ['F']),
+      ),
+    ];
 
-    final actions = switch (kind) {
-      'youtube' => <({String label, IconData icon, VoidCallback onTap})>[
-          (
-            label: 'Skip Ad',
-            icon: Icons.skip_next_rounded,
-            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('skip_ad').catchError((_) => (ok: false, message: ''))),
-          ),
-          (
-            label: '-10s',
-            icon: Icons.replay_10_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['J']),
-          ),
-          (
-            label: '+10s',
-            icon: Icons.forward_10_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['L']),
-          ),
-          (
-            label: 'Theater',
-            icon: Icons.crop_16_9_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['T']),
-          ),
-        ],
-      'streaming' => <({String label, IconData icon, VoidCallback onTap})>[
-          (
-            label: 'Play',
-            icon: Icons.play_arrow_rounded,
-            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('toggle_play').catchError((_) => (ok: false, message: ''))),
-          ),
-          (
-            label: 'Next Ep',
-            icon: Icons.skip_next_rounded,
-            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('next').catchError((_) => (ok: false, message: ''))),
-          ),
-          (
-            label: 'Nomor',
-            icon: Icons.pin_outlined,
-            onTap: () => unawaited(_deckService.showScreenNumbers().catchError((_) => (ok: false, message: ''))),
-          ),
-          (
-            label: 'Full',
-            icon: Icons.fullscreen_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['F']),
-          ),
-        ],
-      'vscode' => <({String label, IconData icon, VoidCallback onTap})>[
-          (
-            label: 'Save',
-            icon: Icons.save_outlined,
-            onTap: () => _deckService.sendKeyboardCombo(const ['CTRL', 'S']),
-          ),
-          (
-            label: 'Run',
-            icon: Icons.play_arrow_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['F5']),
-          ),
-          (
-            label: 'Bottom',
-            icon: Icons.vertical_align_bottom_rounded,
-            onTap: () => _deckService.sendKeyboardCombo(const ['CTRL', 'END']),
-          ),
-        ],
-      _ => <({String label, IconData icon, VoidCallback onTap})>[],
-    };
+    final extraActions = _smartContextKind == 'vscode'
+        ? <({String label, IconData icon, VoidCallback onTap})>[
+            (
+              label: 'Save',
+              icon: Icons.save_outlined,
+              onTap: () => _deckService.sendKeyboardCombo(const ['CTRL', 'S']),
+            ),
+            (
+              label: 'Run',
+              icon: Icons.play_arrow_rounded,
+              onTap: () => _deckService.sendKeyboardCombo(const ['F5']),
+            ),
+          ]
+        : <({String label, IconData icon, VoidCallback onTap})>[
+            (
+              label: 'Play/Pause',
+              icon: Icons.play_arrow_rounded,
+              onTap: () => unawaited(
+                _deckService.sendBrowserPlayerControl('toggle_play').catchError((_) => (ok: false, message: '')),
+              ),
+            ),
+            (
+              label: 'Angka',
+              icon: Icons.pin_outlined,
+              onTap: () => unawaited(
+                _deckService.showScreenNumbers().catchError((_) => (ok: false, message: '')),
+              ),
+            ),
+          ];
 
-    if (actions.isEmpty) return const SizedBox.shrink();
+    final allActions = [...actions, ...extraActions];
+    final double panelW = 248.0.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
+    final double panelLeft = dockOnLeft
+        ? (safeVideo.left + 8.0).clamp(
+            safeVideo.left + 4.0,
+            math.max(safeVideo.left + 4.0, safeVideo.right - panelW - 4.0),
+          )
+        : (safeVideo.right - 8.0 - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
+    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 320.0);
+    final double panelH = math.min(panelMaxH, 232.0);
+    final double panelTop = (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
+      safeVideo.top + 6.0,
+      math.max(safeVideo.top + 6.0, safeVideo.bottom - panelH - 6.0),
+    );
 
-    return Positioned(
-      key: const ValueKey('monitor_contextual_smart_pill'),
-      left: safeVideo.left + 12,
-      right: safeVideo.width > 0 ? null : 12,
-      top: safeVideo.top + 48,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: math.max(180.0, safeVideo.width - 24)),
-        child: RepaintBoundary(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+    return AnimatedPositioned(
+      key: const ValueKey('monitor_smart_actions_drawer'),
+      duration: const Duration(milliseconds: 180),
+      curve: _emilEaseOut,
+      left: panelLeft,
+      top: panelTop,
+      width: panelW,
+      height: panelH,
+      child: RepaintBoundary(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: GlassDialogTokens.blurSigma,
+              sigmaY: GlassDialogTokens.blurSigma,
+            ),
+            child: Material(
+              color: Colors.transparent,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
                   color: GlassDialogTokens.sheetBase,
                   gradient: const LinearGradient(
@@ -2622,50 +2716,102 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       GlassDialogTokens.sheetBase,
                       GlassDialogTokens.surfaceBottom,
                     ],
+                    stops: [0.0, 0.44, 1.0],
                   ),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: GlassDialogTokens.hairline),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: GlassDialogTokens.hairline,
+                    width: 1,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.60),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
                 ),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (int i = 0; i < actions.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 5),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(999),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            actions[i].onTap();
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: GlassDialogTokens.cardFill,
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: GlassDialogTokens.hairline),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          margin: const EdgeInsets.only(right: 7),
+                          decoration: BoxDecoration(
+                            color: accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const Expanded(
+                          child: Text(
+                            'Smart Actions',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: GlassDialogTokens.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.1,
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(actions[i].icon, size: 13.5, color: accent),
-                                const SizedBox(width: 4),
-                                Text(
-                                  actions[i].label,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: GlassDialogTokens.textPrimary,
-                                  ),
-                                ),
-                              ],
+                          ),
+                        ),
+                        Tooltip(
+                          message: 'Tutup Smart Actions',
+                          child: TactilePress(
+                            pressedScale: 0.90,
+                            haptic: TactileHaptic.selection,
+                            onTap: () => setState(() => _smartActionsOpen = false),
+                            child: Container(
+                              key: const ValueKey('monitor_smart_actions_close_btn'),
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: GlassDialogTokens.cardFill,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: GlassDialogTokens.hairline),
+                              ),
+                              child: const Icon(
+                                Icons.close_rounded,
+                                size: 15,
+                                color: GlassDialogTokens.textPrimary,
+                              ),
                             ),
                           ),
                         ),
                       ],
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 9),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        physics: const ClampingScrollPhysics(),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (int row = 0; row < allActions.length; row += 2) ...[
+                              if (row > 0) const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildSmartActionTile(allActions[row], accent),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: row + 1 < allActions.length
+                                        ? _buildSmartActionTile(allActions[row + 1], accent)
+                                        : const SizedBox.shrink(),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -2675,20 +2821,70 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  Widget _buildUnifiedRightPopover(Rect safeVideo, Size boxSize, Color accent) {
+  Widget _buildSmartActionTile(
+    ({String label, IconData icon, VoidCallback onTap}) action,
+    Color accent,
+  ) {
+    return TactilePress(
+      pressedScale: 0.95,
+      haptic: TactileHaptic.selection,
+      onTap: action.onTap,
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: GlassDialogTokens.cardFill,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: GlassDialogTokens.hairline),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(action.icon, size: 14.5, color: const Color(0xFFE2E8F0)),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                action.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: GlassDialogTokens.textPrimary,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnifiedRightPopover(
+    Rect safeVideo,
+    Size boxSize,
+    Color accent, {
+    required bool dockOnLeft,
+  }) {
     final routingCtrl = widget.audioRoutingController ?? _fallbackAudioRouting;
     final phoneMicCtrl = widget.phoneMicController ?? _fallbackPhoneMic;
     const emerald = Color(0xFF10B981);
     const cyan = Color(0xFF22D3EE);
-    const mutedRed = Color(0xFFF87171);
+    // Clean minimalist monochrome for muted state (no loud red icons)
+    const mutedMono = Color(0xFF94A3B8);
 
     final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
     final double targetW = _audioSectionExpanded ? 264.0 : 256.0;
     final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
-    final double panelRight = safeVideo.right - 8.0;
-    final double panelLeft = (panelRight - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
+    final double panelLeft = dockOnLeft
+        ? (safeVideo.left + 8.0).clamp(
+            safeVideo.left + 4.0,
+            math.max(safeVideo.left + 4.0, safeVideo.right - panelW - 4.0),
+          )
+        : (safeVideo.right - 8.0 - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
     final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 356.0);
-    final double baseH = _audioSectionExpanded ? 316.0 : 196.0;
+    final double baseH = _audioSectionExpanded ? 316.0 : 210.0;
     final double panelH = math.min(panelMaxH, baseH + (micLoopbackRowVisible ? 38.0 : 0.0));
     final double panelTop =
         (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
@@ -2698,6 +2894,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final bool isEffectiveMuted = _pcMasterMuted || _pcVolumePercent == 0;
 
     return AnimatedPositioned(
+      key: const ValueKey('monitor_quick_controls_drawer'),
       duration: const Duration(milliseconds: 180),
       curve: _emilEaseOut,
       left: panelLeft,
@@ -2717,7 +2914,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: _emilEaseOut,
-                padding: const EdgeInsets.all(13),
+                padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
                   color: GlassDialogTokens.sheetBase,
                   gradient: const LinearGradient(
@@ -2786,8 +2983,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 }
                               },
                               child: Container(
-                                constraints: const BoxConstraints(minWidth: 36, minHeight: 30),
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                constraints: const BoxConstraints(minWidth: 36, minHeight: 28),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: _audioSectionExpanded
                                       ? accent.withValues(alpha: 0.18)
@@ -2804,7 +3001,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   children: [
                                     Icon(
                                       Icons.tune_rounded,
-                                      size: 14.5,
+                                      size: 14,
                                       color: _audioSectionExpanded
                                           ? accent
                                           : GlassDialogTokens.textPrimary,
@@ -2828,7 +3025,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ],
                       ),
 
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
 
                       // Row 1: Output cycle pill (PC / HP / PC+HP) + Mic pill
                       Row(
@@ -2986,9 +3183,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           },
                         ),
 
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
 
-                      // Row 2: Thin Volume slider with integrated monochrome Mute button
+                      // Row 2: Thin Volume slider with integrated clean monochrome speaker Mute button
                       Row(
                         children: [
                           Tooltip(
@@ -3002,12 +3199,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 height: 30,
                                 decoration: BoxDecoration(
                                   color: isEffectiveMuted
-                                      ? mutedRed.withValues(alpha: 0.16)
+                                      ? Colors.white.withValues(alpha: 0.10)
                                       : Colors.white.withValues(alpha: 0.06),
                                   borderRadius: BorderRadius.circular(9),
                                   border: Border.all(
                                     color: isEffectiveMuted
-                                        ? mutedRed.withValues(alpha: 0.45)
+                                        ? Colors.white.withValues(alpha: 0.24)
                                         : Colors.white.withValues(alpha: 0.10),
                                     width: 1,
                                   ),
@@ -3019,8 +3216,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         : Icons.volume_up_rounded,
                                     size: 15,
                                     color: isEffectiveMuted
-                                        ? const Color(0xFFFCA5A5)
-                                        : const Color(0xFFCBD5E1),
+                                        ? mutedMono
+                                        : const Color(0xFFE2E8F0),
                                   ),
                                 ),
                               ),
@@ -3039,7 +3236,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 activeTrackColor:
                                     isEffectiveMuted ? const Color(0xFF475569) : emerald,
                                 inactiveTrackColor: Colors.white.withValues(alpha: 0.10),
-                                thumbColor: isEffectiveMuted ? mutedRed : Colors.white,
+                                thumbColor: isEffectiveMuted ? mutedMono : Colors.white,
                               ),
                               child: Slider(
                                 value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
@@ -3056,7 +3253,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                               textAlign: TextAlign.right,
                               style: TextStyle(
                                 color: isEffectiveMuted
-                                    ? const Color(0xFFFCA5A5)
+                                    ? mutedMono
                                     : const Color(0xFFCBD5E1),
                                 fontSize: 10.5,
                                 fontFamily: 'monospace',
@@ -3070,7 +3267,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                       if (_audioSectionExpanded) ...[
                         const SizedBox(height: 8),
-                        _buildExpandablePerAppMixer(accent, mutedRed),
+                        _buildExpandablePerAppMixer(accent, mutedMono),
                       ],
 
                       const SizedBox(height: 8),
@@ -3456,6 +3653,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           _scheduleToolbarAutoHide();
           return;
         }
+        if (_smartActionsOpen) {
+          setState(() => _smartActionsOpen = false);
+          return;
+        }
         if (widget.jarvisController?.isActive == true) {
           widget.jarvisController?.cancel();
           return;
@@ -3641,51 +3842,71 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final double expandedBarMaxW = (safeVideo.right - barLeft - 4.0)
                       .clamp(120.0, safeVideo.width);
 
-                  // Compute raw 16:9 video rect for right black-bar controls (+ / 3-dot More / -)
+                  // Compute raw 16:9 video rect & auto-flip non-notch black bar dock (landscapeLeft <-> landscapeRight)
                   final rawVideoRect = DisplayTouchMapper.computeRenderRect(
                     boxSize: boxSize,
                     sourceSize: _sourceSize,
                     fitMode: _fitMode,
                   );
+                  // When punch-hole/notch is on the RIGHT (landscapeRight), flip dock + drawers to the LEFT
+                  // non-notch black bar and move the latency badge to the opposite (RIGHT) black bar!
+                  final bool dockOnLeft = pad.right > pad.left + 2.0;
                   final double rScale = tabPrefs.rightBarScale;
                   final double rightGroupW = (32.0 * rScale).clamp(24.0, 44.0);
-                  final double rightGroupH = (120.0 * rScale).clamp(92.0, 168.0);
+                  final double rightGroupH = (164.0 * rScale).clamp(124.0, 220.0);
+                  final double leftBlackBarW = rawVideoRect.left.clamp(0.0, boxSize.width);
                   final double rightBlackBarW = (boxSize.width - rawVideoRect.right).clamp(0.0, boxSize.width);
-                  final double rightControlsLeft = rightBlackBarW >= rightGroupW
-                      ? rawVideoRect.right + (rightBlackBarW - rightGroupW) / 2.0
-                      : (boxSize.width - rightGroupW - 6.0).clamp(0.0, boxSize.width);
+                  final double dockBarW = dockOnLeft ? leftBlackBarW : rightBlackBarW;
+                  final double oppBarW = dockOnLeft ? rightBlackBarW : leftBlackBarW;
+                  final double rightControlsLeft = dockOnLeft
+                      ? (dockBarW >= rightGroupW
+                          ? (dockBarW - rightGroupW) / 2.0
+                          : 6.0)
+                      : (dockBarW >= rightGroupW
+                          ? rawVideoRect.right + (dockBarW - rightGroupW) / 2.0
+                          : (boxSize.width - rightGroupW - 6.0).clamp(0.0, boxSize.width));
                   final double rightControlsTop =
                       (tabPrefs.rightBarNormY * boxSize.height - rightGroupH / 2.0).clamp(
-                    exitSize + 30.0,
-                    math.max(exitSize + 30.0, boxSize.height - rightGroupH - 22.0),
+                    exitSize + 26.0,
+                    math.max(exitSize + 26.0, boxSize.height - rightGroupH - 18.0),
                   );
 
-                  // Custom drag-mapped Exit '×' position (defaults to top-right black bar, safe from corner)
+                  // Custom drag-mapped Exit '×' position (auto-flips with non-notch black bar when at default)
                   final exitAvailW = (exitBounds.width - exitSize).clamp(0.0, exitBounds.width);
                   final exitAvailH = (exitBounds.height - exitSize).clamp(0.0, exitBounds.height);
                   final bool exitAtDefault =
                       (tabPrefs.customExitNormPos - AutoHideTabController.defaultExitNormPos)
                               .distance <
                           0.005;
-                  final double exitLeft = (exitAtDefault && rightBlackBarW >= exitSize + 4.0)
-                      ? rawVideoRect.right + (rightBlackBarW - exitSize) / 2.0
-                      : exitBounds.left + tabPrefs.customExitNormPos.dx * exitAvailW;
+                  final double exitLeft = (exitAtDefault && dockBarW >= exitSize + 4.0)
+                      ? (dockOnLeft
+                          ? (dockBarW - exitSize) / 2.0
+                          : rawVideoRect.right + (dockBarW - exitSize) / 2.0)
+                      : (exitAtDefault && dockOnLeft
+                          ? 12.0
+                          : exitBounds.left + tabPrefs.customExitNormPos.dx * exitAvailW);
                   final double exitTop =
                       exitBounds.top + tabPrefs.customExitNormPos.dy * exitAvailH;
 
-                  // Custom drag-mapped Latency pill position (ignores horizontal punch-hole, nudged UP bottom: 28px!)
+                  // Latency pill (Ping vs Dec): auto-flips to the opposite black bar from the dock!
                   final double latScale = tabPrefs.latencyScale;
-                  final double estBadgeW = (62.0 * latScale).clamp(44.0, 96.0);
-                  final double estBadgeH = (22.0 * latScale).clamp(16.0, 32.0);
+                  final bool compactStackedLat = oppBarW < 118.0;
+                  final double estBadgeW = ((compactStackedLat ? 66.0 : 124.0) * latScale).clamp(48.0, 152.0);
+                  final double estBadgeH = ((compactStackedLat ? 34.0 : 22.0) * latScale).clamp(18.0, 44.0);
                   final latAvailW = (latencyBounds.width - estBadgeW).clamp(0.0, latencyBounds.width);
                   final latAvailH = (latencyBounds.height - estBadgeH).clamp(0.0, latencyBounds.height);
                   final bool latAtDefault =
                       (tabPrefs.customLatencyNormPos - AutoHideTabController.defaultLatencyNormPos)
                               .distance <
                           0.005;
-                  final double leftBlackBarW = rawVideoRect.left.clamp(0.0, boxSize.width);
-                  final double latLeft = (latAtDefault && leftBlackBarW >= estBadgeW + 4.0)
-                      ? (leftBlackBarW - estBadgeW) / 2.0
+                  final double latLeft = latAtDefault
+                      ? (dockOnLeft
+                          ? (oppBarW >= estBadgeW + 4.0
+                              ? rawVideoRect.right + (oppBarW - estBadgeW) / 2.0
+                              : (boxSize.width - estBadgeW - 10.0).clamp(12.0, boxSize.width))
+                          : (oppBarW >= estBadgeW + 4.0
+                              ? (oppBarW - estBadgeW) / 2.0
+                              : 12.0))
                       : latencyBounds.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
                   final double latTop =
                       latencyBounds.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
@@ -3740,9 +3961,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                      // Bottom-left latency pill: ignores horizontal punch-hole, nudged UP (bottom: 28px)
+                      // Split Latency pill (Ping Wi-Fi RTT vs Dec HP decode ms) on opposite black bar
                       if (tabPrefs.showLatencyBadge)
                         Positioned(
+                          key: const ValueKey('monitor_latency_badge'),
                           left: latLeft,
                           top: latTop,
                           child: ValueListenableBuilder<({double scale, Offset pan})>(
@@ -3752,6 +3974,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   viewport.scale <= 1.05 &&
                                   !_showKeyboard &&
                                   !_pausedForGame;
+                              final decMs = _lastDecodeMs;
+                              final pingLabel = ms != null ? 'Ping ${ms}ms' : connStatus.compactModeLabel;
+                              final decLabel = decMs != null ? 'Dec ${decMs.toStringAsFixed(0)}ms' : null;
                               return IgnorePointer(
                                 ignoring: !showBadge,
                                 child: AnimatedOpacity(
@@ -3759,52 +3984,115 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   opacity: showBadge ? tabPrefs.latencyOpacity : 0.0,
                                   child: Transform.scale(
                                     scale: latScale,
-                                    alignment: Alignment.bottomLeft,
+                                    alignment: dockOnLeft
+                                        ? Alignment.bottomRight
+                                        : Alignment.bottomLeft,
                                     child: ConstrainedBox(
-                                      constraints: const BoxConstraints(maxWidth: 108),
+                                      constraints: BoxConstraints(
+                                        maxWidth: compactStackedLat ? 84 : 156,
+                                      ),
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 3.5,
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: compactStackedLat ? 6 : 8,
+                                          vertical: compactStackedLat ? 3.5 : 4,
                                         ),
                                         decoration: BoxDecoration(
                                           color: const Color(0xE60B0F14),
-                                          borderRadius: BorderRadius.circular(999),
+                                          borderRadius: BorderRadius.circular(
+                                            compactStackedLat ? 10 : 999,
+                                          ),
                                           border: Border.all(
                                             color: latColor.withValues(alpha: 0.42),
                                             width: 1,
                                           ),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Container(
-                                              width: 5.5,
-                                              height: 5.5,
-                                              decoration: BoxDecoration(
-                                                color: latColor,
-                                                shape: BoxShape.circle,
+                                        child: compactStackedLat && decLabel != null
+                                            ? Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      Container(
+                                                        width: 5,
+                                                        height: 5,
+                                                        decoration: BoxDecoration(
+                                                          color: latColor,
+                                                          shape: BoxShape.circle,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Flexible(
+                                                        child: Text(
+                                                          pingLabel,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            color: latColor,
+                                                            fontSize: 8.8,
+                                                            fontFamily: 'monospace',
+                                                            fontWeight: FontWeight.w600,
+                                                            letterSpacing: -0.25,
+                                                            fontFeatures: const [
+                                                              FontFeature.tabularFigures(),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 1.5),
+                                                  Text(
+                                                    decLabel,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      color: Color(0xFF94A3B8),
+                                                      fontSize: 8.5,
+                                                      fontFamily: 'monospace',
+                                                      fontWeight: FontWeight.w600,
+                                                      letterSpacing: -0.25,
+                                                      fontFeatures: [
+                                                        FontFeature.tabularFigures(),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                              )
+                                            : Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Container(
+                                                    width: 5.5,
+                                                    height: 5.5,
+                                                    decoration: BoxDecoration(
+                                                      color: latColor,
+                                                      shape: BoxShape.circle,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Flexible(
+                                                    child: Text(
+                                                      decLabel != null
+                                                          ? '$pingLabel · $decLabel'
+                                                          : pingLabel,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color: latColor,
+                                                        fontSize: 9.2,
+                                                        fontFamily: 'monospace',
+                                                        fontWeight: FontWeight.w600,
+                                                        letterSpacing: -0.2,
+                                                        fontFeatures: const [
+                                                          FontFeature.tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Flexible(
-                                              child: Text(
-                                                ms != null
-                                                    ? '${ms}ms'
-                                                    : connStatus.compactModeLabel,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: latColor,
-                                                  fontSize: 9.5,
-                                                  fontFamily: 'monospace',
-                                                  fontWeight: FontWeight.w600,
-                                                  letterSpacing: -0.2,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
                                       ),
                                     ),
                                   ),
@@ -3900,7 +4188,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           ),
                         ),
 
-                      // Dismiss scrim when unified right popover is open
+                      // Dismiss scrim ONLY for Quick Controls popover (Smart Actions stays open on display tap!)
                       if (_rightUtilityOpen)
                         Positioned.fill(
                           child: GestureDetector(
@@ -3917,10 +4205,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           ),
                         ),
 
-                      if (_showOverlay && _smartContextKind != null && !_rightUtilityOpen)
-                        _buildContextualSmartPill(safeVideo, accent),
+                      if (_smartActionsOpen)
+                        _buildSmartActionsDrawer(
+                          safeVideo,
+                          boxSize,
+                          accent,
+                          dockOnLeft: dockOnLeft,
+                        ),
 
-                      if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, boxSize, accent),
+                      if (_rightUtilityOpen)
+                        _buildUnifiedRightPopover(
+                          safeVideo,
+                          boxSize,
+                          accent,
+                          dockOnLeft: dockOnLeft,
+                        ),
 
                       if (_pausedForGame)
                         Container(

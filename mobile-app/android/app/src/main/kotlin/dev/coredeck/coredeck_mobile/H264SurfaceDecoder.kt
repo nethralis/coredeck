@@ -36,15 +36,17 @@ class H264SurfaceDecoder(
     private val height: Int,
     private val onError: (() -> Unit)? = null,
     private val onStats: ((Map<String, Any>) -> Unit)? = null,
+    private val onRequestIdr: (() -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "CoreDeckH264"
-        // Tight ultra-low-latency queue: absorbs 2-3 frame Wi-Fi A-MPDU micro-bursts
-        // without piling up lag, and always flushes stale frames immediately on IDR.
-        private const val MAX_QUEUED_FRAMES = 4
-        private const val MAX_QUEUE_AGE_NS = 95_000_000L // 95 ms
+        // Zero-delay hard frame-drop: if >= 2 frames pile up or head exceeds 65ms,
+        // drop stale frames immediately and request an on-demand IDR from PC.
+        private const val MAX_QUEUED_FRAMES = 2
+        private const val MAX_QUEUE_AGE_NS = 65_000_000L // 65 ms
         private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
         private const val RECOVER_COOLDOWN_NS = 3_000_000_000L // 3 s
+        private const val IDR_REQUEST_COOLDOWN_NS = 750_000_000L // 750 ms
     }
 
     private data class PendingFrame(
@@ -64,6 +66,7 @@ class H264SurfaceDecoder(
     private var waitingForKeyFrame = true
     private var lastSpsBytes: ByteArray? = null
     private var lastRecoveryNs = 0L
+    private val lastIdrRequestNs = AtomicLong(0L)
 
     // Maps presentationTimeUs -> (enqueuedNs, submittedNs) for accurate decode-time logging
     private val submitTimesNs = ConcurrentHashMap<Long, Long>()
@@ -266,7 +269,7 @@ class H264SurfaceDecoder(
         }
     }
 
-    private fun buildMediaFormat(includeLowLatencyHints: Boolean): MediaFormat {
+    private fun buildMediaFormat(includeLowLatencyHints: Boolean, operatingRate: Int = Short.MAX_VALUE.toInt()): MediaFormat {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Strictly match Windows IntelQsvStreamRunner BT.709 Limited Range (tv, video_full_range_flag=0)
@@ -281,7 +284,7 @@ class H264SurfaceDecoder(
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
             }
         }
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
@@ -290,11 +293,25 @@ class H264SurfaceDecoder(
 
     private fun configureCodecWithFallback(mc: MediaCodec, surface: Surface) {
         try {
-            mc.configure(buildMediaFormat(includeLowLatencyHints = true), surface, null, 0)
-        } catch (e: Throwable) {
-            Log.w(TAG, "Low-latency MediaCodec configure failed (${e.message}), retrying base format")
-            mc.reset()
-            mc.configure(buildMediaFormat(includeLowLatencyHints = false), surface, null, 0)
+            mc.configure(buildMediaFormat(includeLowLatencyHints = true, operatingRate = Short.MAX_VALUE.toInt()), surface, null, 0)
+        } catch (e1: Throwable) {
+            Log.w(TAG, "Max operating-rate low-latency configure failed (${e1.message}), trying 120fps operating-rate")
+            try {
+                mc.reset()
+                mc.configure(buildMediaFormat(includeLowLatencyHints = true, operatingRate = 120), surface, null, 0)
+            } catch (e2: Throwable) {
+                Log.w(TAG, "Low-latency MediaCodec configure failed (${e2.message}), retrying base format")
+                mc.reset()
+                mc.configure(buildMediaFormat(includeLowLatencyHints = false), surface, null, 0)
+            }
+        }
+    }
+
+    private fun maybeRequestIdr(nowNs: Long) {
+        val prev = lastIdrRequestNs.get()
+        if ((nowNs - prev) < IDR_REQUEST_COOLDOWN_NS) return
+        if (lastIdrRequestNs.compareAndSet(prev, nowNs)) {
+            onRequestIdr?.invoke()
         }
     }
 
@@ -309,6 +326,8 @@ class H264SurfaceDecoder(
         val isKey = spsBytes != null || containsSpsOrIdr(data)
         val nowNs = System.nanoTime()
         var needsSpsReconfigure = false
+
+        var shouldRequestIdr = false
 
         synchronized(queueLock) {
             if (disposed.get() || failed.get()) return
@@ -332,26 +351,31 @@ class H264SurfaceDecoder(
             } else {
                 if (waitingForKeyFrame) {
                     droppedCount++
-                    return
+                    shouldRequestIdr = true
+                } else {
+                    val head = pendingFrames.peekFirst()
+                    val staleHead = head != null && (nowNs - head.enqueuedNs) > MAX_QUEUE_AGE_NS
+                    if (pendingFrames.size >= MAX_QUEUED_FRAMES || staleHead) {
+                        // Hard frame-drop (>= 2 frames or > 65ms stale): purge backlog & request fresh IDR!
+                        droppedCount += pendingFrames.size + 1
+                        pendingFrames.clear()
+                        waitingForKeyFrame = true
+                        shouldRequestIdr = true
+                    } else {
+                        pendingFrames.addLast(PendingFrame(data, false, nowNs))
+                    }
                 }
-
-                val head = pendingFrames.peekFirst()
-                val staleHead = head != null && (nowNs - head.enqueuedNs) > MAX_QUEUE_AGE_NS
-                if (pendingFrames.size >= MAX_QUEUED_FRAMES || staleHead) {
-                    // Keep queue ultra-low-latency: drop stale P-frames cleanly and resync on next IDR
-                    droppedCount += pendingFrames.size + 1
-                    pendingFrames.clear()
-                    waitingForKeyFrame = true
-                    return
-                }
-
-                pendingFrames.addLast(PendingFrame(data, false, nowNs))
             }
 
-            if (!needsSpsReconfigure && !reconfiguring.get()) {
+            if (!shouldRequestIdr && !needsSpsReconfigure && !reconfiguring.get()) {
                 val mc = codec ?: return
                 drainPendingToInputBuffersLocked(mc)
             }
+        }
+
+        if (shouldRequestIdr) {
+            maybeRequestIdr(nowNs)
+            return
         }
 
         if (needsSpsReconfigure) {
