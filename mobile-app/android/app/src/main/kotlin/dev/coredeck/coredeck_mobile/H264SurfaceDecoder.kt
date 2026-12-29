@@ -40,10 +40,13 @@ class H264SurfaceDecoder(
 ) {
     companion object {
         private const val TAG = "CoreDeckH264"
-        // Zero-delay hard frame-drop: if >= 2 frames pile up or head exceeds 65ms,
-        // drop stale frames immediately and request an on-demand IDR from PC.
-        private const val MAX_QUEUED_FRAMES = 2
-        private const val MAX_QUEUE_AGE_NS = 65_000_000L // 65 ms
+        // Burst-tolerant low-latency queue: absorbs 3-frame Wi-Fi A-MPDU micro-bursts
+        // without falsely entering waitingForKeyFrame (which causes 1-2s freezes since FFmpeg
+        // CLI cannot emit mid-stream instant IDRs), while still hard-resyncing on true stalls.
+        const val MAX_QUEUED_FRAMES = 3
+        private const val HARD_RESYNC_FRAMES = 6
+        private const val MAX_QUEUE_AGE_NS = 85_000_000L // 85 ms soft age
+        private const val HARD_RESYNC_AGE_NS = 180_000_000L // 180 ms genuine stall
         private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
         private const val RECOVER_COOLDOWN_NS = 3_000_000_000L // 3 s
         private const val IDR_REQUEST_COOLDOWN_NS = 750_000_000L // 750 ms
@@ -67,6 +70,7 @@ class H264SurfaceDecoder(
     private var lastSpsBytes: ByteArray? = null
     private var lastRecoveryNs = 0L
     private val lastIdrRequestNs = AtomicLong(0L)
+    private val rxBytesWindow = AtomicLong(0L)
 
     // Maps presentationTimeUs -> (enqueuedNs, submittedNs) for accurate decode-time logging
     private val submitTimesNs = ConcurrentHashMap<Long, Long>()
@@ -145,7 +149,15 @@ class H264SurfaceDecoder(
                     (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
 
                 try {
-                    mcRef.releaseOutputBuffer(index, shouldRender)
+                    if (shouldRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        try {
+                            mcRef.releaseOutputBuffer(index, System.nanoTime())
+                        } catch (_: Throwable) {
+                            mcRef.releaseOutputBuffer(index, true)
+                        }
+                    } else {
+                        mcRef.releaseOutputBuffer(index, shouldRender)
+                    }
                 } catch (_: Throwable) {
                     attemptInPlaceRecoveryOrFail("releaseOutputBuffer failed")
                     return
@@ -269,7 +281,12 @@ class H264SurfaceDecoder(
         }
     }
 
-    private fun buildMediaFormat(includeLowLatencyHints: Boolean, operatingRate: Int = Short.MAX_VALUE.toInt()): MediaFormat {
+    private fun buildMediaFormat(
+        includeLowLatencyHints: Boolean,
+        operatingRate: Int = Short.MAX_VALUE.toInt(),
+        isMtkCodec: Boolean = false,
+        includeMtkVendorKeys: Boolean = false,
+    ): MediaFormat {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Strictly match Windows IntelQsvStreamRunner BT.709 Limited Range (tv, video_full_range_flag=0)
@@ -286,12 +303,38 @@ class H264SurfaceDecoder(
                 format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
                 format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
             }
+            if (isMtkCodec && includeMtkVendorKeys) {
+                try { format.setInteger("vendor.mtk-codec2.low-latency-mode", 1) } catch (_: Throwable) {}
+                try { format.setInteger("vendor.low-latency.enable", 1) } catch (_: Throwable) {}
+            }
         }
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
         return format
     }
 
     private fun configureCodecWithFallback(mc: MediaCodec, surface: Surface) {
+        val codecName = try { mc.name } catch (_: Throwable) { "" }
+        val isMtk = codecName.lowercase().startsWith("c2.mtk")
+        if (isMtk) {
+            try {
+                mc.configure(
+                    buildMediaFormat(
+                        includeLowLatencyHints = true,
+                        operatingRate = Short.MAX_VALUE.toInt(),
+                        isMtkCodec = true,
+                        includeMtkVendorKeys = true,
+                    ),
+                    surface,
+                    null,
+                    0,
+                )
+                Log.i(TAG, "Configured MediaTek decoder ($codecName) with vendor low-latency hints")
+                return
+            } catch (e0: Throwable) {
+                Log.w(TAG, "MediaTek vendor low-latency configure failed ($codecName: ${e0.message}), falling back")
+                try { mc.reset() } catch (_: Throwable) {}
+            }
+        }
         try {
             mc.configure(buildMediaFormat(includeLowLatencyHints = true, operatingRate = Short.MAX_VALUE.toInt()), surface, null, 0)
         } catch (e1: Throwable) {
@@ -304,6 +347,12 @@ class H264SurfaceDecoder(
                 mc.reset()
                 mc.configure(buildMediaFormat(includeLowLatencyHints = false), surface, null, 0)
             }
+        }
+    }
+
+    fun recordRxBytes(byteCount: Int) {
+        if (byteCount > 0) {
+            rxBytesWindow.addAndGet(byteCount.toLong())
         }
     }
 
@@ -354,14 +403,35 @@ class H264SurfaceDecoder(
                     shouldRequestIdr = true
                 } else {
                     val head = pendingFrames.peekFirst()
-                    val staleHead = head != null && (nowNs - head.enqueuedNs) > MAX_QUEUE_AGE_NS
-                    if (pendingFrames.size >= MAX_QUEUED_FRAMES || staleHead) {
-                        // Hard frame-drop (>= 2 frames or > 65ms stale): purge backlog & request fresh IDR!
+                    val headAgeNs = if (head != null) (nowNs - head.enqueuedNs) else 0L
+                    val genuineStall = pendingFrames.size >= HARD_RESYNC_FRAMES || headAgeNs > HARD_RESYNC_AGE_NS
+                    if (genuineStall) {
+                        // Genuine stall (> 180ms or >= 6 frames): resync cleanly on next IDR (<= 500ms with -g 15/30)
                         droppedCount += pendingFrames.size + 1
                         pendingFrames.clear()
                         waitingForKeyFrame = true
                         shouldRequestIdr = true
+                    } else if (pendingFrames.size >= MAX_QUEUED_FRAMES && headAgeNs > MAX_QUEUE_AGE_NS) {
+                        // Soft burst (> 3 frames & > 85ms): jump to any queued keyframe first without freezing
+                        var droppedToKey = false
+                        while (pendingFrames.size > 1) {
+                            val peek = pendingFrames.peekFirst()
+                            if (peek != null && peek.isKeyFrame) {
+                                droppedToKey = true
+                                break
+                            }
+                            pendingFrames.removeFirst()
+                            droppedCount++
+                        }
+                        if (!droppedToKey && pendingFrames.size >= MAX_QUEUED_FRAMES) {
+                            // Keep feeding P-frames without triggering waitingForKeyFrame freeze unless stall persists
+                            pendingFrames.addLast(PendingFrame(data, false, nowNs))
+                            shouldRequestIdr = true
+                        } else {
+                            pendingFrames.addLast(PendingFrame(data, false, nowNs))
+                        }
                     } else {
+                        // Normal Wi-Fi micro-burst (<= 3 frames): keep continuous P-frame decode (zero freeze!)
                         pendingFrames.addLast(PendingFrame(data, false, nowNs))
                     }
                 }
@@ -441,6 +511,7 @@ class H264SurfaceDecoder(
         )
 
         val qDepth = synchronized(queueLock) { pendingFrames.size }
+        val rxBytes = rxBytesWindow.getAndSet(0L)
         onStats?.invoke(
             mapOf(
                 "decodedFps" to Math.round(fps * 10.0) / 10.0,
@@ -448,6 +519,7 @@ class H264SurfaceDecoder(
                 "avgQueueMs" to Math.round(avgQueueMs * 10.0) / 10.0,
                 "droppedFrames" to dropped,
                 "queueDepth" to qDepth,
+                "rxBytes" to rxBytes,
             ),
         )
 

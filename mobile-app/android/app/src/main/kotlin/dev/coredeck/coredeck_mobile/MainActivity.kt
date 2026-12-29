@@ -47,6 +47,12 @@ class MainActivity : FlutterActivity() {
 
     @Volatile
     private var activeDecoder: H264SurfaceDecoder? = null
+    @Volatile
+    private var nativeDisplayWs: NativeDisplayWsClient? = null
+    private val nativePreDecoderLock = Any()
+    private val nativePreDecoderFrames = ArrayDeque<ByteArray>(6)
+    @Volatile
+    private var nativeFirstFrameNotified: Boolean = false
     private val musicAudioPlayer = PcmAudioPlayer(useTransientAudioFocus = false)
     private val naraAudioPlayer = PcmAudioPlayer(useTransientAudioFocus = true)
     @Volatile
@@ -116,6 +122,7 @@ class MainActivity : FlutterActivity() {
                 if (len > 0) {
                     val bytes = ByteArray(len)
                     message.get(bytes)
+                    decoder.recordRxBytes(len)
                     decoder.enqueueFrame(bytes)
                 }
             }
@@ -196,10 +203,106 @@ class MainActivity : FlutterActivity() {
                     )
                     if (decoder.start()) {
                         activeDecoder = decoder
+                        // Drain any pre-buffered native WS H.264 frames directly into MediaCodec
+                        val buffered = synchronized(nativePreDecoderLock) {
+                            val list = ArrayList(nativePreDecoderFrames)
+                            nativePreDecoderFrames.clear()
+                            list
+                        }
+                        for (frame in buffered) {
+                            decoder.recordRxBytes(frame.size)
+                            decoder.enqueueFrame(frame)
+                        }
                         result.success(decoder.textureId)
                     } else {
                         result.error("CODEC_INIT_FAILED", "MediaCodec H.264 init failed", null)
                     }
+                }
+
+                "displayStreamStart" -> {
+                    val url = call.argument<String>("url")?.trim() ?: ""
+                    @Suppress("UNCHECKED_CAST")
+                    val rawHeaders = call.argument<Map<String, Any?>>("headers") ?: emptyMap()
+                    if (url.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val headerMap = HashMap<String, String>(rawHeaders.size)
+                    for ((k, v) in rawHeaders) {
+                        if (v != null) headerMap[k] = v.toString()
+                    }
+                    nativeDisplayWs?.stop(notify = false)
+                    nativeDisplayWs = null
+                    synchronized(nativePreDecoderLock) {
+                        nativePreDecoderFrames.clear()
+                    }
+                    nativeFirstFrameNotified = false
+
+                    val client = NativeDisplayWsClient(
+                        wsUrl = url,
+                        headers = headerMap,
+                        onH264Frame = { bytes ->
+                            val dec = activeDecoder
+                            if (dec != null) {
+                                dec.recordRxBytes(bytes.size)
+                                dec.enqueueFrame(bytes)
+                                if (!nativeFirstFrameNotified) {
+                                    nativeFirstFrameNotified = true
+                                    runOnUiThread {
+                                        channel.invokeMethod("displayStreamFirstFrame", null)
+                                    }
+                                }
+                            } else {
+                                synchronized(nativePreDecoderLock) {
+                                    if (nativePreDecoderFrames.size >= 4) {
+                                        nativePreDecoderFrames.removeFirst()
+                                    }
+                                    nativePreDecoderFrames.addLast(bytes)
+                                }
+                            }
+                        },
+                        onJpegFrame = { bytes ->
+                            runOnUiThread {
+                                channel.invokeMethod("displayStreamJpeg", bytes)
+                            }
+                        },
+                        onTextFrame = { text ->
+                            runOnUiThread {
+                                channel.invokeMethod("displayStreamText", text)
+                            }
+                        },
+                        onClosed = { reason ->
+                            runOnUiThread {
+                                channel.invokeMethod("displayStreamClosed", reason)
+                            }
+                        },
+                    )
+                    Thread({
+                        val ok = client.connect()
+                        if (ok) {
+                            nativeDisplayWs = client
+                        }
+                        runOnUiThread {
+                            result.success(ok)
+                        }
+                    }, "CoreDeck-NativeWsConnect").start()
+                }
+
+                "displayStreamSendText" -> {
+                    val text = call.argument<String>("text") ?: ""
+                    val wsClient = nativeDisplayWs
+                    val ok = wsClient != null && text.isNotEmpty() && wsClient.sendText(text)
+                    result.success(ok)
+                }
+
+                "displayStreamStop" -> {
+                    nativeDisplayWs?.stop(notify = false)
+                    nativeDisplayWs = null
+                    synchronized(nativePreDecoderLock) {
+                        nativePreDecoderFrames.clear()
+                    }
+                    nativeFirstFrameNotified = false
+                    result.success(true)
                 }
 
                 "h264Decode" -> {
@@ -748,6 +851,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        nativeDisplayWs?.stop(notify = false)
+        nativeDisplayWs = null
         try {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } catch (_: Exception) {}

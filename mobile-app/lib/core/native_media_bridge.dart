@@ -18,6 +18,10 @@ class NativeMediaBridge {
   static VoidCallback? _onDecodeError;
   static void Function(Map<String, dynamic> stats)? _onDecodeStats;
   static VoidCallback? _onRequestIdr;
+  static void Function(String text)? _onDisplayStreamText;
+  static void Function(Uint8List jpegBytes)? _onDisplayStreamJpeg;
+  static VoidCallback? _onDisplayStreamFirstFrame;
+  static void Function(String reason)? _onDisplayStreamClosed;
   static VoidCallback? _onNaraTtsDone;
   static void Function(String sharedText)? _onSharedTextReceived;
   static void Function(Uint8List pcmBytes)? _onMicPcmChunk;
@@ -36,6 +40,14 @@ class NativeMediaBridge {
         _onDecodeStats?.call(map);
       } else if (call.method == 'h264RequestIdr') {
         _onRequestIdr?.call();
+      } else if (call.method == 'displayStreamText' && call.arguments is String) {
+        _onDisplayStreamText?.call(call.arguments as String);
+      } else if (call.method == 'displayStreamJpeg' && call.arguments is Uint8List) {
+        _onDisplayStreamJpeg?.call(call.arguments as Uint8List);
+      } else if (call.method == 'displayStreamFirstFrame') {
+        _onDisplayStreamFirstFrame?.call();
+      } else if (call.method == 'displayStreamClosed') {
+        _onDisplayStreamClosed?.call((call.arguments ?? 'closed').toString());
       } else if (call.method == 'naraTtsDone') {
         _onNaraTtsDone?.call();
       } else if (call.method == 'sharedTextReceived' && call.arguments is String) {
@@ -128,6 +140,53 @@ class NativeMediaBridge {
   static Future<void> decodeH264Frame(Uint8List bytes) async {
     try {
       await _h264FrameChannel.send(ByteData.sublistView(bytes));
+    } catch (_) {}
+  }
+
+  static void setDisplayStreamCallbacks({
+    void Function(String text)? onText,
+    void Function(Uint8List jpegBytes)? onJpeg,
+    VoidCallback? onFirstFrame,
+    void Function(String reason)? onClosed,
+  }) {
+    _ensureHandler();
+    _onDisplayStreamText = onText;
+    _onDisplayStreamJpeg = onJpeg;
+    _onDisplayStreamFirstFrame = onFirstFrame;
+    _onDisplayStreamClosed = onClosed;
+  }
+
+  /// Starts native Kotlin TCP_NODELAY WebSocket directly feeding `H264SurfaceDecoder`
+  /// on an `URGENT_DISPLAY` thread (zero Dart isolate / Flutter UI thread hops for H.264 frames).
+  static Future<bool> startNativeDisplayStream({
+    required String url,
+    required Map<String, String> headers,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('displayStreamStart', {
+        'url': url,
+        'headers': headers,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> sendNativeDisplayStreamText(String text) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('displayStreamSendText', {
+        'text': text,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopNativeDisplayStream() async {
+    try {
+      await _channel.invokeMethod<bool>('displayStreamStop');
     } catch (_) {}
   }
 
