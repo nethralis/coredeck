@@ -160,9 +160,8 @@ public static class IntelQsvStreamRunner
         StreamEncodingProfile EncodingProfile);
 
     /// <summary>
-    /// Dynamically steps down stream resolution, FPS, and bitrate when client RTT exceeds 35ms
-    /// (e.g. Tailscale 4G/5G WAN gaming: 720p, 2500-4000 kbps), while strictly preserving
-    /// normal LAN and USB Turbo profiles when rttMs <= 35.
+    /// Auto dynamic RTT step-down is disabled: strictly locks resolution, FPS, and bitrate
+    /// to the user's selected profile regardless of transient ping spikes.
     /// </summary>
     public static DynamicRttStreamProfile ResolveDynamicRttProfile(
         int rttMs,
@@ -178,55 +177,15 @@ public static class IntelQsvStreamRunner
         var clampedFps = Math.Clamp(requestedFps, 15, 60);
         var safeRtt = Math.Max(0, rttMs);
 
-        if (safeRtt <= 35)
-        {
-            var baseProfile = ResolveEncodingProfile(clampedFps, requestedBitrateKbps, normTransport, turboNvenc);
-            return new DynamicRttStreamProfile(
-                RttMs: safeRtt,
-                TargetMaxWidth: clampedWidth,
-                TargetFps: baseProfile.Fps,
-                TargetBitrateKbps: baseProfile.BitrateKbps,
-                IsSteppedDown: false,
-                Tier: normTransport == TransportUsb ? "usb_direct" : "lan_low_latency",
-                EncodingProfile: baseProfile);
-        }
-
-        // WAN / Tailscale high-RTT smooth step-down (720p max, 2500-4000 kbps)
-        int targetWidth = Math.Min(clampedWidth, 1280);
-        if (targetWidth % 2 != 0) targetWidth--;
-
-        int targetFps;
-        int targetBitrate;
-        string tier;
-
-        if (safeRtt <= 80)
-        {
-            targetFps = Math.Min(clampedFps, 30);
-            targetBitrate = Math.Clamp(Math.Min(requestedBitrateKbps, 4000), 2500, 4000);
-            tier = "wan_balanced";
-        }
-        else if (safeRtt <= 140)
-        {
-            targetFps = Math.Min(clampedFps, 30);
-            targetBitrate = Math.Clamp(Math.Min(requestedBitrateKbps, 3000), 2500, 3000);
-            tier = "wan_congested";
-        }
-        else
-        {
-            targetFps = Math.Min(clampedFps, 24);
-            targetBitrate = 2500;
-            tier = "wan_resilient";
-        }
-
-        var wanProfile = ResolveEncodingProfile(targetFps, targetBitrate, TransportLan, turboNvenc: false);
+        var baseProfile = ResolveEncodingProfile(clampedFps, requestedBitrateKbps, normTransport, turboNvenc);
         return new DynamicRttStreamProfile(
             RttMs: safeRtt,
-            TargetMaxWidth: targetWidth,
-            TargetFps: wanProfile.Fps,
-            TargetBitrateKbps: wanProfile.BitrateKbps,
-            IsSteppedDown: true,
-            Tier: tier,
-            EncodingProfile: wanProfile);
+            TargetMaxWidth: clampedWidth,
+            TargetFps: baseProfile.Fps,
+            TargetBitrateKbps: baseProfile.BitrateKbps,
+            IsSteppedDown: false,
+            Tier: "locked_user_profile",
+            EncodingProfile: baseProfile);
     }
 
     public static string GetFfmpegRuntimeLogPath() =>

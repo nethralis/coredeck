@@ -719,14 +719,6 @@ public sealed class MediaModuleRouter
             var stateGate = new object();
             var displaySwitchCts = new CancellationTokenSource();
             ulong lastHash = 0;
-            int baseMaxWidth = maxWidth;
-            int baseFps = fps;
-            int baseBitrateKbps = bitrateKbps;
-            int activeMaxWidth = maxWidth;
-            int activeFps = fps;
-            int activeBitrateKbps = bitrateKbps;
-            string currentRttTier = "normal";
-            long lastRttSwitchTicks = 0;
 
             // Dedicated 4-byte dual-motor rumble feedback channel (non-blocking from ViGEm callback)
             var rumbleChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(2)
@@ -808,9 +800,9 @@ public sealed class MediaModuleRouter
                 lock (stateGate)
                 {
                     currentDisplay = displayIndex;
-                    currentWidth = activeMaxWidth;
-                    currentFps = activeFps;
-                    currentBitrate = activeBitrateKbps;
+                    currentWidth = maxWidth;
+                    currentFps = fps;
+                    currentBitrate = bitrateKbps;
                     currentQuality = quality;
                     switchToken = displaySwitchCts.Token;
                 }
@@ -1232,39 +1224,10 @@ public sealed class MediaModuleRouter
                             rumbleSupported = gpStatus.RumbleSupported
                         }), linkedCts.Token);
                     }
-                    else if (type == "client_rtt" && root.TryGetProperty("rttMs", out var rttEl) && rttEl.TryGetInt32(out var rttMs))
+                    else if (type == "client_rtt")
                     {
-                        var dyn = IntelQsvStreamRunner.ResolveDynamicRttProfile(
-                            rttMs,
-                            baseFps,
-                            baseBitrateKbps,
-                            transportMode,
-                            wantTurboNvenc,
-                            baseMaxWidth);
-                        CancellationTokenSource? oldCts = null;
-                        var nowTicks = Stopwatch.GetTimestamp();
-                        lock (stateGate)
-                        {
-                            var elapsedSinceSwitchSec = lastRttSwitchTicks == 0
-                                ? 999.0
-                                : Stopwatch.GetElapsedTime(lastRttSwitchTicks, nowTicks).TotalSeconds;
-                            if (!string.Equals(dyn.Tier, currentRttTier, StringComparison.Ordinal) &&
-                                elapsedSinceSwitchSec >= 5.0)
-                            {
-                                currentRttTier = dyn.Tier;
-                                activeMaxWidth = dyn.TargetMaxWidth;
-                                activeFps = dyn.TargetFps;
-                                activeBitrateKbps = dyn.TargetBitrateKbps;
-                                lastRttSwitchTicks = nowTicks;
-                                oldCts = displaySwitchCts;
-                                displaySwitchCts = new CancellationTokenSource();
-                            }
-                        }
-                        if (oldCts is not null)
-                        {
-                            h264Queue.ResetForStreamTransition();
-                            try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
-                        }
+                        // Auto dynamic RTT step-down is permanently disabled:
+                        // strictly lock resolution/FPS/bitrate to user's selection and never restart FFmpeg on ping spikes.
                     }
                     else if (type == "request_idr")
                     {
