@@ -20,6 +20,8 @@ class PhoneMicController extends ChangeNotifier {
   bool _active = false;
   bool _connecting = false;
   double _level = 0.0;
+  double _diagnosticLevel = 0.0;
+  double _diagnosticDb = -60.0;
   String _deviceName = 'Default / VB-Cable';
   bool _vbCableDetected = false;
   bool _cableInputDetected = false;
@@ -44,6 +46,8 @@ class PhoneMicController extends ChangeNotifier {
   bool get isActive => _active;
   bool get isConnecting => _connecting;
   double get level => _level;
+  double get diagnosticLevel => _diagnosticLevel;
+  double get diagnosticDb => _diagnosticDb;
   String get deviceName => _deviceName;
   bool get vbCableDetected => _vbCableDetected;
   bool get cableInputDetected => _cableInputDetected;
@@ -141,6 +145,49 @@ class PhoneMicController extends ChangeNotifier {
         changed = true;
       }
       if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Polls `/api/v1/media/mic/diagnostic` on demand while Settings Live Mic Diagnostic is open
+  /// (0% idle CPU when Settings is closed).
+  Future<void> pollLiveDiagnostic() async {
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    final creds = connectionManager.credentials;
+    if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
+      return;
+    }
+    try {
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/media/mic/diagnostic',
+        creds: creds,
+      );
+      if (json.containsKey('vbCableDetected')) {
+        _vbCableDetected = json['vbCableDetected'] == true;
+      }
+      if (json.containsKey('cableInputDetected')) {
+        _cableInputDetected = json['cableInputDetected'] == true;
+      }
+      if (json.containsKey('cableOutputDetected')) {
+        _cableOutputDetected = json['cableOutputDetected'] == true;
+      }
+      if (json.containsKey('autoSwitchedDefaultMic')) {
+        _autoSwitchedDefaultMic = json['autoSwitchedDefaultMic'] == true;
+      }
+      if (json.containsKey('loopbackEnabled')) {
+        _loopbackEnabled = json['loopbackEnabled'] == true;
+      }
+      final cap = json['activeDefaultCaptureDevice']?.toString().trim();
+      _activeDefaultCaptureDevice = (cap != null && cap.isNotEmpty) ? cap : null;
+      final prevCap = json['previousDefaultCaptureDevice']?.toString().trim();
+      _previousDefaultCaptureDevice = (prevCap != null && prevCap.isNotEmpty) ? prevCap : null;
+      final msg = json['statusMessage']?.toString().trim();
+      if (msg != null && msg.isNotEmpty) _statusMessage = msg;
+      final rawLvl = json['liveLevel'];
+      final rawDb = json['liveDb'];
+      _diagnosticLevel = rawLvl is num ? rawLvl.toDouble().clamp(0.0, 1.0) : 0.0;
+      _diagnosticDb = rawDb is num ? rawDb.toDouble().clamp(-60.0, 0.0) : -60.0;
+      notifyListeners();
     } catch (_) {}
   }
 

@@ -270,6 +270,7 @@ class _DeckScreenState extends State<DeckScreen> {
       MaterialPageRoute(
         builder: (_) => PcCameraScreen(
           connectionManager: widget.connectionManager,
+          phoneMicController: widget.phoneMicController,
         ),
       ),
     );

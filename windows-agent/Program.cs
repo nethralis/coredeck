@@ -221,6 +221,32 @@ internal static class Program
                     message = res.Message,
                     error = res.Error
                 };
+            },
+            getSystemStatus: () =>
+            {
+                // Strictly D3cold-safe (never wakes GTX 1650 Ti): capture CPU/RAM/Battery without polling dGPU,
+                // and immediately release sensor handles if Monitor is paused!
+                var snap = telemetryService.Capture(includeGpu: false);
+                if (monitorEngine.GetStatus().IsPaused)
+                {
+                    telemetryService.EnsureClosed();
+                }
+                return Task.FromResult<object>(new
+                {
+                    ok = true,
+                    cpuLoadPercent = snap.CpuLoadPercent,
+                    cpuTempC = snap.CpuTempC,
+                    gpuPolled = false,
+                    dgpuState = "D3cold (sleeping)",
+                    gpuTempC = snap.GpuTempC,
+                    gpuLoadPercent = snap.GpuLoadPercent,
+                    ramUsedGb = snap.RamUsedGb,
+                    ramTotalGb = snap.RamTotalGb,
+                    ramUsedPercent = snap.RamUsedPercent,
+                    batteryPercent = snap.BatteryPercent,
+                    isAcPlugged = snap.IsAcPlugged,
+                    isCharging = snap.IsCharging
+                });
             });
         deckRouter.AttachNaraLiveProxy(naraLiveProxy);
 

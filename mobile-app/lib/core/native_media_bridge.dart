@@ -310,4 +310,32 @@ class NativeMediaBridge {
       await _channel.invokeMethod<bool>('wakeWordStop');
     } catch (_) {}
   }
+
+  /// Requests Android 13+ POST_NOTIFICATIONS runtime permission gracefully.
+  static Future<bool> requestNotificationPermission() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('requestNotificationPermission');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Displays a local Android system notification (used by `watch_done` when a PC process/build finishes).
+  static Future<bool> showLocalNotification({
+    required String title,
+    required String body,
+    int id = 5182,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('showLocalNotification', {
+        'title': title,
+        'body': body,
+        'id': id,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
 }

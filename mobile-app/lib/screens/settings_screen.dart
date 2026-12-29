@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -51,8 +52,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.18.1';
-  static const String _appBuildLabel = 'v0.18.1 (build 34)';
+  static const String _appVersion = '0.18.2';
+  static const String _appBuildLabel = 'v0.18.2 (build 35)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
 
@@ -925,13 +926,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                         segments: const [
                           ButtonSegment(
                             value: NaraInputMode.holdToTalk,
-                            icon: Icon(Icons.touch_app_rounded, size: 16),
-                            label: Text('Hold-to-Talk'),
+                            icon: Icon(Icons.touch_app_rounded, size: 15),
+                            label: Text('Hold'),
+                          ),
+                          ButtonSegment(
+                            value: NaraInputMode.handsFree,
+                            icon: Icon(Icons.hearing_rounded, size: 15),
+                            label: Text('Hands-Free'),
                           ),
                           ButtonSegment(
                             value: NaraInputMode.tapToToggle,
-                            icon: Icon(Icons.mic_rounded, size: 16),
-                            label: Text('Tap-to-Toggle'),
+                            icon: Icon(Icons.mic_rounded, size: 15),
+                            label: Text('Tap'),
                           ),
                         ],
                         selected: {jarvis.inputMode},
@@ -943,11 +949,177 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      jarvis.isHoldToTalk
-                          ? 'Tahan orb untuk bicara, lepas untuk kirim.'
-                          : 'Tap orb sekali untuk mulai, tap lagi untuk kirim.',
+                      jarvis.isHandsFreeMode
+                          ? 'Auto dB Gate: mulai dengar otomatis saat suara melewati ambang dB.'
+                          : (jarvis.isHoldToTalk
+                              ? 'Tahan orb untuk bicara, lepas untuk kirim.'
+                              : 'Tap orb sekali untuk mulai, tap lagi untuk kirim.'),
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
+                    if (jarvis.isHandsFreeMode) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.04),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: hairline),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  jarvis.handsFreeQuickMuted
+                                      ? Icons.mic_off_rounded
+                                      : (jarvis.isHandsFreeGateOpen
+                                          ? Icons.graphic_eq_rounded
+                                          : Icons.hearing_rounded),
+                                  size: 15,
+                                  color: jarvis.handsFreeQuickMuted
+                                      ? const Color(0xFFF59E0B)
+                                      : (jarvis.isHandsFreeGateOpen
+                                          ? const Color(0xFF10B981)
+                                          : accent),
+                                ),
+                                const SizedBox(width: 6),
+                                const Expanded(
+                                  child: Text(
+                                    'Auto dB Gate',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '${jarvis.liveMicDb.toStringAsFixed(1)} dB',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFamily: 'monospace',
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                    color: jarvis.liveMicDb >= jarvis.handsFreeThresholdDb
+                                        ? const Color(0xFF10B981)
+                                        : muted,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    jarvis.setHandsFreeQuickMuted(!jarvis.handsFreeQuickMuted);
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: jarvis.handsFreeQuickMuted
+                                          ? const Color(0xFFF59E0B).withValues(alpha: 0.18)
+                                          : Colors.white.withValues(alpha: 0.07),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: jarvis.handsFreeQuickMuted
+                                            ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                            : hairline,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      jarvis.handsFreeQuickMuted ? 'Muted' : 'Mute Cepat',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: jarvis.handsFreeQuickMuted
+                                            ? const Color(0xFFF59E0B)
+                                            : muted,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            // Live dB meter bar with threshold marker
+                            LayoutBuilder(
+                              builder: (ctx, box) {
+                                final barW = box.maxWidth;
+                                final meterFrac =
+                                    JarvisController.dbToMeterFraction(jarvis.liveMicDb);
+                                final threshFrac = JarvisController.dbToMeterFraction(
+                                  jarvis.handsFreeThresholdDb,
+                                );
+                                final aboveGate =
+                                    jarvis.liveMicDb >= jarvis.handsFreeThresholdDb &&
+                                    !jarvis.handsFreeQuickMuted;
+                                return SizedBox(
+                                  height: 12,
+                                  child: Stack(
+                                    alignment: Alignment.centerLeft,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(999),
+                                        child: Container(
+                                          height: 8,
+                                          width: barW,
+                                          color: hairline,
+                                          alignment: Alignment.centerLeft,
+                                          child: AnimatedContainer(
+                                            duration: const Duration(milliseconds: 90),
+                                            width: (barW * meterFrac).clamp(4.0, barW),
+                                            decoration: BoxDecoration(
+                                              color: aboveGate
+                                                  ? const Color(0xFF10B981)
+                                                  : accent.withValues(alpha: 0.65),
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        left: (barW * threshFrac - 1.5).clamp(0.0, barW - 3.0),
+                                        child: Container(
+                                          width: 3,
+                                          height: 12,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFF59E0B),
+                                            borderRadius: BorderRadius.circular(2),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                            _TabSliderRow(
+                              label: 'Ambang dB Gate',
+                              valueLabel: '${jarvis.handsFreeThresholdDb.round()} dB',
+                              value: jarvis.handsFreeThresholdDb,
+                              min: JarvisController.minHandsFreeDb,
+                              max: JarvisController.maxHandsFreeDb,
+                              divisions: 40,
+                              accent: accent,
+                              muted: muted,
+                              onChanged: (v) => jarvis.setHandsFreeThresholdDb(v),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Catatan: pakai Mute Cepat saat speaker PC nyala kencang biar suara speaker nggak memicu Hands-Free.',
+                              style: TextStyle(
+                                fontSize: 11,
+                                height: 1.38,
+                                color: const Color(0xFFF59E0B).withValues(alpha: 0.88),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Text(
                       'Bahasa pengenalan suara',
@@ -1146,13 +1318,12 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
         ),
 
-        // 2. Phone Mic & VB-Cable Status (clear alert when VB-Cable is not installed)
+        // 2. Live Mic Diagnostic (VB-Cable status, active Windows default mic, live volume meter)
         if (widget.phoneMicController != null) ...[
           const SizedBox(height: 20),
-          _SettingsSectionTitle(title: 'Phone Mic & VB-Cable', muted: muted),
+          _SettingsSectionTitle(title: 'Live Mic Diagnostic', muted: muted),
           const SizedBox(height: 10),
-          _buildPhoneMicStatusCard(
-            context,
+          _LiveMicDiagnosticCard(
             mic: widget.phoneMicController!,
             online: widget.connectionManager.status.isOnline,
             accent: accent,
@@ -1283,125 +1454,281 @@ class _SettingsScreenState extends State<SettingsScreen>
       ],
     );
   }
+}
 
-  Widget _buildPhoneMicStatusCard(
-    BuildContext context, {
-    required PhoneMicController mic,
-    required bool online,
-    required Color accent,
-    required Color muted,
-    required Color hairline,
-  }) {
+/// Live Mic Diagnostic card in Settings (0% idle CPU when Settings is closed):
+/// polls `/api/v1/media/mic/diagnostic` every 400ms while mounted & online to render
+/// VB-Cable status, active Windows default recording mic, live volume meter bar + dB,
+/// and quick Phone-as-Mic toggle test.
+class _LiveMicDiagnosticCard extends StatefulWidget {
+  final PhoneMicController mic;
+  final bool online;
+  final Color accent;
+  final Color muted;
+  final Color hairline;
+
+  const _LiveMicDiagnosticCard({
+    required this.mic,
+    required this.online,
+    required this.accent,
+    required this.muted,
+    required this.hairline,
+  });
+
+  @override
+  State<_LiveMicDiagnosticCard> createState() => _LiveMicDiagnosticCardState();
+}
+
+class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.online) {
+      unawaited(widget.mic.pollLiveDiagnostic());
+      _startPolling();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveMicDiagnosticCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.online && !oldWidget.online) {
+      unawaited(widget.mic.pollLiveDiagnostic());
+      _startPolling();
+    } else if (!widget.online && oldWidget.online) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 420), (_) {
+      if (mounted && widget.online) {
+        unawaited(widget.mic.pollLiveDiagnostic());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mic = widget.mic;
+    final online = widget.online;
+    final accent = widget.accent;
+    final muted = widget.muted;
+    final hairline = widget.hairline;
     const amber = Color(0xFFF59E0B);
     const emerald = Color(0xFF10B981);
-    final vbOk = mic.vbCableDetected;
-    final badgeColor = !online ? muted : (vbOk ? emerald : amber);
-    final badgeText = !online
-        ? 'PC Offline'
-        : (vbOk ? 'VB-Cable Siap' : 'VB-Cable Belum Terpasang');
 
-    return GlassSurface(
-      enableBlur: false,
-      borderRadius: BorderRadius.circular(20),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return AnimatedBuilder(
+      animation: mic,
+      builder: (context, _) {
+        final vbOk = mic.vbCableDetected;
+        final badgeColor = !online ? muted : (vbOk ? emerald : amber);
+        final badgeText = !online
+            ? 'PC Offline'
+            : (vbOk ? 'VB-Cable Siap' : 'VB-Cable Belum Terpasang');
+        final liveLevel = online
+            ? (mic.isActive
+                ? (mic.level > mic.diagnosticLevel ? mic.level : mic.diagnosticLevel)
+                : mic.diagnosticLevel)
+            : 0.0;
+        final liveDb = online ? mic.diagnosticDb : -60.0;
+        final meterColor = liveLevel > 0.80
+            ? const Color(0xFFEF4444)
+            : (liveLevel > 0.45 ? amber : emerald);
+
+        return GlassSurface(
+          enableBlur: false,
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: badgeColor.withValues(alpha: 0.42)),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: badgeColor.withValues(alpha: 0.42)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          !online
+                              ? Icons.cloud_off_rounded
+                              : (vbOk
+                                  ? Icons.check_circle_rounded
+                                  : Icons.warning_amber_rounded),
+                          size: 13.5,
+                          color: badgeColor,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          badgeText,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: badgeColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Refresh diagnostic',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: online
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            mic.pollLiveDiagnostic();
+                          }
+                        : null,
+                    icon: Icon(
+                      Icons.refresh_rounded,
+                      size: 18,
+                      color: online ? accent : muted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                !online
+                    ? 'Hubungkan ke PC untuk memantau VB-Cable, default mic, dan live volume meter.'
+                    : (mic.statusMessage ??
+                        (vbOk
+                            ? 'Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output dan kembali otomatis saat OFF.'
+                            : 'VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).')),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.42,
+                  color: (!online || vbOk) ? muted : amber,
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              ),
+              if (online) ...[
+                const SizedBox(height: 12),
+                // Live Volume Meter bar
+                Row(
                   children: [
                     Icon(
-                      !online
-                          ? Icons.cloud_off_rounded
-                          : (vbOk ? Icons.check_circle_rounded : Icons.warning_amber_rounded),
-                      size: 13.5,
-                      color: badgeColor,
+                      mic.isActive ? Icons.mic_rounded : Icons.graphic_eq_rounded,
+                      size: 15,
+                      color: mic.isActive ? emerald : muted,
                     ),
-                    const SizedBox(width: 5),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Live Volume Meter',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
                     Text(
-                      badgeText,
+                      '${liveDb.toStringAsFixed(1)} dB',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                        color: badgeColor,
+                        fontFamily: 'monospace',
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: liveLevel > 0.05 ? meterColor : muted,
                       ),
                     ),
                   ],
                 ),
-              ),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Periksa ulang status VB-Cable',
-                visualDensity: VisualDensity.compact,
-                onPressed: online
-                    ? () {
-                        HapticFeedback.selectionClick();
-                        mic.refreshStatus();
-                      }
-                    : null,
-                icon: Icon(Icons.refresh_rounded, size: 18, color: online ? accent : muted),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            !online
-                ? 'Hubungkan ke PC untuk memeriksa status VB-Cable & mikrofon Windows.'
-                : (mic.statusMessage ??
-                    (vbOk
-                        ? 'Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output dan kembali otomatis saat OFF.'
-                        : 'VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).')),
-            style: TextStyle(
-              fontSize: 12.5,
-              height: 1.42,
-              color: (!online || vbOk) ? muted : amber,
-            ),
-          ),
-          if (online) ...[
-            const SizedBox(height: 12),
-            Divider(height: 1, color: hairline),
-            const SizedBox(height: 10),
-            _InfoRow(
-              label: 'CABLE Input (Output)',
-              value: mic.cableInputDetected ? 'Terdeteksi' : 'Tidak ada',
-            ),
-            Divider(height: 14, color: hairline),
-            _InfoRow(
-              label: 'CABLE Output (Mic)',
-              value: mic.cableOutputDetected ? 'Terdeteksi' : 'Tidak ada',
-            ),
-            if (mic.activeDefaultCaptureDevice != null) ...[
-              Divider(height: 14, color: hairline),
-              _InfoRow(
-                label: 'Default Mic Windows',
-                value: mic.activeDefaultCaptureDevice!,
-              ),
-            ],
-            if (!vbOk) ...[
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    NativeMediaBridge.openExternalUrl('https://vb-audio.com/Cable/');
-                  },
-                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                  label: const Text('Buka Situs VB-Audio Virtual Cable'),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 8,
+                    color: hairline,
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: liveLevel.clamp(0.02, 1.0),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        decoration: BoxDecoration(
+                          color: meterColor,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 12),
+                Divider(height: 1, color: hairline),
+                const SizedBox(height: 10),
+                _InfoRow(
+                  label: 'CABLE Input (Output)',
+                  value: mic.cableInputDetected ? 'Terdeteksi' : 'Tidak ada',
+                ),
+                Divider(height: 14, color: hairline),
+                _InfoRow(
+                  label: 'CABLE Output (Mic)',
+                  value: mic.cableOutputDetected ? 'Terdeteksi' : 'Tidak ada',
+                ),
+                Divider(height: 14, color: hairline),
+                _InfoRow(
+                  label: 'Default Mic Aktif',
+                  value: mic.activeDefaultCaptureDevice ?? 'Tidak terdeteksi',
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: mic.isConnecting
+                            ? null
+                            : () async {
+                                HapticFeedback.mediumImpact();
+                                await mic.toggle();
+                                await mic.pollLiveDiagnostic();
+                              },
+                        icon: Icon(
+                          mic.isActive ? Icons.mic_off_rounded : Icons.mic_rounded,
+                          size: 16,
+                        ),
+                        label: Text(
+                          mic.isActive ? 'Stop Phone Mic' : 'Test Phone Mic',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    if (!vbOk) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            NativeMediaBridge.openExternalUrl('https://vb-audio.com/Cable/');
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                          label: const Text(
+                            'VB-Cable',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
             ],
-          ],
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 }

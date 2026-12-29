@@ -1,6 +1,10 @@
 package dev.coredeck.coredeck_mobile
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -34,6 +38,8 @@ class MainActivity : FlutterActivity() {
         private const val NARA_AUDIO_PCM_CHANNEL = "dev.coredeck/nara_audio_pcm"
         private const val MIC_PCM_CHANNEL = "dev.coredeck/mic_pcm"
         private const val REQ_RECORD_AUDIO = 4401
+        private const val REQ_POST_NOTIFICATIONS = 4402
+        private const val WATCH_DONE_CHANNEL_ID = "coredeck_watch_done"
     }
 
     @Volatile
@@ -467,6 +473,18 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "requestNotificationPermission" -> {
+                    result.success(ensureNotificationPermission())
+                }
+
+                "showLocalNotification" -> {
+                    val title = call.argument<String>("title")?.trim() ?: "CoreDeck"
+                    val body = call.argument<String>("body")?.trim() ?: "Proses di PC selesai."
+                    val notifId = call.argument<Int>("id") ?: 5182
+                    val shown = showWatchDoneNotification(title, body, notifId)
+                    result.success(shown)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -565,6 +583,68 @@ class MainActivity : FlutterActivity() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_POST_NOTIFICATIONS,
+            )
+        }
+        return granted
+    }
+
+    private fun showWatchDoneNotification(title: String, body: String, notifId: Int): Boolean {
+        return try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !ensureNotificationPermission()) {
+                return false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    WATCH_DONE_CHANNEL_ID,
+                    "CoreDeck Process Watcher",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Notifikasi saat proses atau build di PC selesai."
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(this, notifId, launchIntent, piFlags)
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, WATCH_DONE_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setSmallIcon(applicationInfo.icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+            nm.notify(notifId, notification)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun onPause() {

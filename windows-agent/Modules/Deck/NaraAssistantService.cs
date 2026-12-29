@@ -363,6 +363,10 @@ public static class NaraToolRegistry
             {
                 new("provider", "string", "auto, groq, gemini, or openrouter", Required: true)
             }),
+        new("undo_last_action", "deck_controls", "Undo the most recent reversible action (reopen closed browser tab, restore previous audio output mode, volume, or mute state).",
+            Array.Empty<NaraToolParamSpec>()),
+        new("get_system_status", "deck_controls", "Return D3cold-safe PC health status: CPU temp/load, RAM %, battery %, charging state, and dGPU D3cold state without waking GTX 1650 Ti.",
+            Array.Empty<NaraToolParamSpec>()),
         new("toggle_phone_mic", "deck_controls", "Turn Phone-as-Mic streaming on, off, or toggle.",
             new NaraToolParamSpec[]
             {
@@ -817,6 +821,7 @@ public sealed class NaraAssistantService
         "muteMic", "unmuteMic", "toggleMic",
         "setVolume", "volumeUp", "volumeDown", "mute",
         "setAudioOutput", "setAiProvider", "reloadExtension", "scrollContainer",
+        "undoLastAction", "getSystemStatus",
         "togglePhoneMic", "toggleGamingMode",
         "switchDisplay", "runDeckShortcut", "listDeckShortcuts",
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
@@ -858,6 +863,7 @@ public sealed class NaraAssistantService
     private Func<string, Task<object>>? _bridgeSetDisplayMode;
     private Func<string, Task<object>>? _bridgeSearchFiles;
     private Func<Task<object>>? _bridgeReloadExtension;
+    private Func<Task<object>>? _bridgeGetSystemStatus;
     private Func<Task<string?>>? _activeContextProvider;
 
     // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
@@ -1000,7 +1006,8 @@ public sealed class NaraAssistantService
         Func<bool?, Task<object>>? toggleCameraRecord = null,
         Func<string, Task<object>>? setDisplayMode = null,
         Func<string, Task<object>>? searchFiles = null,
-        Func<Task<object>>? reloadExtension = null)
+        Func<Task<object>>? reloadExtension = null,
+        Func<Task<object>>? getSystemStatus = null)
     {
         if (getStatus is not null) _bridgeGetStatus = getStatus;
         if (setLoopback is not null) _bridgeSetLoopback = setLoopback;
@@ -1009,6 +1016,7 @@ public sealed class NaraAssistantService
         if (setDisplayMode is not null) _bridgeSetDisplayMode = setDisplayMode;
         if (searchFiles is not null) _bridgeSearchFiles = searchFiles;
         if (reloadExtension is not null) _bridgeReloadExtension = reloadExtension;
+        if (getSystemStatus is not null) _bridgeGetSystemStatus = getSystemStatus;
     }
 
     public void AttachActiveContextProvider(Func<Task<string?>>? provider)
@@ -2184,6 +2192,44 @@ public sealed class NaraAssistantService
                     Actions: new[] { step },
                     Model: "fast-path");
             }
+        }
+
+        // 5. Undo Last Action ("undo", "batalkan aksi terakhir", "buka lagi tab tadi")
+        if (Regex.IsMatch(clean, @"^(?:undo(?:\s+last(?:\s+action)?)?|batalkan\s+(?:aksi\s+)?(?:terakhir|tadi)|balikin\s+(?:yang\s+)?tadi|buka\s+(?:lagi|ulang)\s+tab\s+(?:tadi|terakhir)|reopen\s+(?:last\s+)?tab)$"))
+        {
+            var reply = isEn
+                ? "Undoing the last action."
+                : "Membatalkan aksi terakhir.";
+            var step = new NaraActionStep("undoLastAction", null, null, null);
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "undoLastAction",
+                Target: null,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "local",
+                Actions: new[] { step },
+                Model: "fast-path");
+        }
+
+        // 6. System Status ("cek status sistem", "suhu laptop", "status pc", "system status", "cek baterai", "cek ram")
+        if (Regex.IsMatch(clean, @"^(?:(?:cek|lihat|check|get|show)\s+)?(?:status\s+(?:sistem|system|pc|laptop)|system\s+status|suhu\s+(?:laptop|pc|cpu|gpu)|cek\s+(?:suhu|ram|baterai|battery|cpu|dgpu))$"))
+        {
+            var reply = isEn
+                ? "Checking PC system status."
+                : "Mengecek status sistem PC.";
+            var step = new NaraActionStep("getSystemStatus", null, null, null);
+            return new NaraResolveResult(
+                Ok: true,
+                Intent: "getSystemStatus",
+                Target: null,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "local",
+                Actions: new[] { step },
+                Model: "fast-path");
         }
 
         return null;

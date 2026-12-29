@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
+import '../../core/phone_mic_controller.dart';
 import '../../widgets/tactile_press.dart';
 
 /// Sleek dark frosted glass Live Laptop Camera Viewer:
@@ -18,10 +19,12 @@ import '../../widgets/tactile_press.dart';
 /// - Subtle saved-file confirmation pill (`Downloads\CoreDeck\...`). Zero emoji.
 class PcCameraScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
+  final PhoneMicController? phoneMicController;
 
   const PcCameraScreen({
     super.key,
     required this.connectionManager,
+    this.phoneMicController,
   });
 
   @override
@@ -50,6 +53,8 @@ class _PcCameraScreenState extends State<PcCameraScreen>
   bool _takingPhoto = false;
   bool _recording = false;
   bool _recordBusy = false;
+  bool _pttHolding = false;
+  bool _pttOwnedMicSession = false;
   int _recordSeconds = 0;
   Timer? _recordTimer;
   Timer? _savedPillTimer;
@@ -82,8 +87,42 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     if (_recording) {
       unawaited(_stopRecordingSilently());
     }
+    if (_pttOwnedMicSession && widget.phoneMicController != null) {
+      unawaited(widget.phoneMicController!.stop());
+    }
     _closeStream();
     super.dispose();
+  }
+
+  Future<void> _startPttMic() async {
+    final mic = widget.phoneMicController;
+    if (mic == null || _pttHolding || !widget.connectionManager.status.isOnline) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _pttHolding = true);
+    if (!mic.isActive) {
+      _pttOwnedMicSession = true;
+      final started = await mic.start();
+      if (!started && mounted) {
+        _pttOwnedMicSession = false;
+        setState(() => _pttHolding = false);
+        _showSavedPill(mic.error ?? 'Gagal mengaktifkan Push-to-Talk Mic.', isError: true);
+      }
+    } else {
+      _pttOwnedMicSession = false;
+    }
+  }
+
+  Future<void> _stopPttMic() async {
+    if (!_pttHolding && !_pttOwnedMicSession) return;
+    HapticFeedback.selectionClick();
+    final shouldStop = _pttOwnedMicSession;
+    _pttOwnedMicSession = false;
+    if (mounted) {
+      setState(() => _pttHolding = false);
+    }
+    if (shouldStop && widget.phoneMicController != null) {
+      await widget.phoneMicController!.stop();
+    }
   }
 
   void _onConnectionChanged() {
@@ -723,6 +762,63 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                                 ),
                               ),
                             ),
+
+                            // Push-to-Talk Mic Button (hold to stream phone mic to PC / VB-Cable)
+                            if (widget.phoneMicController != null)
+                              AnimatedBuilder(
+                                animation: widget.phoneMicController!,
+                                builder: (_, __) {
+                                  final mic = widget.phoneMicController!;
+                                  final activePtt = _pttHolding || mic.isActive;
+                                  return Tooltip(
+                                    message: 'Tahan untuk Push-to-Talk Mic',
+                                    child: Listener(
+                                      key: const ValueKey('camera_ptt_mic_button'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onPointerDown: online ? (_) => _startPttMic() : null,
+                                      onPointerUp: (_) => _stopPttMic(),
+                                      onPointerCancel: (_) => _stopPttMic(),
+                                      child: AnimatedContainer(
+                                        duration: const Duration(milliseconds: 140),
+                                        curve: _easeOut,
+                                        width: 46,
+                                        height: 46,
+                                        decoration: BoxDecoration(
+                                          color: activePtt
+                                              ? _emerald.withValues(alpha: 0.24)
+                                              : Colors.white.withValues(alpha: 0.07),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: activePtt
+                                                ? _emerald.withValues(alpha: 0.85)
+                                                : Colors.white.withValues(alpha: 0.12),
+                                            width: activePtt ? 1.6 : 1.0,
+                                          ),
+                                          boxShadow: activePtt
+                                              ? [
+                                                  BoxShadow(
+                                                    color: _emerald.withValues(alpha: 0.36),
+                                                    blurRadius: 14,
+                                                  ),
+                                                ]
+                                              : null,
+                                        ),
+                                        child: Icon(
+                                          activePtt
+                                              ? Icons.mic_rounded
+                                              : Icons.mic_none_rounded,
+                                          size: 21,
+                                          color: activePtt
+                                              ? _emerald
+                                              : (online
+                                                  ? const Color(0xFFE2E8F0)
+                                                  : const Color(0xFF64748B)),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
 
                             // Primary Photo Shutter Button
                             Tooltip(

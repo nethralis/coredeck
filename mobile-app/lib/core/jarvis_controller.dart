@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,7 @@ enum JarvisVisualState {
 
 enum NaraInputMode {
   holdToTalk,
+  handsFree,
   tapToToggle,
 }
 
@@ -250,6 +252,12 @@ class JarvisController extends ChangeNotifier {
   static const _prefWakeWordKey = 'coredeck_nara_wake_word_v1';
   static const _prefInputModeKey = 'coredeck_nara_input_mode_v1';
   static const _prefMuteVoiceKey = 'coredeck_nara_mute_voice_v1';
+  static const _prefHandsFreeDbKey = 'coredeck_nara_handsfree_db_v1';
+  static const double minHandsFreeDb = -55.0;
+  static const double maxHandsFreeDb = -15.0;
+  static const double defaultHandsFreeDb = -34.0;
+  static const double _handsFreeHysteresisDb = 4.0;
+  static const Duration _handsFreeSilenceHang = Duration(milliseconds: 1100);
   static const _maxHistoryMessages = 60;
   static const _multiStepDelay = Duration(milliseconds: 450);
   static const _maxPreConnectPcmBytes = 160 * 1024; // ~5s of 16kHz PCM16 mono
@@ -332,6 +340,12 @@ class JarvisController extends ChangeNotifier {
   bool _wakeWordEnabled = false; // Default OFF (opt-in, foreground-only with strict cooldown)
   bool _muteNaraVoice = false; // Default OFF (when true: text/tools still run, Nara voice audio & reply ducking suppressed)
   NaraInputMode _inputMode = NaraInputMode.holdToTalk;
+  double _handsFreeThresholdDb = defaultHandsFreeDb;
+  double _liveMicDb = -60.0;
+  bool _handsFreeQuickMuted = false;
+  bool _handsFreeMonitoring = false;
+  bool _handsFreeGateOpen = false;
+  Timer? _handsFreeSilenceTimer;
   bool _appForeground = true;
   double _normX = 0.0;
   double _normY = 0.84;
@@ -730,8 +744,12 @@ class JarvisController extends ChangeNotifier {
     _pausedByExternalMic = paused;
     if (paused) {
       _stopWakeWordListening();
-    } else if (_enabled && _wakeWordEnabled && _appForeground && _visualState == JarvisVisualState.idle) {
-      _scheduleWakeWordLoop(delayMs: 500);
+      _stopHandsFreeMonitor();
+    } else {
+      if (_enabled && _wakeWordEnabled && _appForeground && _visualState == JarvisVisualState.idle) {
+        _scheduleWakeWordLoop(delayMs: 500);
+      }
+      _reconcileHandsFreeMonitor();
     }
   }
 
@@ -785,6 +803,12 @@ class JarvisController extends ChangeNotifier {
   bool get muteNaraVoice => _muteNaraVoice;
   NaraInputMode get inputMode => _inputMode;
   bool get isHoldToTalk => _inputMode == NaraInputMode.holdToTalk;
+  bool get isHandsFreeMode => _inputMode == NaraInputMode.handsFree;
+  double get handsFreeThresholdDb => _handsFreeThresholdDb;
+  double get liveMicDb => _liveMicDb;
+  bool get handsFreeQuickMuted => _handsFreeQuickMuted;
+  bool get isHandsFreeGateOpen => _handsFreeGateOpen;
+  bool get isHandsFreeMonitoring => _handsFreeMonitoring;
   bool get isHoldRecording => _isHoldRecording;
   bool get isHoldLocked => _isHoldLocked;
   int get recordingSeconds => _recordingSeconds;
@@ -907,9 +931,13 @@ class JarvisController extends ChangeNotifier {
     _wakeWordEnabled = prefs.getBool(_prefWakeWordKey) ?? false;
     _muteNaraVoice = prefs.getBool(_prefMuteVoiceKey) ?? false;
     final savedMode = prefs.getString(_prefInputModeKey);
-    _inputMode = savedMode == NaraInputMode.tapToToggle.name
-        ? NaraInputMode.tapToToggle
-        : NaraInputMode.holdToTalk;
+    _inputMode = switch (savedMode) {
+      'handsFree' => NaraInputMode.handsFree,
+      'tapToToggle' => NaraInputMode.tapToToggle,
+      _ => NaraInputMode.holdToTalk,
+    };
+    _handsFreeThresholdDb = (prefs.getDouble(_prefHandsFreeDbKey) ?? defaultHandsFreeDb)
+        .clamp(minHandsFreeDb, maxHandsFreeDb);
     _normX = (prefs.getDouble(_prefPosXKey) ?? 0.0).clamp(0.0, 1.0);
     _normY = (prefs.getDouble(_prefPosYKey) ?? 0.84).clamp(0.0, 1.0);
     _localeId = prefs.getString(_prefLocaleKey) ?? 'id_ID';
@@ -917,6 +945,7 @@ class JarvisController extends ChangeNotifier {
     if (_enabled && _wakeWordEnabled && _appForeground) {
       _scheduleWakeWordLoop(delayMs: 1200);
     }
+    _reconcileHandsFreeMonitor();
   }
 
   /// Persists `Mute Suara Nara` (`coredeck_nara_mute_voice_v1`).
@@ -1005,9 +1034,151 @@ class JarvisController extends ChangeNotifier {
     unawaited(NativeMediaBridge.setMusicAudioDuck(gain, rampMs: rampMs));
   }
 
+  /// Converts normalized RMS/peak mic level (`0.0..1.0`) into dBFS (`-60.0..0.0`).
+  static double levelToDbfs(double level) {
+    final clamped = level.clamp(0.0, 1.0);
+    if (clamped <= 0.001) return -60.0;
+    final db = 20.0 * (math.log(clamped) / math.ln10);
+    return db.clamp(-60.0, 0.0);
+  }
+
+  /// Normalized `0.0..1.0` meter bar progress for a dBFS value in `-60..0`.
+  static double dbToMeterFraction(double db) {
+    return ((db.clamp(-60.0, 0.0) + 60.0) / 60.0).clamp(0.0, 1.0);
+  }
+
+  Future<void> setHandsFreeThresholdDb(double db) async {
+    final clamped = db.clamp(minHandsFreeDb, maxHandsFreeDb);
+    if ((_handsFreeThresholdDb - clamped).abs() < 0.1) return;
+    _handsFreeThresholdDb = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefHandsFreeDbKey, clamped);
+  }
+
+  void setHandsFreeQuickMuted(bool muted) {
+    if (_handsFreeQuickMuted == muted) return;
+    _handsFreeQuickMuted = muted;
+    if (muted) {
+      _handsFreeSilenceTimer?.cancel();
+      _handsFreeSilenceTimer = null;
+      if (_handsFreeGateOpen) {
+        _handsFreeGateOpen = false;
+        unawaited(cancelHoldToTalk());
+      }
+      _stopHandsFreeMonitor();
+      _liveMicDb = -60.0;
+    } else {
+      _reconcileHandsFreeMonitor();
+    }
+    notifyListeners();
+  }
+
+  void _reconcileHandsFreeMonitor() {
+    final shouldMonitor = _enabled &&
+        _inputMode == NaraInputMode.handsFree &&
+        _appForeground &&
+        !_pausedByExternalMic &&
+        !_handsFreeQuickMuted &&
+        !_disposed;
+    if (!shouldMonitor) {
+      _stopHandsFreeMonitor();
+      return;
+    }
+    if (_handsFreeMonitoring || _isHoldRecording || _isHandlingCommand || _speechInProgress) {
+      return;
+    }
+    _startHandsFreeMonitor();
+  }
+
+  void _startHandsFreeMonitor() {
+    if (_handsFreeMonitoring || _disposed) return;
+    _handsFreeMonitoring = true;
+    NativeMediaBridge.setMicCallbacks(
+      onPcmChunk: (_) {},
+      onLevel: (lvl) {
+        if (_disposed || !_handsFreeMonitoring) return;
+        processHandsFreeMicLevel(lvl);
+      },
+    );
+    unawaited(
+      NativeMediaBridge.startPhoneMicCapture().then((ok) {
+        if (!ok && !_disposed) {
+          _handsFreeMonitoring = false;
+          _liveMicDb = -60.0;
+          notifyListeners();
+        }
+      }),
+    );
+  }
+
+  void _stopHandsFreeMonitor() {
+    _handsFreeSilenceTimer?.cancel();
+    _handsFreeSilenceTimer = null;
+    if (!_handsFreeMonitoring) return;
+    _handsFreeMonitoring = false;
+    _handsFreeGateOpen = false;
+    _liveMicDb = -60.0;
+    if (!_isHoldRecording) {
+      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+      unawaited(NativeMediaBridge.stopPhoneMicCapture());
+    }
+  }
+
+  /// Processes a live normalized mic sample (`0.0..1.0`) for the Hands-Free Auto dB Gate.
+  /// Opens the gate once `liveMicDb >= handsFreeThresholdDb` (when unmuted & idle) and commits
+  /// cleanly after `_handsFreeSilenceHang` below `threshold - 4 dB`.
+  @visibleForTesting
+  void processHandsFreeMicLevel(double normalizedLevel) {
+    if (_disposed || _inputMode != NaraInputMode.handsFree || _handsFreeQuickMuted) {
+      _liveMicDb = -60.0;
+      return;
+    }
+
+    final db = levelToDbfs(normalizedLevel);
+    final changed = (db - _liveMicDb).abs() >= 0.6;
+    _liveMicDb = db;
+
+    // Suppress trigger while Nara is actively speaking or processing a turn
+    if (_speechInProgress || _isHandlingCommand || _visualState == JarvisVisualState.confirming) {
+      if (changed) notifyListeners();
+      return;
+    }
+
+    if (!_handsFreeGateOpen) {
+      if (db >= _handsFreeThresholdDb) {
+        _handsFreeGateOpen = true;
+        _handsFreeMonitoring = false;
+        _handsFreeSilenceTimer?.cancel();
+        _handsFreeSilenceTimer = null;
+        unawaited(startHoldToTalk(skipHaptic: false));
+      }
+    } else {
+      if (db >= _handsFreeThresholdDb - _handsFreeHysteresisDb) {
+        _handsFreeSilenceTimer?.cancel();
+        _handsFreeSilenceTimer = null;
+      } else {
+        _handsFreeSilenceTimer ??= Timer(_handsFreeSilenceHang, () {
+          _handsFreeSilenceTimer = null;
+          if (_disposed || !_handsFreeGateOpen) return;
+          _handsFreeGateOpen = false;
+          unawaited(finishHoldToTalk());
+        });
+      }
+    }
+
+    if (changed) notifyListeners();
+  }
+
   Future<void> setInputMode(NaraInputMode mode) async {
     if (_inputMode == mode) return;
     _inputMode = mode;
+    if (mode != NaraInputMode.handsFree) {
+      _stopHandsFreeMonitor();
+      _handsFreeGateOpen = false;
+    } else {
+      _reconcileHandsFreeMonitor();
+    }
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefInputModeKey, mode.name);
@@ -1017,11 +1188,15 @@ class JarvisController extends ChangeNotifier {
     _appForeground = foreground;
     if (!foreground) {
       _stopWakeWordListening();
+      _stopHandsFreeMonitor();
       if (_liveActive || _visualState == JarvisVisualState.listening) {
         cancel();
       }
-    } else if (_enabled && _wakeWordEnabled && _visualState == JarvisVisualState.idle) {
-      _scheduleWakeWordLoop(delayMs: 700);
+    } else {
+      if (_enabled && _wakeWordEnabled && _visualState == JarvisVisualState.idle) {
+        _scheduleWakeWordLoop(delayMs: 700);
+      }
+      _reconcileHandsFreeMonitor();
     }
   }
 
@@ -1029,9 +1204,13 @@ class JarvisController extends ChangeNotifier {
     _enabled = value;
     if (!value) {
       _stopWakeWordListening();
+      _stopHandsFreeMonitor();
       await cancel();
-    } else if (_wakeWordEnabled && _appForeground) {
-      _scheduleWakeWordLoop(delayMs: 500);
+    } else {
+      if (_wakeWordEnabled && _appForeground) {
+        _scheduleWakeWordLoop(delayMs: 500);
+      }
+      _reconcileHandsFreeMonitor();
     }
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
@@ -3282,6 +3461,22 @@ class JarvisController extends ChangeNotifier {
           message: msg,
         );
 
+      case JarvisIntentType.undoLastAction:
+        final undoRes = await deck.undoLastAction(locale: _localeId);
+        return (
+          ok: undoRes.ok,
+          label: 'Undo',
+          message: undoRes.message,
+        );
+
+      case JarvisIntentType.getSystemStatus:
+        final sysRes = await deck.getSystemStatus(locale: _localeId);
+        return (
+          ok: sysRes.ok,
+          label: 'System Status',
+          message: sysRes.message,
+        );
+
       case JarvisIntentType.lockPc:
         await deck.sendPowerAction('lock');
         return (
@@ -3686,6 +3881,7 @@ class JarvisController extends ChangeNotifier {
     if (_enabled && _wakeWordEnabled && _appForeground && !_speechInProgress) {
       _scheduleWakeWordLoop(delayMs: 1200);
     }
+    _reconcileHandsFreeMonitor();
   }
 
   /// Exposes live WebSocket JSON event processing for unit testing provider/model
@@ -3782,6 +3978,7 @@ class JarvisController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _stopHandsFreeMonitor();
     _wsDeckEventsSub?.cancel();
     NativeMediaBridge.setNaraTtsDoneCallback(null);
     _autoCollapseTimer?.cancel();

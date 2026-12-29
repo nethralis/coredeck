@@ -232,6 +232,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
       );
 
       if (selected != null) {
+        unawaited(NativeMediaBridge.requestNotificationPermission());
         final st = await _service.configureWatcher(
           enabled: true,
           pid: selected.pid,

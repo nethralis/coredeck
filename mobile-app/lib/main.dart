@@ -146,7 +146,25 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     });
 
     _globalWsSub = _connectionManager.wsEvents.listen((event) {
-      if (event['type']?.toString() != 'hung_app_detected') return;
+      final type = event['type']?.toString() ?? '';
+      final evtName = event['event']?.toString() ?? '';
+      if (type == 'watcher_finished' || type == 'watch_done' || evtName == 'watch_done') {
+        final procName = (event['processName'] ?? event['title'] ?? 'Proses PC').toString().trim();
+        final autoSleep = event['autoSleepTriggered'] == true;
+        final body = autoSleep
+            ? '$procName selesai · PC otomatis masuk mode Sleep.'
+            : '$procName udah selesai berjalan di PC.';
+        unawaited(
+          NativeMediaBridge.showLocalNotification(
+            title: 'Proses PC Selesai',
+            body: body,
+            id: 5182,
+          ),
+        );
+        return;
+      }
+
+      if (type != 'hung_app_detected') return;
       final ctx = _navigatorKey.currentContext;
       if (ctx == null || !ctx.mounted) return;
       final pid = event['pid'] is int ? event['pid'] as int : int.tryParse('${event['pid']}') ?? 0;

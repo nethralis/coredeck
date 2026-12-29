@@ -641,8 +641,69 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                             ),
 
                             // 4. Separate Large Floating Nara Orb centered above the text input
-                            if (!hideOrbForTightKeyboard)
+                            if (!hideOrbForTightKeyboard) ...[
+                              if (ctrl.isHandsFreeMode)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(999),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          ctrl.setHandsFreeQuickMuted(!ctrl.handsFreeQuickMuted);
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 11,
+                                            vertical: 5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: ctrl.handsFreeQuickMuted
+                                                ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
+                                                : cs.primary.withValues(alpha: 0.12),
+                                            borderRadius: BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: ctrl.handsFreeQuickMuted
+                                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                                  : cs.primary.withValues(alpha: 0.36),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                ctrl.handsFreeQuickMuted
+                                                    ? Icons.mic_off_rounded
+                                                    : Icons.hearing_rounded,
+                                                size: 13.5,
+                                                color: ctrl.handsFreeQuickMuted
+                                                    ? const Color(0xFFF59E0B)
+                                                    : cs.primary,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                ctrl.handsFreeQuickMuted
+                                                    ? 'Hands-Free Muted · Tap Unmute'
+                                                    : 'Hands-Free ${ctrl.liveMicDb.toStringAsFixed(0)} dB (Gate ${ctrl.handsFreeThresholdDb.round()} dB)',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: ctrl.handsFreeQuickMuted
+                                                      ? const Color(0xFFFDE68A)
+                                                      : cs.onSurface,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               _buildCenteredFloatingOrbZone(context, ctrl, isDark: isDark),
+                            ],
 
                             // 5. Standalone Clean Pill Text Input at the very bottom (ZERO side icons)
                             _buildStandaloneTextInput(context, ctrl, isDark: isDark),
