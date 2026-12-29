@@ -64,6 +64,10 @@ class PcmAudioPlayer(
     @Volatile
     private var allowDrop: Boolean = true
     @Volatile
+    private var activeEncoding: String = "pcm16"
+    @Volatile
+    private var opusDecoder: OpusAudioDecoder? = null
+    @Volatile
     private var queue: BlockingQueue<ByteArray> = ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY)
     @Volatile
     private var audioTrack: AudioTrack? = null
@@ -216,7 +220,12 @@ class PcmAudioPlayer(
     }
 
     @Synchronized
-    fun start(sampleRate: Int = 48000, channels: Int = 2, speechMode: Boolean = false): Boolean {
+    fun start(
+        sampleRate: Int = 48000,
+        channels: Int = 2,
+        speechMode: Boolean = false,
+        encoding: String = "pcm16",
+    ): Boolean {
         stop()
 
         val effectiveRate = if (speechMode) {
@@ -225,6 +234,17 @@ class PcmAudioPlayer(
             sampleRate.coerceIn(8000, 96000)
         }
         val effectiveChannels = if (speechMode) 1 else (if (channels <= 1) 1 else 2)
+        val wantOpus = !speechMode && encoding.trim().equals("opus", ignoreCase = true)
+        if (wantOpus) {
+            val dec = OpusAudioDecoder()
+            if (!dec.start(effectiveRate, effectiveChannels)) {
+                return false
+            }
+            opusDecoder = dec
+            activeEncoding = "opus"
+        } else {
+            activeEncoding = "pcm16"
+        }
         val channelMask = if (effectiveChannels == 1) {
             AudioFormat.CHANNEL_OUT_MONO
         } else {
@@ -517,10 +537,17 @@ class PcmAudioPlayer(
 
     fun enqueuePcm(bytes: ByteArray) {
         if (!running.get() || bytes.isEmpty()) return
-        val payload = if (isSpeechMode) {
-            alignPcm16Mono(bytes) ?: return
+        val pcmBytes = if (activeEncoding == "opus") {
+            val decoded = opusDecoder?.decode(bytes) ?: return
+            if (decoded.isEmpty()) return
+            decoded
         } else {
             bytes
+        }
+        val payload = if (isSpeechMode) {
+            alignPcm16Mono(pcmBytes) ?: return
+        } else {
+            pcmBytes
         }
         val q = queue
         if (allowDrop) {
@@ -538,6 +565,7 @@ class PcmAudioPlayer(
     fun flush() {
         flushGeneration.incrementAndGet()
         resetCarryByte()
+        opusDecoder?.flush()
         queue.clear()
         val track = audioTrack
         if (track != null) {
@@ -564,6 +592,9 @@ class PcmAudioPlayer(
         volumeFadeThread?.interrupt()
         volumeFadeThread = null
         resetCarryByte()
+        opusDecoder?.stop()
+        opusDecoder = null
+        activeEncoding = "pcm16"
         queue.clear()
 
         val prevThread = playbackThread

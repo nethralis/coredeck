@@ -196,6 +196,56 @@ class NativeMediaBridge {
     } catch (_) {}
   }
 
+  /// Enables/disables native Kotlin physical gamepad capture + gyro session (0% Dart hop).
+  static Future<bool> setGamepadCaptureEnabled(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setGamepadCaptureEnabled', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Enables/disables native dual-motor controller rumble passthrough.
+  static Future<bool> setRumbleEnabled(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setRumbleEnabled', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Configures native Kotlin gyroscope aiming (`mode`: 'off' | 'hold_lt' | 'always', `sensitivity`: 0.25..3.0).
+  static Future<bool> setGyroAimConfig({
+    required String mode,
+    required double sensitivity,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setGyroAimConfig', {
+        'mode': mode,
+        'sensitivity': sensitivity.clamp(0.25, 3.0),
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Returns whether Android's built-in `MediaCodec("audio/opus")` decoder (API 29+) is available.
+  static Future<bool> isOpusAudioSupported() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('isOpusAudioSupported');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> disposeH264Decoder() async {
     try {
       await _channel.invokeMethod<void>('h264Dispose');
@@ -279,12 +329,14 @@ class NativeMediaBridge {
     int sampleRate = 48000,
     int channels = 2,
     bool speechMode = false,
+    String encoding = 'pcm16',
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('audioStart', {
         'sampleRate': sampleRate,
         'channels': channels,
         'speechMode': speechMode,
+        'encoding': encoding,
       });
       return ok == true;
     } catch (_) {

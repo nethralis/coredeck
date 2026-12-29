@@ -27,8 +27,16 @@ public static class IntelQsvStreamRunner
     public const string TransportLan = "lan";
     public const string TransportUsb = "usb";
 
-    internal static void AcquireStreamingPriority(Process? ffmpegProc)
+    public static ProcessPriorityClass ResolveFfmpegProcessPriority(bool gamingActive) =>
+        gamingActive ? ProcessPriorityClass.Normal : ProcessPriorityClass.AboveNormal;
+
+    internal static void AcquireStreamingPriority(Process? ffmpegProc, bool boostPriority = true)
     {
+        if (!boostPriority)
+        {
+            return;
+        }
+
         try
         {
             if (ffmpegProc is not null && !ffmpegProc.HasExited)
@@ -52,8 +60,13 @@ public static class IntelQsvStreamRunner
         }
     }
 
-    internal static void ReleaseStreamingPriority()
+    internal static void ReleaseStreamingPriority(bool boosted = true)
     {
+        if (!boosted)
+        {
+            return;
+        }
+
         if (Interlocked.Decrement(ref _activeStreamPriorityRefs) <= 0)
         {
             Interlocked.Exchange(ref _activeStreamPriorityRefs, 0);
@@ -135,6 +148,85 @@ public static class IntelQsvStreamRunner
                 QsvPreset: "veryfast",
                 NvencPreset: "p2");
         }
+    }
+
+    public sealed record DynamicRttStreamProfile(
+        int RttMs,
+        int TargetMaxWidth,
+        int TargetFps,
+        int TargetBitrateKbps,
+        bool IsSteppedDown,
+        string Tier,
+        StreamEncodingProfile EncodingProfile);
+
+    /// <summary>
+    /// Dynamically steps down stream resolution, FPS, and bitrate when client RTT exceeds 35ms
+    /// (e.g. Tailscale 4G/5G WAN gaming: 720p, 2500-4000 kbps), while strictly preserving
+    /// normal LAN and USB Turbo profiles when rttMs <= 35.
+    /// </summary>
+    public static DynamicRttStreamProfile ResolveDynamicRttProfile(
+        int rttMs,
+        int requestedFps,
+        int requestedBitrateKbps,
+        string? transport = TransportLan,
+        bool turboNvenc = false,
+        int requestedMaxWidth = 1280)
+    {
+        var normTransport = NormalizeTransport(transport);
+        var clampedWidth = Math.Clamp(requestedMaxWidth, 640, 1920);
+        if (clampedWidth % 2 != 0) clampedWidth--;
+        var clampedFps = Math.Clamp(requestedFps, 15, 60);
+        var safeRtt = Math.Max(0, rttMs);
+
+        if (safeRtt <= 35)
+        {
+            var baseProfile = ResolveEncodingProfile(clampedFps, requestedBitrateKbps, normTransport, turboNvenc);
+            return new DynamicRttStreamProfile(
+                RttMs: safeRtt,
+                TargetMaxWidth: clampedWidth,
+                TargetFps: baseProfile.Fps,
+                TargetBitrateKbps: baseProfile.BitrateKbps,
+                IsSteppedDown: false,
+                Tier: normTransport == TransportUsb ? "usb_direct" : "lan_low_latency",
+                EncodingProfile: baseProfile);
+        }
+
+        // WAN / Tailscale high-RTT smooth step-down (720p max, 2500-4000 kbps)
+        int targetWidth = Math.Min(clampedWidth, 1280);
+        if (targetWidth % 2 != 0) targetWidth--;
+
+        int targetFps;
+        int targetBitrate;
+        string tier;
+
+        if (safeRtt <= 80)
+        {
+            targetFps = Math.Min(clampedFps, 30);
+            targetBitrate = Math.Clamp(Math.Min(requestedBitrateKbps, 4000), 2500, 4000);
+            tier = "wan_balanced";
+        }
+        else if (safeRtt <= 140)
+        {
+            targetFps = Math.Min(clampedFps, 30);
+            targetBitrate = Math.Clamp(Math.Min(requestedBitrateKbps, 3000), 2500, 3000);
+            tier = "wan_congested";
+        }
+        else
+        {
+            targetFps = Math.Min(clampedFps, 24);
+            targetBitrate = 2500;
+            tier = "wan_resilient";
+        }
+
+        var wanProfile = ResolveEncodingProfile(targetFps, targetBitrate, TransportLan, turboNvenc: false);
+        return new DynamicRttStreamProfile(
+            RttMs: safeRtt,
+            TargetMaxWidth: targetWidth,
+            TargetFps: wanProfile.Fps,
+            TargetBitrateKbps: wanProfile.BitrateKbps,
+            IsSteppedDown: true,
+            Tier: tier,
+            EncodingProfile: wanProfile);
     }
 
     public static string GetFfmpegRuntimeLogPath() =>
@@ -379,7 +471,8 @@ public static class IntelQsvStreamRunner
         StreamPerfTracker? perfTracker,
         CancellationToken ct,
         bool turboNvenc = false,
-        string transport = TransportLan)
+        string transport = TransportLan,
+        bool gamingActive = false)
     {
         if (!intel.IntelAdapterIndex.HasValue && !turboNvenc)
         {
@@ -397,6 +490,7 @@ public static class IntelQsvStreamRunner
         if (targetH % 2 != 0) targetH--;
 
         var profile = ResolveEncodingProfile(fps, bitrateKbps, transport, turboNvenc);
+        var boostPriority = !(gamingActive || GamingCompanionService.IsGameActive());
 
         var ddaOutputIdx = intel.IntelDdaOutputIndex ?? intel.MatchedOutputIndex;
         bool ffmpegPowerSavingReady = ddaOutputIdx.HasValue && EnsureFfmpegPowerSavingGpuPreference();
@@ -419,18 +513,44 @@ public static class IntelQsvStreamRunner
                 profile.Gop,
                 profile.Transport);
 
-            var nvencProduced = await RunFfmpegH264PipeAsync(nvencArgs, frameQueue, perfTracker, ct);
+            var nvencProduced = await RunFfmpegH264PipeAsync(nvencArgs, frameQueue, perfTracker, ct, boostPriority);
             if (nvencProduced || ct.IsCancellationRequested)
             {
                 return (nvencProduced, "ddagrab_h264_nvenc");
             }
         }
 
-        // 1. Eco Mode Primary (and Turbo fallback): Parallel DXGI ddagrab -> h264_qsv on Intel UHD (zero dGPU wake!)
+        // 1. Eco Mode Primary (and Turbo fallback):
+        //    1a) True GPU Zero-Copy Intel UHD pipeline (ddagrab -> hwmap=direct:derive_device=qsv -> vpp_qsv -> h264_qsv)
+        //        with ZERO hwdownload, ZERO CPU libswscale, ZERO dGPU wake (strictly D3cold-safe!).
+        //    1b) Automatic fallback to existing swscale BT.709 BuildH264DdaArgs if Intel driver/filter rejects vpp_qsv.
         // Only enable -low_delay_brc 1 on USB; LAN Eco 30fps omits it to avoid QSV bitrate pumping/flickering.
         var useLowDelayBrc = profile.Transport == TransportUsb;
         if (intel.IntelAdapterIndex.HasValue && ddaOutputIdx.HasValue && (intel.IntelDdaOutputIndex.HasValue || ffmpegPowerSavingReady))
         {
+            perfTracker?.SetEngine("ddagrab_vpp_qsv");
+            var zeroCopyArgs = BuildH264DdaZeroCopyQsvArgs(
+                ddaAdapterIdx,
+                ddaOutputIdx.Value,
+                monitorBounds,
+                targetW,
+                targetH,
+                profile.Fps,
+                profile.BitrateKbps,
+                profile.MaxRateKbps,
+                profile.BufSizeKbps,
+                profile.Gop,
+                profile.QvbrQuality,
+                profile.Transport,
+                lowDelayBrc: useLowDelayBrc);
+
+            var zeroCopyProduced = await RunFfmpegH264PipeAsync(zeroCopyArgs, frameQueue, perfTracker, ct, boostPriority);
+            if (zeroCopyProduced || ct.IsCancellationRequested)
+            {
+                return (zeroCopyProduced, "ddagrab_vpp_qsv");
+            }
+
+            // Automatic fallback to swscale BT.709 DDA -> h264_qsv if Intel driver/filter rejects vpp_qsv
             perfTracker?.SetEngine("ddagrab_h264_qsv");
             var ddaArgs = BuildH264DdaArgs(
                 ddaAdapterIdx,
@@ -447,7 +567,7 @@ public static class IntelQsvStreamRunner
                 profile.Transport,
                 lowDelayBrc: useLowDelayBrc);
 
-            var produced = await RunFfmpegH264PipeAsync(ddaArgs, frameQueue, perfTracker, ct);
+            var produced = await RunFfmpegH264PipeAsync(ddaArgs, frameQueue, perfTracker, ct, boostPriority);
             if (produced || ct.IsCancellationRequested)
             {
                 return (produced, "ddagrab_h264_qsv");
@@ -470,7 +590,7 @@ public static class IntelQsvStreamRunner
                     profile.QvbrQuality,
                     profile.Transport,
                     lowDelayBrc: false);
-                var fallbackProduced = await RunFfmpegH264PipeAsync(ddaFallbackArgs, frameQueue, perfTracker, ct);
+                var fallbackProduced = await RunFfmpegH264PipeAsync(ddaFallbackArgs, frameQueue, perfTracker, ct, boostPriority);
                 if (fallbackProduced || ct.IsCancellationRequested)
                 {
                     return (fallbackProduced, "ddagrab_h264_qsv");
@@ -500,7 +620,7 @@ public static class IntelQsvStreamRunner
             profile.Transport,
             lowDelayBrc: useLowDelayBrc);
 
-        var gdiProduced = await RunFfmpegH264PipeAsync(gdiArgs, frameQueue, perfTracker, ct);
+        var gdiProduced = await RunFfmpegH264PipeAsync(gdiArgs, frameQueue, perfTracker, ct, boostPriority);
         if (gdiProduced || ct.IsCancellationRequested || !useLowDelayBrc)
         {
             return (gdiProduced, "gdigrab_h264_qsv");
@@ -519,8 +639,49 @@ public static class IntelQsvStreamRunner
             profile.QvbrQuality,
             profile.Transport,
             lowDelayBrc: false);
-        var gdiFallbackProduced = await RunFfmpegH264PipeAsync(gdiFallbackArgs, frameQueue, perfTracker, ct);
+        var gdiFallbackProduced = await RunFfmpegH264PipeAsync(gdiFallbackArgs, frameQueue, perfTracker, ct, boostPriority);
         return (gdiFallbackProduced, "gdigrab_h264_qsv");
+    }
+
+    /// <summary>
+    /// True GPU Zero-Copy Intel UHD Optimus pipeline:
+    /// ddagrab (D3D11) -> hwmap=mode=direct:derive_device=qsv -> vpp_qsv (NV12 BT.709 TV range) -> h264_qsv.
+    /// Zero hwdownload, zero CPU libswscale, zero cuda/nvenc — strictly D3cold-safe on Intel UHD.
+    /// </summary>
+    public static string BuildH264DdaZeroCopyQsvArgs(
+        int intelAdapterIndex,
+        int ddaOutputIndex,
+        Rectangle monitorBounds,
+        int targetWidth,
+        int targetHeight,
+        int fps,
+        int bitrateKbps,
+        int maxRateKbps,
+        int bufSizeKbps,
+        int gop,
+        int? qvbrQuality = null,
+        string transport = TransportLan,
+        bool? lowDelayBrc = null)
+    {
+        var normTransport = NormalizeTransport(transport);
+        var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
+        var enableLowDelayBrc = lowDelayBrc ?? (normTransport == TransportUsb);
+        var lowDelayFlag = enableLowDelayBrc ? "-low_delay_brc 1 " : string.Empty;
+        var outW = targetWidth > 0 ? targetWidth : monitorBounds.Width;
+        var outH = targetHeight > 0 ? targetHeight : monitorBounds.Height;
+        if (outW % 2 != 0) outW--;
+        if (outH % 2 != 0) outH--;
+
+        return
+            $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
+            $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
+            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwmap=mode=direct:derive_device=qsv,format=qsv,vpp_qsv=w={outW}:h={outH}:format=nv12:color_range=tv:out_color_matrix=bt709\" " +
+            $"-fps_mode passthrough " +
+            $"-c:v h264_qsv -preset veryfast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
+            $"-async_depth 1 -look_ahead 0 {lowDelayFlag}" +
+            $"-global_quality {quality} -b:v {bitrateKbps}k -maxrate {maxRateKbps}k -bufsize {bufSizeKbps}k " +
+            $"-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv " +
+            $"-flush_packets 1 -f flv pipe:1";
     }
 
     public static string BuildH264DdaArgs(
@@ -712,7 +873,8 @@ public static class IntelQsvStreamRunner
         string args,
         LowLatencyH264FrameQueue frameQueue,
         StreamPerfTracker? perfTracker,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool boostPriority = true)
     {
         var psi = new ProcessStartInfo
         {
@@ -736,7 +898,7 @@ public static class IntelQsvStreamRunner
 
         int pid = 0;
         try { pid = proc.Id; } catch { }
-        AcquireStreamingPriority(proc);
+        AcquireStreamingPriority(proc, boostPriority);
 
         AppendFfmpegRuntimeLog(
             $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} [START] pid={pid} ==={Environment.NewLine}" +
@@ -810,7 +972,7 @@ public static class IntelQsvStreamRunner
         }
         finally
         {
-            ReleaseStreamingPriority();
+            ReleaseStreamingPriority(boostPriority);
             try
             {
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);
@@ -1284,78 +1446,57 @@ public static class IntelQsvStreamRunner
     public readonly record struct H264FramePacket(byte[] Data, bool IsKeyFrame, long EnqueuedTicks);
 
     /// <summary>
-    /// Non-blocking drop-to-latest queue for H.264 Access Units.
-    /// Supports both a capacity-1 BoundedChannelFullMode.DropOldest latest-frame channel (for ultra-low-latency
-    /// USB/LAN streaming) and a GOP-aware bounded queue mode.
+    /// GOP-aware bounded frame queue for H.264 Access Units (v0.21.0 anti-datamosh fix).
+    /// NEVER uses blind capacity-1 DropOldest overwrites: on any overflow or staleness,
+    /// always sets `_droppingUntilKeyFrame = true` and NEVER overwrites an unread IDR keyframe
+    /// with a P-frame so Android MediaCodec never receives orphan P-frames mid-GOP.
     /// </summary>
     public sealed class LowLatencyH264FrameQueue : IDisposable
     {
+        public const int DefaultTransportMaxBufferedFrames = 5;
         private const int IdRFlushFrameThreshold = 3;
         private const double IdRFlushAgeMs = 60.0;
 
         private readonly object _gate = new();
-        private readonly Queue<H264FramePacket> _queue = new(12);
+        private readonly Queue<H264FramePacket> _queue = new(8);
         private readonly SemaphoreSlim _signal = new(0);
-        private readonly Channel<H264FramePacket>? _latestChannel;
         private readonly int _maxBufferedFrames;
         private readonly double _maxFrameAgeMs;
-        private int _latestChannelUnread;
         private bool _droppingUntilKeyFrame;
         private bool _completed;
 
-        public bool UsesLatestFrameChannel => _latestChannel is not null;
-        public int Capacity => _latestChannel is not null ? 1 : _maxBufferedFrames;
+        /// <summary>
+        /// Always false in v0.21.0+: blind capacity-1 drop-oldest channel caused H.264 datamosh
+        /// by overwriting unread IDR/P-frames without GOP resync.
+        /// </summary>
+        public bool UsesLatestFrameChannel => false;
+        public int Capacity => _maxBufferedFrames;
+        public bool IsDroppingUntilKeyFrame
+        {
+            get { lock (_gate) return _droppingUntilKeyFrame; }
+        }
 
         public LowLatencyH264FrameQueue(
-            int maxBufferedFrames = 10,
+            int maxBufferedFrames = 6,
             double maxFrameAgeMs = 250.0,
             bool useDropOldestChannel = false)
         {
+            _ = useDropOldestChannel; // Retained for backward-compatible signature; GOP-aware bounded queue is always enforced.
             _maxBufferedFrames = Math.Max(1, maxBufferedFrames);
             _maxFrameAgeMs = Math.Max(30.0, maxFrameAgeMs);
-            if (useDropOldestChannel)
-            {
-                _latestChannel = Channel.CreateBounded<H264FramePacket>(new BoundedChannelOptions(1)
-                {
-                    FullMode = BoundedChannelFullMode.DropOldest,
-                    SingleReader = true,
-                    SingleWriter = false
-                });
-            }
         }
 
         public static LowLatencyH264FrameQueue CreateForTransport(string? transport)
         {
             var norm = NormalizeTransport(transport);
             return new LowLatencyH264FrameQueue(
-                maxBufferedFrames: 1,
-                maxFrameAgeMs: norm == TransportUsb ? 80.0 : 150.0,
-                useDropOldestChannel: true);
+                maxBufferedFrames: DefaultTransportMaxBufferedFrames,
+                maxFrameAgeMs: norm == TransportUsb ? 120.0 : 200.0,
+                useDropOldestChannel: false);
         }
 
         public int Enqueue(byte[] data, bool isKeyFrame, long nowTicks)
         {
-            if (_latestChannel is not null)
-            {
-                lock (_gate)
-                {
-                    if (_completed) return 0;
-                    if (isKeyFrame)
-                    {
-                        _droppingUntilKeyFrame = false;
-                    }
-                    else if (_droppingUntilKeyFrame)
-                    {
-                        return 1;
-                    }
-
-                    int overwritten = _latestChannelUnread > 0 ? 1 : 0;
-                    _latestChannel.Writer.TryWrite(new H264FramePacket(data, isKeyFrame, nowTicks));
-                    _latestChannelUnread = 1;
-                    return overwritten;
-                }
-            }
-
             int dropped = 0;
             bool shouldSignal = false;
 
@@ -1365,7 +1506,7 @@ public static class IntelQsvStreamRunner
 
                 if (isKeyFrame)
                 {
-                    // On incoming IDR, flush queued frames only when recovering or when backlog is actually stale/deep.
+                    // On incoming IDR, flush queued frames when recovering or when backlog is stale/deep.
                     // Keeping 1-2 fresh (<60ms) P-frames prevents unnecessary micro-stutter at GOP boundaries.
                     bool staleHead = _queue.Count > 0 &&
                         Stopwatch.GetElapsedTime(_queue.Peek().EnqueuedTicks, nowTicks).TotalMilliseconds > IdRFlushAgeMs;
@@ -1391,7 +1532,14 @@ public static class IntelQsvStreamRunner
 
                     if (_queue.Count >= _maxBufferedFrames || staleHead)
                     {
-                        // Consumer/network genuinely fell behind: drop stale P-frames and wait cleanly for next IDR.
+                        // Consumer/network fell behind: ALWAYS gate until the next IDR keyframe so
+                        // no orphan P-frame is ever decoded. Never overwrite a fresh unread IDR with a P-frame!
+                        if (_queue.Count == 1 && _queue.Peek().IsKeyFrame && !staleHead)
+                        {
+                            _droppingUntilKeyFrame = true;
+                            return 1;
+                        }
+
                         dropped += _queue.Count + 1;
                         _queue.Clear();
                         _droppingUntilKeyFrame = true;
@@ -1415,15 +1563,6 @@ public static class IntelQsvStreamRunner
         {
             lock (_gate)
             {
-                if (_latestChannel is not null)
-                {
-                    int drained = 0;
-                    while (_latestChannel.Reader.TryRead(out _)) drained++;
-                    _latestChannelUnread = 0;
-                    _droppingUntilKeyFrame = true;
-                    return drained;
-                }
-
                 int dropped = _queue.Count;
                 _queue.Clear();
                 _droppingUntilKeyFrame = true;
@@ -1440,14 +1579,6 @@ public static class IntelQsvStreamRunner
             lock (_gate)
             {
                 _droppingUntilKeyFrame = false;
-                if (_latestChannel is not null)
-                {
-                    int drained = 0;
-                    while (_latestChannel.Reader.TryRead(out _)) drained++;
-                    _latestChannelUnread = 0;
-                    return drained;
-                }
-
                 int dropped = _queue.Count;
                 _queue.Clear();
                 return dropped;
@@ -1456,33 +1587,6 @@ public static class IntelQsvStreamRunner
 
         public async ValueTask<H264FramePacket?> DequeueAsync(CancellationToken ct)
         {
-            if (_latestChannel is not null)
-            {
-                try
-                {
-                    while (await _latestChannel.Reader.WaitToReadAsync(ct))
-                    {
-                        if (_latestChannel.Reader.TryRead(out var pkt))
-                        {
-                            lock (_gate)
-                            {
-                                _latestChannelUnread = 0;
-                            }
-                            return pkt;
-                        }
-                    }
-                    return null;
-                }
-                catch (OperationCanceledException)
-                {
-                    return null;
-                }
-                catch (ChannelClosedException)
-                {
-                    return null;
-                }
-            }
-
             while (true)
             {
                 lock (_gate)
@@ -1519,7 +1623,6 @@ public static class IntelQsvStreamRunner
                 if (_completed) return;
                 _completed = true;
             }
-            _latestChannel?.Writer.TryComplete();
             try { _signal.Release(); } catch (ObjectDisposedException) { }
         }
 

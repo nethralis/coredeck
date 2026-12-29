@@ -198,25 +198,26 @@ public sealed class MediaModulesTests
     }
 
     [Fact]
-    public async Task LowLatencyH264FrameQueue_DropOldestChannelForUsbAndLan_AlwaysDeliversLatestFrameAndResetsCleanly()
+    public async Task LowLatencyH264FrameQueue_GopAwareBoundedQueue_ProtectsIdrAndResetsCleanly()
     {
         using var usbQueue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport("usb");
-        Assert.True(usbQueue.UsesLatestFrameChannel);
-        Assert.Equal(1, usbQueue.Capacity);
+        Assert.False(usbQueue.UsesLatestFrameChannel);
+        Assert.InRange(usbQueue.Capacity, 4, 6);
 
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
         var frame1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x11 };
         var frame2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x22 };
         var frame3 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x33 };
 
-        // Enqueue 3 frames before consumer reads -> capacity=1 DropOldest keeps ONLY latest frame3
+        // Enqueue IDR + P-frames within capacity -> all preserved in GOP order (zero datamosh!)
         Assert.Equal(0, usbQueue.Enqueue(frame1, true, now));
-        Assert.Equal(1, usbQueue.Enqueue(frame2, false, now));
-        Assert.Equal(1, usbQueue.Enqueue(frame3, false, now));
+        Assert.Equal(0, usbQueue.Enqueue(frame2, false, now));
+        Assert.Equal(0, usbQueue.Enqueue(frame3, false, now));
 
-        var latest = await usbQueue.DequeueAsync(CancellationToken.None);
-        Assert.NotNull(latest);
-        Assert.Equal(frame3, latest!.Value.Data);
+        var first = await usbQueue.DequeueAsync(CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.True(first!.Value.IsKeyFrame);
+        Assert.Equal(frame1, first!.Value.Data);
 
         // ResetForStreamTransition clears stale frames & GOP drop state so new display's IDR arrives cleanly
         usbQueue.DropToNextKeyFrame();

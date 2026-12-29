@@ -40,13 +40,12 @@ class H264SurfaceDecoder(
 ) {
     companion object {
         private const val TAG = "CoreDeckH264"
-        // Burst-tolerant low-latency queue: absorbs 3-frame Wi-Fi A-MPDU micro-bursts
-        // without falsely entering waitingForKeyFrame (which causes 1-2s freezes since FFmpeg
-        // CLI cannot emit mid-stream instant IDRs), while still hard-resyncing on true stalls.
-        const val MAX_QUEUED_FRAMES = 3
-        private const val HARD_RESYNC_FRAMES = 6
-        private const val MAX_QUEUE_AGE_NS = 85_000_000L // 85 ms soft age
-        private const val HARD_RESYNC_AGE_NS = 180_000_000L // 180 ms genuine stall
+        // Burst-tolerant low-latency queue: absorbs 3-5 frame Wi-Fi A-MPDU micro-bursts
+        // naturally through MediaCodec without dropping P-frames mid-GOP (prevents datamosh!),
+        // and only triggers a clean hard-resync to the next IDR on genuine stalls (> 8 frames or > 350ms).
+        const val MAX_QUEUED_FRAMES = 5
+        private const val HARD_RESYNC_MAX_FRAMES = 8
+        private const val HARD_RESYNC_AGE_NS = 350_000_000L // 350 ms genuine stall
         private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
         private const val RECOVER_COOLDOWN_NS = 3_000_000_000L // 3 s
         private const val IDR_REQUEST_COOLDOWN_NS = 750_000_000L // 750 ms
@@ -404,34 +403,17 @@ class H264SurfaceDecoder(
                 } else {
                     val head = pendingFrames.peekFirst()
                     val headAgeNs = if (head != null) (nowNs - head.enqueuedNs) else 0L
-                    val genuineStall = pendingFrames.size >= HARD_RESYNC_FRAMES || headAgeNs > HARD_RESYNC_AGE_NS
+                    val genuineStall = pendingFrames.size > HARD_RESYNC_MAX_FRAMES || headAgeNs > HARD_RESYNC_AGE_NS
                     if (genuineStall) {
-                        // Genuine stall (> 180ms or >= 6 frames): resync cleanly on next IDR (<= 500ms with -g 15/30)
+                        // Genuine stall (> 8 frames or > 350ms): NEVER drop P-frames mid-GOP and keep decoding;
+                        // clear queue cleanly, lock waitingForKeyFrame = true, and request a fresh IDR.
                         droppedCount += pendingFrames.size + 1
                         pendingFrames.clear()
                         waitingForKeyFrame = true
                         shouldRequestIdr = true
-                    } else if (pendingFrames.size >= MAX_QUEUED_FRAMES && headAgeNs > MAX_QUEUE_AGE_NS) {
-                        // Soft burst (> 3 frames & > 85ms): jump to any queued keyframe first without freezing
-                        var droppedToKey = false
-                        while (pendingFrames.size > 1) {
-                            val peek = pendingFrames.peekFirst()
-                            if (peek != null && peek.isKeyFrame) {
-                                droppedToKey = true
-                                break
-                            }
-                            pendingFrames.removeFirst()
-                            droppedCount++
-                        }
-                        if (!droppedToKey && pendingFrames.size >= MAX_QUEUED_FRAMES) {
-                            // Keep feeding P-frames without triggering waitingForKeyFrame freeze unless stall persists
-                            pendingFrames.addLast(PendingFrame(data, false, nowNs))
-                            shouldRequestIdr = true
-                        } else {
-                            pendingFrames.addLast(PendingFrame(data, false, nowNs))
-                        }
                     } else {
-                        // Normal Wi-Fi micro-burst (<= 3 frames): keep continuous P-frame decode (zero freeze!)
+                        // Normal Wi-Fi burst (up to 5-8 frames): let MediaCodec drain every P-frame in order
+                        // so reference frames are NEVER broken (zero rainbow datamosh!).
                         pendingFrames.addLast(PendingFrame(data, false, nowNs))
                     }
                 }

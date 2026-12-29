@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Threading.Channels;
+using Concentus;
+using Concentus.Enums;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -19,10 +21,15 @@ public sealed record AudioRoutingStatus(
     int SampleRate,
     int Channels,
     int ActiveClients,
-    bool PcMutedByRouting);
+    bool PcMutedByRouting,
+    string Encoding = AudioStreamService.CodecPcm16,
+    int FrameMs = AudioStreamService.OpusFrameDurationMs,
+    int BitrateKbps = AudioStreamService.DefaultOpusBitrateKbps);
 
 /// <summary>
 /// Low-latency Windows system audio loopback streamer using NAudio WasapiLoopbackCapture.
+/// Supports both legacy raw PCM16 (48kHz stereo) and pure-managed Opus (96-128 kbps, 20ms frames via Concentus)
+/// with automatic fallback to PCM16 if Opus initialization fails.
 /// Zero background CPU and zero dGPU wake when idle (capture only runs while a phone is connected
 /// in PhoneOnly or Both mode). Automatically unmutes the PC speaker on stop/disconnect if muted by PhoneOnly mode.
 /// </summary>
@@ -32,12 +39,150 @@ public sealed class AudioStreamService : IDisposable
     public const int TargetChannels = 2;
     public const int SubscriberQueueCapacity = 4;
 
+    public const string CodecPcm16 = "pcm16";
+    public const string CodecOpus = "opus";
+
+    public const int OpusFrameDurationMs = 20;
+    public const int OpusFrameSamplesPerChannel = TargetSampleRate * OpusFrameDurationMs / 1000; // 960
+    public const int OpusFramePcmBytes = OpusFrameSamplesPerChannel * TargetChannels * sizeof(short); // 3840
+    public const int DefaultOpusBitrateKbps = 96;
+    public const int MinOpusBitrateKbps = 64;
+    public const int MaxOpusBitrateKbps = 128;
+    public const int MaxOpusPacketBytes = 1275;
+
+    private sealed class AudioSubscriber : IDisposable
+    {
+        public required Channel<byte[]> Channel { get; init; }
+        public required string Encoding { get; init; }
+        public required int BitrateKbps { get; init; }
+        public OpusStreamEncoder? OpusEncoder { get; init; }
+        private readonly object _encodeGate = new();
+
+        public void PushPcm16(byte[] pcm16)
+        {
+            if (OpusEncoder is null)
+            {
+                Channel.Writer.TryWrite(pcm16);
+                return;
+            }
+
+            List<byte[]> packets;
+            lock (_encodeGate)
+            {
+                packets = OpusEncoder.EncodePcm16Chunk(pcm16);
+            }
+
+            for (int i = 0; i < packets.Count; i++)
+            {
+                Channel.Writer.TryWrite(packets[i]);
+            }
+        }
+
+        public void Dispose()
+        {
+            Channel.Writer.TryComplete();
+            lock (_encodeGate)
+            {
+                OpusEncoder?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Stateful 20ms PCM16 -> Opus frame accumulator and encoder (48kHz stereo, 960 samples/ch = 3,840B PCM16 -> 1 Opus packet).
+    /// Pure managed C# via Concentus with zero native DLL dependencies.
+    /// </summary>
+    public sealed class OpusStreamEncoder : IDisposable
+    {
+        private readonly IOpusEncoder _encoder;
+        private readonly byte[] _pcmAccumulator = new byte[OpusFramePcmBytes];
+        private readonly short[] _pcmShorts = new short[OpusFrameSamplesPerChannel * TargetChannels];
+        private readonly byte[] _encodedScratch = new byte[MaxOpusPacketBytes];
+        private int _accumulatedBytes;
+        private bool _disposed;
+
+        public int BitrateKbps { get; }
+
+        private OpusStreamEncoder(IOpusEncoder encoder, int bitrateKbps)
+        {
+            _encoder = encoder;
+            BitrateKbps = bitrateKbps;
+        }
+
+        public static OpusStreamEncoder Create(int bitrateKbps = DefaultOpusBitrateKbps)
+        {
+            int clampedKbps = Math.Clamp(bitrateKbps, MinOpusBitrateKbps, MaxOpusBitrateKbps);
+            var encoder = OpusCodecFactory.CreateEncoder(
+                TargetSampleRate,
+                TargetChannels,
+                OpusApplication.OPUS_APPLICATION_AUDIO);
+            encoder.Bitrate = clampedKbps * 1000;
+            encoder.Complexity = 5;
+            encoder.UseVBR = true;
+            encoder.UseConstrainedVBR = true;
+            return new OpusStreamEncoder(encoder, clampedKbps);
+        }
+
+        public List<byte[]> EncodePcm16Chunk(ReadOnlySpan<byte> pcm16Chunk)
+        {
+            var emitted = new List<byte[]>();
+            if (_disposed || pcm16Chunk.IsEmpty) return emitted;
+
+            int offset = 0;
+            while (offset < pcm16Chunk.Length)
+            {
+                int needed = OpusFramePcmBytes - _accumulatedBytes;
+                int toCopy = Math.Min(needed, pcm16Chunk.Length - offset);
+                pcm16Chunk.Slice(offset, toCopy).CopyTo(_pcmAccumulator.AsSpan(_accumulatedBytes, toCopy));
+                _accumulatedBytes += toCopy;
+                offset += toCopy;
+
+                if (_accumulatedBytes == OpusFramePcmBytes)
+                {
+                    for (int i = 0; i < _pcmShorts.Length; i++)
+                    {
+                        _pcmShorts[i] = BinaryPrimitives.ReadInt16LittleEndian(_pcmAccumulator.AsSpan(i * 2, 2));
+                    }
+
+                    int encodedLen = _encoder.Encode(
+                        _pcmShorts.AsSpan(),
+                        OpusFrameSamplesPerChannel,
+                        _encodedScratch.AsSpan(),
+                        _encodedScratch.Length);
+
+                    _accumulatedBytes = 0;
+
+                    if (encodedLen > 0)
+                    {
+                        var packet = new byte[encodedLen];
+                        Buffer.BlockCopy(_encodedScratch, 0, packet, 0, encodedLen);
+                        emitted.Add(packet);
+                    }
+                }
+            }
+
+            return emitted;
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            _accumulatedBytes = 0;
+        }
+    }
+
     private readonly object _gate = new();
-    private readonly ConcurrentDictionary<string, Channel<byte[]>> _subscribers = new();
+    private readonly Func<int, OpusStreamEncoder> _opusEncoderFactory;
+    private readonly ConcurrentDictionary<string, AudioSubscriber> _subscribers = new();
     private WasapiLoopbackCapture? _capture;
     private AudioRoutingMode _mode = AudioRoutingMode.PcOnly;
     private bool _pcMutedByRouting;
     private bool _disposed;
+
+    public AudioStreamService(Func<int, OpusStreamEncoder>? opusEncoderFactory = null)
+    {
+        _opusEncoderFactory = opusEncoderFactory ?? OpusStreamEncoder.Create;
+    }
 
     public static AudioRoutingMode ParseMode(string? raw)
     {
@@ -46,6 +191,15 @@ public sealed class AudioStreamService : IDisposable
             "phone" or "hp" or "phone_only" or "hponly" => AudioRoutingMode.PhoneOnly,
             "both" or "all" or "pc+hp" or "pc_and_phone" => AudioRoutingMode.Both,
             _ => AudioRoutingMode.PcOnly
+        };
+    }
+
+    public static string ParseCodec(string? raw)
+    {
+        return (raw ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "opus" => CodecOpus,
+            _ => CodecPcm16
         };
     }
 
@@ -60,13 +214,7 @@ public sealed class AudioStreamService : IDisposable
     {
         lock (_gate)
         {
-            return new AudioRoutingStatus(
-                Mode: ToWireMode(_mode),
-                Streaming: _capture is not null,
-                SampleRate: TargetSampleRate,
-                Channels: TargetChannels,
-                ActiveClients: _subscribers.Count,
-                PcMutedByRouting: _pcMutedByRouting);
+            return BuildStatusLocked();
         }
     }
 
@@ -98,19 +246,39 @@ public sealed class AudioStreamService : IDisposable
                 ApplyPcSpeakerMuteLocked(mute: false, forceUnmute: true);
             }
 
-            return new AudioRoutingStatus(
-                Mode: ToWireMode(_mode),
-                Streaming: _capture is not null,
-                SampleRate: TargetSampleRate,
-                Channels: TargetChannels,
-                ActiveClients: _subscribers.Count,
-                PcMutedByRouting: _pcMutedByRouting);
+            return BuildStatusLocked();
         }
     }
 
     public (string SubscriberId, ChannelReader<byte[]> Reader, AudioRoutingStatus Status) Subscribe(AudioRoutingMode requestedMode)
+        => Subscribe(requestedMode, codec: CodecPcm16, bitrateKbps: DefaultOpusBitrateKbps);
+
+    public (string SubscriberId, ChannelReader<byte[]> Reader, AudioRoutingStatus Status) Subscribe(
+        AudioRoutingMode requestedMode,
+        string? codec,
+        int bitrateKbps = DefaultOpusBitrateKbps)
     {
         var effectiveMode = requestedMode == AudioRoutingMode.PcOnly ? AudioRoutingMode.PhoneOnly : requestedMode;
+        var requestedCodec = ParseCodec(codec);
+        int clampedBitrate = Math.Clamp(bitrateKbps, MinOpusBitrateKbps, MaxOpusBitrateKbps);
+
+        OpusStreamEncoder? opusEncoder = null;
+        string negotiatedEncoding = CodecPcm16;
+
+        if (requestedCodec == CodecOpus)
+        {
+            try
+            {
+                opusEncoder = _opusEncoderFactory(clampedBitrate);
+                negotiatedEncoding = CodecOpus;
+            }
+            catch
+            {
+                opusEncoder = null;
+                negotiatedEncoding = CodecPcm16;
+            }
+        }
+
         var id = Guid.NewGuid().ToString("N");
         var ch = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SubscriberQueueCapacity)
         {
@@ -119,9 +287,17 @@ public sealed class AudioStreamService : IDisposable
             SingleWriter = false
         });
 
+        var subscriber = new AudioSubscriber
+        {
+            Channel = ch,
+            Encoding = negotiatedEncoding,
+            BitrateKbps = clampedBitrate,
+            OpusEncoder = opusEncoder
+        };
+
         lock (_gate)
         {
-            _subscribers[id] = ch;
+            _subscribers[id] = subscriber;
             _mode = effectiveMode;
             EnsureCaptureStartedLocked();
             ApplyPcSpeakerMuteLocked(mute: effectiveMode == AudioRoutingMode.PhoneOnly, forceUnmute: effectiveMode == AudioRoutingMode.Both);
@@ -132,16 +308,19 @@ public sealed class AudioStreamService : IDisposable
                 SampleRate: TargetSampleRate,
                 Channels: TargetChannels,
                 ActiveClients: _subscribers.Count,
-                PcMutedByRouting: _pcMutedByRouting);
+                PcMutedByRouting: _pcMutedByRouting,
+                Encoding: negotiatedEncoding,
+                FrameMs: OpusFrameDurationMs,
+                BitrateKbps: clampedBitrate);
             return (id, ch.Reader, status);
         }
     }
 
     public void Unsubscribe(string subscriberId)
     {
-        if (_subscribers.TryRemove(subscriberId, out var ch))
+        if (_subscribers.TryRemove(subscriberId, out var sub))
         {
-            ch.Writer.TryComplete();
+            sub.Dispose();
         }
 
         lock (_gate)
@@ -158,13 +337,53 @@ public sealed class AudioStreamService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Dispatches a 48kHz stereo PCM16 buffer directly through all active subscribers (Opus or PCM16).
+    /// Used by WASAPI capture callback and deterministic unit tests.
+    /// </summary>
+    public void DispatchPcm16ForTesting(byte[] pcm16)
+    {
+        if (pcm16.Length == 0 || _subscribers.IsEmpty) return;
+
+        foreach (var kv in _subscribers)
+        {
+            kv.Value.PushPcm16(pcm16);
+        }
+    }
+
+    private AudioRoutingStatus BuildStatusLocked()
+    {
+        string encoding = CodecPcm16;
+        int bitrateKbps = DefaultOpusBitrateKbps;
+        foreach (var kv in _subscribers)
+        {
+            if (kv.Value.Encoding == CodecOpus)
+            {
+                encoding = CodecOpus;
+                bitrateKbps = kv.Value.BitrateKbps;
+                break;
+            }
+        }
+
+        return new AudioRoutingStatus(
+            Mode: ToWireMode(_mode),
+            Streaming: _capture is not null,
+            SampleRate: TargetSampleRate,
+            Channels: TargetChannels,
+            ActiveClients: _subscribers.Count,
+            PcMutedByRouting: _pcMutedByRouting,
+            Encoding: encoding,
+            FrameMs: OpusFrameDurationMs,
+            BitrateKbps: bitrateKbps);
+    }
+
     private void CloseAllSubscribers()
     {
         foreach (var kv in _subscribers)
         {
-            if (_subscribers.TryRemove(kv.Key, out var ch))
+            if (_subscribers.TryRemove(kv.Key, out var sub))
             {
-                ch.Writer.TryComplete();
+                sub.Dispose();
             }
         }
     }
@@ -225,10 +444,7 @@ public sealed class AudioStreamService : IDisposable
         var pcm16 = ConvertToPcm16Stereo(e.Buffer, e.BytesRecorded, format, TargetSampleRate);
         if (pcm16.Length == 0) return;
 
-        foreach (var kv in _subscribers)
-        {
-            kv.Value.Writer.TryWrite(pcm16);
-        }
+        DispatchPcm16ForTesting(pcm16);
     }
 
     private void ApplyPcSpeakerMuteLocked(bool mute, bool forceUnmute)

@@ -26,7 +26,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.20.3";
+    public const string AgentVersion = "0.21.0";
     public const int MaxControlMessageBytes = 64 * 1024;
 
     private readonly DpapiSecretStore _secretStore;
@@ -162,6 +162,8 @@ public sealed class LocalApiHost : IAsyncDisposable
                 clientId,
                 deviceName = info?.DeviceName ?? "Unknown",
                 host = Environment.MachineName,
+                ips = NetworkInterfaceHelper.GetActiveIpv4Addresses(),
+                tailscaleIp = NetworkInterfaceHelper.GetTailscaleIpv4Address(),
                 serverTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             });
         });
