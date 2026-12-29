@@ -1122,8 +1122,8 @@ async function handleCommand(command, payload) {
       const playerTrustedClick = needsClickList.find((r) => r.kind === 'video' || r.kind === 'iframe');
       if (playerTrustedClick) return { layer: 3, ...playerTrustedClick };
 
-      // Layer 2: No playable <video>/player iframe found yet (e.g. /info/... anime/movie detail page on Miruro, IDLIX, HiAnime, Netflix)
-      // -> search visible top-frame DOM for prominent Play / Watch / Watch Now / Tonton / Mulai / Putar / Episode 1 CTA and click it!
+      // Layer 2: No playable <video>/player iframe found yet (e.g. detail page or lazy poster player)
+      // -> search visible top-frame DOM for prominent Play / Watch / Tonton / Mulai CTA and click it!
       if (isPlayIntent) {
         try {
           const ctaRes = await chrome.scripting.executeScript({
@@ -1136,20 +1136,36 @@ async function handleCommand(command, payload) {
             return { layer: 2, ...cta };
           }
         } catch (_) {}
+
+        // Layer 3: Universal geometric Play overlay/icon in center/hero viewport (cursor:pointer, >=32px)
+        // Works even when the Play icon has ZERO text and ZERO aria-label!
+        try {
+          const geoRes = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, frameIds: [0] },
+            func: injectedClickGeometricPlayOverlay,
+            args: [{ action: rawAction }]
+          });
+          const geo = geoRes?.[0]?.result;
+          if (geo && geo.acted) {
+            return { layer: 3, ...geo };
+          }
+        } catch (_) {}
       }
 
-      // Layer 3: Neither Layer 1 nor Layer 2 succeeded -> signal Windows Agent for immediate center_tap / Space fallback
+      // Layer 4: No real DOM player / CTA / geometric Play button found -> signal Windows Agent
+      // for immediate same-turn Vision click fallback (never fake "Audio diputar"!)
       if (needsClickList[0]) {
-        return { layer: 3, ...needsClickList[0] };
+        return { layer: 4, ...needsClickList[0] };
       }
       if (isPlayIntent || rawAction === 'pause') {
-        const bestRect = valid.find((r) => r.rect)?.rect || { nx: 0.5, ny: 0.48 };
+        const knownRect = valid.find((r) => r.rect)?.rect || null;
         return {
           acted: false,
-          layer: 3,
-          needsTrustedClick: true,
-          rect: bestRect,
-          message: 'Pemutar video belum ketemu di DOM, lanjut fallback klik tengah / Space.'
+          layer: 4,
+          needsVisionFallback: isPlayIntent,
+          needsTrustedClick: !!knownRect,
+          rect: knownRect,
+          message: 'Pemutar video atau tombol Play belum ketemu di DOM, lanjut fallback Vision.'
         };
       }
       return valid[0] || { acted: false, message: 'Pemutar video tidak ditemukan di halaman ini.' };
@@ -3019,7 +3035,19 @@ async function injectedPlayerControl(payload) {
       };
     }
 
-    const audio = queryAllDeep('audio')[0];
+    // NEVER pick a hidden or tiny <audio> element during play/resume when no <video> is visible
+    // (prevents false "Audio diputar" on streaming sites that embed hidden notification/ad <audio> tags!).
+    const isRealAudioPlayer = (a) => {
+      if (!a) return false;
+      const activelyPlaying = !a.paused && !a.ended && a.currentTime > 0;
+      if (rawAction === 'pause' && activelyPlaying) return true;
+      if (!isVisible(a)) return false;
+      const r = a.getBoundingClientRect();
+      if (r.width >= 120 && r.height >= 24) return true;
+      if (a.controls && r.width >= 80 && r.height >= 20) return true;
+      return false;
+    };
+    const audio = queryAllDeep('audio').find(isRealAudioPlayer);
     if (audio) {
       if (rawAction === 'play' || rawAction === 'resume') { try { await Promise.race([audio.play().catch(() => {}), sleep(200)]); } catch (_) {} }
       else if (rawAction === 'pause') audio.pause();
@@ -3338,6 +3366,187 @@ async function injectedPlayerControl(payload) {
   }
 
   return { acted: false, priority: 0, message: `Kontrol pemutar '${rawAction}' tidak dikenali` };
+}
+
+function injectedClickGeometricPlayOverlay() {
+  const vw = window.innerWidth || 1600;
+  const vh = window.innerHeight || 900;
+
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '10px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const dispatchFullPointerClick = (el) => {
+    if (!el) return;
+    flashClickHighlight(el);
+    try {
+      const r = el.getBoundingClientRect();
+      const cx = Math.round(r.left + r.width / 2);
+      const cy = Math.round(r.top + r.height / 2);
+      const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, buttons: 1 };
+      if (typeof PointerEvent !== 'undefined') {
+        el.dispatchEvent(new PointerEvent('pointerover', { ...opts, pointerId: 1, pointerType: 'mouse' }));
+        el.dispatchEvent(new PointerEvent('pointerenter', { ...opts, pointerId: 1, pointerType: 'mouse' }));
+        el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerId: 1, pointerType: 'mouse' }));
+      }
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      if (typeof PointerEvent !== 'undefined') {
+        el.dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0, pointerId: 1, pointerType: 'mouse' }));
+      }
+      el.dispatchEvent(new MouseEvent('mouseup', { ...opts, buttons: 0 }));
+      el.click();
+    } catch (_) {
+      try { el.click(); } catch (__) {}
+    }
+  };
+
+  const hasCssTriangle = (el) => {
+    try {
+      const st = getComputedStyle(el);
+      const bl = parseFloat(st.borderLeftWidth || '0');
+      const bt = parseFloat(st.borderTopWidth || '0');
+      const bb = parseFloat(st.borderBottomWidth || '0');
+      const tTrans = /transparent|rgba\(0,\s*0,\s*0,\s*0\)/i.test(st.borderTopColor || '');
+      const bTrans = /transparent|rgba\(0,\s*0,\s*0,\s*0\)/i.test(st.borderBottomColor || '');
+      return bl >= 8 && bt >= 5 && bb >= 5 && tTrans && bTrans;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const isCircleLike = (st, r) => {
+    const rad = parseFloat(st.borderRadius || '0');
+    const minSide = Math.min(r.width, r.height);
+    return (st.borderRadius || '').includes('%') ? rad >= 40 : (minSide > 0 && rad >= minSide * 0.38);
+  };
+
+  const hasPlayVisualCue = (el) => {
+    const txt = (el.textContent || '').trim();
+    if (/^[▶►▸▷]$/.test(txt)) return true;
+    const html = (el.innerHTML || '').toLowerCase();
+    if (/fa-play|lucide-play|bi-play|icon-play|play-icon|play_arrow|play-fill|btn-play|play-btn/.test(html)) return true;
+    if (hasCssTriangle(el)) return true;
+    const child = el.firstElementChild;
+    if (child && hasCssTriangle(child)) return true;
+    const svg = el.tagName === 'SVG' ? el : el.querySelector?.('svg');
+    if (svg) {
+      if (svg.querySelector('polygon, path, circle')) return true;
+    }
+    return false;
+  };
+
+  const excludeCls = /\b(close|dismiss|cookie|consent|banner|ad-|ads|promo|chat|whatsapp|telegram|share|facebook|twitter|search|menu|nav|hamburger|avatar|profile|logo|prev|next|arrow|chevron|slider-arrow)\b/i;
+  const candidates = [];
+  const all = document.querySelectorAll('button, a, [role="button"], div, span, svg, i');
+
+  for (const el of all) {
+    if (!el || el.getAttribute?.('data-coredeck-som') === '1' || el.getAttribute?.('data-coredeck-flash') === '1') continue;
+    if (el.closest('header, nav, footer')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 32 || r.height < 32) continue;
+    if (r.width > vw * 0.45 || r.height > vh * 0.45) continue;
+    if (r.bottom <= 4 || r.top >= vh * 0.85 || r.right <= 4 || r.left >= vw - 4) continue;
+
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    // Must lie in central hero/player band of viewport
+    if (cx < vw * 0.18 || cx > vw * 0.82 || cy < vh * 0.10 || cy > vh * 0.80) continue;
+
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity || '1') <= 0.05) continue;
+    const isClickable = st.cursor === 'pointer' ||
+      el.tagName === 'BUTTON' ||
+      el.tagName === 'A' ||
+      el.getAttribute('role') === 'button' ||
+      typeof el.onclick === 'function' ||
+      (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer');
+    if (!isClickable) continue;
+
+    const cls = typeof el.className === 'string' ? el.className : (el.getAttribute?.('class') || '');
+    const id = el.id || '';
+    if (excludeCls.test(`${cls} ${id}`)) continue;
+
+    const rawText = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (rawText.length > 24) continue; // Pure icon or very short overlay
+
+    const aspect = r.width / Math.max(1, r.height);
+    const squareOrCompact = aspect >= 0.65 && aspect <= 1.55 && r.width <= 180 && r.height <= 180;
+    const circle = isCircleLike(st, r);
+    const visualCue = hasPlayVisualCue(el);
+    const playMeta = /play|player|watch|tonton|video|poster|embed|stream/i.test(`${cls} ${id}`);
+
+    // Require at least one geometric/visual play cue so random clickable cards aren't misclicked
+    if (!visualCue && !(squareOrCompact && (circle || playMeta))) continue;
+
+    // Check if centered inside a larger hero/player container (>= 300x170)
+    let insideHeroPlayer = false;
+    let p = el.parentElement;
+    for (let depth = 0; depth < 5 && p && p !== document.body; depth++, p = p.parentElement) {
+      const pr = p.getBoundingClientRect();
+      if (pr.width >= 300 && pr.height >= 170) {
+        const pcx = pr.left + pr.width / 2;
+        const pcy = pr.top + pr.height / 2;
+        if (Math.abs(cx - pcx) <= pr.width * 0.22 && Math.abs(cy - pcy) <= pr.height * 0.22) {
+          insideHeroPlayer = true;
+          break;
+        }
+      }
+    }
+
+    const distCenter = Math.hypot((cx - vw * 0.5) / vw, (cy - vh * 0.45) / vh);
+    let score = 40;
+    if (visualCue) score += 35;
+    if (squareOrCompact) score += 20;
+    if (circle) score += 18;
+    if (playMeta) score += 16;
+    if (insideHeroPlayer) score += 28;
+    score -= Math.round(distCenter * 60);
+    if (r.width >= 44 && r.width <= 130 && r.height >= 44 && r.height <= 130) score += 12;
+
+    candidates.push({ el, score, rect: r });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  if (!best || best.score < 70) {
+    return { acted: false, message: 'Tidak ada overlay ikon Play geometris di tengah layar.' };
+  }
+
+  dispatchFullPointerClick(best.el);
+  return {
+    acted: true,
+    kind: 'geometric_play',
+    priority: 15,
+    rect: {
+      nx: Number(Math.max(0.02, Math.min(0.98, (best.rect.left + best.rect.width / 2) / vw)).toFixed(4)),
+      ny: Number(Math.max(0.02, Math.min(0.98, (best.rect.top + best.rect.height / 2) / vh)).toFixed(4))
+    },
+    message: 'Tombol ikon Play di tengah layar diklik'
+  };
 }
 
 function injectedClickPlayCta() {
@@ -3828,17 +4037,56 @@ function injectedShowSomBadges(opts) {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.05;
   };
 
+  const isGeometricPlayIcon = (el, r) => {
+    if (r.width < 32 || r.height < 32 || r.width > 220 || r.height > 220) return false;
+    if (el.closest('header, nav, footer')) return false;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    if (cx < vw * 0.16 || cx > vw * 0.84 || cy < vh * 0.10 || cy > vh * 0.82) return false;
+    const st = getComputedStyle(el);
+    const clickable = st.cursor === 'pointer' || el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
+    if (!clickable) return false;
+    const aspect = r.width / Math.max(1, r.height);
+    if (aspect < 0.65 || aspect > 1.55) return false;
+    const cls = `${typeof el.className === 'string' ? el.className : (el.getAttribute?.('class') || '')} ${el.id || ''}`.toLowerCase();
+    if (/\b(close|dismiss|share|search|menu|avatar|logo|prev|next|arrow|chevron)\b/.test(cls)) return false;
+    const hasCue = /play|player|watch|tonton|video/.test(cls) ||
+      /[▶►▸▷]/.test(el.textContent || '') ||
+      !!el.querySelector?.('svg polygon, svg path, svg circle');
+    if (hasCue) return true;
+    const rad = parseFloat(st.borderRadius || '0');
+    const isCircle = (st.borderRadius || '').includes('%') ? rad >= 40 : rad >= Math.min(r.width, r.height) * 0.38;
+    if (!isCircle) return false;
+    let p = el.parentElement;
+    for (let d = 0; d < 4 && p && p !== document.body; d++, p = p.parentElement) {
+      const pr = p.getBoundingClientRect();
+      if (pr.width >= 300 && pr.height >= 170) return true;
+    }
+    return false;
+  };
+
   const candidates = [];
   const seenRect = [];
   const nodes = Array.from(document.querySelectorAll(
-    'a[href], button, [role="button"], [role="tab"], input[type="search"], input[type="text"], article a, [class*="card" i] a, [class*="episode" i]'
+    'a[href], button, [role="button"], [role="tab"], input[type="search"], input[type="text"], article a, [class*="card" i] a, [class*="episode" i], [class*="play" i], div[onclick], span[onclick]'
   ));
+
+  // Also include unlabeled clickable geometric Play icons centered over a player/hero area
+  const seenEls = new Set(nodes);
+  for (const el of document.querySelectorAll('div, span, svg')) {
+    if (seenEls.has(el) || !isVisible(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (isGeometricPlayIcon(el, r)) {
+      nodes.push(el);
+      seenEls.add(el);
+    }
+  }
 
   for (const el of nodes) {
     if (!isVisible(el)) continue;
     const r = el.getBoundingClientRect();
     const imgAlt = el.querySelector?.('img[alt]')?.getAttribute('alt') || '';
-    const label = (
+    let label = (
       el.getAttribute('title') ||
       el.getAttribute('aria-label') ||
       el.innerText ||
@@ -3846,6 +4094,10 @@ function injectedShowSomBadges(opts) {
       imgAlt ||
       ''
     ).replace(/\s+/g, ' ').trim().slice(0, 56);
+    const geoPlay = !label && isGeometricPlayIcon(el, r);
+    if (geoPlay) {
+      label = 'Play';
+    }
     if (!label) continue;
     // Avoid duplicate overlapping badges within 24px
     const dup = seenRect.some((o) => Math.abs(o.left - r.left) < 24 && Math.abs(o.top - r.top) < 24);
@@ -3854,6 +4106,7 @@ function injectedShowSomBadges(opts) {
 
     const inMain = !el.closest('header, nav, footer');
     let score = inMain ? 40 : 8;
+    if (geoPlay) score += 95; // Center geometric Play icon gets top SoM priority
     if (r.width >= 90 && r.height >= 90) score += 25; // Poster/card priority
     if (r.top >= vh * 0.12 && r.bottom <= vh * 0.92) score += 18;
     candidates.push({ el, label, rect: r, score });

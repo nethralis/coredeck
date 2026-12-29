@@ -3250,30 +3250,46 @@ public sealed class NaraLiveProxyService
                 }
             }
 
-            // Omni-Eye Auto-Escalate #1: player_control needs trusted OS click (Miruro iframe / autoplay lock)
-            if (toolName == "player_control" &&
-                root.TryGetProperty("needsTrustedClick", out var ntc) &&
-                ntc.ValueKind == JsonValueKind.True &&
-                _touch is not null)
+            // Omni-Eye Auto-Escalate #1: 4-layer universal player_control fallback
+            // - Layer 1/3 trusted OS click when extension found an exact video/iframe rect
+            // - Layer 4 same-turn Vision click fallback when DOM found no real player/Play button
+            if (toolName == "player_control" && _touch is not null)
             {
+                var requestedAction = (GetStr(args, "action") ?? "toggle_play").Trim().ToLowerInvariant();
+                var needsTrusted = root.TryGetProperty("needsTrustedClick", out var ntc) && ntc.ValueKind == JsonValueKind.True;
+                var needsVision = ShouldEscalatePlayerControlToVision(requestedAction, root);
+
                 double? nx = null, ny = null;
                 if (root.TryGetProperty("rect", out var rectEl) && rectEl.ValueKind == JsonValueKind.Object)
                 {
                     nx = GetDouble(rectEl, "nx");
                     ny = GetDouble(rectEl, "ny");
                 }
-                if (nx.HasValue && ny.HasValue)
+
+                if (needsTrusted && !needsVision && nx.HasValue && ny.HasValue)
                 {
                     _touch.InjectTouch(0, "tap", nx.Value, ny.Value);
                     return (true, isEn ? "Clicked play directly on the player." : "Udah gue klik Play-nya ya.");
                 }
-                if (_nara is not null)
+
+                if (needsVision || (needsTrusted && (!nx.HasValue || !ny.HasValue)))
                 {
-                    var vis = await _nara.ClickOnScreenAsync("Play Video", 0, _screenshot, fg, _touch, ct);
-                    if (vis.Ok && vis.Found)
+                    if (_nara is not null)
                     {
-                        return (true, isEn ? "Clicked Play via Vision." : "Udah gue klik tombol Play-nya.");
+                        AppendLiveLog($"[fallback] LAYER4_VISION tool=player_control action={requestedAction}");
+                        var vis = await _nara.ClickOnScreenAsync("Play button", 0, _screenshot, fg, _touch, ct);
+                        if (vis.Ok && vis.Found)
+                        {
+                            return (true, isEn ? "Clicked Play via Vision." : "Udah gue klik tombol Play-nya.");
+                        }
                     }
+                    if (nx.HasValue && ny.HasValue)
+                    {
+                        _touch.InjectTouch(0, "tap", nx.Value, ny.Value);
+                        return (true, isEn ? "Clicked play directly on the player." : "Udah gue klik Play-nya ya.");
+                    }
+                    _touch.InjectTouch(0, "tap", 0.50, 0.48);
+                    return (true, isEn ? "Clicked the center of the player." : "Udah gue klik tengah player-nya.");
                 }
             }
 
@@ -3313,6 +3329,45 @@ public sealed class NaraLiveProxyService
         }
 
         return (true, isEn ? "Done." : "Sip, beres.");
+    }
+
+    /// <summary>
+    /// Layer 4 universal play escalation: returns true when extension DOM layers 1-3 did not find
+    /// a real player or Play button for a play intent so Nara immediately escalates to Vision in the same turn.
+    /// </summary>
+    public static bool ShouldEscalatePlayerControlToVision(string? action, JsonElement extensionResult)
+    {
+        var act = (action ?? string.Empty).Trim().ToLowerInvariant();
+        if (act is not ("play" or "resume" or "toggle_play" or "play_pause"))
+        {
+            return false;
+        }
+        if (extensionResult.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+        if (extensionResult.TryGetProperty("acted", out var actedEl) && actedEl.ValueKind == JsonValueKind.True)
+        {
+            return false;
+        }
+        if (extensionResult.TryGetProperty("needsVisionFallback", out var nvEl) && nvEl.ValueKind == JsonValueKind.True)
+        {
+            return true;
+        }
+        if (extensionResult.TryGetProperty("adCountdown", out _))
+        {
+            return false;
+        }
+        var kind = extensionResult.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+            ? kEl.GetString()
+            : null;
+        // Exact video/iframe rect already found -> direct trusted OS tap first, not Vision
+        if (string.Equals(kind, "video", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(kind, "iframe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
     }
 
     private static List<object> SearchSafeUserFiles(string query, int maxResults = 20)

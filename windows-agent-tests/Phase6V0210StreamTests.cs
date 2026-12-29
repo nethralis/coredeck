@@ -436,4 +436,22 @@ public sealed class Phase6V0210StreamTests
         Assert.True(observedAutoExtend);
         Assert.False(SecondScreenService.HasPendingInternalRestore);
     }
+
+    [Fact]
+    public void NaraLiveProxyService_PlayerControlLayer4_EscalatesToVisionWhenDomFindsNoPlayer()
+    {
+        using var noDomPlayer = System.Text.Json.JsonDocument.Parse("""{"acted":false,"layer":4,"needsVisionFallback":true,"rect":null}""");
+        Assert.True(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("play", noDomPlayer.RootElement));
+        Assert.True(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("toggle_play", noDomPlayer.RootElement));
+        Assert.False(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("pause", noDomPlayer.RootElement));
+
+        using var actedOk = System.Text.Json.JsonDocument.Parse("""{"acted":true,"layer":3,"kind":"geometric_play"}""");
+        Assert.False(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("play", actedOk.RootElement));
+
+        using var iframeRect = System.Text.Json.JsonDocument.Parse("""{"acted":false,"needsTrustedClick":true,"kind":"iframe","rect":{"nx":0.5,"ny":0.45}}""");
+        Assert.False(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("play", iframeRect.RootElement));
+
+        using var adCountdown = System.Text.Json.JsonDocument.Parse("""{"acted":false,"adCountdown":"5s"}""");
+        Assert.False(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("play", adCountdown.RootElement));
+    }
 }
