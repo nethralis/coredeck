@@ -626,9 +626,9 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     required ({String id, String label, bool canStop})? liveActivity,
     required bool hideOrbForTightKeyboard,
   }) {
-    final topPad = (ctrl.activeProviderLabel != null ? 92.0 : 68.0) +
-        (liveActivity != null ? 36.0 : 0.0);
-    final bottomPad = hideOrbForTightKeyboard ? 76.0 : 196.0;
+    final topPad = (ctrl.activeProviderLabel != null ? 96.0 : 72.0) +
+        (liveActivity != null ? 38.0 : 0.0);
+    final bottomPad = hideOrbForTightKeyboard ? 84.0 : 252.0;
 
     return Stack(
       children: [
@@ -710,6 +710,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                 children: [
                   if (!hideOrbForTightKeyboard) ...[
                     _buildHandsFreeModeBar(context, ctrl),
+                    const SizedBox(height: 6),
                     _buildCenteredFloatingOrbZone(context, ctrl, isDark: isDark),
                   ],
                   _buildStandaloneTextInput(context, ctrl, isDark: isDark),
@@ -1151,26 +1152,29 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
         end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
         colors: const [
           Colors.white,
-          Color(0xEBFFFFFF),
-          Color(0x66FFFFFF),
+          Color(0xF2FFFFFF),
+          Color(0x73FFFFFF),
           Colors.transparent,
         ],
-        stops: const [0.0, 0.56, 0.84, 1.0],
+        stops: const [0.0, 0.58, 0.86, 1.0],
       ).createShader(bounds),
       child: ClipRect(
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          filter: ImageFilter.blur(
+            sigmaX: fromTop ? 18 : 14,
+            sigmaY: fromTop ? 18 : 14,
+          ),
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
                 end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
                 colors: [
-                  const Color(0xFF0A0D14).withValues(alpha: 0.88),
-                  const Color(0xFF0A0D14).withValues(alpha: 0.45),
+                  const Color(0xFF0A0D14).withValues(alpha: fromTop ? 0.94 : 0.90),
+                  const Color(0xFF0A0D14).withValues(alpha: fromTop ? 0.68 : 0.54),
                   const Color(0xFF0A0D14).withValues(alpha: 0.0),
                 ],
-                stops: const [0.0, 0.58, 1.0],
+                stops: const [0.0, 0.56, 1.0],
               ),
             ),
           ),
@@ -1195,8 +1199,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
       blendMode: BlendMode.dstIn,
       shaderCallback: (Rect bounds) {
         final h = math.max(1.0, bounds.height);
-        final topFade = (34.0 / h).clamp(0.06, 0.18);
-        final bottomFade = (48.0 / h).clamp(0.08, 0.24);
+        final topFade = (64.0 / h).clamp(0.09, 0.22);
+        final bottomFade = (72.0 / h).clamp(0.10, 0.26);
         return LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,

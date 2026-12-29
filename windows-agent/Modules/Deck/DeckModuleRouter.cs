@@ -876,6 +876,13 @@ public sealed class DeckModuleRouter : IDisposable
             return Results.Ok(new { ok, message = summary });
         });
 
+        app.MapPost("/api/v1/nara/som/hide", async (CancellationToken ct) =>
+        {
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("hide_screen_numbers", null, ct, isEn: false);
+            return Results.Ok(new { ok, message = summary });
+        });
+
         app.MapPost("/api/v1/nara/som/click", async (HttpContext ctx, CancellationToken ct) =>
         {
             if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });

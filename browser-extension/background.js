@@ -621,13 +621,23 @@ async function handleCommand(command, payload) {
     case 'show_som_badges': {
       const tab = await resolveTargetTab(payload.tabId);
       assertHttpTab(tab, 'tampilkan nomor elemen');
-      const durationMs = Math.max(2500, Math.min(15000, Number(payload.durationMs || 7000)));
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedShowSomBadges,
-        args: [{ durationMs, maxCount: Number(payload.maxCount || 24) }]
+        args: [{ maxCount: Number(payload.maxCount || 24) }]
       });
       return res?.[0]?.result || { count: 0, items: [], message: 'Tidak ada elemen yang bisa diberi nomor.' };
+    }
+
+    case 'hide_som_badges': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'sembunyikan nomor elemen');
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedHideSomBadges,
+        args: []
+      });
+      return res?.[0]?.result || { hidden: true, removed: 0, message: 'Nomor di layar udah dimatiin.' };
     }
 
     case 'click_som_badge': {
@@ -2886,7 +2896,6 @@ function injectedWhatsAppSend(text) {
 // Set-of-Mark ("kasih nomor") Visual Number Overlay + Click by Number
 // ============================================================================
 function injectedShowSomBadges(opts) {
-  const durationMs = Math.max(2500, Math.min(15000, Number(opts?.durationMs || 7000)));
   const maxCount = Math.max(6, Math.min(30, Number(opts?.maxCount || 24)));
   const vw = window.innerWidth || 1600;
   const vh = window.innerHeight || 900;
@@ -2957,17 +2966,21 @@ function injectedShowSomBadges(opts) {
       top: `${Math.max(4, Math.min(vh - 28, Math.round(item.rect.top + 4)))}px`,
       minWidth: '24px',
       height: '24px',
-      padding: '0 6px',
+      padding: '0 7px',
       borderRadius: '999px',
-      background: 'rgba(16, 185, 129, 0.94)',
-      color: '#04120c',
+      background: 'rgba(14, 18, 26, 0.72)',
+      backdropFilter: 'blur(8px)',
+      webkitBackdropFilter: 'blur(8px)',
+      border: '1px solid rgba(255, 255, 255, 0.24)',
+      color: '#F8FAFC',
       fontFamily: 'system-ui, -apple-system, sans-serif',
       fontSize: '12px',
-      fontWeight: '800',
+      fontWeight: '700',
+      letterSpacing: '-0.01em',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      boxShadow: '0 4px 12px rgba(0,0,0,0.65), 0 0 0 1.5px rgba(255,255,255,0.85)',
+      boxShadow: '0 4px 14px rgba(0, 0, 0, 0.48)',
       pointerEvents: 'none',
       zIndex: '2147483647'
     });
@@ -2980,19 +2993,76 @@ function injectedShowSomBadges(opts) {
     });
   });
 
-  window.__coredeckSomTimer = setTimeout(() => {
-    try {
-      for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
-    } catch (_) {}
-    window.__coredeckSomTimer = null;
-  }, durationMs);
+  // Persistent frosted-glass close pill (top-right) so user can dismiss manually anytime
+  if (items.length > 0) {
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('data-coredeck-som', '1');
+    closeBtn.setAttribute('data-coredeck-som-close', '1');
+    closeBtn.setAttribute('aria-label', 'Tutup angka CoreDeck');
+    closeBtn.textContent = '×';
+    Object.assign(closeBtn.style, {
+      position: 'fixed',
+      top: '16px',
+      right: '16px',
+      width: '32px',
+      height: '32px',
+      borderRadius: '999px',
+      background: 'rgba(14, 18, 26, 0.76)',
+      backdropFilter: 'blur(10px)',
+      webkitBackdropFilter: 'blur(10px)',
+      border: '1px solid rgba(255, 255, 255, 0.24)',
+      color: '#F8FAFC',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      fontSize: '18px',
+      fontWeight: '600',
+      lineHeight: '1',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxShadow: '0 6px 18px rgba(0, 0, 0, 0.5)',
+      cursor: 'pointer',
+      pointerEvents: 'auto',
+      zIndex: '2147483647',
+      padding: '0'
+    });
+    closeBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      try {
+        for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
+      } catch (_) {}
+      window.__coredeckSomRefs = Object.create(null);
+    });
+    root.appendChild(closeBtn);
+  }
 
   return {
     count: items.length,
+    persistent: true,
     items,
     message: items.length > 0
-      ? `Nomor [1] sampai [${items.length}] udah tampil di layar (${Math.round(durationMs / 1000)} detik). Tinggal sebut nomornya.`
+      ? `Nomor [1] sampai [${items.length}] udah tampil di layar. Sebut nomornya, atau bilang "matikan angka" / klik × buat tutup.`
       : 'Nggak ada elemen yang kelihatan buat dikasih nomor.'
+  };
+}
+
+function injectedHideSomBadges() {
+  let removed = 0;
+  try {
+    if (window.__coredeckSomTimer) {
+      clearTimeout(window.__coredeckSomTimer);
+      window.__coredeckSomTimer = null;
+    }
+    const nodes = document.querySelectorAll('[data-coredeck-som="1"]');
+    removed = nodes.length;
+    for (const b of nodes) b.remove();
+    window.__coredeckSomRefs = Object.create(null);
+  } catch (_) {}
+  return {
+    hidden: true,
+    removed,
+    message: removed > 0 ? 'Oke, nomor di layar udah dimatiin.' : 'Nomornya udah nggak tampil kok.'
   };
 }
 

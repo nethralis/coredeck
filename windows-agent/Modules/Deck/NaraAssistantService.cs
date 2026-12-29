@@ -499,11 +499,10 @@ public static class NaraToolRegistry
                 new("query", "string", "Visible label or button text to click."),
                 new("clickRef", "string", "Optional clickRef ID from get_page_snapshot.")
             }),
-        new("show_screen_numbers", "browser_extension", "Display temporary Set-of-Mark number badges [1..24] over visible clickable items on the browser page ('kasih nomor').",
-            new NaraToolParamSpec[]
-            {
-                new("durationMs", "integer", "Display duration in ms (default 7000).")
-            }),
+        new("show_screen_numbers", "browser_extension", "Display persistent frosted-glass Set-of-Mark number badges [1..24] over visible clickable items on the browser page ('kasih nomor') until dismissed.",
+            Array.Empty<NaraToolParamSpec>()),
+        new("hide_screen_numbers", "browser_extension", "Hide/dismiss Set-of-Mark number badges on the browser page ('matikan angka', 'tutup nomor', 'hide numbers').",
+            Array.Empty<NaraToolParamSpec>()),
         new("click_numbered_element", "browser_extension", "Click a Set-of-Mark numbered item previously shown by show_screen_numbers ('buka nomor 9').",
             new NaraToolParamSpec[]
             {
@@ -2321,7 +2320,13 @@ public sealed class NaraAssistantService
                 Model: "fast-path");
         }
 
-        // 6. Set-of-Mark ("kasih nomor" / "buka nomor 9")
+        // 6. Set-of-Mark ("kasih nomor" / "matikan angka" / "buka nomor 9")
+        if (Regex.IsMatch(clean, @"\b(?:matikan|matiin|tutup|hilangkan|hilangin|hapus|sembunyikan|hide|close|dismiss|clear)\s+(?:nomor|angka|numbers?|badges?)\b"))
+        {
+            var reply = isEn ? "Screen numbers hidden." : "Oke, nomor di layar udah dimatiin.";
+            var step = new NaraActionStep("hideScreenNumbers", null, null, null);
+            return new NaraResolveResult(true, "hideScreenNumbers", null, null, null, reply, "local", new[] { step }, "fast-path");
+        }
         if (Regex.IsMatch(clean, @"\b(?:kasih|tampilkan|munculin|tunjukin|show)\s+(?:nomor|angka|numbers?)\b"))
         {
             var reply = isEn ? "Showing numbered badges on screen." : "Sip, nomornya udah gue tampilin di layar.";

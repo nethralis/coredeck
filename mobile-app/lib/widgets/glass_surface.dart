@@ -229,11 +229,11 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: [
                     Colors.white,
-                    Color(0xEBFFFFFF),
-                    Color(0x6BFFFFFF),
+                    Color(0xF5FFFFFF),
+                    Color(0x7AFFFFFF),
                     Colors.transparent,
                   ],
-                  stops: [0.0, 0.48, 0.78, 1.0],
+                  stops: [0.0, 0.56, 0.84, 1.0],
                 ).createShader(bounds),
                 child: ClipRect(
                   child: BackdropFilter(
@@ -246,19 +246,19 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
                           colors: isDark
                               ? [
                                   const Color(0xFF080B12).withValues(
-                                    alpha: hasWallpaper ? 0.76 : 0.86,
+                                    alpha: hasWallpaper ? 0.90 : 0.94,
                                   ),
                                   const Color(0xFF080B12).withValues(
-                                    alpha: hasWallpaper ? 0.48 : 0.56,
+                                    alpha: hasWallpaper ? 0.66 : 0.74,
                                   ),
                                   const Color(0xFF080B12).withValues(alpha: 0.0),
                                 ]
                               : [
-                                  Colors.white.withValues(alpha: hasWallpaper ? 0.80 : 0.90),
-                                  Colors.white.withValues(alpha: hasWallpaper ? 0.52 : 0.62),
+                                  Colors.white.withValues(alpha: hasWallpaper ? 0.90 : 0.95),
+                                  Colors.white.withValues(alpha: hasWallpaper ? 0.66 : 0.74),
                                   Colors.white.withValues(alpha: 0.0),
                                 ],
-                          stops: const [0.0, 0.54, 1.0],
+                          stops: const [0.0, 0.56, 1.0],
                         ),
                       ),
                     ),
