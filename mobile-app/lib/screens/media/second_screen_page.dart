@@ -337,6 +337,19 @@ class DisplayTouchMapper {
     return (scale: nextScale, pan: clampedPan);
   }
 
+  /// Formats Monitor Mode latency pill strings (`Ping Xms` & `Video Yms`) with ZERO bullet dot.
+  static ({String pingText, String? videoText, String combinedText}) formatLatencyLabels({
+    required int? pingMs,
+    required double? videoDecodeMs,
+    required String fallbackModeLabel,
+  }) {
+    final ping = pingMs != null ? 'Ping ${pingMs}ms' : fallbackModeLabel;
+    final video =
+        videoDecodeMs != null ? 'Video ${videoDecodeMs.toStringAsFixed(0)}ms' : null;
+    final combined = video != null ? '$ping  $video' : ping;
+    return (pingText: ping, videoText: video, combinedText: combined);
+  }
+
   /// Combines [MediaQueryData.padding] and [MediaQueryData.viewPadding] component-wise
   /// so physical camera punch-hole cutouts remain respected in both `landscapeLeft` and
   /// `landscapeRight` even under `SystemUiMode.immersiveSticky`.
@@ -504,6 +517,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   bool _rightUtilityOpen = false;
   bool _smartActionsOpen = false;
   bool _audioSectionExpanded = false;
+  SleepTimerStatus _sleepTimer = SleepTimerStatus.inactive;
+  Timer? _sleepTimerTicker;
+  StreamSubscription<Map<String, dynamic>>? _controlWsEventsSub;
+  bool _cancellingSleepTimer = false;
   bool _draggingToolbar = false;
   Offset _toolbarPos = const Offset(12, 10);
   bool _toolbarPosInitialized = false;
@@ -584,12 +601,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _deckService = DeckService(widget.connectionManager);
     _lastTransportMode = widget.connectionManager.status.mode;
     widget.connectionManager.addListener(_onConnectionStateChanged);
+    _controlWsEventsSub = widget.connectionManager.wsEvents.listen(_onControlWsEvent);
     _smartContextTimer = Timer.periodic(
       const Duration(milliseconds: 4500),
       (_) => unawaited(_refreshSmartContext()),
     );
     unawaited(_refreshSmartContext());
+    unawaited(_refreshSleepTimerStatus());
 
+    unawaited(NativeMediaBridge.setKeepScreenOn(true));
     unawaited(
       NativeMediaBridge.setWifiLowLatencyLock(true).then((held) {
         _wifiLockHeld = held;
@@ -656,8 +676,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _enforceSensorLandscape();
+      unawaited(NativeMediaBridge.setKeepScreenOn(true));
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
       _endMonitorAltTab();
+      unawaited(NativeMediaBridge.setKeepScreenOn(false));
     }
   }
 
@@ -820,6 +842,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void dispose() {
     unawaited(_flushClientLatencyBatch());
     _endMonitorAltTab();
+    unawaited(NativeMediaBridge.setKeepScreenOn(false));
+    _controlWsEventsSub?.cancel();
+    _sleepTimerTicker?.cancel();
     widget.jarvisController?.monitorSwitchRequest.removeListener(_onJarvisMonitorSwitch);
     widget.jarvisController?.activeVideoBounds.value = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -962,6 +987,75 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _scheduleToolbarAutoHide();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefInputModeKey, next.name);
+  }
+
+  void _onControlWsEvent(Map<String, dynamic> event) {
+    if (!mounted) return;
+    final type = (event['type'] ?? '').toString().trim().toLowerCase();
+    if (type == 'sleep_timer_status') {
+      _applySleepTimerStatus(SleepTimerStatus.fromJson(event));
+    }
+  }
+
+  void _applySleepTimerStatus(SleepTimerStatus next) {
+    if (!mounted) return;
+    final normalized = (next.active && next.remainingSeconds > 0)
+        ? next
+        : SleepTimerStatus.inactive;
+    setState(() => _sleepTimer = normalized);
+    _sleepTimerTicker?.cancel();
+    _sleepTimerTicker = null;
+    if (normalized.active && normalized.remainingSeconds > 0) {
+      _sleepTimerTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        final cur = _sleepTimer;
+        if (!cur.active || cur.remainingSeconds <= 1) {
+          _sleepTimerTicker?.cancel();
+          _sleepTimerTicker = null;
+          setState(() => _sleepTimer = SleepTimerStatus.inactive);
+        } else {
+          setState(() {
+            _sleepTimer = cur.copyWith(remainingSeconds: cur.remainingSeconds - 1);
+          });
+        }
+      });
+    }
+  }
+
+  Future<void> _refreshSleepTimerStatus() async {
+    if (!mounted || !widget.connectionManager.status.isOnline) return;
+    try {
+      final status = await _deckService.getSleepTimerStatus();
+      _applySleepTimerStatus(status);
+    } catch (_) {}
+  }
+
+  Future<void> _cancelSleepTimer() async {
+    if (_cancellingSleepTimer) return;
+    HapticFeedback.lightImpact();
+    setState(() => _cancellingSleepTimer = true);
+    try {
+      final status = await _deckService.cancelSleepTimer();
+      _applySleepTimerStatus(status);
+    } catch (_) {
+      _applySleepTimerStatus(SleepTimerStatus.inactive);
+    } finally {
+      if (mounted) setState(() => _cancellingSleepTimer = false);
+    }
+  }
+
+  Future<void> _toggleAutoHideCursor(bool enabled) async {
+    HapticFeedback.selectionClick();
+    await AutoHideTabController.instance.setAutoHideCursor(enabled);
+    final ws = _ws;
+    if (ws != null) {
+      try {
+        ws.sink.add(jsonEncode({
+          'type': 'set_auto_hide_cursor',
+          'enabled': enabled,
+        }));
+      } catch (_) {}
+    }
   }
 
   Future<void> _loadAudioQuickState({bool showLoading = false}) async {
@@ -1349,8 +1443,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           widget.connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan';
       final codecParam = _preferH264 ? 'h264' : 'mjpeg';
       final engineParam = profile.fps >= 45 ? 'qsv' : 'auto';
+      final autoHideCursor = AutoHideTabController.instance.autoHideCursor;
       final streamPath =
-          '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=true&autoExtend=true&transport=$resolvedTransport';
+          '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=true&autoExtend=true&autoHideCursor=$autoHideCursor&transport=$resolvedTransport';
       final ws = await widget.connectionManager.apiClient.connectSignedSocket(
         baseUrl: baseUrl,
         pathAndQuery: streamPath,
@@ -2489,6 +2584,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 });
                 if (willOpen) {
                   _loadAudioQuickState();
+                  unawaited(_refreshSleepTimerStatus());
                 } else {
                   _scheduleToolbarAutoHide();
                 }
@@ -2898,7 +2994,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   ) {
     return TactilePress(
       pressedScale: 0.95,
-      haptic: TactileHaptic.selection,
+      haptic: TactileHaptic.light,
       onTap: action.onTap,
       child: Container(
         height: 36,
@@ -2946,6 +3042,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     const mutedMono = Color(0xFF94A3B8);
 
     final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
+    final bool sleepTimerVisible = _sleepTimer.active && _sleepTimer.remainingSeconds > 0;
     final double targetW = _audioSectionExpanded ? 264.0 : 256.0;
     final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
     final double panelLeft = dockOnLeft
@@ -2954,9 +3051,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             math.max(safeVideo.left + 4.0, safeVideo.right - panelW - 4.0),
           )
         : (safeVideo.right - 8.0 - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
-    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 356.0);
-    final double baseH = _audioSectionExpanded ? 316.0 : 210.0;
-    final double panelH = math.min(panelMaxH, baseH + (micLoopbackRowVisible ? 38.0 : 0.0));
+    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 368.0);
+    final double baseH = _audioSectionExpanded ? 336.0 : 246.0;
+    final double panelH = math.min(
+      panelMaxH,
+      baseH +
+          (micLoopbackRowVisible ? 38.0 : 0.0) +
+          (sleepTimerVisible ? 38.0 : 0.0),
+    );
     final double panelTop =
         (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
       safeVideo.top + 6.0,
@@ -3097,6 +3199,68 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       ),
 
                       const SizedBox(height: 8),
+
+                      // Slim frosted Sleep Timer countdown chip (ONLY when active && remainingSeconds > 0)
+                      if (sleepTimerVisible) ...[
+                        Container(
+                          key: const ValueKey('quick_controls_sleep_timer_chip'),
+                          height: 30,
+                          padding: const EdgeInsets.fromLTRB(9, 0, 4, 0),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.13),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.42),
+                              width: 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.bedtime_outlined, size: 13.5, color: accent),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Sleep ${_sleepTimer.formattedRemaining}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: GlassDialogTokens.textPrimary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ),
+                              Tooltip(
+                                message: 'Batalkan Sleep Timer',
+                                child: InkWell(
+                                  key: const ValueKey('quick_controls_sleep_timer_cancel'),
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: _cancellingSleepTimer ? null : _cancelSleepTimer,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: _cancellingSleepTimer
+                                        ? SizedBox(
+                                            width: 11,
+                                            height: 11,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.5,
+                                              color: accent,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.close_rounded,
+                                            size: 14,
+                                            color: Color(0xFFCBD5E1),
+                                          ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
 
                       // Row 1: Output cycle pill (PC / HP / PC+HP) + Mic pill
                       Row(
@@ -3440,6 +3604,70 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             ),
                           ),
                         ],
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      // Subtle optional Auto-Hide Cursor toggle (default ON)
+                      AnimatedBuilder(
+                        animation: AutoHideTabController.instance,
+                        builder: (_, __) {
+                          final autoHideOn = AutoHideTabController.instance.autoHideCursor;
+                          return TactilePress(
+                            pressedScale: 0.97,
+                            haptic: TactileHaptic.selection,
+                            onTap: () => _toggleAutoHideCursor(!autoHideOn),
+                            child: AnimatedContainer(
+                              key: const ValueKey('quick_controls_auto_hide_cursor_toggle'),
+                              duration: const Duration(milliseconds: 150),
+                              curve: _emilEaseOut,
+                              height: 30,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              decoration: BoxDecoration(
+                                color: autoHideOn
+                                    ? accent.withValues(alpha: 0.12)
+                                    : Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(
+                                  color: autoHideOn
+                                      ? accent.withValues(alpha: 0.40)
+                                      : Colors.white.withValues(alpha: 0.10),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.near_me_outlined,
+                                    size: 13.5,
+                                    color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  const Expanded(
+                                    child: Text(
+                                      'Auto-Hide Cursor',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Color(0xFFE2E8F0),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    autoHideOn ? 'On' : 'Off',
+                                    style: TextStyle(
+                                      color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -4032,7 +4260,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                      // Split Latency pill (Ping Wi-Fi RTT vs Dec HP decode ms) on opposite black bar
+                      // Split Latency pill (Ping Wi-Fi RTT vs Video HP decode ms) on opposite black bar
                       if (tabPrefs.showLatencyBadge)
                         Positioned(
                           key: const ValueKey('monitor_latency_badge'),
@@ -4045,9 +4273,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   viewport.scale <= 1.05 &&
                                   !_showKeyboard &&
                                   !_pausedForGame;
-                              final decMs = _lastDecodeMs;
-                              final pingLabel = ms != null ? 'Ping ${ms}ms' : connStatus.compactModeLabel;
-                              final decLabel = decMs != null ? 'Dec ${decMs.toStringAsFixed(0)}ms' : null;
+                              final latLabels = DisplayTouchMapper.formatLatencyLabels(
+                                pingMs: ms,
+                                videoDecodeMs: _lastDecodeMs,
+                                fallbackModeLabel: connStatus.compactModeLabel,
+                              );
+                              final pingLabel = latLabels.pingText;
+                              final videoLabel = latLabels.videoText;
                               return IgnorePointer(
                                 ignoring: !showBadge,
                                 child: AnimatedOpacity(
@@ -4060,7 +4292,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         : Alignment.bottomLeft,
                                     child: ConstrainedBox(
                                       constraints: BoxConstraints(
-                                        maxWidth: compactStackedLat ? 84 : 156,
+                                        maxWidth: compactStackedLat ? 84 : 162,
                                       ),
                                       child: Container(
                                         padding: EdgeInsets.symmetric(
@@ -4077,7 +4309,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             width: 1,
                                           ),
                                         ),
-                                        child: compactStackedLat && decLabel != null
+                                        child: compactStackedLat && videoLabel != null
                                             ? Column(
                                                 mainAxisSize: MainAxisSize.min,
                                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4115,7 +4347,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                   ),
                                                   const SizedBox(height: 1.5),
                                                   Text(
-                                                    decLabel,
+                                                    videoLabel,
                                                     maxLines: 1,
                                                     overflow: TextOverflow.ellipsis,
                                                     style: const TextStyle(
@@ -4145,9 +4377,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                   const SizedBox(width: 4),
                                                   Flexible(
                                                     child: Text(
-                                                      decLabel != null
-                                                          ? '$pingLabel · $decLabel'
-                                                          : pingLabel,
+                                                      latLabels.combinedText,
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
                                                       style: TextStyle(

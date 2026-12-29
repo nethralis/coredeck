@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Core.Storage;
+using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
 using Microsoft.AspNetCore.Builder;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Http;
 namespace CoreDeck.Agent.Modules.Deck;
 
 public sealed record PowerActionRequest(string? Action, int DelaySeconds = 0);
+public sealed record SleepTimerRequest(int? Minutes = null, string? Action = null);
 public sealed record MasterAudioRequest(int? VolumePercent, bool? Mute);
 public sealed record AudioDuckRequest(bool Active, int? TargetPercent = 18);
 public sealed record MicAudioRequest(bool? Mute, bool Toggle = false);
@@ -86,6 +88,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly ScreenshotService _screenshot;
     private readonly TouchInputService _touch;
     private readonly AutomationsService _automations;
+    private readonly SleepTimerService _sleepTimer;
     private CoreDeck.Agent.Core.Network.LocalApiHost? _apiHost;
     private NaraLiveProxyService? _naraLive;
     private readonly object _heldKeysGate = new();
@@ -103,7 +106,9 @@ public sealed class DeckModuleRouter : IDisposable
         NaraAssistantService? nara = null,
         ScreenshotService? screenshot = null,
         TouchInputService? touch = null,
-        AutomationsService? automations = null)
+        AutomationsService? automations = null,
+        BrowserBridgeService? browser = null,
+        SleepTimerService? sleepTimer = null)
     {
         _power = power;
         _audio = audio;
@@ -115,18 +120,22 @@ public sealed class DeckModuleRouter : IDisposable
         _screenshot = screenshot ?? new ScreenshotService();
         _touch = touch ?? new TouchInputService();
         _automations = automations ?? new AutomationsService(dbStore, audio, windows, input, new FileTransferService());
+        _sleepTimer = sleepTimer ?? new SleepTimerService(power, input, browser);
     }
 
     public AutomationsService Automations => _automations;
     public NaraAssistantService Nara => _nara;
+    public SleepTimerService SleepTimer => _sleepTimer;
 
     public void AttachNaraLiveProxy(NaraLiveProxyService liveProxy)
     {
         _naraLive = liveProxy;
+        _naraLive.AttachSleepTimerService(_sleepTimer);
         _naraLive.AttachSleepScheduler(delaySeconds =>
         {
-            var res = _power.Execute("sleep", delaySeconds);
-            return (res.Success, res.Message);
+            var mins = Math.Clamp((int)Math.Ceiling(delaySeconds / 60.0), SleepTimerService.MinMinutes, SleepTimerService.MaxMinutes);
+            var st = _sleepTimer.Start(mins);
+            return (st.Ok && st.Active, st.Active ? $"Sip, sleep timer dipasang {mins} menit." : "Gagal pasang sleep timer nih.");
         });
     }
 
@@ -134,11 +143,16 @@ public sealed class DeckModuleRouter : IDisposable
     {
         _apiHost = apiHost;
         _automations.AttachApiHost(apiHost);
+        _sleepTimer.AttachBroadcaster(payload =>
+        {
+            _apiHost?.BroadcastState(JsonSerializer.Serialize(payload));
+            return Task.CompletedTask;
+        });
     }
 
     public void MapEndpoints(WebApplication app)
     {
-        // --- Remote Power ---
+        // --- Remote Power & Managed Sleep Timer ---
         app.MapGet("/api/v1/deck/power/status", () => Results.Ok(_power.GetStatus()));
 
         app.MapPost("/api/v1/deck/power/action", (PowerActionRequest req) =>
@@ -147,6 +161,32 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Success
                 ? Results.Ok(res)
                 : Results.BadRequest(res);
+        });
+
+        app.MapGet("/api/v1/deck/sleep-timer", () => Results.Ok(_sleepTimer.GetStatus()));
+
+        app.MapPost("/api/v1/deck/sleep-timer", (SleepTimerRequest req) =>
+        {
+            var action = (req.Action ?? string.Empty).Trim().ToLowerInvariant();
+            if (action is "cancel" or "stop" or "off")
+            {
+                return Results.Ok(_sleepTimer.Cancel());
+            }
+
+            if (req.Minutes.HasValue && req.Minutes.Value > 0)
+            {
+                return Results.Ok(_sleepTimer.Start(req.Minutes.Value));
+            }
+
+            return Results.BadRequest(new
+            {
+                ok = false,
+                active = _sleepTimer.GetStatus().Active,
+                remainingSeconds = _sleepTimer.GetStatus().RemainingSeconds,
+                totalSeconds = _sleepTimer.GetStatus().TotalSeconds,
+                targetUtcMs = _sleepTimer.GetStatus().TargetUtcMs,
+                error = "Sebutin menit (> 0) atau action='cancel' ya."
+            });
         });
 
         // --- Per-App Audio Mixer + Output Switcher + Mic ---
@@ -169,7 +209,7 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/deck/audio/mic", (MicAudioRequest req) =>
         {
             var (ok, muted) = _audio.SetMicMute(req.Mute, req.Toggle);
-            return ok ? Results.Ok(new { ok = true, micMuted = muted }) : Results.Problem("Mikrofon tidak ditemukan.");
+            return ok ? Results.Ok(new { ok = true, micMuted = muted }) : Results.Problem("Mic-nya nggak ketemu nih.");
         });
 
         app.MapPost("/api/v1/deck/audio/app", (AppAudioRequest req) =>
@@ -437,14 +477,28 @@ public sealed class DeckModuleRouter : IDisposable
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
-        app.MapPost("/api/v1/deck/search", (WebSearchRequest req) =>
+        app.MapPost("/api/v1/deck/search", async (WebSearchRequest req, CancellationToken ct) =>
         {
+            if (_naraLive is not null && AppLauncherService.TryBuildSafeSearchUrl(req.Engine, req.Query, out var safeUri, out var normEng) && safeUri is not null)
+            {
+                var (ok, msg) = await _naraLive.OpenUrlWithReuseAsync(safeUri.AbsoluteUri, req.Browser, null, ct);
+                return ok
+                    ? Results.Ok(new WebSearchResult(true, normEng, safeUri.AbsoluteUri, msg))
+                    : Results.BadRequest(new WebSearchResult(false, normEng, safeUri.AbsoluteUri, msg));
+            }
             var res = AppLauncherService.OpenSearchUrl(req.Engine, req.Query, req.Browser);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
 
-        app.MapPost("/api/v1/deck/open-url", (OpenUrlRequest req) =>
+        app.MapPost("/api/v1/deck/open-url", async (OpenUrlRequest req, CancellationToken ct) =>
         {
+            if (_naraLive is not null)
+            {
+                var (ok, msg) = await _naraLive.OpenUrlWithReuseAsync(req.Url, req.Browser, null, ct);
+                return ok
+                    ? Results.Ok(new WebSearchResult(true, "url", req.Url, msg))
+                    : Results.BadRequest(new WebSearchResult(false, "url", req.Url, msg));
+            }
             var res = AppLauncherService.OpenUrl(req.Url, req.Browser);
             return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
         });
@@ -536,7 +590,7 @@ public sealed class DeckModuleRouter : IDisposable
                     fromCache = vision.FromCache,
                     label = vision.Label,
                     provider = vision.Provider,
-                    message = vision.Reason ?? "Elemen tidak ditemukan di layar."
+                    message = vision.Reason ?? "Elemennya nggak ketemu di layar nih."
                 });
             }
 
@@ -550,7 +604,7 @@ public sealed class DeckModuleRouter : IDisposable
                 y = vision.Y,
                 label = targetLabel,
                 provider = vision.Provider,
-                message = $"Mengklik {targetLabel}."
+                message = $"Udah gue klik {targetLabel}."
             });
         });
 
@@ -799,6 +853,53 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/nara/resolve", async (NaraResolveRequest req, CancellationToken ct) =>
         {
             var res = await _nara.ResolveIntentAsync(req.Transcript, req.Locale, req.History, ct);
+            var isEn = NaraAssistantService.DetectIsEnglish(req.Transcript, req.Locale);
+            var personaTone = _nara.GetPersonaTone();
+
+            // Execute server-managed fast-path / browser / sleep-timer intents cleanly when NaraLiveProxy is attached
+            if (res.Ok && _naraLive is not null)
+            {
+                string? serverTool = res.Intent switch
+                {
+                    "playerControl" => "player_control",
+                    "switchTab" => "switch_tab",
+                    "runVoiceRoutine" => "run_voice_routine",
+                    "cancelSleepTimer" => "cancel_sleep_timer",
+                    "showScreenNumbers" => "show_screen_numbers",
+                    "hideScreenNumbers" => "hide_screen_numbers",
+                    "clickNumberedElement" => "click_numbered_element",
+                    "resumeLastWatched" => "resume_last_watched",
+                    _ => null
+                };
+                if (serverTool is not null)
+                {
+                    JsonElement? toolArgs = serverTool switch
+                    {
+                        "player_control" => JsonSerializer.SerializeToElement(new { action = res.Target ?? "toggle_play" }),
+                        "switch_tab" => res.Target is "next" or "prev"
+                            ? JsonSerializer.SerializeToElement(new { direction = res.Target, includePinned = false })
+                            : (res.NumberValue.HasValue
+                                ? JsonSerializer.SerializeToElement(new { index = res.NumberValue.Value, includePinned = false })
+                                : JsonSerializer.SerializeToElement(new { query = res.Target ?? string.Empty, includePinned = false })),
+                        "run_voice_routine" => JsonSerializer.SerializeToElement(new { routine = res.Target ?? "watch", minutes = res.NumberValue }),
+                        "click_numbered_element" => JsonSerializer.SerializeToElement(new { number = res.NumberValue ?? 1 }),
+                        _ => null
+                    };
+                    var (execOk, execSummary) = await _naraLive.ExecuteLiveToolAsync(serverTool, toolArgs, ct, isEn: isEn, lastUserUtterance: req.Transcript);
+                    var safeExecReply = NaraAssistantService.SanitizeUserFacingOutput(execSummary, isEn: isEn, toolName: serverTool, ok: execOk, personaTone: personaTone);
+                    return Results.Ok(res with
+                    {
+                        Ok = execOk,
+                        Intent = "reply",
+                        Target = null,
+                        SecondaryTarget = null,
+                        NumberValue = null,
+                        Reply = safeExecReply,
+                        Actions = Array.Empty<NaraActionStep>()
+                    });
+                }
+            }
+
             if (res.Ok && _apiHost is not null)
             {
                 if (string.Equals(res.Intent, "setAudioOutput", StringComparison.OrdinalIgnoreCase) &&
@@ -830,6 +931,10 @@ public sealed class DeckModuleRouter : IDisposable
                     }));
                 }
             }
+            if (!string.IsNullOrWhiteSpace(res.Reply))
+            {
+                res = res with { Reply = NaraAssistantService.SanitizeUserFacingOutput(res.Reply, isEn: isEn, ok: res.Ok, personaTone: personaTone) };
+            }
             return Results.Ok(res);
         });
 
@@ -837,24 +942,26 @@ public sealed class DeckModuleRouter : IDisposable
         {
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
             }
             var locale = ctx.Request.Query["locale"].FirstOrDefault();
             var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("undo_last_action", null, ct, isEn: isEn);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: isEn, toolName: "undo_last_action", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapGet("/api/v1/nara/system-status", async (HttpContext ctx, CancellationToken ct) =>
         {
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
             }
             var locale = ctx.Request.Query["locale"].FirstOrDefault();
             var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("get_system_status", null, ct, isEn: isEn);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: isEn, toolName: "get_system_status", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapGet("/api/v1/nara/active-context", () =>
@@ -871,32 +978,36 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/som/show", async (CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("show_screen_numbers", null, ct, isEn: false);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "show_screen_numbers", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapPost("/api/v1/nara/som/hide", async (CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("hide_screen_numbers", null, ct, isEn: false);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "hide_screen_numbers", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapPost("/api/v1/nara/som/click", async (HttpContext ctx, CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
             using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("click_numbered_element", doc.RootElement.Clone(), ct, isEn: false);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "click_numbered_element", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapPost("/api/v1/nara/routine", async (HttpContext ctx, CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
             using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("run_voice_routine", doc.RootElement.Clone(), ct, isEn: false);
-            return Results.Ok(new { ok, message = summary });
+            var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "run_voice_routine", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safe });
         });
 
         app.MapGet("/api/v1/nara/resume-history", () =>
@@ -946,14 +1057,15 @@ public sealed class DeckModuleRouter : IDisposable
             var mem = _dbStore.GetNaraMemory(id);
             if (mem is null)
             {
-                return Results.NotFound(new { ok = false, message = "Memory tidak ditemukan." });
+                return Results.NotFound(new { ok = false, message = "Memory-nya nggak ketemu nih." });
             }
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
             }
             var (ok, summary) = await _naraLive.ExecuteMemoryAsync(mem, ct);
-            return Results.Ok(new { ok, message = summary });
+            var safeSummary = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "run_memory", ok: ok, personaTone: _nara.GetPersonaTone());
+            return Results.Ok(new { ok, message = safeSummary });
         });
 
         app.MapPost("/api/v1/nara/memories/import", (NaraMemoryImportRequest req) =>
@@ -1154,6 +1266,7 @@ public sealed class DeckModuleRouter : IDisposable
 
     public void Dispose()
     {
+        _sleepTimer.Dispose();
         _naraLive?.StopAutoScrollSync();
         ReleaseAllHeldModifiers();
         _automations.Dispose();

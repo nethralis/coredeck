@@ -219,7 +219,7 @@ public sealed class BrowserBridgeService
         var (ok, data, err) = await SendCommandAsync("reload_extension", null, timeoutMs: 4000, ct: ct);
         if (!ok)
         {
-            return (false, err ?? "Gagal mereload Browser Extension.", err ?? "Gagal mereload Browser Extension.");
+            return (false, err ?? "Gagal reload extension browser nih.", err ?? "Gagal reload extension browser nih.");
         }
         var msg = data.HasValue && data.Value.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String
             ? mEl.GetString() ?? "Extension reloading..."
@@ -309,8 +309,12 @@ public sealed class BrowserBridgeService
         {
             // Only wait/retry if we expect a live reconnect (or if retry wait is configured)
             var shouldRetry = hadPriorConnection || ReconnectRetryWaitMs > 0;
-            return (false, null, "CoreDeck Browser Extension belum terhubung. Pasang extension di Helium/Chrome dan masukkan token.", shouldRetry, ws);
+            return (false, null, "Extension CoreDeck belum nyambung nih. Pastiin extension-nya aktif di Helium/Chrome ya.", shouldRetry, ws);
         }
+
+        // Enforce 2.8-3s fast timeout cap on interactive media/click commands so Nara never stalls
+        var isFastMediaCmd = IsFastMediaCommand(command);
+        var effectiveTimeoutMs = isFastMediaCmd ? Math.Clamp(timeoutMs, 500, 3000) : Math.Clamp(timeoutMs, 500, 15000);
 
         var reqId = Guid.NewGuid().ToString("N")[..12];
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -332,7 +336,7 @@ public sealed class BrowserBridgeService
                 if (ws.State != WebSocketState.Open)
                 {
                     _pendingRpcs.TryRemove(reqId, out _);
-                    return (false, null, "CoreDeck Browser Extension terputus saat mengirim perintah.", true, ws);
+                    return (false, null, "Koneksi extension browser kepotong pas ngirim perintah.", true, ws);
                 }
                 await ws.SendAsync(Encoding.UTF8.GetBytes(wire), WebSocketMessageType.Text, true, ct);
             }
@@ -342,7 +346,7 @@ public sealed class BrowserBridgeService
             }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(timeoutMs);
+            timeoutCts.CancelAfter(effectiveTimeoutMs);
             var response = await tcs.Task.WaitAsync(timeoutCts.Token);
             bool ok = !response.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.False;
             string? err = response.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String
@@ -355,21 +359,18 @@ public sealed class BrowserBridgeService
             _pendingRpcs.TryRemove(reqId, out _);
             CoreDeckDiagnosticsLogger.AppendLine(
                 "extension.log",
-                $"AGENT_EXT_TIMEOUT reqId={reqId} cmd={command} ms={cmdSw.ElapsedMilliseconds} timeoutMs={timeoutMs}");
+                $"AGENT_EXT_TIMEOUT reqId={reqId} cmd={command} ms={cmdSw.ElapsedMilliseconds} timeoutMs={effectiveTimeoutMs}");
             // Fast media/click commands fail fast (2.5-3s) so Nara can immediately auto-fallback
-            // to Vision SCAN_CACHE / center click / Space key in the same turn without stacking retries.
-            var isFastMediaCmd = string.Equals(command, "player_control", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(command, "skip_ad", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(command, "click_element", StringComparison.OrdinalIgnoreCase);
+            // to Vision SCAN_CACHE / center click / Space / F key in the same turn without stacking retries.
             var allowRetry = !isFastMediaCmd
                              && !string.Equals(command, "reload_extension", StringComparison.OrdinalIgnoreCase)
                              && !string.Equals(command, "whatsapp_send", StringComparison.OrdinalIgnoreCase);
-            return (false, null, "Browser Extension timeout merespons perintah.", allowRetry, ws);
+            return (false, null, "Extension browser kelamaan bales nih (timeout).", allowRetry, ws);
         }
         catch (OperationCanceledException)
         {
             _pendingRpcs.TryRemove(reqId, out _);
-            return (false, null, "Perintah Browser Extension dibatalkan.", false, ws);
+            return (false, null, "Perintah ke browser dibatalin.", false, ws);
         }
         catch (Exception ex)
         {
@@ -377,5 +378,19 @@ public sealed class BrowserBridgeService
             var allowRetry = !string.Equals(command, "whatsapp_send", StringComparison.OrdinalIgnoreCase);
             return (false, null, ex.Message, allowRetry, ws);
         }
+    }
+
+    public static bool IsFastMediaCommand(string? command)
+    {
+        return string.Equals(command, "player_control", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(command, "skip_ad", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(command, "click_element", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static int ResolveEffectiveTimeoutMs(string? command, int requestedTimeoutMs)
+    {
+        return IsFastMediaCommand(command)
+            ? Math.Clamp(requestedTimeoutMs, 500, 3000)
+            : Math.Clamp(requestedTimeoutMs, 500, 15000);
     }
 }

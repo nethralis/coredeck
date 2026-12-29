@@ -59,14 +59,19 @@ class NaraChatSheet extends StatefulWidget {
 class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateMixin {
   static const double _orbIdleSize = 74.0;
   static const double _orbHoldScale = 1.22;
-  static const double _lockSwipeThresholdPx = -52.0;
-  static const double _discardSwipeThresholdPx = 52.0;
-  static const double _instantDiscardThresholdPx = 92.0;
+  static const double _lockSwipeThresholdPx = 48.0; // Drag RIGHT = Kunci / Lock
+  static const double _discardSwipeThresholdPx = -48.0; // Drag LEFT = Buang / Discard
+  static const double _instantDiscardThresholdPx = -90.0;
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const SpringDescription _orbHoldSpring = SpringDescription(
     mass: 1.0,
     stiffness: 360.0,
     damping: 22.0,
+  );
+  static const SpringDescription _orbDragReturnSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 26.0,
   );
 
   final TextEditingController _inputCtrl = TextEditingController();
@@ -78,11 +83,11 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
   String? _copiedReplyId;
   Timer? _copiedResetTimer;
 
-  // Direct Hold / Vertical Swipe gesture state on the centered Nara Orb
+  // Direct Hold / Horizontal Swipe gesture state on the centered Nara Orb
   int? _orbPointerId;
   Offset _orbDownGlobal = Offset.zero;
   DateTime _orbDownTime = DateTime.fromMillisecondsSinceEpoch(0);
-  double _dragDy = 0.0;
+  double _dragDx = 0.0;
   bool _isOrbHolding = false;
   bool _crossedLockThreshold = false;
   bool _crossedDiscardThreshold = false;
@@ -96,6 +101,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
   late final AnimationController _holdFillCtrl;
   // Spring scale-up (1.22x) strictly while holding
   late final AnimationController _orbScaleCtrl;
+  // Smooth horizontal spring return controller for Hold Orb drag offset
+  late final AnimationController _orbDragXCtrl;
   // Orb shrink-into-trash discard animation
   late final AnimationController _trashCtrl;
 
@@ -140,6 +147,11 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
       upperBound: 1.36,
     );
 
+    _orbDragXCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
+    );
+
     _trashCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 280),
@@ -164,6 +176,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     _orbAuraCtrl.dispose();
     _holdFillCtrl.dispose();
     _orbScaleCtrl.dispose();
+    _orbDragXCtrl.dispose();
     _trashCtrl.dispose();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
@@ -297,17 +310,28 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
+  void _springOrbDragBackToCenter() {
+    if (mounted && MediaQuery.disableAnimationsOf(context)) {
+      _orbDragXCtrl.value = 0.0;
+      return;
+    }
+    _orbDragXCtrl.animateWith(
+      SpringSimulation(_orbDragReturnSpring, _orbDragXCtrl.value, 0.0, 0.0),
+    );
+  }
+
   Future<void> _triggerTrashDiscardAnimation() async {
     _tapModeHoldTimer?.cancel();
     setState(() {
       _trashSuckAnimating = true;
       _isOrbHolding = false;
-      _dragDy = 0.0;
+      _dragDx = 0.0;
     });
+    _orbDragXCtrl.value = 0.0;
     _syncOrbAnimation();
     HapticFeedback.mediumImpact();
     _trashCtrl.forward(from: 0);
-    await widget.controller.cancelHoldToTalk();
+    unawaited(widget.controller.cancelHoldToTalk());
     await Future<void>.delayed(const Duration(milliseconds: 260));
     if (mounted) {
       setState(() {
@@ -327,9 +351,11 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     _orbDownGlobal = e.position;
     _orbDownTime = DateTime.now();
     _tapModeHoldTimer?.cancel();
+    _orbDragXCtrl.stop();
+    _orbDragXCtrl.value = 0.0;
 
     setState(() {
-      _dragDy = 0.0;
+      _dragDx = 0.0;
       _crossedLockThreshold = false;
       _crossedDiscardThreshold = false;
     });
@@ -354,18 +380,19 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     if (e.pointer != _orbPointerId || ctrl.isHoldLocked) return;
     if (!_isOrbHolding && !ctrl.isHoldRecording) return;
 
-    final rawDy = e.position.dy - _orbDownGlobal.dy;
-    final clampedDy = rawDy.clamp(-100.0, 108.0);
-    final nowLock = clampedDy <= _lockSwipeThresholdPx;
-    final nowDiscard = clampedDy >= _discardSwipeThresholdPx;
+    final rawDx = e.position.dx - _orbDownGlobal.dx;
+    final clampedDx = rawDx.clamp(-108.0, 108.0);
+    final nowLock = clampedDx >= _lockSwipeThresholdPx;
+    final nowDiscard = clampedDx <= _discardSwipeThresholdPx;
 
     if (nowLock && !_crossedLockThreshold) {
-      HapticFeedback.heavyImpact();
+      HapticFeedback.lightImpact();
       _orbPointerId = null;
       _tapModeHoldTimer?.cancel();
+      _springOrbDragBackToCenter();
       setState(() {
         _isOrbHolding = false;
-        _dragDy = 0.0;
+        _dragDx = 0.0;
         _crossedLockThreshold = false;
         _crossedDiscardThreshold = false;
       });
@@ -375,17 +402,18 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     }
 
     if (nowDiscard && !_crossedDiscardThreshold) {
-      HapticFeedback.mediumImpact();
+      HapticFeedback.lightImpact();
     }
 
-    if (clampedDy >= _instantDiscardThresholdPx) {
+    if (clampedDx <= _instantDiscardThresholdPx) {
       _orbPointerId = null;
       _triggerTrashDiscardAnimation();
       return;
     }
 
+    _orbDragXCtrl.value = (clampedDx * 0.42).clamp(-32.0, 32.0);
     setState(() {
-      _dragDy = clampedDy;
+      _dragDx = clampedDx;
       _crossedLockThreshold = nowLock;
       _crossedDiscardThreshold = nowDiscard;
     });
@@ -403,9 +431,10 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
         _triggerTrashDiscardAnimation();
         return;
       }
+      _springOrbDragBackToCenter();
       setState(() {
         _isOrbHolding = false;
-        _dragDy = 0.0;
+        _dragDx = 0.0;
         _crossedLockThreshold = false;
         _crossedDiscardThreshold = false;
       });
@@ -1143,38 +1172,57 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
   }
 
-  /// Smooth feathered top/bottom edge blur curtain (mirrors Deck Top & Bottom blur shades).
+  /// Smooth feathered top/bottom edge blur curtain (rich dark base + sigma 22 on top
+  /// so scrolled bubbles never bleed into "Nara", "LAN", or "Gemini Live").
   Widget _buildSheetEdgeBlurCurtain({required bool fromTop}) {
     return ShaderMask(
       blendMode: BlendMode.dstIn,
       shaderCallback: (Rect bounds) => LinearGradient(
         begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
         end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-        colors: const [
-          Colors.white,
-          Color(0xF2FFFFFF),
-          Color(0x73FFFFFF),
-          Colors.transparent,
-        ],
-        stops: const [0.0, 0.58, 0.86, 1.0],
+        colors: fromTop
+            ? const [
+                Colors.white,
+                Color(0xFAFFFFFF),
+                Color(0x9EFFFFFF),
+                Colors.transparent,
+              ]
+            : const [
+                Colors.white,
+                Color(0xF2FFFFFF),
+                Color(0x73FFFFFF),
+                Colors.transparent,
+              ],
+        stops: fromTop
+            ? const [0.0, 0.72, 0.90, 1.0]
+            : const [0.0, 0.58, 0.86, 1.0],
       ).createShader(bounds),
       child: ClipRect(
         child: BackdropFilter(
           filter: ImageFilter.blur(
-            sigmaX: fromTop ? 18 : 14,
-            sigmaY: fromTop ? 18 : 14,
+            sigmaX: fromTop ? 22 : 16,
+            sigmaY: fromTop ? 22 : 16,
           ),
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
                 end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-                colors: [
-                  const Color(0xFF0A0D14).withValues(alpha: fromTop ? 0.94 : 0.90),
-                  const Color(0xFF0A0D14).withValues(alpha: fromTop ? 0.68 : 0.54),
-                  const Color(0xFF0A0D14).withValues(alpha: 0.0),
-                ],
-                stops: const [0.0, 0.56, 1.0],
+                colors: fromTop
+                    ? [
+                        const Color(0xFF080B11).withValues(alpha: 0.98),
+                        const Color(0xFF080B11).withValues(alpha: 0.92),
+                        const Color(0xFF0A0D14).withValues(alpha: 0.62),
+                        const Color(0xFF0A0D14).withValues(alpha: 0.0),
+                      ]
+                    : [
+                        const Color(0xFF0A0D14).withValues(alpha: 0.92),
+                        const Color(0xFF0A0D14).withValues(alpha: 0.58),
+                        const Color(0xFF0A0D14).withValues(alpha: 0.0),
+                      ],
+                stops: fromTop
+                    ? const [0.0, 0.58, 0.84, 1.0]
+                    : const [0.0, 0.56, 1.0],
               ),
             ),
           ),
@@ -1601,77 +1649,100 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
-      decoration: BoxDecoration(
-        color: cs.primary.withValues(alpha: isDark ? 0.11 : 0.08),
-        border: Border(
-          bottom: BorderSide(
-            color: isDark ? Colors.white.withValues(alpha: 0.08) : theme.dividerColor,
-            width: 1,
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 13,
-            height: 13,
-            child: CircularProgressIndicator(
-              strokeWidth: 1.9,
-              valueColor: AlwaysStoppedAnimation<Color>(cs.primary),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              activity.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: cs.onSurface,
+    return RepaintBoundary(
+      key: const ValueKey('nara_chat_live_activity_bar'),
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xF00B0F17),
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  Color.alphaBlend(
+                    cs.primary.withValues(alpha: isDark ? 0.14 : 0.10),
+                    const Color(0xF20B0F17),
+                  ),
+                  const Color(0xF00B0F17),
+                ],
+              ),
+              border: Border(
+                top: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.06),
+                  width: 0.8,
+                ),
+                bottom: BorderSide(
+                  color: isDark ? Colors.white.withValues(alpha: 0.10) : theme.dividerColor,
+                  width: 1,
+                ),
               ),
             ),
-          ),
-          if (activity.canStop) ...[
-            const SizedBox(width: 8),
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () {
-                HapticFeedback.selectionClick();
-                ctrl.stopLiveActivity();
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEF4444).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: const Color(0xFFEF4444).withValues(alpha: 0.48),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.9,
+                    valueColor: AlwaysStoppedAnimation<Color>(cs.primary),
                   ),
                 ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
-                    SizedBox(width: 4),
-                    Text(
-                      'Stop',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFFCA5A5),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    activity.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ),
+                if (activity.canStop) ...[
+                  const SizedBox(width: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      ctrl.stopLiveActivity();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.52),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                          SizedBox(width: 4),
+                          Text(
+                            'Stop',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFFCA5A5),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                ],
+              ],
             ),
-          ],
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -1693,304 +1764,335 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
         ? const Color(0xFFF59E0B)
         : const Color(0xFF22D3EE);
 
-    // Smooth vertical drag damping (friction at boundaries)
-    final double orbDragOffsetY = isHolding ? (_dragDy * 0.42).clamp(-26.0, 28.0) : 0.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availW = constraints.maxWidth.isFinite ? constraints.maxWidth : 340.0;
+        final bool isTightColumn = availW < 235.0;
+        final double orbSize = isTightColumn ? 62.0 : _orbIdleSize;
+        final double sideGap = isTightColumn ? 6.0 : 16.0;
+        final double maxVisualOffset = isTightColumn ? 18.0 : 28.0;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-      child: AnimatedBuilder(
-        animation: _trashCtrl,
-        builder: (context, _) {
-          final suck = _trashSuckAnimating ? Curves.easeOutCubic.transform(_trashCtrl.value) : 0.0;
-          final trashHighlighted = _crossedDiscardThreshold || _trashSuckAnimating;
-          final lockHighlighted = _crossedLockThreshold || _dragDy < -24.0;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(isTightColumn ? 2 : 6, 0, isTightColumn ? 2 : 6, 8),
+          child: AnimatedBuilder(
+            animation: Listenable.merge([_trashCtrl, _orbDragXCtrl]),
+            builder: (context, _) {
+              final suck = _trashSuckAnimating ? Curves.easeOutCubic.transform(_trashCtrl.value) : 0.0;
+              final trashHighlighted = _crossedDiscardThreshold || _trashSuckAnimating || _dragDx < -22.0;
+              final lockHighlighted = _crossedLockThreshold || _dragDx > 22.0;
+              final double orbDragOffsetX = _orbDragXCtrl.value.clamp(-maxVisualOffset, maxVisualOffset);
 
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Top cue row: Swipe UP to Lock (while holding) OR Live Timer (when locked)
-              SizedBox(
-                height: isHolding || isLocked ? 30 : 4,
-                child: isHolding
-                    ? FittedBox(
+              Widget buildHorizontalHoldCue({
+                required Key key,
+                required IconData icon,
+                required String label,
+                required bool highlighted,
+                required Color activeColor,
+              }) {
+                final bgColor = highlighted
+                    ? activeColor.withValues(alpha: 0.18)
+                    : (isDark
+                        ? Colors.white.withValues(alpha: 0.05)
+                        : Colors.black.withValues(alpha: 0.04));
+                final borderColor = highlighted
+                    ? activeColor.withValues(alpha: 0.65)
+                    : (isDark ? Colors.white.withValues(alpha: 0.12) : theme.dividerColor);
+                final fgColor = highlighted ? activeColor : cs.secondary;
+
+                if (isTightColumn) {
+                  return Transform.scale(
+                    scale: highlighted ? 1.10 : 1.0,
+                    child: Container(
+                      key: key,
+                      width: 46,
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: bgColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          curve: _emilEaseOut,
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: lockHighlighted
-                                ? const Color(0xFF22D3EE).withValues(alpha: 0.16)
-                                : (isDark
-                                    ? Colors.white.withValues(alpha: 0.05)
-                                    : Colors.black.withValues(alpha: 0.04)),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: lockHighlighted
-                                  ? const Color(0xFF22D3EE).withValues(alpha: 0.60)
-                                  : (isDark
-                                      ? Colors.white.withValues(alpha: 0.12)
-                                      : theme.dividerColor),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                lockHighlighted ? Icons.lock_rounded : Icons.keyboard_arrow_up_rounded,
-                                size: 14,
-                                color: lockHighlighted ? const Color(0xFF22D3EE) : cs.secondary,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                ctrl.isEnglish ? '↑ Lock' : '↑ Kunci',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: lockHighlighted ? const Color(0xFF22D3EE) : cs.secondary,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                ctrl.formattedRecordingTime,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  fontFamily: 'monospace',
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                  color: timerColor,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : (isLocked
-                        ? Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF22D3EE).withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: const Color(0xFF22D3EE).withValues(alpha: 0.50),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(icon, size: 15, color: fgColor),
+                            const SizedBox(height: 2),
+                            Text(
+                              label,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                                color: fgColor,
                               ),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.lock_rounded, size: 13, color: Color(0xFF22D3EE)),
-                                const SizedBox(width: 6),
-                                Text(
-                                  ctrl.formattedRecordingTime,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    fontFamily: 'monospace',
-                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                    color: timerColor,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : const SizedBox.shrink()),
-              ),
-
-              const SizedBox(height: 6),
-
-              // Center Floating Nara Orb (flanked by Discard / Send ONLY when hands-free locked)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (isLocked) ...[
-                    Tooltip(
-                      message: ctrl.isEnglish ? 'Discard' : 'Buang',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(22),
-                        onTap: _triggerTrashDiscardAnimation,
-                        child: Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEF4444).withValues(alpha: 0.14),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: const Color(0xFFEF4444).withValues(alpha: 0.45),
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.delete_outline_rounded,
-                            size: 20,
-                            color: Color(0xFFF87171),
-                          ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 24),
-                  ],
+                  );
+                }
 
-                  // Separate Large Floating Nara Orb with Direct Hold + Liquid Wave + Vertical Swipe
-                  Listener(
-                    key: const ValueKey('nara_chat_centered_orb'),
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown: (e) => _onOrbPointerDown(e, ctrl),
-                    onPointerMove: (e) => _onOrbPointerMove(e, ctrl),
-                    onPointerUp: (e) => _onOrbPointerUp(e, ctrl),
-                    onPointerCancel: (e) => _onOrbPointerUp(e, ctrl),
-                    child: Transform.translate(
-                      offset: Offset(0, orbDragOffsetY + suck * 34.0),
-                      child: Opacity(
-                        opacity: (1.0 - suck).clamp(0.0, 1.0),
-                        child: AnimatedBuilder(
-                          animation: _orbScaleCtrl,
-                          builder: (_, child) {
-                            final double effectiveScale;
-                            if (_trashSuckAnimating) {
-                              effectiveScale = (1.0 - suck * 0.85).clamp(0.15, 1.0);
-                            } else if (isHolding && _crossedDiscardThreshold) {
-                              effectiveScale = 0.88;
-                            } else {
-                              effectiveScale = _orbScaleCtrl.value;
-                            }
-                            return Transform.scale(
-                              scale: effectiveScale,
-                              alignment: Alignment.center,
-                              child: child,
-                            );
-                          },
-                          child: SizedBox(
-                            width: _orbIdleSize,
-                            height: _orbIdleSize,
-                            child: isActive
-                                ? AnimatedBuilder(
-                                    animation: Listenable.merge([
-                                      _orbAuraCtrl,
-                                      _holdFillCtrl,
-                                    ]),
-                                    builder: (_, __) => _buildOrbCanvas(
-                                      t: _phaseT,
-                                      state: isHolding || isLocked
-                                          ? JarvisVisualState.listening
-                                          : state,
-                                      soundLevel: ctrl.soundLevel,
-                                      holdProgress: _holdFillCtrl.value,
-                                      isAmber: isAmber && !_crossedDiscardThreshold,
-                                      primaryColor: _crossedDiscardThreshold
-                                          ? const Color(0xFFEF4444)
-                                          : (isLocked ? const Color(0xFF22D3EE) : cs.primary),
-                                    ),
-                                  )
-                                : _buildOrbCanvas(
-                                    t: 0.4,
-                                    state: JarvisVisualState.idle,
-                                    soundLevel: 0.0,
-                                    holdProgress: 0.0,
-                                    isAmber: false,
-                                    primaryColor: cs.primary,
-                                  ),
+                return Transform.scale(
+                  scale: highlighted
+                      ? (1.08 + (_trashSuckAnimating ? 0.12 * math.sin(suck * math.pi) : 0.0))
+                      : 1.0,
+                  child: AnimatedContainer(
+                    key: key,
+                    duration: const Duration(milliseconds: 150),
+                    curve: _emilEaseOut,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, size: 15, color: fgColor),
+                        const SizedBox(width: 4),
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: fgColor,
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
+                );
+              }
 
-                  if (isLocked) ...[
-                    const SizedBox(width: 24),
-                    Tooltip(
-                      message: ctrl.isEnglish ? 'Send' : 'Kirim',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(22),
-                        onTap: () {
-                          HapticFeedback.mediumImpact();
-                          ctrl.finishHoldToTalk();
-                        },
-                        child: Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: cs.primary,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                color: cs.primary.withValues(alpha: 0.35),
-                                blurRadius: 12,
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Top compact timer pill while holding or hands-free locked
+                  SizedBox(
+                    height: isHolding || isLocked ? 28 : 4,
+                    child: isHolding || isLocked
+                        ? FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Container(
+                              key: const ValueKey('nara_hold_timer_pill'),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: isLocked
+                                    ? const Color(0xFF22D3EE).withValues(alpha: 0.14)
+                                    : (isDark
+                                        ? Colors.white.withValues(alpha: 0.06)
+                                        : Colors.black.withValues(alpha: 0.04)),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: isLocked
+                                      ? const Color(0xFF22D3EE).withValues(alpha: 0.50)
+                                      : (isDark
+                                          ? Colors.white.withValues(alpha: 0.12)
+                                          : theme.dividerColor),
+                                ),
                               ),
-                            ],
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isLocked ? Icons.lock_rounded : Icons.fiber_manual_record_rounded,
+                                    size: isLocked ? 13 : 9,
+                                    color: isLocked ? const Color(0xFF22D3EE) : timerColor,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    ctrl.formattedRecordingTime,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      fontFamily: 'monospace',
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                      color: timerColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+
+                  const SizedBox(height: 6),
+
+                  // Horizontal Hold Row: [LEFT Discard/Buang] -- [Orb] -- [RIGHT Lock/Kunci]
+                  // (or [Discard] -- [Orb] -- [Send] when locked)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (isLocked) ...[
+                        Tooltip(
+                          message: ctrl.isEnglish ? 'Discard' : 'Buang',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(22),
+                            onTap: _triggerTrashDiscardAnimation,
+                            child: Container(
+                              width: isTightColumn ? 38 : 44,
+                              height: isTightColumn ? 38 : 44,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEF4444).withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: const Color(0xFFEF4444).withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 19,
+                                color: Color(0xFFF87171),
+                              ),
+                            ),
                           ),
-                          child: Icon(
-                            Icons.arrow_upward_rounded,
-                            size: 21,
-                            color: cs.onPrimary,
+                        ),
+                        SizedBox(width: isTightColumn ? 10 : 22),
+                      ] else if (isHolding || _trashSuckAnimating) ...[
+                        Flexible(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: buildHorizontalHoldCue(
+                              key: const ValueKey('nara_hold_discard_zone'),
+                              icon: trashHighlighted
+                                  ? Icons.delete_rounded
+                                  : Icons.delete_outline_rounded,
+                              label: ctrl.isEnglish ? 'Discard' : 'Buang',
+                              highlighted: trashHighlighted,
+                              activeColor: const Color(0xFFF87171),
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: sideGap),
+                      ],
+
+                      // Separate Large Floating Nara Orb with Direct Hold + Liquid Wave + Horizontal Swipe
+                      Listener(
+                        key: const ValueKey('nara_chat_centered_orb'),
+                        behavior: HitTestBehavior.opaque,
+                        onPointerDown: (e) => _onOrbPointerDown(e, ctrl),
+                        onPointerMove: (e) => _onOrbPointerMove(e, ctrl),
+                        onPointerUp: (e) => _onOrbPointerUp(e, ctrl),
+                        onPointerCancel: (e) => _onOrbPointerUp(e, ctrl),
+                        child: Transform.translate(
+                          offset: Offset(orbDragOffsetX - suck * 34.0, 0),
+                          child: Opacity(
+                            opacity: (1.0 - suck).clamp(0.0, 1.0),
+                            child: AnimatedBuilder(
+                              animation: _orbScaleCtrl,
+                              builder: (_, child) {
+                                final double effectiveScale;
+                                if (_trashSuckAnimating) {
+                                  effectiveScale = (1.0 - suck * 0.85).clamp(0.15, 1.0);
+                                } else if (isHolding && _crossedDiscardThreshold) {
+                                  effectiveScale = 0.88;
+                                } else {
+                                  effectiveScale = _orbScaleCtrl.value;
+                                }
+                                return Transform.scale(
+                                  scale: effectiveScale,
+                                  alignment: Alignment.center,
+                                  child: child,
+                                );
+                              },
+                              child: SizedBox(
+                                width: orbSize,
+                                height: orbSize,
+                                child: isActive
+                                    ? AnimatedBuilder(
+                                        animation: Listenable.merge([
+                                          _orbAuraCtrl,
+                                          _holdFillCtrl,
+                                        ]),
+                                        builder: (_, __) => _buildOrbCanvas(
+                                          t: _phaseT,
+                                          state: isHolding || isLocked
+                                              ? JarvisVisualState.listening
+                                              : state,
+                                          soundLevel: ctrl.soundLevel,
+                                          holdProgress: _holdFillCtrl.value,
+                                          isAmber: isAmber && !_crossedDiscardThreshold,
+                                          primaryColor: _crossedDiscardThreshold
+                                              ? const Color(0xFFEF4444)
+                                              : (isLocked ? const Color(0xFF22D3EE) : cs.primary),
+                                        ),
+                                      )
+                                    : _buildOrbCanvas(
+                                        t: 0.4,
+                                        state: JarvisVisualState.idle,
+                                        soundLevel: 0.0,
+                                        holdProgress: 0.0,
+                                        isAmber: false,
+                                        primaryColor: cs.primary,
+                                      ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                ],
-              ),
 
-              // Bottom cue row: Swipe DOWN (`↓ Buang`) + animated trash bin icon below orb
-              AnimatedSize(
-                duration: const Duration(milliseconds: 160),
-                curve: _emilEaseOut,
-                child: (isHolding || _trashSuckAnimating)
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Transform.scale(
-                          scale: trashHighlighted
-                              ? (1.16 + 0.16 * math.sin(suck * math.pi))
-                              : 1.0,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: trashHighlighted
-                                  ? const Color(0xFFEF4444).withValues(alpha: 0.16)
-                                  : (isDark
-                                      ? Colors.white.withValues(alpha: 0.05)
-                                      : Colors.black.withValues(alpha: 0.04)),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: trashHighlighted
-                                    ? const Color(0xFFEF4444).withValues(alpha: 0.62)
-                                    : (isDark
-                                        ? Colors.white.withValues(alpha: 0.12)
-                                        : theme.dividerColor),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  trashHighlighted
-                                      ? Icons.delete_rounded
-                                      : Icons.delete_outline_rounded,
-                                  size: 15,
-                                  color: trashHighlighted
-                                      ? const Color(0xFFF87171)
-                                      : cs.secondary,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  ctrl.isEnglish ? '↓ Discard' : '↓ Buang',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: trashHighlighted
-                                        ? const Color(0xFFF87171)
-                                        : cs.secondary,
+                      if (isLocked) ...[
+                        SizedBox(width: isTightColumn ? 10 : 22),
+                        Tooltip(
+                          message: ctrl.isEnglish ? 'Send' : 'Kirim',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(22),
+                            onTap: () {
+                              HapticFeedback.mediumImpact();
+                              ctrl.finishHoldToTalk();
+                            },
+                            child: Container(
+                              width: isTightColumn ? 38 : 44,
+                              height: isTightColumn ? 38 : 44,
+                              decoration: BoxDecoration(
+                                color: cs.primary,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: cs.primary.withValues(alpha: 0.35),
+                                    blurRadius: 12,
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
+                              child: Icon(
+                                Icons.arrow_upward_rounded,
+                                size: 20,
+                                color: cs.onPrimary,
+                              ),
                             ),
                           ),
                         ),
-                      )
-                    : const SizedBox(height: 2),
-              ),
-            ],
-          );
-        },
-      ),
+                      ] else if (isHolding || _trashSuckAnimating) ...[
+                        SizedBox(width: sideGap),
+                        Flexible(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: buildHorizontalHoldCue(
+                              key: const ValueKey('nara_hold_lock_zone'),
+                              icon: lockHighlighted
+                                  ? Icons.lock_rounded
+                                  : Icons.lock_open_rounded,
+                              label: ctrl.isEnglish ? 'Lock' : 'Kunci',
+                              highlighted: lockHighlighted,
+                              activeColor: const Color(0xFF22D3EE),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
     );
   }
 

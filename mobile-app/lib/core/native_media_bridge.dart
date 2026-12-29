@@ -150,6 +150,19 @@ class NativeMediaBridge {
     }
   }
 
+  /// Keeps the Android screen awake (FLAG_KEEP_SCREEN_ON) while Monitor Mode is open
+  /// so the display never dims or times out while watching.
+  static Future<bool> setKeepScreenOn(bool enabled) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setKeepScreenOn', {
+        'enabled': enabled,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<String> getThermalStatus() async {
     try {
       final status = await _channel.invokeMethod<String>('getThermalStatus');

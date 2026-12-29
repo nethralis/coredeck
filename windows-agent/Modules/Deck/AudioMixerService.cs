@@ -87,15 +87,18 @@ public sealed class AudioMixerService : IDisposable
 
         bool hasMic = false;
         bool micMuted = false;
-        try
+        using var mic = TryGetDefaultCaptureEndpoint(enumerator);
+        if (mic is not null)
         {
-            using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-            hasMic = true;
-            micMuted = mic.AudioEndpointVolume.Mute;
-        }
-        catch
-        {
-            hasMic = false;
+            try
+            {
+                hasMic = true;
+                micMuted = mic.AudioEndpointVolume.Mute;
+            }
+            catch
+            {
+                hasMic = false;
+            }
         }
 
         return new AudioMasterAndMicState(
@@ -207,15 +210,18 @@ public sealed class AudioMixerService : IDisposable
 
         bool hasMic = false;
         bool micMuted = false;
-        try
+        using var mic = TryGetDefaultCaptureEndpoint(enumerator);
+        if (mic is not null)
         {
-            using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-            hasMic = true;
-            micMuted = mic.AudioEndpointVolume.Mute;
-        }
-        catch
-        {
-            hasMic = false;
+            try
+            {
+                hasMic = true;
+                micMuted = mic.AudioEndpointVolume.Mute;
+            }
+            catch
+            {
+                hasMic = false;
+            }
         }
 
         var snapshot = new AudioMixerSnapshot(
@@ -317,7 +323,8 @@ public sealed class AudioMixerService : IDisposable
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+            using var mic = TryGetDefaultCaptureEndpoint(enumerator);
+            if (mic is null) return (false, false);
             var target = toggle ? !mic.AudioEndpointVolume.Mute : (mute ?? mic.AudioEndpointVolume.Mute);
             mic.AudioEndpointVolume.Mute = target;
             InvalidateCache();
@@ -326,6 +333,16 @@ public sealed class AudioMixerService : IDisposable
         catch
         {
             return (false, false);
+        }
+    }
+
+    private static MMDevice? TryGetDefaultCaptureEndpoint(MMDeviceEnumerator enumerator)
+    {
+        try { return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications); }
+        catch
+        {
+            try { return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia); }
+            catch { return null; }
         }
     }
 
@@ -469,7 +486,11 @@ public sealed class AudioMixerService : IDisposable
     public void Dispose()
     {
         try { RestorePcSpeakerDuck(); } catch { }
-        _duckFailsafeTimer?.Dispose();
+        lock (_duckLock)
+        {
+            _duckFailsafeTimer?.Dispose();
+            _duckFailsafeTimer = null;
+        }
         _outputSwitcher.Dispose();
     }
 }

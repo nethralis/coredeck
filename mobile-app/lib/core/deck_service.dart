@@ -117,6 +117,28 @@ class DeckService {
     );
   }
 
+  // --- Sleep Timer ---
+  Future<SleepTimerStatus> getSleepTimerStatus() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedGet(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/sleep-timer',
+      creds: creds,
+    );
+    return SleepTimerStatus.fromJson(json);
+  }
+
+  Future<SleepTimerStatus> cancelSleepTimer() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/sleep-timer',
+      creds: creds,
+      payload: const {'action': 'cancel'},
+    );
+    return SleepTimerStatus.fromJson(json);
+  }
+
   // --- Audio Mixer & Output Switcher (Shared Host-Keyed SWR Cache for 0ms Instant Open) ---
   static final Map<String, ({AudioMixerSnapshot snapshot, DateTime fetchedAt})> _audioSnapshotCache = {};
 

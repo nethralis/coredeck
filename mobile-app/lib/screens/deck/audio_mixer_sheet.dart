@@ -380,7 +380,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                                     : () async {
                                                         HapticFeedback.selectionClick();
                                                         await ctrl.setMode(mode);
-                                                        await _load();
+                                                        await _load(silent: _snapshot != null);
                                                       },
                                                 child: AnimatedContainer(
                                                   duration: const Duration(milliseconds: 160),

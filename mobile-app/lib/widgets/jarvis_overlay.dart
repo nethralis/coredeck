@@ -57,6 +57,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   Animation<Offset>? _snapAnim;
   bool _isDragging = false;
   bool _idleDimmed = false;
+  int? _dragInBlackBarSide; // -1 = left black bar, +1 = right black bar, null = inside videoRect
   bool _inlineChatOpen = false;
   bool _lastHoldVisual = false;
   Timer? _idleDimTimer;
@@ -528,10 +529,15 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
         final videoRect = _effectiveVideoRect(viewport, safePad, orbSize + 4.0);
         if (videoRect != _lastAppliedVideoRect) {
+          final enteringMonitorMode = _lastAppliedVideoRect == null && videoRect != null;
           _lastAppliedVideoRect = videoRect;
           if (!_isDragging) {
             if (_snapCtrl.isAnimating) _snapCtrl.stop();
             _liveDragPos.value = null;
+          }
+          if (enteringMonitorMode && _idleDimmed) {
+            _idleDimmed = false;
+            _armIdleDimTimer();
           }
           _forceImmediateBoundsClamp = true;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -598,8 +604,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               valueListenable: _liveDragPos,
               builder: (_, dragPos, __) {
                 final idlePos = dragPos ?? _savedIdleOffset(bounds, tabPrefs);
+                final bool draggingIdleInMonitor =
+                    _isDragging && !_orbWasActiveOnDown && videoRect != null;
+                final double dragMinX = draggingIdleInMonitor
+                    ? math.min(bounds.left, safePad.left)
+                    : bounds.left;
+                final double dragMaxX = draggingIdleInMonitor
+                    ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
+                    : bounds.right;
                 final clampedIdle = Offset(
-                  _safeClamp(idlePos.dx, bounds.left, bounds.right),
+                  _safeClamp(idlePos.dx, dragMinX, dragMaxX),
                   _safeClamp(idlePos.dy, bounds.top, bounds.bottom),
                 );
                 final clampedActiveDrag = dragPos != null
@@ -642,14 +656,23 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     ? activeSize
                     : (hiddenToEdgeStrip ? hiddenTabH : orbSize);
 
-                // Final hard invariant: in Monitor mode, NEVER allow either the expanded orb or
-                // collapsed edge tab to cross outside the 16:9 video display bounds into black bars.
+                // Final hard invariant: in Monitor mode, clamp expanded/collapsed orb strictly inside
+                // 16:9 videoRect, EXCEPT while actively dragging into left/right black bars to "ciut".
                 final double targetLeft = videoRect != null
-                    ? _safeClamp(
-                        rawTargetLeft,
-                        videoRect.left,
-                        math.max(videoRect.left, videoRect.right - targetWidth),
-                      )
+                    ? (draggingIdleInMonitor
+                        ? _safeClamp(
+                            rawTargetLeft,
+                            math.min(videoRect.left, safePad.left),
+                            math.max(
+                              videoRect.right - targetWidth,
+                              viewport.width - safePad.right - targetWidth,
+                            ),
+                          )
+                        : _safeClamp(
+                            rawTargetLeft,
+                            videoRect.left,
+                            math.max(videoRect.left, videoRect.right - targetWidth),
+                          ))
                     : rawTargetLeft;
                 final double targetTop = videoRect != null
                     ? _safeClamp(
@@ -1126,13 +1149,49 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               _snapCtrl.stop();
                               _idleDimTimer?.cancel();
                               HapticFeedback.lightImpact();
+                              final startBase = _orbWasActiveOnDown
+                                  ? Offset(targetLeft, targetTop)
+                                  : clampedIdle;
+                              final totalDelta = e.position - _orbDownGlobal;
                               setState(() {
                                 _isDragging = true;
                                 _idleDimmed = false;
                               });
-                              _liveDragPos.value = _orbWasActiveOnDown
-                                  ? Offset(targetLeft, targetTop)
-                                  : clampedIdle;
+                              if (_orbWasActiveOnDown) {
+                                _liveDragPos.value = Offset(
+                                  _safeClamp(startBase.dx + totalDelta.dx, activeMinLeft, activeMaxLeft),
+                                  _safeClamp(startBase.dy + totalDelta.dy, activeMinTop, activeMaxTop),
+                                );
+                              } else {
+                                final allowLeftX = videoRect != null
+                                    ? math.min(bounds.left, safePad.left)
+                                    : bounds.left;
+                                final allowRightX = videoRect != null
+                                    ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
+                                    : bounds.right;
+                                final next = Offset(
+                                  _safeClamp(startBase.dx + totalDelta.dx, allowLeftX, allowRightX),
+                                  _safeClamp(startBase.dy + totalDelta.dy, bounds.top, bounds.bottom),
+                                );
+                                _liveDragPos.value = next;
+                                if (videoRect != null) {
+                                  final hasLeftBar = videoRect.left >= 14.0;
+                                  final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
+                                  final inLeft = hasLeftBar &&
+                                      (next.dx + orbSize * 0.5 < videoRect.left ||
+                                          next.dx <= videoRect.left - 12.0);
+                                  final inRight = hasRightBar &&
+                                      (next.dx + orbSize * 0.5 > videoRect.right ||
+                                          next.dx + orbSize >= videoRect.right + 12.0);
+                                  final nextBarSide = inLeft ? -1 : (inRight ? 1 : null);
+                                  if (nextBarSide != _dragInBlackBarSide) {
+                                    if (nextBarSide != null) {
+                                      HapticFeedback.selectionClick();
+                                    }
+                                    setState(() => _dragInBlackBarSide = nextBarSide);
+                                  }
+                                }
+                              }
                               return;
                             }
 
@@ -1146,11 +1205,34 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 _liveDragPos.value = next;
                               } else {
                                 final prev = _liveDragPos.value ?? clampedIdle;
+                                final allowLeftX = videoRect != null
+                                    ? math.min(bounds.left, safePad.left)
+                                    : bounds.left;
+                                final allowRightX = videoRect != null
+                                    ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
+                                    : bounds.right;
                                 final next = Offset(
-                                  _safeClamp(prev.dx + delta.dx, bounds.left, bounds.right),
+                                  _safeClamp(prev.dx + delta.dx, allowLeftX, allowRightX),
                                   _safeClamp(prev.dy + delta.dy, bounds.top, bounds.bottom),
                                 );
                                 _liveDragPos.value = next;
+                                if (videoRect != null) {
+                                  final hasLeftBar = videoRect.left >= 14.0;
+                                  final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
+                                  final inLeft = hasLeftBar &&
+                                      (next.dx + orbSize * 0.5 < videoRect.left ||
+                                          next.dx <= videoRect.left - 12.0);
+                                  final inRight = hasRightBar &&
+                                      (next.dx + orbSize * 0.5 > videoRect.right ||
+                                          next.dx + orbSize >= videoRect.right + 12.0);
+                                  final nextBarSide = inLeft ? -1 : (inRight ? 1 : null);
+                                  if (nextBarSide != _dragInBlackBarSide) {
+                                    if (nextBarSide != null) {
+                                      HapticFeedback.selectionClick();
+                                    }
+                                    setState(() => _dragInBlackBarSide = nextBarSide);
+                                  }
+                                }
                               }
                             }
                           },
@@ -1178,7 +1260,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 final normY = bounds.height > 0
                                     ? ((cur.dy - bounds.top) / bounds.height).clamp(0.0, 1.0)
                                     : 0.84;
-                                setState(() => _isDragging = false);
+                                setState(() {
+                                  _isDragging = false;
+                                  _dragInBlackBarSide = null;
+                                });
                                 _liveDragPos.value = null;
                                 widget.controller.savePosition(normX, normY);
                                 AutoHideTabController.instance
@@ -1186,7 +1271,39 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 return;
                               }
                               final cur = _liveDragPos.value ?? clampedIdle;
-                              setState(() => _isDragging = false);
+                              if (videoRect != null) {
+                                final hasLeftBar = videoRect.left >= 14.0;
+                                final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
+                                final releasedInLeftBar = hasLeftBar &&
+                                    (cur.dx + orbSize * 0.5 < videoRect.left ||
+                                        cur.dx <= videoRect.left - 12.0);
+                                final releasedInRightBar = hasRightBar &&
+                                    (cur.dx + orbSize * 0.5 > videoRect.right ||
+                                        cur.dx + orbSize >= videoRect.right + 12.0);
+                                if (releasedInLeftBar || releasedInRightBar) {
+                                  // Auto-collapse ("ciut") into slim edge pill anchored to that side!
+                                  HapticFeedback.lightImpact();
+                                  _idleDimTimer?.cancel();
+                                  final normX = releasedInLeftBar ? 0.0 : 1.0;
+                                  final normY = bounds.height > 0
+                                      ? ((cur.dy - bounds.top) / bounds.height).clamp(0.0, 1.0)
+                                      : 0.84;
+                                  widget.controller.savePosition(normX, normY);
+                                  AutoHideTabController.instance
+                                      .setCustomOrbNormPos(Offset(normX, normY));
+                                  _liveDragPos.value = null;
+                                  setState(() {
+                                    _isDragging = false;
+                                    _dragInBlackBarSide = null;
+                                    _idleDimmed = true;
+                                  });
+                                  return;
+                                }
+                              }
+                              setState(() {
+                                _isDragging = false;
+                                _dragInBlackBarSide = null;
+                              });
                               _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
                               return;
                             }
@@ -1223,12 +1340,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             }
                             if (_isDragging) {
                               final cur = _liveDragPos.value ?? clampedIdle;
-                              setState(() => _isDragging = false);
+                              setState(() {
+                                _isDragging = false;
+                                _dragInBlackBarSide = null;
+                              });
                               _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
                             }
                           },
                           child: hiddenToEdgeStrip
                               ? AnimatedOpacity(
+                                  key: const ValueKey('nara_orb_collapsed_edge_pill'),
                                   duration: const Duration(milliseconds: 220),
                                   opacity: hiddenTabOpacity,
                                   child: Align(
@@ -1301,7 +1422,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                     animation: _holdScaleCtrl,
                                     builder: (_, child) {
                                       final scale = _isDragging
-                                          ? 1.12
+                                          ? (_dragInBlackBarSide != null ? 0.84 : 1.12)
                                           : _holdScaleCtrl.value;
                                       return Transform.scale(
                                         scale: scale,
@@ -1427,7 +1548,9 @@ class NaraGlassOrb extends StatelessWidget {
               constraints.maxHeight.isFinite ? constraints.maxHeight : 74.0,
             );
             // Matches NaraOrbPainter's core diameter (2 * 41 * s where s = minSide / 128)
-            final coreDiameter = (minSide * (82.0 / 128.0)).clamp(16.0, minSide);
+            final coreDiameter = (minSide * (82.0 / 128.0))
+                .clamp(0.0, math.max(0.0, minSide))
+                .toDouble();
             return Stack(
               alignment: Alignment.center,
               children: [

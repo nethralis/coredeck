@@ -20,6 +20,66 @@ class PowerTimerStatus {
   }
 }
 
+class SleepTimerStatus {
+  final bool active;
+  final int remainingSeconds;
+  final int totalSeconds;
+  final int? targetUtcMs;
+
+  const SleepTimerStatus({
+    required this.active,
+    required this.remainingSeconds,
+    this.totalSeconds = 0,
+    this.targetUtcMs,
+  });
+
+  static const SleepTimerStatus inactive = SleepTimerStatus(
+    active: false,
+    remainingSeconds: 0,
+  );
+
+  factory SleepTimerStatus.fromJson(Map<String, dynamic> json) {
+    final rawTarget = json['targetUtcMs'];
+    return SleepTimerStatus(
+      active: json['active'] == true,
+      remainingSeconds: (json['remainingSeconds'] is int)
+          ? json['remainingSeconds'] as int
+          : int.tryParse('${json['remainingSeconds']}') ?? 0,
+      totalSeconds: (json['totalSeconds'] is int)
+          ? json['totalSeconds'] as int
+          : int.tryParse('${json['totalSeconds']}') ?? 0,
+      targetUtcMs: rawTarget is int
+          ? rawTarget
+          : (rawTarget != null ? int.tryParse('$rawTarget') : null),
+    );
+  }
+
+  SleepTimerStatus copyWith({
+    bool? active,
+    int? remainingSeconds,
+    int? totalSeconds,
+    int? targetUtcMs,
+  }) {
+    return SleepTimerStatus(
+      active: active ?? this.active,
+      remainingSeconds: remainingSeconds ?? this.remainingSeconds,
+      totalSeconds: totalSeconds ?? this.totalSeconds,
+      targetUtcMs: targetUtcMs ?? this.targetUtcMs,
+    );
+  }
+
+  String get formattedRemaining {
+    final secs = remainingSeconds < 0 ? 0 : remainingSeconds;
+    final h = secs ~/ 3600;
+    final m = (secs % 3600) ~/ 60;
+    final s = secs % 60;
+    if (h > 0) {
+      return '${h}j ${m.toString().padLeft(2, '0')}m';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+}
+
 class AudioOutputDevice {
   final String id;
   final String name;

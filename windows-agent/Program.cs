@@ -65,10 +65,11 @@ internal static class Program
         var touchInputService = new TouchInputService();
         var fileTransferService = new FileTransferService();
         var fileBrowserService = new FileBrowserService();
+        var browserBridgeService = new BrowserBridgeService(secretStore);
         using var automationsService = new AutomationsService(dbStore, audioMixer, windowManager, inputService, fileTransferService);
         using var deckRouter = new DeckModuleRouter(
             powerService, audioMixer, inputService, windowManager, dbStore,
-            discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService, automations: automationsService);
+            discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService, automations: automationsService, browser: browserBridgeService);
 
         using var clipboardService = new ClipboardSyncService();
         using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService, fileBrowserService, automationsService);
@@ -93,7 +94,6 @@ internal static class Program
         using var refrytService = new RefrytService();
         var taskManagerService = new TaskManagerService();
         var obsControlService = new ObsControlService(phoneWebcamService);
-        var browserBridgeService = new BrowserBridgeService(secretStore);
         using var appsRouter = new AppsModuleRouter(
             refrytService, taskManagerService, obsControlService, browserBridgeService, inputService, deckRouter.Nara);
 

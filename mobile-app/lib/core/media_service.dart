@@ -98,13 +98,14 @@ class MediaService {
     String engine = 'auto',
     String gpuMode = 'eco',
     bool autoPauseGame = true,
+    bool autoHideCursor = true,
     String? transport,
   }) {
     final (baseUrl, creds) = _requireOnline();
     final resolvedTransport = transport ??
         (connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan');
     final path =
-        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&bitrate=$bitrateKbps&codec=$codec&engine=$engine&gpuMode=$gpuMode&autoPauseGame=$autoPauseGame&transport=$resolvedTransport';
+        '/ws/display/stream?display=$displayIndex&maxWidth=$maxWidth&quality=$quality&fps=$fps&bitrate=$bitrateKbps&codec=$codec&engine=$engine&gpuMode=$gpuMode&autoPauseGame=$autoPauseGame&autoHideCursor=$autoHideCursor&transport=$resolvedTransport';
     return connectionManager.apiClient.connectSignedSocket(
       baseUrl: baseUrl,
       pathAndQuery: path,

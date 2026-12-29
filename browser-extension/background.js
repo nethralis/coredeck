@@ -1,5 +1,8 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.19.1';
+const EXTENSION_VERSION =
+  (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function'
+    ? chrome.runtime.getManifest()?.version
+    : null) || '0.19.2';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
@@ -33,29 +36,34 @@ async function getConfig() {
   };
 }
 
+function runKeepAliveCheck() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    // Detect half-open/zombie socket after agent restart or system sleep
+    if (Date.now() - lastActivityTs > STALE_PONG_THRESHOLD_MS) {
+      const stale = ws;
+      ws = null;
+      try { stale.close(); } catch (_) {}
+      currentState = { ...currentState, connected: false };
+      scheduleReconnect(true);
+      return;
+    }
+    try {
+      ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+    } catch (_) {
+      const broken = ws;
+      ws = null;
+      try { broken.close(); } catch (_) {}
+      currentState = { ...currentState, connected: false };
+      scheduleReconnect(true);
+    }
+  } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+    connectWs();
+  }
+}
+
 function startKeepAliveLoop() {
   if (keepAliveInterval) return;
-  keepAliveInterval = setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      // Detect half-open/zombie socket after agent restart or system sleep
-      if (Date.now() - lastActivityTs > STALE_PONG_THRESHOLD_MS) {
-        try { ws.close(); } catch (_) {}
-        ws = null;
-        currentState = { ...currentState, connected: false };
-        scheduleReconnect(true);
-        return;
-      }
-      try {
-        ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
-      } catch (_) {
-        try { ws.close(); } catch (_) {}
-        ws = null;
-        scheduleReconnect(true);
-      }
-    } else if (!ws || ws.readyState === WebSocket.CLOSED) {
-      connectWs();
-    }
-  }, KEEPALIVE_PING_MS);
+  keepAliveInterval = setInterval(runKeepAliveCheck, KEEPALIVE_PING_MS);
 }
 
 async function connectWs() {
@@ -77,25 +85,31 @@ async function connectWs() {
   }
 
   const fullUrl = `${cfg.wsUrl}?token=${encodeURIComponent(cfg.token)}&browser=${encodeURIComponent(cfg.browserName)}`;
+  let socket;
   try {
-    ws = new WebSocket(fullUrl);
+    socket = new WebSocket(fullUrl);
   } catch (err) {
     currentState = { connected: false, lastError: String(err), browserName: cfg.browserName };
     scheduleReconnect(false);
     return;
   }
+  ws = socket;
 
-  ws.onopen = () => {
+  socket.onopen = () => {
+    if (ws !== socket) return;
     reconnectAttempts = 0;
-    lastActivityTs = Date.now();
+    const now = Date.now();
+    lastActivityTs = now;
+    lastPongTs = now;
     currentState = { connected: true, lastError: null, browserName: cfg.browserName };
     startKeepAliveLoop();
     try {
-      ws.send(JSON.stringify({ type: 'hello', browser: cfg.browserName, version: EXTENSION_VERSION }));
+      socket.send(JSON.stringify({ type: 'hello', browser: cfg.browserName, version: EXTENSION_VERSION }));
     } catch (_) {}
   };
 
-  ws.onmessage = async (event) => {
+  socket.onmessage = async (event) => {
+    if (ws !== socket) return;
     lastActivityTs = Date.now();
     let msg;
     try {
@@ -111,8 +125,8 @@ async function connectWs() {
     if (msg?.type === 'ping') {
       lastPongTs = Date.now();
       try {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        if (ws === socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
         }
       } catch (_) {}
       return;
@@ -161,11 +175,13 @@ async function connectWs() {
     }
   };
 
-  ws.onerror = () => {
+  socket.onerror = () => {
+    if (ws !== socket) return;
     currentState = { connected: false, lastError: 'Gagal terhubung ke CoreDeck Agent (127.0.0.1:51820)', browserName: cfg.browserName };
   };
 
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
     ws = null;
     currentState = { ...currentState, connected: false };
     scheduleReconnect(false);
@@ -359,9 +375,432 @@ async function handleCloseTabs(payload = {}) {
   };
 }
 
-async function execAllFramesSafe(tabId, func, args = []) {
+function isBlankOrNewTabUrl(rawUrl) {
+  const u = String(rawUrl || '').trim().toLowerCase();
+  if (!u) return true;
+  if (u === 'about:blank' || u === 'about:newtab') return true;
+  return /^(chrome|edge|helium|brave|vivaldi|opera|arc):\/\/(newtab|startpage|new-tab-page)\/?([?#].*)?$/.test(u);
+}
+
+function isBlankOrNewTabTab(tab) {
+  if (!tab) return false;
+  const pending = String(tab.pendingUrl || '').trim();
+  if (pending && !isBlankOrNewTabUrl(pending)) return false;
+  return isBlankOrNewTabUrl(tab.url);
+}
+
+function normalizeUrlForExactMatch(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return null;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.protocol}//${host}${parsed.port ? ':' + parsed.port : ''}${path}${parsed.search}${parsed.hash}`;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function handleOpenUrl(payload = {}) {
+  let rawUrl = String(payload.url || '').trim();
+  if (!rawUrl) throw new Error('URL kosong.');
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)) {
+    if (!/\s/.test(rawUrl) && rawUrl.includes('.')) {
+      rawUrl = `https://${rawUrl}`;
+    } else {
+      throw new Error('Format URL tidak valid.');
+    }
+  }
+  let parsedTarget;
+  try {
+    parsedTarget = new URL(rawUrl);
+  } catch (_) {
+    throw new Error('Format URL tidak valid.');
+  }
+  if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+    throw new Error('Hanya URL http:// atau https:// yang didukung.');
+  }
+  const url = parsedTarget.toString();
+  const targetNorm = normalizeUrlForExactMatch(url);
+  const reuseBlank = payload.reuseBlank !== false;
+  const reuseExisting = payload.reuseExisting !== false;
+
+  const windowTabs = await getWindowTabsOrdered();
+  const allTabs = await chrome.tabs.query({});
+  const orderedAll = [
+    ...windowTabs,
+    ...allTabs.filter((t) => !windowTabs.some((wt) => wt.id === t.id))
+  ];
+  const activeTab = windowTabs.find((t) => t.active) || orderedAll.find((t) => t.active) || null;
+
+  // 1. Reuse if an existing tab is already on the exact target URL (zero duplicate tabs)
+  if (reuseExisting && targetNorm) {
+    const exactCandidates = activeTab
+      ? [activeTab, ...orderedAll.filter((t) => t.id !== activeTab.id)]
+      : orderedAll;
+    const exactMatch = exactCandidates.find((t) => {
+      const curNorm = normalizeUrlForExactMatch(t.pendingUrl || t.url);
+      return curNorm && curNorm === targetNorm;
+    });
+    if (exactMatch && typeof exactMatch.id === 'number') {
+      const focused = await chrome.tabs.update(exactMatch.id, { active: true });
+      if (focused?.windowId) {
+        try { await chrome.windows.update(focused.windowId, { focused: true }); } catch (_) {}
+      }
+      return {
+        opened: true,
+        reused: true,
+        reuseReason: 'exact_url',
+        tabId: focused?.id ?? exactMatch.id,
+        windowId: focused?.windowId ?? exactMatch.windowId,
+        url: focused?.url || exactMatch.url || url,
+        title: focused?.title || exactMatch.title || '',
+        message: `Tab "${focused?.title || exactMatch.title || parsedTarget.hostname}" udah kebuka, langsung gue pindahin ke situ.`
+      };
+    }
+  }
+
+  // 2. Reuse active blank/newtab or an existing non-pinned blank/newtab in the current window
+  if (reuseBlank) {
+    let blankTarget = null;
+    if (activeTab && !activeTab.pinned && isBlankOrNewTabTab(activeTab)) {
+      blankTarget = activeTab;
+    } else {
+      blankTarget = windowTabs.find((t) => !t.pinned && isBlankOrNewTabTab(t)) || null;
+    }
+    if (blankTarget && typeof blankTarget.id === 'number') {
+      const updated = await chrome.tabs.update(blankTarget.id, { url, active: true });
+      if (updated?.windowId) {
+        try { await chrome.windows.update(updated.windowId, { focused: true }); } catch (_) {}
+      }
+      return {
+        opened: true,
+        reused: true,
+        reuseReason: 'blank_tab',
+        tabId: updated?.id ?? blankTarget.id,
+        windowId: updated?.windowId ?? blankTarget.windowId,
+        url,
+        title: updated?.title || '',
+        message: `Udah gue buka ${parsedTarget.hostname} di tab kosong yang ada.`
+      };
+    }
+  }
+
+  // 3. No blank/exact tab available -> open a single new tab in the active window (or new window if none)
+  const targetWindowId = activeTab?.windowId ?? windowTabs[0]?.windowId;
+  try {
+    const created = await chrome.tabs.create({
+      url,
+      active: true,
+      ...(typeof targetWindowId === 'number' ? { windowId: targetWindowId } : {})
+    });
+    if (created?.windowId) {
+      try { await chrome.windows.update(created.windowId, { focused: true }); } catch (_) {}
+    }
+    return {
+      opened: true,
+      reused: false,
+      reuseReason: 'new_tab',
+      tabId: created?.id,
+      windowId: created?.windowId,
+      url,
+      title: created?.title || '',
+      message: `Udah gue buka ${parsedTarget.hostname}.`
+    };
+  } catch (_) {
+    const win = await chrome.windows.create({ url, focused: true });
+    const firstTab = win?.tabs?.[0];
+    return {
+      opened: true,
+      reused: false,
+      reuseReason: 'new_window',
+      tabId: firstTab?.id,
+      windowId: win?.id,
+      url,
+      title: firstTab?.title || '',
+      message: `Udah gue buka ${parsedTarget.hostname}.`
+    };
+  }
+}
+
+const TAB_QUERY_ALIASES = {
+  wa: ['whatsapp', 'web.whatsapp.com'],
+  whatsapp: ['whatsapp', 'web.whatsapp.com'],
+  yt: ['youtube', 'youtu.be'],
+  youtube: ['youtube', 'youtu.be'],
+  ig: ['instagram'],
+  fb: ['facebook'],
+  tt: ['tiktok'],
+  gh: ['github'],
+  x: ['x.com', 'twitter.com', 'twitter'],
+  twitter: ['twitter.com', 'x.com', 'twitter'],
+  nf: ['netflix'],
+  bili: ['bilibili'],
+  gmail: ['mail.google.com', 'gmail'],
+  mail: ['mail.google.com', 'gmail', 'outlook'],
+  drive: ['drive.google.com'],
+  gdrive: ['drive.google.com'],
+  docs: ['docs.google.com'],
+  gpt: ['chatgpt.com', 'chatgpt', 'openai'],
+  chatgpt: ['chatgpt.com', 'chatgpt']
+};
+
+function bigramSimilarity(a, b) {
+  if (!a || !b || a.length < 2 || b.length < 2) return 0;
+  const map = new Map();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    map.set(bg, (map.get(bg) || 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const cnt = map.get(bg) || 0;
+    if (cnt > 0) {
+      overlap++;
+      map.set(bg, cnt - 1);
+    }
+  }
+  return (2 * overlap) / ((a.length - 1) + (b.length - 1));
+}
+
+function scoreTabForQuery(tab, rawQuery, inCurrentWindow) {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return { score: 0, explicitMatch: false };
+
+  const title = String(tab.title || '').toLowerCase();
+  const url = String(tab.url || '').toLowerCase();
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch (_) {}
+
+  const aliases = TAB_QUERY_ALIASES[q] || [];
+  let score = 0;
+  let explicitMatch = false;
+
+  if (aliases.length > 0) {
+    for (const a of aliases) {
+      if (host.includes(a) || title.includes(a)) {
+        score = Math.max(score, host.includes(a) ? 110 : 100);
+        explicitMatch = true;
+      }
+    }
+  }
+
+  if (host && (host === q || host.startsWith(q + '.') || host.includes(q))) {
+    score = Math.max(score, host === q || host.startsWith(q + '.') ? 105 : 92);
+    explicitMatch = true;
+  }
+
+  if (title.includes(q)) {
+    score = Math.max(score, title === q ? 100 : 86);
+    explicitMatch = true;
+  } else if (url.includes(q) && q.length >= 3) {
+    score = Math.max(score, 74);
+    explicitMatch = true;
+  }
+
+  // Multi-word token matching
+  const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
+  if (tokens.length > 0) {
+    const hay = `${title} ${host} ${url}`;
+    const expandedHits = tokens.filter((tok) => {
+      if (hay.includes(tok)) return true;
+      const tokAliases = TAB_QUERY_ALIASES[tok];
+      return Array.isArray(tokAliases) && tokAliases.some((a) => hay.includes(a));
+    });
+    if (expandedHits.length === tokens.length) {
+      score = Math.max(score, 78 + Math.min(12, tokens.length * 4));
+      explicitMatch = true;
+    } else if (expandedHits.length > 0) {
+      const ratio = expandedHits.length / tokens.length;
+      score = Math.max(score, Math.round(45 * ratio));
+    }
+  }
+
+  // Fuzzy similarity against title words & domain stem (never marks pinned as explicitMatch)
+  if (score < 45 && q.length >= 3) {
+    const hostStem = host.split('.')[0] || '';
+    const words = `${title} ${hostStem}`.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+    let bestSim = bigramSimilarity(q, hostStem);
+    for (const w of words) {
+      const sim = bigramSimilarity(q, w);
+      if (sim > bestSim) bestSim = sim;
+    }
+    if (bestSim >= 0.52) {
+      score = Math.max(score, Math.round(bestSim * 62));
+    }
+  }
+
+  if (score > 0) {
+    if (inCurrentWindow) score += 4;
+    if (!tab.active) score += 1;
+  }
+
+  return { score, explicitMatch };
+}
+
+async function handleSwitchTab(payload = {}) {
+  // 1. Explicit numeric tabId (direct click from mobile Tabs UI)
+  if (payload.tabId !== undefined && payload.tabId !== null && String(payload.tabId).trim() !== '') {
+    const tabId = Number(payload.tabId);
+    if (!Number.isFinite(tabId)) throw new Error('ID tab tidak valid.');
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (tab && tab.windowId) {
+      try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (_) {}
+    }
+    return {
+      switched: true,
+      tabId: tab?.id ?? tabId,
+      title: tab?.title || '',
+      url: tab?.url || '',
+      pinned: Boolean(tab?.pinned),
+      message: `Udah pindah ke tab "${tab?.title || tabId}".`
+    };
+  }
+
+  const includePinned = payload.includePinned === true || payload.allowPinned === true;
+  const windowTabs = await getWindowTabsOrdered();
+  const windowTabIds = new Set(windowTabs.map((t) => t.id));
+  const allTabs = await chrome.tabs.query({});
+  const orderedAll = [
+    ...windowTabs,
+    ...allTabs.filter((t) => !windowTabIds.has(t.id))
+  ];
+
+  // 2. Fuzzy / title / domain query match
+  const rawQuery = String(payload.query || payload.titleMatch || payload.name || '').trim();
+  if (rawQuery) {
+    const scored = [];
+    for (const t of orderedAll) {
+      const res = scoreTabForQuery(t, rawQuery, windowTabIds.has(t.id));
+      if (res.score <= 0) continue;
+      // Skip pinned tabs by default UNLESS includePinned === true OR query explicitly matches that pinned tab
+      if (t.pinned && !includePinned && !res.explicitMatch) continue;
+      scored.push({ tab: t, ...res });
+    }
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const aPin = a.tab.pinned ? 1 : 0;
+      const bPin = b.tab.pinned ? 1 : 0;
+      return aPin - bPin;
+    });
+    if (scored.length === 0) {
+      const visiblePool = includePinned ? windowTabs : windowTabs.filter((t) => !t.pinned);
+      const preview = visiblePool
+        .slice(0, 5)
+        .map((t) => `"${(t.title || t.url || 'Tab').slice(0, 32)}"`)
+        .join(', ');
+      throw new Error(
+        preview
+          ? `Tab "${rawQuery}" nggak ketemu sekarang. Tab yang kebuka: ${preview}.`
+          : `Tab "${rawQuery}" nggak ketemu di browser sekarang.`
+      );
+    }
+    const target = scored[0].tab;
+    const updated = await chrome.tabs.update(target.id, { active: true });
+    if (updated?.windowId) {
+      try { await chrome.windows.update(updated.windowId, { focused: true }); } catch (_) {}
+    }
+    return {
+      switched: true,
+      tabId: updated?.id ?? target.id,
+      title: updated?.title || target.title || '',
+      url: updated?.url || target.url || '',
+      pinned: Boolean(updated?.pinned ?? target.pinned),
+      skippedPinned: !includePinned,
+      message: `Udah pindah ke tab "${updated?.title || target.title || rawQuery}".`
+    };
+  }
+
+  // Build eligible pool for 1-based index & next/prev cycling (default skips pinned tabs!)
+  const eligible = includePinned ? windowTabs : windowTabs.filter((t) => !t.pinned);
+
+  // 3. 1-based index over eligible tabs
+  if (payload.index !== undefined && payload.index !== null && String(payload.index).trim() !== '') {
+    const idxNum = Number(payload.index);
+    if (!Number.isInteger(idxNum) || (idxNum < 1 && idxNum !== -1)) {
+      throw new Error('Nomor tab harus mulai dari 1.');
+    }
+    if (eligible.length === 0) {
+      throw new Error(includePinned ? 'Nggak ada tab yang kebuka.' : 'Nggak ada tab non-pin yang bisa dipilih.');
+    }
+    const target = idxNum === -1 ? eligible[eligible.length - 1] : eligible[idxNum - 1];
+    if (!target) {
+      throw new Error(
+        `Tab #${idxNum} nggak ada — sekarang cuma ada ${eligible.length} tab${includePinned ? '' : ' non-pin'}.`
+      );
+    }
+    const updated = await chrome.tabs.update(target.id, { active: true });
+    if (updated?.windowId) {
+      try { await chrome.windows.update(updated.windowId, { focused: true }); } catch (_) {}
+    }
+    const resolvedIdx = idxNum === -1 ? eligible.length : idxNum;
+    return {
+      switched: true,
+      tabId: updated?.id ?? target.id,
+      index: resolvedIdx,
+      title: updated?.title || target.title || '',
+      url: updated?.url || target.url || '',
+      pinned: Boolean(updated?.pinned ?? target.pinned),
+      skippedPinned: !includePinned,
+      message: `Udah pindah ke tab #${resolvedIdx} ("${updated?.title || target.title || 'Tab'}").`
+    };
+  }
+
+  // 4. Directional cycling (next / prev / first / last) over eligible tabs
+  const rawDir = String(payload.direction || payload.dir || 'next').trim().toLowerCase();
+  if (eligible.length === 0) {
+    throw new Error(includePinned ? 'Nggak ada tab yang kebuka.' : 'Nggak ada tab non-pin lain yang bisa dipindah.');
+  }
+  const activeIdx = eligible.findIndex((t) => t.active);
+  let target;
+  if (rawDir === 'first' || rawDir === 'pertama') {
+    target = eligible[0];
+  } else if (rawDir === 'last' || rawDir === 'terakhir') {
+    target = eligible[eligible.length - 1];
+  } else if (rawDir === 'prev' || rawDir === 'previous' || rawDir === 'left' || rawDir === 'kiri' || rawDir === 'back' || rawDir === 'sebelumnya') {
+    target = activeIdx >= 0
+      ? eligible[(activeIdx - 1 + eligible.length) % eligible.length]
+      : eligible[eligible.length - 1];
+  } else {
+    target = activeIdx >= 0
+      ? eligible[(activeIdx + 1) % eligible.length]
+      : eligible[0];
+  }
+
+  const updated = await chrome.tabs.update(target.id, { active: true });
+  if (updated?.windowId) {
+    try { await chrome.windows.update(updated.windowId, { focused: true }); } catch (_) {}
+  }
+  return {
+    switched: true,
+    tabId: updated?.id ?? target.id,
+    title: updated?.title || target.title || '',
+    url: updated?.url || target.url || '',
+    pinned: Boolean(updated?.pinned ?? target.pinned),
+    skippedPinned: !includePinned,
+    eligibleCount: eligible.length,
+    message: `Udah pindah ke tab "${updated?.title || target.title || 'berikutnya'}".`
+  };
+}
+
+async function execAllFramesSafe(tabId, func, args = [], opts = {}) {
+  const frameTimeoutMs = Math.max(600, Number(opts?.frameTimeoutMs || 3500));
+  const runWithFrameTimeout = (promise) =>
+    new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('frame_timeout')), frameTimeoutMs);
+      Promise.resolve(promise).then(
+        (v) => { clearTimeout(t); resolve(v); },
+        (e) => { clearTimeout(t); reject(e); }
+      );
+    });
+
   // Omni-Eye v3: Isolated per-frame execution using chrome.webNavigation + Promise.allSettled
-  // so 1 broken/blocked ad iframe NEVER drops the main video player iframe (Miruro / IDLIX).
+  // + bounded per-frame timeout so 1 broken/hung ad iframe NEVER drops or stalls the main video player iframe.
   if (chrome.webNavigation && typeof chrome.webNavigation.getAllFrames === 'function') {
     try {
       const frames = await chrome.webNavigation.getAllFrames({ tabId });
@@ -376,11 +815,13 @@ async function execAllFramesSafe(tabId, func, args = []) {
       if (validFrames.length > 0) {
         const settled = await Promise.allSettled(
           validFrames.map((f) =>
-            chrome.scripting.executeScript({
-              target: { tabId, frameIds: [f.frameId] },
-              func,
-              args
-            })
+            runWithFrameTimeout(
+              chrome.scripting.executeScript({
+                target: { tabId, frameIds: [f.frameId] },
+                func,
+                args
+              })
+            )
           )
         );
         const merged = [];
@@ -412,17 +853,21 @@ async function execAllFramesSafe(tabId, func, args = []) {
   }
 
   try {
-    return await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func,
-      args
-    });
+    return await runWithFrameTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func,
+        args
+      })
+    );
   } catch (_) {
-    return await chrome.scripting.executeScript({
-      target: { tabId, allFrames: false },
-      func,
-      args
-    });
+    return await runWithFrameTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId, allFrames: false },
+        func,
+        args
+      })
+    );
   }
 }
 
@@ -437,21 +882,19 @@ async function handleCommand(command, payload) {
           index: t.index,
           title: t.title || '(Tanpa judul)',
           url: t.url || '',
-          active: !!t.active,
-          pinned: !!t.pinned,
-          audible: !!t.audible
+          active: Boolean(t.active),
+          pinned: Boolean(t.pinned),
+          audible: Boolean(t.audible)
         }))
       };
     }
 
+    case 'open_url': {
+      return await handleOpenUrl(payload || {});
+    }
+
     case 'switch_tab': {
-      const tabId = Number(payload.tabId);
-      if (!Number.isFinite(tabId)) throw new Error('tabId tidak valid');
-      const tab = await chrome.tabs.update(tabId, { active: true });
-      if (tab && tab.windowId) {
-        await chrome.windows.update(tab.windowId, { focused: true });
-      }
-      return { tabId };
+      return await handleSwitchTab(payload || {});
     }
 
     case 'close_tab':
@@ -650,17 +1093,65 @@ async function handleCommand(command, payload) {
       return valid[0] || { acted: false, message: 'Kotak pencarian tidak ditemukan di halaman ini.' };
     }
 
+    case 'skip_ad': {
+      return await handleCommand('player_control', { ...(payload || {}), action: 'skip_ad', control: 'skip_ad' });
+    }
+
+    case 'skip_intro': {
+      return await handleCommand('player_control', { ...(payload || {}), action: 'skip_intro', control: 'skip_intro' });
+    }
+
     case 'player_control': {
       const tab = await resolveTargetTab(payload.tabId);
       assertHttpTab(tab, 'kontrol pemutar');
-      const results = await execAllFramesSafe(tab.id, injectedPlayerControl, [payload || {}]);
+      const rawAction = String(payload?.control || payload?.action || 'toggle_play').trim().toLowerCase();
+      const isPlayIntent = rawAction === 'play' || rawAction === 'resume' || rawAction === 'toggle_play' || rawAction === 'play_pause';
+
+      // Layer 1: Check existing <video> / known players (Vidstack, ArtPlayer, Plyr, Shaka, DPlayer, Clappr, HTML5, iframes) across all frames
+      const results = await execAllFramesSafe(tab.id, injectedPlayerControl, [payload || {}], { frameTimeoutMs: 1800 });
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
-      if (acted) return acted;
-      const needsClick = valid.find((r) => r.needsTrustedClick);
-      if (needsClick) return needsClick;
+      if (acted) return { layer: 1, ...acted };
+
       const adWait = valid.find((r) => r.adCountdown);
       if (adWait) return adWait;
+
+      const needsClickList = valid
+        .filter((r) => r.needsTrustedClick)
+        .sort((a, b) => (b.priority || 0) - (a.priority || 0));
+      const playerTrustedClick = needsClickList.find((r) => r.kind === 'video' || r.kind === 'iframe');
+      if (playerTrustedClick) return { layer: 3, ...playerTrustedClick };
+
+      // Layer 2: No playable <video>/player iframe found yet (e.g. /info/... anime/movie detail page on Miruro, IDLIX, HiAnime, Netflix)
+      // -> search visible top-frame DOM for prominent Play / Watch / Watch Now / Tonton / Mulai / Putar / Episode 1 CTA and click it!
+      if (isPlayIntent) {
+        try {
+          const ctaRes = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, frameIds: [0] },
+            func: injectedClickPlayCta,
+            args: [{ action: rawAction }]
+          });
+          const cta = ctaRes?.[0]?.result;
+          if (cta && cta.acted) {
+            return { layer: 2, ...cta };
+          }
+        } catch (_) {}
+      }
+
+      // Layer 3: Neither Layer 1 nor Layer 2 succeeded -> signal Windows Agent for immediate center_tap / Space fallback
+      if (needsClickList[0]) {
+        return { layer: 3, ...needsClickList[0] };
+      }
+      if (isPlayIntent || rawAction === 'pause') {
+        const bestRect = valid.find((r) => r.rect)?.rect || { nx: 0.5, ny: 0.48 };
+        return {
+          acted: false,
+          layer: 3,
+          needsTrustedClick: true,
+          rect: bestRect,
+          message: 'Pemutar video belum ketemu di DOM, lanjut fallback klik tengah / Space.'
+        };
+      }
       return valid[0] || { acted: false, message: 'Pemutar video tidak ditemukan di halaman ini.' };
     }
 
@@ -733,10 +1224,20 @@ async function handleCommand(command, payload) {
       if (action === 'click_element') return await handleCommand('click_element', payload);
       if (action === 'player_control') return await handleCommand('player_control', payload);
 
+      if (action === 'open_url') return await handleCommand('open_url', payload);
+      if (action === 'switch_tab') return await handleCommand('switch_tab', payload);
+      if (action === 'close_tab' || action === 'close_tabs') return await handleCommand('close_tabs', payload);
+      if (action === 'show_som_badges') return await handleCommand('show_som_badges', payload);
+      if (action === 'hide_som_badges') return await handleCommand('hide_som_badges', payload);
+      if (action === 'click_som_badge') return await handleCommand('click_som_badge', payload);
+
       const playerActions = new Set([
         'like', 'comment', 'save', 'bookmark', 'bookmark_video', 'save_video',
         'share', 'mute', 'unmute', 'toggle_mute', 'volume_up', 'volume_down',
-        'play', 'pause', 'toggle_play', 'play_pause', 'fullscreen', 'seek'
+        'play', 'resume', 'pause', 'toggle_play', 'play_pause',
+        'fullscreen', 'toggle_fullscreen', 'exit_fullscreen',
+        'seek', 'skip_forward', 'forward', 'skip_backward', 'backward', 'rewind',
+        'skip_ad', 'skip_intro', 'skip'
       ]);
       if (playerActions.has(action)) {
         return await handleCommand('player_control', { ...payload, control: action });
@@ -1001,18 +1502,27 @@ function injectedScrollContainer(payload) {
     const selectors = wantRight
       ? [
           '.owl-next', '.swiper-button-next', '.slick-next', '.handleNext',
+          '.splide__arrow--next', '.embla__next', '.flickity-next-button', '.glider-next',
+          '[class*="carousel-control-next" i]',
           'button[aria-label*="next" i]', 'button[aria-label*="right" i]', 'button[aria-label*="kanan" i]',
+          'button[title*="next" i]', 'button[title*="kanan" i]',
           '[class*="next" i][role="button"]', 'button[class*="next" i]', '[class*="arrow-right" i]', '[class*="chevron-right" i]'
         ]
       : [
           '.owl-prev', '.swiper-button-prev', '.slick-prev', '.handlePrev',
+          '.splide__arrow--prev', '.embla__prev', '.flickity-prev-button', '.glider-prev',
+          '[class*="carousel-control-prev" i]',
           'button[aria-label*="prev" i]', 'button[aria-label*="left" i]', 'button[aria-label*="kiri" i]',
+          'button[title*="prev" i]', 'button[title*="kiri" i]',
           '[class*="prev" i][role="button"]', 'button[class*="prev" i]', '[class*="arrow-left" i]', '[class*="chevron-left" i]'
         ];
     for (const root of [container, scope, scope?.parentElement].filter(Boolean)) {
       for (const sel of selectors) {
-        const btn = root.querySelector?.(sel);
+        let btn = null;
+        try { btn = root.querySelector?.(sel); } catch (_) {}
         if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const cls = typeof btn.className === 'string' ? btn.className.toLowerCase() : '';
+        if (/swiper-button-disabled|slick-disabled|owl-disabled|\bdisabled\b/.test(cls)) continue;
         const r = btn.getBoundingClientRect();
         const st = getComputedStyle(btn);
         if (r.width >= 10 && r.height >= 10 && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0.05) {
@@ -1105,10 +1615,19 @@ function injectedScrollContainer(payload) {
       const arrow = findCarouselArrow(el, wantRight);
       if (arrow) {
         flashHighlight(arrow);
-        arrow.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-        arrow.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        const ar = arrow.getBoundingClientRect();
+        const common = {
+          clientX: ar.left + ar.width / 2,
+          clientY: ar.top + ar.height / 2,
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          view: window
+        };
+        try { arrow.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1 })); } catch (_) {}
+        try { arrow.dispatchEvent(new MouseEvent('mousedown', common)); } catch (_) {}
+        try { arrow.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
+        try { arrow.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
         arrow.click();
         window.__coredeckSnapshotStale = true;
         return {
@@ -1121,11 +1640,38 @@ function injectedScrollContainer(payload) {
         };
       }
 
-      // 2. Cascade Step 2: Native scrollBy + verify scrollLeft actually changed
+      // 2. Cascade Step 2: Native scrollBy + boundary guard + verify scrollLeft actually changed
       const beforeLeft = el.scrollLeft;
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      if (chosen.carouselKind === 'native' && maxScrollLeft > 12) {
+        if (wantRight && beforeLeft >= maxScrollLeft - 4) {
+          return {
+            acted: true,
+            priority: 14,
+            method: 'boundary',
+            containerLabel: chosen.label,
+            direction: dir,
+            scrollLeft: Math.round(beforeLeft),
+            atEnd: true,
+            message: `"${chosen.label}" udah mentok paling kanan.`
+          };
+        }
+        if (!wantRight && beforeLeft <= 4) {
+          return {
+            acted: true,
+            priority: 14,
+            method: 'boundary',
+            containerLabel: chosen.label,
+            direction: dir,
+            scrollLeft: Math.round(beforeLeft),
+            atStart: true,
+            message: `"${chosen.label}" udah mentok paling kiri.`
+          };
+        }
+      }
       el.scrollBy({ left: wantRight ? step : -step, behavior: 'instant' });
       const afterLeft = el.scrollLeft;
-      if (Math.abs(afterLeft - beforeLeft) >= 10) {
+      if (Math.abs(afterLeft - beforeLeft) >= 8) {
         flashHighlight(el);
         window.__coredeckSnapshotStale = true;
         return {
@@ -2295,8 +2841,10 @@ async function injectedPlayerControl(payload) {
           '[class*="skip-op" i]',
           '[class*="skip-intro" i]',
           '[class*="skip-ed" i]',
+          '[class*="skip-outro" i]',
           'button[aria-label*="Skip Intro" i]',
           'button[aria-label*="Skip Opening" i]',
+          'button[aria-label*="Skip Recap" i]',
           'button[aria-label*="Lewati Intro" i]'
         ]
       : [
@@ -2311,10 +2859,26 @@ async function injectedPlayerControl(payload) {
           '[class*="skip-intro" i]',
           '[class*="skip-ad" i]',
           'button[aria-label*="Skip Ad" i]',
+          'button[aria-label*="Skip Ads" i]',
           'button[aria-label*="Lewati Iklan" i]',
+          'button[aria-label*="Skip Intro" i]',
           'button[aria-label*="Skip" i]'
         ];
-    const skipBtn = findBestInViewport(skipSelectors);
+    let skipBtn = findBestInViewport(skipSelectors);
+    if (!skipBtn) {
+      const textPattern = rawAction === 'skip_intro'
+        ? /^(skip\s*(intro|opening|op|ed|ending|outro|recap|credits)|lewati\s*(intro|pembukaan))(\s*[>›»→]*)?$/i
+        : /^(skip(\s*(ad|ads|intro|opening|op|ed|ending|outro|recap))?|lewati\s*(iklan|intro))(\s*[>›»→]*)?$/i;
+      const btnCandidates = queryAllDeep('button, [role="button"], a').filter((el) => {
+        if (!isVisible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 24 || r.height < 18 || r.width > 340 || r.height > 120) return false;
+        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        return txt.length >= 4 && txt.length <= 32 && textPattern.test(txt);
+      });
+      skipBtn = btnCandidates[0] || null;
+    }
     if (skipBtn) {
       dispatchFullPointerClick(skipBtn);
       return {
@@ -2338,7 +2902,7 @@ async function injectedPlayerControl(payload) {
 
   const video = findBestVideo();
 
-  if (rawAction === 'play' || rawAction === 'pause' || rawAction === 'toggle_play' || rawAction === 'play_pause') {
+  if (rawAction === 'play' || rawAction === 'resume' || rawAction === 'pause' || rawAction === 'toggle_play' || rawAction === 'play_pause') {
     const playerBtn = findBestInViewport([
       'button.ytp-play-button',
       'button.ytp-large-play-button',
@@ -2360,18 +2924,16 @@ async function injectedPlayerControl(payload) {
       '.dplayer-play-icon',
       '.art-state',
       '.art-control-playAndPause',
+      '.art-video-player .art-icon-state',
       '.player-poster',
+      '.media-control-button[data-playpause]',
       '[data-playpause]',
       '[class*="play-overlay" i]',
-      '[class*="play-btn" i]',
-      '[class*="play_btn" i]',
-      'button[aria-label*="Play" i]',
-      'button[aria-label*="Pause" i]',
-      '[role="button"][aria-label*="Play" i]'
+      '[class*="player-play" i]'
     ]);
 
     if (video) {
-      const wantPlay = rawAction === 'play' || ((rawAction === 'toggle_play' || rawAction === 'play_pause') && video.paused);
+      const wantPlay = rawAction === 'play' || rawAction === 'resume' || ((rawAction === 'toggle_play' || rawAction === 'play_pause') && video.paused);
       if (!wantPlay) {
         if (!video.paused) {
           flashClickHighlight(video);
@@ -2380,28 +2942,28 @@ async function injectedPlayerControl(payload) {
         return { acted: true, priority: 18, playing: false, message: 'Video dijeda' };
       }
 
-      // Async verified Play: NEVER claim playing=true until !video.paused is verified after 150ms!
+      // Async verified Play: NEVER claim playing=true until !video.paused is verified!
       if (!video.paused && !video.ended) {
         return { acted: true, priority: 18, playing: true, message: 'Video udah lagi jalan' };
       }
       flashClickHighlight(video);
       try {
-        await video.play();
+        await Promise.race([video.play().catch(() => {}), sleep(220)]);
       } catch (_) {}
-      await sleep(150);
+      await sleep(120);
       if (!video.paused && !video.ended) {
         return { acted: true, priority: 20, playing: true, message: 'Video diputar' };
       }
       // Retry via full pointer sequence on player button or video surface
       if (playerBtn) {
         dispatchFullPointerClick(playerBtn);
-        await sleep(160);
+        await sleep(140);
         if (!video.paused && !video.ended) {
           return { acted: true, priority: 19, playing: true, message: 'Video diputar lewat tombol player' };
         }
       }
       dispatchFullPointerClick(video);
-      await sleep(160);
+      await sleep(140);
       if (!video.paused && !video.ended) {
         return { acted: true, priority: 18, playing: true, message: 'Video diputar' };
       }
@@ -2427,7 +2989,10 @@ async function injectedPlayerControl(payload) {
     const lazyIframe = queryAllDeep('iframe').find((f) => {
       if (!isVisible(f)) return false;
       const r = f.getBoundingClientRect();
-      return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < vh;
+      if (r.width < 260 || r.height < 150 || r.bottom <= 0 || r.top >= vh) return false;
+      const src = `${f.src || ''} ${f.id || ''} ${f.className || ''} ${f.title || ''}`.toLowerCase();
+      if (/ads|doubleclick|googlesyndication|facebook\.com\/plugins|disqus|recaptcha|hcaptcha|turnstile|chat/.test(src)) return false;
+      return true;
     });
     if (lazyIframe) {
       const wrapper = lazyIframe.parentElement;
@@ -2456,9 +3021,9 @@ async function injectedPlayerControl(payload) {
 
     const audio = queryAllDeep('audio')[0];
     if (audio) {
-      if (rawAction === 'play') { try { await audio.play(); } catch (_) {} }
+      if (rawAction === 'play' || rawAction === 'resume') { try { await Promise.race([audio.play().catch(() => {}), sleep(200)]); } catch (_) {} }
       else if (rawAction === 'pause') audio.pause();
-      else if (audio.paused) { try { await audio.play(); } catch (_) {} }
+      else if (audio.paused) { try { await Promise.race([audio.play().catch(() => {}), sleep(200)]); } catch (_) {} }
       else audio.pause();
       return { acted: true, priority: 8, playing: !audio.paused, message: audio.paused ? 'Audio dijeda' : 'Audio diputar' };
     }
@@ -2532,35 +3097,136 @@ async function injectedPlayerControl(payload) {
     return { acted: true, priority: 13, volume: nextVol, message: `Volume pemutar video diatur ke ${Math.round(nextVol * 100)}%` };
   }
 
-  if (rawAction === 'fullscreen') {
+  if (rawAction === 'fullscreen' || rawAction === 'toggle_fullscreen' || rawAction === 'exit_fullscreen') {
+    const isCurrentlyFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+    const wasFs = isCurrentlyFs();
+
+    // Cleanly exit fullscreen first if already fullscreen (exitFullscreen never needs user gesture and won't hang)
+    if (wasFs) {
+      const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+      if (typeof exitFn === 'function') {
+        try {
+          await Promise.race([
+            Promise.resolve(exitFn.call(document)).catch(() => false),
+            sleep(240)
+          ]);
+        } catch (_) {}
+        if (!isCurrentlyFs()) {
+          return { acted: true, fullscreen: false, priority: 18, message: 'Udah keluar dari layar penuh.' };
+        }
+      }
+    }
+
+    if (rawAction === 'exit_fullscreen' && !wasFs) {
+      return { acted: true, fullscreen: false, priority: 10, message: 'Layar udah nggak fullscreen kok.' };
+    }
+
     const fsBtn = findBestInViewport([
       'button.ytp-fullscreen-button',
+      'media-fullscreen-button',
+      '[data-media-fullscreen-button]',
       '.bpx-player-ctrl-full',
       '.bilibili-player-video-btn-fullscreen',
       '[data-e2e="fullscreen-icon"]',
       '[data-plyr="fullscreen"]',
+      '.shaka-fullscreen-button',
       '.vjs-fullscreen-control',
       '.jw-icon-fullscreen',
       '.dplayer-full-icon',
       '.art-control-fullscreen',
+      '.media-control-button[data-fullscreen]',
+      '[data-fullscreen]',
+      'button[data-uia="control-fullscreen-enter"]',
+      'button[data-uia="control-fullscreen-exit"]',
       'button[aria-label*="Full screen" i]',
       'button[aria-label*="Fullscreen" i]',
-      'button[aria-label*="Layar penuh" i]'
+      'button[aria-label*="Layar penuh" i]',
+      '[role="button"][aria-label*="Full screen" i]',
+      '[role="button"][aria-label*="Fullscreen" i]',
+      '[role="button"][aria-label*="Layar penuh" i]',
+      'button[title*="Full screen" i]',
+      'button[title*="Fullscreen" i]',
+      'button[title*="Layar penuh" i]'
     ]);
     if (fsBtn) {
+      const beforeAria = `${fsBtn.getAttribute('aria-label') || ''}|${fsBtn.getAttribute('aria-pressed') || ''}|${fsBtn.getAttribute('title') || ''}`;
+      const beforeClass = typeof fsBtn.className === 'string' ? fsBtn.className : '';
       clickWithFlash(fsBtn);
-      return { acted: true, priority: 15, message: 'Toggle fullscreen pemutar video' };
-    }
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-      return { acted: true, priority: 12, message: 'Keluar dari fullscreen' };
+      await sleep(140);
+      const nowFs = isCurrentlyFs();
+      const afterAria = `${fsBtn.getAttribute('aria-label') || ''}|${fsBtn.getAttribute('aria-pressed') || ''}|${fsBtn.getAttribute('title') || ''}`;
+      const afterClass = typeof fsBtn.className === 'string' ? fsBtn.className : '';
+      if (nowFs !== wasFs || beforeAria !== afterAria || beforeClass !== afterClass) {
+        return {
+          acted: true,
+          fullscreen: nowFs,
+          priority: 18,
+          message: nowFs ? 'Udah masuk layar penuh.' : 'Toggle fullscreen pemutar video.'
+        };
+      }
+      // Button was clicked, try bounded requestFullscreen on player/video before reporting fallback
+      const fsTarget = video?.closest?.('.html5-video-player, .plyr, .video-js, .art-video-player, .dplayer, .shaka-video-container, media-player') || video;
+      if (!wasFs && fsTarget && typeof fsTarget.requestFullscreen === 'function') {
+        try {
+          await Promise.race([
+            Promise.resolve(fsTarget.requestFullscreen()).catch(() => false),
+            sleep(220)
+          ]);
+        } catch (_) {}
+        if (isCurrentlyFs()) {
+          return { acted: true, fullscreen: true, priority: 16, message: 'Udah masuk layar penuh.' };
+        }
+      }
+      return {
+        acted: false,
+        fullscreen: wasFs,
+        needsFullscreenKey: true,
+        priority: 10,
+        rect: toNormCenter(fsBtn),
+        message: 'Tombol fullscreen butuh input keyboard F / klik asli dari sistem.'
+      };
     }
     if (video && typeof video.requestFullscreen === 'function') {
       flashClickHighlight(video);
-      video.requestFullscreen().catch(() => {});
-      return { acted: true, priority: 12, message: 'Masuk fullscreen video' };
+      try {
+        await Promise.race([
+          Promise.resolve(video.requestFullscreen()).catch(() => false),
+          sleep(220)
+        ]);
+      } catch (_) {}
+      if (isCurrentlyFs()) {
+        return { acted: true, fullscreen: true, priority: 14, message: 'Udah masuk layar penuh.' };
+      }
+      return {
+        acted: false,
+        fullscreen: false,
+        needsFullscreenKey: true,
+        priority: 8,
+        rect: toNormCenter(video),
+        message: 'Fullscreen diblokir autoplay/gesture policy, lanjut fallback tombol F.'
+      };
     }
     return { acted: false, priority: 0, message: 'Tombol fullscreen tidak ditemukan' };
+  }
+
+  if (rawAction === 'skip_forward' || rawAction === 'seek_forward' || rawAction === 'forward' ||
+      rawAction === 'skip_backward' || rawAction === 'seek_backward' || rawAction === 'backward' || rawAction === 'rewind') {
+    const isForward = rawAction === 'skip_forward' || rawAction === 'seek_forward' || rawAction === 'forward';
+    const rawDelta = Number(payload?.deltaSeconds);
+    const stepSec = Number.isFinite(rawDelta) && rawDelta !== 0 ? Math.abs(rawDelta) : 10;
+    if (video && Number.isFinite(video.duration) && video.duration > 0) {
+      const targetTime = Math.max(0, Math.min(video.duration, (video.currentTime || 0) + (isForward ? stepSec : -stepSec)));
+      video.currentTime = targetTime;
+      flashClickHighlight(video);
+      return {
+        acted: true,
+        priority: 15,
+        currentTime: Number(targetTime.toFixed(1)),
+        duration: Number(video.duration.toFixed(1)),
+        message: isForward ? `Video dimajuin ${stepSec} detik.` : `Video dimundurin ${stepSec} detik.`
+      };
+    }
+    return { acted: false, priority: 0, message: 'Video tidak ditemukan untuk seek.' };
   }
 
   if (rawAction === 'seek') {
@@ -2674,6 +3340,174 @@ async function injectedPlayerControl(payload) {
   return { acted: false, priority: 0, message: `Kontrol pemutar '${rawAction}' tidak dikenali` };
 }
 
+function injectedClickPlayCta() {
+  const vw = window.innerWidth || 1600;
+  const vh = window.innerHeight || 900;
+
+  const flashClickHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 2)}px`,
+        width: `${Math.max(8, r.width + 4)}px`,
+        height: `${Math.max(8, r.height + 4)}px`,
+        border: '2px solid #10B981',
+        borderRadius: '8px',
+        boxShadow: '0 0 0 4px rgba(16, 185, 129, 0.28), 0 0 18px rgba(16, 185, 129, 0.45)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 220ms ease-out, transform 220ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; box.style.transform = 'scale(1.03)'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 410);
+    } catch (_) {}
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+
+  const isVisible = (el) => {
+    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 24 || r.height < 20) return false;
+    if (r.bottom <= 0 || r.top >= vh * 1.45 || r.right <= 0 || r.left >= vw) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.05;
+  };
+
+  const hasPlayIcon = (el) => {
+    const html = (el.innerHTML || '').toLowerCase();
+    if (/[▶►▸]/.test(el.textContent || '')) return true;
+    if (/fa-play|lucide-play|bi-play|icon-play|play-icon|play_arrow|play-fill/.test(html)) return true;
+    const svg = el.querySelector?.('svg');
+    if (svg) {
+      const svgMeta = `${svg.getAttribute('class') || ''} ${svg.getAttribute('data-icon') || ''} ${svg.getAttribute('aria-label') || ''}`.toLowerCase();
+      if (/play/.test(svgMeta)) return true;
+      if (svg.querySelector('polygon') && (el.innerText || '').trim().length <= 28) return true;
+    }
+    return false;
+  };
+
+  const excludePattern = /\b(watchlist|watch\s*later|add\s*to\s*list|playlist|autoplay|google\s*play|app\s*store|playstation|gameplay|display|replay\s*chat|trailer|teaser|preview|share|download|login|log\s*in|sign\s*in|register|sign\s*up|subscribe|bookmark|favorite|favourite|comment|komentar)\b/i;
+  const exactCtaPattern = /^(watch\s*now|play\s*now|play|watch|tonton(\s*sekarang)?|mulai(\s*nonton)?|putar(\s*sekarang)?|start\s*watching|continue\s*watching|lanjut(\s*nonton)?|lanjutkan|resume|nonton(\s*sekarang)?)$/i;
+  const strongPhrasePattern = /\b(watch\s*now|play\s*now|tonton\s*sekarang|mulai\s*nonton|putar\s*sekarang|start\s*watching|continue\s*watching|watch\s*episode|nonton\s*sekarang|watch\s*free|play\s*movie|play\s*episode)\b/i;
+  const ep1Pattern = /^(ep\.?\s*0*1|episode\s*0*1|eps\.?\s*0*1|e0*1|watch\s*ep\.?\s*0*1|nonton\s*ep\.?\s*0*1|1)$/i;
+  const ep1PhrasePattern = /\b(episode\s*0*1\b|ep\.?\s*0*1\b|eps\.?\s*0*1\b)/i;
+  const loosePlayPattern = /\b(play|watch|tonton|mulai|putar)\b/i;
+
+  const nodes = queryAllDeep('a[href], button, [role="button"], [role="link"]');
+  const scored = [];
+
+  for (const el of nodes) {
+    if (!isVisible(el)) continue;
+    if (el.getAttribute('data-coredeck-som') === '1') continue;
+
+    const rawText = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+    const label = (rawText || aria || title).slice(0, 80);
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+    const combined = `${rawText} ${aria} ${title}`.trim();
+
+    if (combined.length > 96) continue;
+    if (excludePattern.test(combined) || excludePattern.test(cls)) continue;
+
+    let score = 0;
+    const iconBonus = hasPlayIcon(el);
+
+    if (exactCtaPattern.test(rawText) || exactCtaPattern.test(aria)) {
+      score += 95;
+    } else if (strongPhrasePattern.test(combined)) {
+      score += 85;
+    } else if (ep1Pattern.test(rawText) && (/\/watch|\/episode|\/ep[/-]|\/play/.test(href) || el.closest('[class*="episode" i]'))) {
+      score += rawText === '1' ? 58 : 78;
+    } else if (ep1PhrasePattern.test(combined)) {
+      score += 72;
+    } else if (loosePlayPattern.test(combined) && combined.length <= 36) {
+      score += 54;
+    } else if (iconBonus && (/\/watch|\/episode|\/play/.test(href) || /watch|play|cta|hero|primary/.test(cls))) {
+      score += 56;
+    } else {
+      continue;
+    }
+
+    if (iconBonus) score += 22;
+    if (/\/watch|\/play|\/episode|\/ep[/-]/.test(href)) score += 18;
+
+    const r = el.getBoundingClientRect();
+    const inViewport = r.bottom > 0 && r.top < vh;
+    if (inViewport) score += 15;
+    if (r.top >= vh * 0.08 && r.bottom <= vh * 0.86) score += 14;
+    if (r.width >= 90 && r.height >= 34) score += 12;
+
+    const inHeroOrMain = !!el.closest?.('main, [role="main"], [class*="hero" i], [class*="banner" i], [class*="detail" i], [class*="info" i], [class*="cta" i], [class*="action" i], [class*="watch" i]');
+    if (inHeroOrMain) score += 18;
+
+    const inNavOrFooter = !!el.closest?.('header, nav, footer, [role="navigation"]');
+    if (inNavOrFooter) score -= 55;
+
+    if (/primary|cta|watch|play/.test(cls)) score += 10;
+
+    if (score >= 60) {
+      scored.push({ el, score, label: label || 'Play', href });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  if (!best) {
+    return { acted: false, message: 'Tombol Play/Watch utama tidak ditemukan di halaman.' };
+  }
+
+  const target = best.el;
+  try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+  flashClickHighlight(target);
+  const r = target.getBoundingClientRect();
+  const common = {
+    clientX: r.left + r.width / 2,
+    clientY: r.top + r.height / 2,
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    view: window
+  };
+  try { target.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1 })); } catch (_) {}
+  try { target.dispatchEvent(new MouseEvent('mousedown', common)); } catch (_) {}
+  try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
+  try { target.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
+  try { target.click(); } catch (_) {}
+  window.__coredeckSnapshotStale = true;
+
+  return {
+    acted: true,
+    priority: 16,
+    clickedLabel: best.label,
+    href: target.href || '',
+    message: `Udah gue klik tombol "${best.label}" buat mulai nonton.`
+  };
+}
+
 function injectedClickElement(payload) {
   const flashClickHighlight = (el) => {
     if (!el || !el.getBoundingClientRect) return;
@@ -2737,8 +3571,9 @@ function injectedClickElement(payload) {
     target = queryAllDeep(String(payload.selector)).filter(isVisible)[0] || null;
   }
 
-  if (!target && payload?.text) {
-    const q = String(payload.text).trim().toLowerCase();
+  const textQuery = String(payload?.text || payload?.query || '').trim();
+  if (!target && textQuery) {
+    const q = textQuery.toLowerCase();
     const candidates = queryAllDeep('a, button, [role="button"], [role="link"], input[type="submit"], [tabindex]').filter(isVisible);
     target = candidates.find((el) => {
       const hay = `${el.innerText || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase();
@@ -2752,7 +3587,21 @@ function injectedClickElement(payload) {
 
   try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
   flashClickHighlight(target);
+  const tr = target.getBoundingClientRect();
+  const common = {
+    clientX: tr.left + tr.width / 2,
+    clientY: tr.top + tr.height / 2,
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    view: window
+  };
+  try { target.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1 })); } catch (_) {}
+  try { target.dispatchEvent(new MouseEvent('mousedown', common)); } catch (_) {}
+  try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
+  try { target.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
   target.click();
+  window.__coredeckSnapshotStale = true;
   const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'elemen')
     .replace(/\s+/g, ' ').trim().slice(0, 50);
   return { acted: true, priority: 12, message: `Mengklik "${label}"` };
@@ -2950,23 +3799,28 @@ function injectedWhatsAppSend(text) {
 
 // ============================================================================
 // Set-of-Mark ("kasih nomor") Visual Number Overlay + Click by Number
+// Persistent dark frosted-glass badges, scroll/resize tracking, clickable × close
 // ============================================================================
 function injectedShowSomBadges(opts) {
   const maxCount = Math.max(6, Math.min(30, Number(opts?.maxCount || 24)));
   const vw = window.innerWidth || 1600;
   const vh = window.innerHeight || 900;
 
-  // Remove any previous overlay badges
-  try {
-    for (const old of document.querySelectorAll('[data-coredeck-som="1"]')) old.remove();
-  } catch (_) {}
-  if (window.__coredeckSomTimer) {
-    clearTimeout(window.__coredeckSomTimer);
-    window.__coredeckSomTimer = null;
+  // Clean up any previous overlay badges, timers, and scroll/resize listeners
+  if (typeof window.__coredeckSomCleanup === 'function') {
+    try { window.__coredeckSomCleanup(); } catch (_) {}
+  } else {
+    try {
+      for (const old of document.querySelectorAll('[data-coredeck-som="1"]')) old.remove();
+    } catch (_) {}
+    if (window.__coredeckSomTimer) {
+      clearTimeout(window.__coredeckSomTimer);
+      window.__coredeckSomTimer = null;
+    }
   }
 
   const isVisible = (el) => {
-    if (!el) return false;
+    if (!el || el.getAttribute?.('data-coredeck-som') === '1') return false;
     const r = el.getBoundingClientRect();
     if (r.width < 18 || r.height < 16) return false;
     if (r.bottom <= 4 || r.top >= vh - 4 || r.right <= 4 || r.left >= vw - 4) return false;
@@ -2983,8 +3837,15 @@ function injectedShowSomBadges(opts) {
   for (const el of nodes) {
     if (!isVisible(el)) continue;
     const r = el.getBoundingClientRect();
-    const label = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '')
-      .replace(/\s+/g, ' ').trim().slice(0, 56);
+    const imgAlt = el.querySelector?.('img[alt]')?.getAttribute('alt') || '';
+    const label = (
+      el.getAttribute('title') ||
+      el.getAttribute('aria-label') ||
+      el.innerText ||
+      el.getAttribute('placeholder') ||
+      imgAlt ||
+      ''
+    ).replace(/\s+/g, ' ').trim().slice(0, 56);
     if (!label) continue;
     // Avoid duplicate overlapping badges within 24px
     const dup = seenRect.some((o) => Math.abs(o.left - r.left) < 24 && Math.abs(o.top - r.top) < 24);
@@ -3005,12 +3866,14 @@ function injectedShowSomBadges(opts) {
   });
 
   window.__coredeckSomRefs = Object.create(null);
+  const entries = [];
   const items = [];
   const root = document.body || document.documentElement;
 
   picked.forEach((item, idx) => {
     const num = idx + 1;
-    window.__coredeckSomRefs[num] = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
+    const elRef = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
+    window.__coredeckSomRefs[num] = elRef;
 
     const badge = document.createElement('div');
     badge.setAttribute('data-coredeck-som', '1');
@@ -3041,6 +3904,7 @@ function injectedShowSomBadges(opts) {
       zIndex: '2147483647'
     });
     root.appendChild(badge);
+    entries.push({ num, elRef, badge });
     items.push({
       index: num,
       label: item.label,
@@ -3049,11 +3913,66 @@ function injectedShowSomBadges(opts) {
     });
   });
 
+  // Live scroll/resize tracking so badges survive scrolling without drifting or leaking listeners
+  let repositionRaf = 0;
+  const repositionAll = () => {
+    repositionRaf = 0;
+    const curW = window.innerWidth || 1600;
+    const curH = window.innerHeight || 900;
+    for (const entry of entries) {
+      const target = entry.elRef && typeof entry.elRef.deref === 'function' ? entry.elRef.deref() : entry.elRef;
+      if (!target || !target.isConnected) {
+        entry.badge.style.display = 'none';
+        continue;
+      }
+      const r = target.getBoundingClientRect();
+      const visibleNow = r.width >= 10 && r.height >= 10 && r.bottom > 4 && r.top < curH - 4 && r.right > 4 && r.left < curW - 4;
+      if (!visibleNow) {
+        entry.badge.style.display = 'none';
+        continue;
+      }
+      entry.badge.style.display = 'flex';
+      entry.badge.style.left = `${Math.max(4, Math.min(curW - 32, Math.round(r.left + 4)))}px`;
+      entry.badge.style.top = `${Math.max(4, Math.min(curH - 28, Math.round(r.top + 4)))}px`;
+    }
+  };
+  const scheduleReposition = () => {
+    if (repositionRaf) return;
+    repositionRaf = requestAnimationFrame(repositionAll);
+  };
+
+  const cleanup = () => {
+    if (repositionRaf) {
+      cancelAnimationFrame(repositionRaf);
+      repositionRaf = 0;
+    }
+    if (window.__coredeckSomTimer) {
+      clearTimeout(window.__coredeckSomTimer);
+      window.__coredeckSomTimer = null;
+    }
+    try { window.removeEventListener('scroll', scheduleReposition, true); } catch (_) {}
+    try { window.removeEventListener('resize', scheduleReposition); } catch (_) {}
+    let removed = 0;
+    try {
+      const nodesToRemove = document.querySelectorAll('[data-coredeck-som="1"]');
+      removed = nodesToRemove.length;
+      for (const b of nodesToRemove) b.remove();
+    } catch (_) {}
+    window.__coredeckSomRefs = Object.create(null);
+    window.__coredeckSomCleanup = null;
+    return removed;
+  };
+  window.__coredeckSomCleanup = cleanup;
+
   // Persistent frosted-glass close pill (top-right) so user can dismiss manually anytime
   if (items.length > 0) {
+    window.addEventListener('scroll', scheduleReposition, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleReposition, { passive: true });
+
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.setAttribute('data-coredeck-som', '1');
+    closeBtn.setAttribute('data-coredeck-flash', '1');
     closeBtn.setAttribute('data-coredeck-som-close', '1');
     closeBtn.setAttribute('aria-label', 'Tutup angka CoreDeck');
     closeBtn.textContent = '×';
@@ -3085,12 +4004,11 @@ function injectedShowSomBadges(opts) {
     closeBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      try {
-        for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
-      } catch (_) {}
-      window.__coredeckSomRefs = Object.create(null);
+      cleanup();
     });
     root.appendChild(closeBtn);
+  } else {
+    window.__coredeckSomCleanup = null;
   }
 
   return {
@@ -3106,14 +4024,18 @@ function injectedShowSomBadges(opts) {
 function injectedHideSomBadges() {
   let removed = 0;
   try {
-    if (window.__coredeckSomTimer) {
-      clearTimeout(window.__coredeckSomTimer);
-      window.__coredeckSomTimer = null;
+    if (typeof window.__coredeckSomCleanup === 'function') {
+      removed = Number(window.__coredeckSomCleanup() || 0);
+    } else {
+      if (window.__coredeckSomTimer) {
+        clearTimeout(window.__coredeckSomTimer);
+        window.__coredeckSomTimer = null;
+      }
+      const nodes = document.querySelectorAll('[data-coredeck-som="1"]');
+      removed = nodes.length;
+      for (const b of nodes) b.remove();
+      window.__coredeckSomRefs = Object.create(null);
     }
-    const nodes = document.querySelectorAll('[data-coredeck-som="1"]');
-    removed = nodes.length;
-    for (const b of nodes) b.remove();
-    window.__coredeckSomRefs = Object.create(null);
   } catch (_) {}
   return {
     hidden: true,
@@ -3126,9 +4048,13 @@ function injectedClickSomBadge(num) {
   const refs = window.__coredeckSomRefs || {};
   const raw = refs[num];
   const el = raw && typeof raw.deref === 'function' ? raw.deref() : raw;
-  try {
-    for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
-  } catch (_) {}
+  if (typeof window.__coredeckSomCleanup === 'function') {
+    try { window.__coredeckSomCleanup(); } catch (_) {}
+  } else {
+    try {
+      for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
+    } catch (_) {}
+  }
   if (!el || !el.isConnected) {
     return { acted: false, message: `Nomor ${num} udah nggak aktif. Bilang "kasih nomor" lagi ya.` };
   }
@@ -3237,14 +4163,22 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 // Keepalive alarm + 16s ping interval to prevent MV3 service worker sleep in Helium/Chromium
-chrome.alarms.create('coredeck_keepalive', { periodInMinutes: 0.5 });
+function ensureKeepAliveAlarm() {
+  try {
+    if (!chrome.alarms || typeof chrome.alarms.create !== 'function') return;
+    chrome.alarms.get('coredeck_keepalive', (existing) => {
+      if (chrome.runtime?.lastError) return;
+      if (!existing) {
+        try { chrome.alarms.create('coredeck_keepalive', { periodInMinutes: 0.5 }); } catch (_) {}
+      }
+    });
+  } catch (_) {}
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'coredeck_keepalive') {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try { ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })); } catch (_) { connectWs(); }
-    } else {
-      connectWs();
-    }
+    startKeepAliveLoop();
+    runKeepAliveCheck();
   }
 });
 
@@ -3273,15 +4207,26 @@ chrome.runtime.onMessage.addListener((req, _sender, sendResponseCb) => {
   }
   if (req?.type === 'reconnect') {
     if (ws) {
-      try { ws.close(); } catch (_) {}
+      const oldWs = ws;
       ws = null;
+      try { oldWs.close(); } catch (_) {}
     }
+    reconnectAttempts = 0;
     connectWs().then(() => sendResponseCb({ ok: true }));
     return true;
   }
 });
 
-chrome.runtime.onStartup.addListener(connectWs);
-chrome.runtime.onInstalled.addListener(connectWs);
+chrome.runtime.onStartup.addListener(() => {
+  ensureKeepAliveAlarm();
+  startKeepAliveLoop();
+  connectWs();
+});
+chrome.runtime.onInstalled.addListener(() => {
+  ensureKeepAliveAlarm();
+  startKeepAliveLoop();
+  connectWs();
+});
+ensureKeepAliveAlarm();
 startKeepAliveLoop();
 connectWs();

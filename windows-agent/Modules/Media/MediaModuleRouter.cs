@@ -28,6 +28,16 @@ public sealed class MediaModuleRouter
 
     public LaptopCameraService LaptopCamera => _laptopCamera;
 
+    /// <summary>
+    /// Parses `autoHideCursor` query param on `/ws/display/stream` (defaults to true unless explicitly false/0).
+    /// </summary>
+    public static bool ParseAutoHideCursorQuery(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        var clean = raw.Trim().ToLowerInvariant();
+        return clean is not ("false" or "0" or "off" or "no");
+    }
+
     public MediaModuleRouter(
         PhoneWebcamService webcam,
         TouchInputService touch,
@@ -657,11 +667,13 @@ public sealed class MediaModuleRouter
             bool wantH264 = requestedCodec == "h264";
             bool preferQsvMjpeg = !wantH264 && (string.Equals(ctx.Request.Query["engine"].FirstOrDefault(), "qsv", StringComparison.OrdinalIgnoreCase) || fps >= 45);
             bool autoPauseOnGame = !string.Equals(ctx.Request.Query["autoPauseGame"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
+            bool initialAutoHideCursor = ParseAutoHideCursorQuery(ctx.Request.Query["autoHideCursor"].FirstOrDefault());
 
             using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
             using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode);
             var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
+            var autoHideCursor = new MonitorAutoHideCursorController(enabled: initialAutoHideCursor);
             var wsSendLock = new SemaphoreSlim(1, 1);
 
         var mjpegChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
@@ -958,6 +970,30 @@ public sealed class MediaModuleRouter
             }
         }, linkedCts.Token);
 
+        // Lightweight auto-hide cursor task (strictly D3cold-safe pure Win32 GetCursorPos/SetCursorPos,
+        // runs ONLY while Monitor Mode stream is connected, parks cursor cleanly after 3s idle).
+        var autoHideTask = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(linkedCts.Token))
+                {
+                    if (!autoHideCursor.Enabled) continue;
+                    int curIdx;
+                    lock (stateGate) curIdx = displayIndex;
+                    var curDisplays = SecondScreenService.ListDisplays();
+                    if (curDisplays.Count == 0) continue;
+                    var safe = Math.Clamp(curIdx, 0, curDisplays.Count - 1);
+                    var d = curDisplays[safe];
+                    var rect = new System.Drawing.Rectangle(d.Left, d.Top, d.Width, d.Height);
+                    autoHideCursor.Tick(rect);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, linkedCts.Token);
+
         // Receiver loop (touch & display control commands <- phone)
         var recvTask = Task.Run(async () =>
         {
@@ -998,6 +1034,7 @@ public sealed class MediaModuleRouter
                         int curIdx;
                         lock (stateGate) curIdx = displayIndex;
                         _touch.InjectTouch(curIdx, action, x, y, dy, dx);
+                        autoHideCursor.RecordRemoteActivity();
 
                         // Event-driven text input detection ~100ms after tap/mouse-up:
                         // 1) Win32 GetCursorInfo (IDC_IBEAM), 2) Windows UI Automation (Edit/Document/ComboBox),
@@ -1037,6 +1074,7 @@ public sealed class MediaModuleRouter
                         var dx = root.TryGetProperty("dx", out var dxEl) ? dxEl.GetInt32() : 0;
                         var dy = root.TryGetProperty("dy", out var dyEl) ? dyEl.GetInt32() : 0;
                         _touch.InjectRelativeCursor(action, dx, dy);
+                        autoHideCursor.RecordRemoteActivity();
 
                         if (TextInputDetector.ShouldCheckAfterTouchAction(action))
                         {
@@ -1077,6 +1115,18 @@ public sealed class MediaModuleRouter
                         h264Queue.ResetForStreamTransition();
                         try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
                     }
+                    else if (type == "set_auto_hide_cursor" &&
+                             root.TryGetProperty("enabled", out var ahEl) &&
+                             (ahEl.ValueKind == JsonValueKind.True || ahEl.ValueKind == JsonValueKind.False))
+                    {
+                        var enabled = ahEl.GetBoolean();
+                        autoHideCursor.SetEnabled(enabled);
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "auto_hide_cursor_updated",
+                            enabled
+                        }), linkedCts.Token);
+                    }
                     else if (type == "request_idr")
                     {
                         // On-demand IDR / keyframe recovery requested by Android after a hard frame-drop:
@@ -1107,7 +1157,7 @@ public sealed class MediaModuleRouter
             linkedCts.Cancel();
             h264Queue.Complete();
             mjpegChannel.Writer.TryComplete();
-            try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask); } catch { }
+            try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask, autoHideTask); } catch { }
             try { displaySwitchCts.Dispose(); } catch { }
             wsSendLock.Dispose();
         }

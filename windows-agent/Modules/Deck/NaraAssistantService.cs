@@ -478,6 +478,14 @@ public static class NaraToolRegistry
                 new("query", "string", "Tab title/URL keyword."),
                 new("allowPinned", "boolean", "Allow closing pinned tab.")
             }),
+        new("switch_tab", "browser_extension", "Switch active browser tab by title/domain keyword, 1-based index, or direction (next/prev). Skips pinned tabs (e.g. WhatsApp) by default unless explicitly named. NEVER ask user for a URL!",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Tab title or domain keyword (e.g. 'youtube', 'miruro', 'whatsapp')."),
+                new("index", "integer", "1-based tab index (among unpinned tabs by default)."),
+                new("direction", "string", "next or prev"),
+                new("includePinned", "boolean", "Optional: true to include pinned tabs (default false unless query explicitly names a pinned tab).")
+            }),
         new("close_tabs", "browser_extension", "Close multiple browser tabs by 1-based unpinned indices or query.",
             new NaraToolParamSpec[]
             {
@@ -519,12 +527,14 @@ public static class NaraToolRegistry
                 new("app", "string", "Optional app/window name (defaults to foreground window)."),
                 new("displayIndex", "integer", "Target 0-based monitor index (0 or 1).", Required: true)
             }),
-        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = mode nonton; 'sleep' = mode tidur with minutes sleep timer).",
+        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = mode nonton; 'sleep' = mode tidur with minutes sleep timer; 'cancel_sleep' = cancel sleep timer).",
             new NaraToolParamSpec[]
             {
-                new("routine", "string", "watch or sleep", Required: true),
+                new("routine", "string", "watch, sleep, or cancel_sleep", Required: true),
                 new("minutes", "integer", "Optional sleep timer minutes (default 30 for sleep routine).")
             }),
+        new("cancel_sleep_timer", "coredeck_control", "Cancel any active CoreDeck PC sleep timer immediately.",
+            Array.Empty<NaraToolParamSpec>()),
         new("resume_last_watched", "browser_extension", "Reopen the most recently watched anime/movie/video URL from CoreDeck's local 15-item resume history.",
             new NaraToolParamSpec[]
             {
@@ -889,6 +899,18 @@ public sealed class NaraAssistantService
         @"<think>[\s\S]*?</think>|<think>[\s\S]*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly Regex EmbeddedJsonObjectRegex = new(
+        @"\{[^{}]*(?:""(?:reqId|ok|acted|tabs|tabId|clickRef|needsTrustedClick|needsDrag|elements|status|error|message|url|title|video|videos|count|controls|reuseBlank|includePinned|remainingSeconds|totalSeconds|targetUtcMs)""[^{}]*)+\}",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex EmbeddedJsonArrayRegex = new(
+        @"\[\s*\{[\s\S]*?\}\s*\]",
+        RegexOptions.Compiled);
+
+    private static readonly Regex InternalSnakeToolRegex = new(
+        @"`?\b(?:open_app|open_url|window_action|take_screenshot|list_coredeck_status|set_audio_output|set_ai_provider|undo_last_action|get_system_status|toggle_phone_mic|set_phone_mic_loopback|camera_take_photo|camera_record_toggle|set_volume|toggle_gaming_mode|switch_display|switch_monitor|set_display_mode|run_deck_shortcut|list_deck_shortcuts|audio_control|get_page_snapshot|list_videos|click_video|read_video_info|read_page_text|search_on_page|player_control|reload_extension|scroll_container|switch_tab|list_tabs|close_tab|close_tabs|browser_dom_action|dom_action|click_element|show_screen_numbers|hide_screen_numbers|click_numbered_element|show_som_badges|hide_som_badges|click_som_badge|set_media_guardian|move_window_to_monitor|run_voice_routine|cancel_sleep_timer|sleep_timer|resume_last_watched|desktop_ui_inspect|desktop_ui_click|click_on_screen|scan_screen|search_pc_files|scroll_screen|auto_scroll|type_text|press_key|drag_mouse|hover_on_screen|double_click|right_click|refryt_control|discord_voice|save_memory|list_memories|run_memory|get_capabilities|skip_ad|skip_intro|extract_page|whatsapp_read|whatsapp_send)\b`?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
     {
         "muteMic", "unmuteMic", "toggleMic",
@@ -899,13 +921,15 @@ public sealed class NaraAssistantService
         "switchDisplay", "runDeckShortcut", "listDeckShortcuts",
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
         "screenshot", "screenshotAll", "applyProfile",
-        "mediaPlayPause", "mediaNext", "mediaPrev",
-        "switchMonitor",
+        "mediaPlayPause", "mediaNext", "mediaPrev", "playerControl",
+        "switchMonitor", "switchTab",
         "openApp", "focusApp", "closeApp", "closeTab",
         "clickOnScreen", "scanScreen",
         "scrollUp", "scrollDown", "scrollLeft", "scrollRight", "autoScroll",
         "scrollSensitivityUp", "scrollSensitivityDown",
         "webSearch", "openUrl",
+        "showScreenNumbers", "hideScreenNumbers", "clickNumberedElement",
+        "runVoiceRoutine", "cancelSleepTimer", "resumeLastWatched",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
     };
@@ -1151,6 +1175,228 @@ public sealed class NaraAssistantService
     {
         if (string.IsNullOrEmpty(raw)) return string.Empty;
         return ThinkBlockRegex.Replace(raw, string.Empty);
+    }
+
+    /// <summary>
+    /// Single-Door Output Sanitizer applied to ALL user-facing chat/tool summaries &amp; live output
+    /// before sending to phone/UI. Guarantees zero raw JSON objects/arrays (`{"reqId":...,"ok":true}`)
+    /// and zero internal `snake_case` tool names ever leak to the user, converting raw JSON tool
+    /// results into concise natural casual (or neutral/English) human replies.
+    /// </summary>
+    public static string SanitizeUserFacingOutput(
+        string? raw,
+        bool isEn = false,
+        string? toolName = null,
+        bool ok = true,
+        string personaTone = "casual")
+    {
+        var isNeutral = string.Equals(personaTone, "neutral", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return BuildFriendlyToolFallback(toolName, ok, isEn, isNeutral);
+        }
+
+        var cleaned = StripThinkingTags(raw);
+        cleaned = DesktopUiAutomationService.StripHiddenActiveContext(cleaned).Trim();
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return BuildFriendlyToolFallback(toolName, ok, isEn, isNeutral);
+        }
+
+        // 1. Standalone JSON object or JSON array -> extract clean human message or convert cleanly
+        if ((cleaned.StartsWith('{') && cleaned.EndsWith('}')) ||
+            (cleaned.StartsWith('[') && cleaned.EndsWith(']')))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(cleaned);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var root = doc.RootElement;
+                    bool jsonOk = !root.TryGetProperty("ok", out var okEl) || okEl.ValueKind != JsonValueKind.False;
+                    var effectiveOk = ok && jsonOk;
+
+                    if (root.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.String)
+                    {
+                        var candidateMsg = msgEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(candidateMsg) &&
+                            !candidateMsg.StartsWith('{') &&
+                            !candidateMsg.StartsWith('['))
+                        {
+                            var sanitizedMsg = StripInternalToolNamesAndJson(candidateMsg);
+                            if (!string.IsNullOrWhiteSpace(sanitizedMsg))
+                            {
+                                return sanitizedMsg;
+                            }
+                        }
+                    }
+
+                    if (!effectiveOk && root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
+                    {
+                        var candidateErr = StripInternalToolNamesAndJson(errEl.GetString());
+                        if (!string.IsNullOrWhiteSpace(candidateErr))
+                        {
+                            return candidateErr;
+                        }
+                    }
+
+                    if (root.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == JsonValueKind.String)
+                    {
+                        var pageTitle = titleEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(pageTitle) &&
+                            string.Equals(toolName, "get_page_snapshot", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var shortTitle = pageTitle.Length > 64 ? pageTitle[..61] + "..." : pageTitle;
+                            return isEn
+                                ? $"Read active page: {shortTitle}."
+                                : (isNeutral ? $"Halaman aktif terbaca: {shortTitle}." : $"Udah gue baca halaman {shortTitle}.");
+                        }
+                    }
+
+                    return BuildFriendlyToolFallback(toolName, effectiveOk, isEn, isNeutral);
+                }
+
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    return BuildFriendlyToolFallback(toolName, ok, isEn, isNeutral);
+                }
+            }
+            catch
+            {
+                // Looks like partial/malformed raw JSON blob -> convert cleanly instead of leaking braces
+                return BuildFriendlyToolFallback(toolName, ok, isEn, isNeutral);
+            }
+        }
+
+        // 2. Strip any embedded JSON payloads & internal snake_case tool names from prose
+        var stripped = StripInternalToolNamesAndJson(cleaned);
+        if (string.IsNullOrWhiteSpace(stripped))
+        {
+            return BuildFriendlyToolFallback(toolName, ok, isEn, isNeutral);
+        }
+
+        return stripped;
+    }
+
+    /// <summary>
+    /// Sanitizes streaming transcript chunks (preserving leading and trailing spaces) while
+    /// stripping raw JSON blobs and internal `snake_case` tool names so they never leak live.
+    /// </summary>
+    public static string SanitizeStreamingTextChunk(string? rawChunk)
+    {
+        if (string.IsNullOrEmpty(rawChunk)) return string.Empty;
+
+        var trimmed = rawChunk.Trim();
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) ||
+            (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        {
+            if (trimmed.Contains("\"reqId\"", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("\"ok\"", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("\"acted\"", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("\"tabs\"", StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Empty;
+            }
+        }
+
+        bool hadLeadingSpace = char.IsWhiteSpace(rawChunk[0]);
+        bool hadTrailingSpace = char.IsWhiteSpace(rawChunk[^1]);
+
+        var s = EmbeddedJsonObjectRegex.Replace(rawChunk, " ");
+        s = EmbeddedJsonArrayRegex.Replace(s, " ");
+        s = InternalSnakeToolRegex.Replace(s, string.Empty);
+        s = Regex.Replace(s, @"\(\s*\)", string.Empty);
+        s = Regex.Replace(s, @"[ \t]{2,}", " ");
+
+        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+
+        if (hadLeadingSpace && !char.IsWhiteSpace(s[0])) s = " " + s;
+        if (hadTrailingSpace && !char.IsWhiteSpace(s[^1])) s += " ";
+        return s;
+    }
+
+    private static string StripInternalToolNamesAndJson(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var s = EmbeddedJsonObjectRegex.Replace(text, " ");
+        s = EmbeddedJsonArrayRegex.Replace(s, " ");
+        s = InternalSnakeToolRegex.Replace(s, string.Empty);
+        s = Regex.Replace(s, @"\(\s*\)", string.Empty);
+        s = Regex.Replace(s, @"\s+([,.;:!?])", "$1");
+        s = WhitespaceCollapseRegex.Replace(s, " ").Trim();
+        return s;
+    }
+
+    private static string BuildFriendlyToolFallback(string? toolName, bool ok, bool isEn, bool isNeutral)
+    {
+        var tool = (toolName ?? string.Empty).Trim().ToLowerInvariant();
+        if (!ok)
+        {
+            return tool switch
+            {
+                "switch_tab" => isEn
+                    ? "Couldn't switch to that tab right now."
+                    : (isNeutral ? "Belum berhasil berpindah tab." : "Belum bisa pindah ke tab itu nih."),
+                "open_url" => isEn
+                    ? "Couldn't open that page right now."
+                    : (isNeutral ? "Gagal membuka halaman tersebut." : "Gagal buka halamannya nih."),
+                "player_control" => isEn
+                    ? "Couldn't control the media player right now."
+                    : (isNeutral ? "Belum berhasil mengatur pemutar video." : "Player-nya belum bisa diatur nih."),
+                _ => isEn
+                    ? "Couldn't finish that right now."
+                    : (isNeutral ? "Aksi tersebut belum berhasil dijalankan." : "Belum berhasil nih, coba bentar lagi ya.")
+            };
+        }
+
+        return tool switch
+        {
+            "player_control" => isEn
+                ? "Done, updated the player."
+                : (isNeutral ? "Pemutar video sudah diatur." : "Sip, player-nya udah gue atur."),
+            "switch_tab" => isEn
+                ? "Switched browser tab."
+                : (isNeutral ? "Tab browser sudah dipindahkan." : "Sip, tab-nya udah gue pindahin."),
+            "open_url" => isEn
+                ? "Opened the page."
+                : (isNeutral ? "Halaman sudah dibuka." : "Sip, halamannya udah gue bukain."),
+            "click_element" or "click_video" or "click_numbered_element" => isEn
+                ? "Clicked it."
+                : (isNeutral ? "Elemen sudah diklik." : "Udah gue klik ya."),
+            "get_page_snapshot" or "read_page_text" or "read_video_info" => isEn
+                ? "Checked the active page."
+                : (isNeutral ? "Halaman aktif sudah dibaca." : "Halaman aktif udah gue cek."),
+            "list_videos" => isEn
+                ? "Checked the videos on screen."
+                : (isNeutral ? "Daftar video sudah dicek." : "Daftar videonya udah gue cek."),
+            "show_screen_numbers" => isEn
+                ? "Numbers are shown on screen. Say 'hide numbers' or click × to dismiss."
+                : (isNeutral ? "Nomor elemen sudah ditampilkan di layar." : "Nomornya udah gue tampilin di layar. Bilang 'matikan angka' atau klik × buat tutup."),
+            "reload_extension" => isEn
+                ? "Reloading browser extension."
+                : (isNeutral ? "Ekstensi browser sedang dimuat ulang." : "Extension browser lagi gue reload."),
+            "list_coredeck_status" => isEn
+                ? "Checked CoreDeck status."
+                : (isNeutral ? "Status CoreDeck sudah dicek." : "Status CoreDeck udah gue cek."),
+            "desktop_ui_inspect" => isEn
+                ? "Inspected active app controls."
+                : (isNeutral ? "Kontrol aplikasi aktif sudah diperiksa." : "Tombol-tombol di app aktif udah gue cek."),
+            "list_memories" => isEn
+                ? "Loaded saved memories."
+                : (isNeutral ? "Daftar memory sudah dimuat." : "Daftar memory udah gue cek."),
+            "list_deck_shortcuts" => isEn
+                ? "Loaded Deck shortcuts."
+                : (isNeutral ? "Daftar shortcut Deck sudah dimuat." : "Daftar shortcut Deck udah gue cek."),
+            "search_pc_files" => isEn
+                ? "Searched PC files."
+                : (isNeutral ? "Pencarian file selesai." : "File di PC udah gue cariin."),
+            "get_capabilities" => isEn
+                ? "Ready to help with CoreDeck."
+                : (isNeutral ? "Daftar fitur CoreDeck siap." : "Fitur CoreDeck udah siap dipakai."),
+            _ => isEn
+                ? "Done."
+                : (isNeutral ? "Sudah selesai." : "Sip, udah beres.")
+        };
     }
 
     /// <summary>
@@ -1484,7 +1730,7 @@ public sealed class NaraAssistantService
         {
             return isEn
                 ? "That action could not be executed."
-                : "Perintah tersebut tidak dapat dijalankan.";
+                : "Aksi itu belum berhasil dijalankan nih.";
         }
         return reply;
     }
@@ -2220,9 +2466,9 @@ public sealed class NaraAssistantService
 
             var reply = state switch
             {
-                "on" => isEn ? "Phone microphone turned on." : "Mic HP dinyalakan.",
-                "off" => isEn ? "Phone microphone turned off." : "Mic HP dimatikan.",
-                _ => isEn ? "Toggled phone microphone." : "Status mic HP diubah."
+                "on" => isEn ? "Phone microphone turned on." : "Mic HP udah gue nyalain.",
+                "off" => isEn ? "Phone microphone turned off." : "Mic HP udah gue matiin.",
+                _ => isEn ? "Toggled phone microphone." : "Status mic HP udah gue ubah."
             };
             var step = new NaraActionStep("togglePhoneMic", state, null, null);
             return new NaraResolveResult(
@@ -2309,7 +2555,7 @@ public sealed class NaraAssistantService
         {
             var reply = isEn
                 ? "Checking PC system status."
-                : "Mengecek status sistem PC.";
+                : "Bentar, gue cek status PC dulu.";
             var step = new NaraActionStep("getSystemStatus", null, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -2323,7 +2569,65 @@ public sealed class NaraAssistantService
                 Model: "fast-path");
         }
 
-        // 6. Set-of-Mark ("kasih nomor" / "matikan angka" / "buka nomor 9")
+        // 7. Fast-Path Fullscreen ("fullscreen", "fullscreen it", "full screen", "layar penuh", "bikin fullscreen", "toggle fullscreen")
+        // Routes deterministically to player_control("fullscreen") + F fallback — NEVER Vision click_on_screen!
+        if (Regex.IsMatch(clean, @"^(?:(?:bikin|jadiin|buat|make|go|enter|exit|keluar|toggle|kasih|tolong|coba)\s+)*(?:it\s+)?(?:full\s*screen|layar\s+penuh(?:in)?|penuhin\s+layar)(?:\s+(?:it|dong|ya|please|nya|sekarang|now))?$"))
+        {
+            var reply = isEn ? "Toggled fullscreen." : "Sip, udah gue toggle fullscreen.";
+            var step = new NaraActionStep("playerControl", "fullscreen", null, null);
+            return new NaraResolveResult(true, "playerControl", "fullscreen", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // 8. 1-Tab Reuse Quick Open ("open yt", "buka yt", "open youtube", "buka youtube")
+        if (Regex.IsMatch(clean, @"^(?:open|buka|bukain)\s+(?:yt|youtube)(?:\s+(?:dong|ya|please))?$"))
+        {
+            const string ytUrl = "https://www.youtube.com/";
+            var reply = isEn ? "Opening YouTube." : "Sip, gue bukain YouTube.";
+            var step = new NaraActionStep("openUrl", ytUrl, null, null);
+            return new NaraResolveResult(true, "openUrl", ytUrl, null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // 9. Smart Switch Tab ("next tab", "tab selanjutnya", "prev tab", "tab sebelumnya", "pindah ke tab 2", "pindah ke tab youtube")
+        if (Regex.IsMatch(clean, @"^(?:(?:pindah|geser|ganti|switch|go)\s+(?:ke\s+|to\s+)?)?(?:next\s+tab|tab\s+(?:selanjutnya|berikutnya|kanan|next))$"))
+        {
+            var reply = isEn ? "Switching to the next tab." : "Sip, pindah ke tab selanjutnya.";
+            var step = new NaraActionStep("switchTab", "next", null, null);
+            return new NaraResolveResult(true, "switchTab", "next", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+        if (Regex.IsMatch(clean, @"^(?:(?:pindah|geser|ganti|switch|go)\s+(?:ke\s+|to\s+)?)?(?:prev(?:ious)?\s+tab|tab\s+(?:sebelumnya|kiri|prev(?:ious)?))$"))
+        {
+            var reply = isEn ? "Switching to the previous tab." : "Sip, pindah ke tab sebelumnya.";
+            var step = new NaraActionStep("switchTab", "prev", null, null);
+            return new NaraResolveResult(true, "switchTab", "prev", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+        var switchTabIdxMatch = Regex.Match(clean, @"^(?:(?:pindah|ganti|buka|bukain|switch|go)\s+(?:ke\s+|to\s+)?)?tab\s+(?:nomor\s+|no\s+|ke\s+)?(\d{1,2})(?:\s+(?:dong|ya|please))?$");
+        if (switchTabIdxMatch.Success && int.TryParse(switchTabIdxMatch.Groups[1].Value, out var tabIdx) && tabIdx >= 1)
+        {
+            var reply = isEn ? $"Switching to tab {tabIdx}." : $"Sip, pindah ke tab {tabIdx}.";
+            var step = new NaraActionStep("switchTab", null, null, tabIdx);
+            return new NaraResolveResult(true, "switchTab", null, null, tabIdx, reply, "local", new[] { step }, "fast-path");
+        }
+        var switchTabQueryMatch = Regex.Match(clean, @"^(?:pindah(?:in)?|ganti|switch|go)\s+(?:ke\s+|to\s+)?tab\s+(?:ke\s+|to\s+)?(?<q>[a-z0-9][a-z0-9\s\.\-]{0,40})$");
+        if (!switchTabQueryMatch.Success)
+        {
+            switchTabQueryMatch = Regex.Match(clean, @"^(?:pindah(?:in)?|ganti|switch|go)\s+tab\s+(?:ke\s+|to\s+)(?<q>[a-z0-9][a-z0-9\s\.\-]{0,40})$");
+        }
+        if (!switchTabQueryMatch.Success)
+        {
+            switchTabQueryMatch = Regex.Match(clean, @"^(?:switch|go)\s+to\s+(?<q>[a-z0-9][a-z0-9\s\.\-]{0,30})\s+tab$");
+        }
+        if (switchTabQueryMatch.Success)
+        {
+            var q = Regex.Replace(switchTabQueryMatch.Groups["q"].Value.Trim(), @"\s+(?:dong|ya|please)$", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var reply = isEn ? $"Switching to the {q} tab." : $"Sip, gue pindahin ke tab {q}.";
+                var step = new NaraActionStep("switchTab", q, null, null);
+                return new NaraResolveResult(true, "switchTab", q, null, null, reply, "local", new[] { step }, "fast-path");
+            }
+        }
+
+        // 10. Set-of-Mark ("kasih nomor" / "matikan angka" / "buka nomor 9")
         if (Regex.IsMatch(clean, @"\b(?:matikan|matiin|tutup|hilangkan|hilangin|hapus|sembunyikan|hide|close|dismiss|clear)\s+(?:nomor|angka|numbers?|badges?)\b"))
         {
             var reply = isEn ? "Screen numbers hidden." : "Oke, nomor di layar udah dimatiin.";
@@ -2344,14 +2648,25 @@ public sealed class NaraAssistantService
             return new NaraResolveResult(true, "clickNumberedElement", null, null, somNum, reply, "local", new[] { step }, "fast-path");
         }
 
-        // 7. Voice Routines ("mode nonton", "mode tidur 30 menit")
+        // 11. Voice Routines & Managed Sleep Timer (Check CANCEL strictly BEFORE START!)
+        if (Regex.IsMatch(clean, @"\b(?:batalin|batalkan|batal|cancel|matikan|matiin|stop|hapus|off)\s+(?:mode\s+tidur|sleep\s+timer|sleep\s+mode|timer\s+tidur|tidur)\b") ||
+            Regex.IsMatch(clean, @"\b(?:sleep\s+timer|timer\s+tidur|mode\s+tidur)\s+(?:batal|batalin|batalkan|cancel|off|mati|matikan|matiin|stop)\b"))
+        {
+            var reply = isEn ? "Cancelled the sleep timer." : "Oke, sleep timer udah gue batalin.";
+            var step = new NaraActionStep("cancelSleepTimer", null, null, null);
+            return new NaraResolveResult(true, "cancelSleepTimer", null, null, null, reply, "local", new[] { step }, "fast-path");
+        }
         if (Regex.IsMatch(clean, @"\b(?:mode\s+nonton|watch\s+mode|cinema\s+mode|movie\s+mode)\b"))
         {
             var reply = isEn ? "Activating Watch Mode." : "Oke, mode nonton aktif.";
             var step = new NaraActionStep("runVoiceRoutine", "watch", null, null);
             return new NaraResolveResult(true, "runVoiceRoutine", "watch", null, null, reply, "local", new[] { step }, "fast-path");
         }
-        var sleepRoutineMatch = Regex.Match(clean, @"\b(?:mode\s+tidur|sleep\s+mode|sleep\s+timer)(?:\s+(\d{1,3})\s*(?:menit|min|minutes?))?\b");
+        var sleepRoutineMatch = Regex.Match(clean, @"\b(?:mode\s+tidur|sleep\s+mode|sleep\s+timer|timer\s+tidur)(?:\s+(?:selama|in|for)?\s*(\d{1,3})\s*(?:menit|min|minutes?))?\b");
+        if (!sleepRoutineMatch.Success)
+        {
+            sleepRoutineMatch = Regex.Match(clean, @"\b(?:tidur|sleep)\s+(?:selama\s+|in\s+|for\s+)?(\d{1,3})\s*(?:menit|min|minutes?)\b");
+        }
         if (sleepRoutineMatch.Success)
         {
             int mins = 30;
@@ -2359,12 +2674,12 @@ public sealed class NaraAssistantService
             {
                 mins = Math.Clamp(parsedMins, 1, 240);
             }
-            var reply = isEn ? $"Sleep Mode set for {mins} minutes." : $"Oke, mode tidur dipasang {mins} menit lagi.";
+            var reply = isEn ? $"Sleep timer set for {mins} minutes." : $"Sip, sleep timer dipasang {mins} menit lagi.";
             var step = new NaraActionStep("runVoiceRoutine", "sleep", null, mins);
             return new NaraResolveResult(true, "runVoiceRoutine", "sleep", null, mins, reply, "local", new[] { step }, "fast-path");
         }
 
-        // 8. Local Resume History ("lanjutin anime", "lanjut nonton")
+        // 12. Local Resume History ("lanjutin anime", "lanjut nonton")
         if (Regex.IsMatch(clean, @"\b(?:lanjutin|lanjut|resume)\s+(?:anime|nonton|film|video|episode|tontonan)\b"))
         {
             var reply = isEn ? "Opening your last watched video." : "Oke, gue bukain tontonan lo yang tadi.";
@@ -2562,7 +2877,7 @@ public sealed class NaraAssistantService
 
                     if (!string.IsNullOrWhiteSpace(res.Reply))
                     {
-                        var cleanedReply = DesktopUiAutomationService.StripHiddenActiveContext(res.Reply).Trim();
+                        var cleanedReply = SanitizeUserFacingOutput(res.Reply, isEn: isEn, ok: res.Ok, personaTone: cfg.PersonaTone);
                         if (!string.Equals(cleanedReply, res.Reply, StringComparison.Ordinal))
                         {
                             res = res with { Reply = cleanedReply };
@@ -3272,8 +3587,15 @@ public sealed class NaraAssistantService
             string? reply = root.TryGetProperty("reply", out var rEl) && rEl.ValueKind == JsonValueKind.String
                 ? StripThinkingTags(rEl.GetString())
                 : null;
-            if (string.IsNullOrWhiteSpace(reply)) reply = null;
-            if (reply is not null && reply.Length > 600) reply = reply[..600];
+            if (string.IsNullOrWhiteSpace(reply))
+            {
+                reply = null;
+            }
+            else
+            {
+                reply = SanitizeUserFacingOutput(reply, isEn: isEn, ok: true);
+                if (reply.Length > 600) reply = reply[..600];
+            }
 
             var validatedActions = new List<NaraActionStep>();
 
@@ -3602,7 +3924,8 @@ public sealed class NaraAssistantService
             - switchDisplay / switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
             - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
             - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
-            - mediaPlayPause, mediaNext, mediaPrev
+            - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute" — ALWAYS use playerControl("fullscreen") for fullscreen requests, NEVER clickOnScreen!)
+            - switchTab (target: tab keyword or "next"/"prev", numberValue: optional 1-based unpinned tab index; skips pinned tabs unless explicitly named; NEVER ask for a URL!)
             - openApp, focusApp, closeApp (target: any safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; dangerous shells like cmd/powershell/regedit are blocked)
             - closeTab (closes only active browser tab via Ctrl+W, never the whole browser)
             - scanScreen (numberValue: monitor 0..3), clickOnScreen (target: visual element description, numberValue: 0..3)
@@ -4266,7 +4589,7 @@ public sealed class NaraAssistantService
             }
         }
 
-        return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemen tidak ditemukan di layar.", "vision:error");
+        return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemennya nggak ketemu di layar nih.", "vision:error");
     }
 
     private static readonly Regex VisionFractionTokenRegex = new(
