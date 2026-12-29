@@ -155,17 +155,17 @@ public sealed class Phase6V0210StreamTests
     }
 
     [Fact]
-    public void ResolveDynamicRttProfile_StepsDownAbove35Ms_AndPreservesLanAndUsbAtOrBelow35Ms()
+    public void ResolveDynamicRttProfile_StrictlyLocksUserResolutionAndBitrate_EvenOnPingSpikes()
     {
-        // Normal LAN (rtt <= 35ms) untouched
+        // Normal LAN 900p 30fps
         var lanLow = IntelQsvStreamRunner.ResolveDynamicRttProfile(
-            rttMs: 14, requestedFps: 60, requestedBitrateKbps: 12000, transport: "lan", turboNvenc: false, requestedMaxWidth: 1600);
+            rttMs: 14, requestedFps: 30, requestedBitrateKbps: 5500, transport: "lan", turboNvenc: false, requestedMaxWidth: 1600);
         Assert.False(lanLow.IsSteppedDown);
         Assert.Equal(1600, lanLow.TargetMaxWidth);
-        Assert.Equal(60, lanLow.TargetFps);
-        Assert.Equal(12000, lanLow.TargetBitrateKbps);
+        Assert.Equal(30, lanLow.TargetFps);
+        Assert.Equal(5500, lanLow.TargetBitrateKbps);
 
-        // Boundary rtt == 35ms on USB Turbo untouched (bufsize / 2 preserved)
+        // USB Turbo 60fps stays locked (bufsize / 2 preserved)
         var usbBoundary = IntelQsvStreamRunner.ResolveDynamicRttProfile(
             rttMs: 35, requestedFps: 60, requestedBitrateKbps: 12000, transport: "usb", turboNvenc: true, requestedMaxWidth: 1920);
         Assert.False(usbBoundary.IsSteppedDown);
@@ -173,28 +173,17 @@ public sealed class Phase6V0210StreamTests
         Assert.Equal(60, usbBoundary.TargetFps);
         Assert.Equal(6000, usbBoundary.EncodingProfile.BufSizeKbps);
 
-        // Tailscale / WAN rtt = 55ms -> smooth step-down to 720p, 30fps, 2500-4000 kbps
-        var wan55 = IntelQsvStreamRunner.ResolveDynamicRttProfile(
-            rttMs: 55, requestedFps: 60, requestedBitrateKbps: 12000, transport: "lan", turboNvenc: true, requestedMaxWidth: 1920);
-        Assert.True(wan55.IsSteppedDown);
-        Assert.Equal(1280, wan55.TargetMaxWidth);
-        Assert.Equal(30, wan55.TargetFps);
-        Assert.InRange(wan55.TargetBitrateKbps, 2500, 4000);
-
-        // Congested 4G rtt = 110ms -> 720p, 2500-3000 kbps
-        var wan110 = IntelQsvStreamRunner.ResolveDynamicRttProfile(
-            rttMs: 110, requestedFps: 60, requestedBitrateKbps: 8000, transport: "lan", turboNvenc: false, requestedMaxWidth: 1920);
-        Assert.True(wan110.IsSteppedDown);
-        Assert.Equal(1280, wan110.TargetMaxWidth);
-        Assert.InRange(wan110.TargetBitrateKbps, 2500, 3000);
-
-        // Severe WAN rtt = 180ms -> 720p, <= 24fps, 2500 kbps
-        var wan180 = IntelQsvStreamRunner.ResolveDynamicRttProfile(
-            rttMs: 180, requestedFps: 60, requestedBitrateKbps: 8000, transport: "lan", turboNvenc: false, requestedMaxWidth: 1920);
-        Assert.True(wan180.IsSteppedDown);
-        Assert.Equal(1280, wan180.TargetMaxWidth);
-        Assert.Equal(24, wan180.TargetFps);
-        Assert.Equal(2500, wan180.TargetBitrateKbps);
+        // High RTT spikes (55ms / 110ms / 180ms) MUST NEVER auto step-down 900p -> 720p or alter bitrate/FPS!
+        foreach (var spikeRtt in new[] { 55, 110, 180 })
+        {
+            var locked = IntelQsvStreamRunner.ResolveDynamicRttProfile(
+                rttMs: spikeRtt, requestedFps: 30, requestedBitrateKbps: 5500, transport: "lan", turboNvenc: false, requestedMaxWidth: 1600);
+            Assert.False(locked.IsSteppedDown);
+            Assert.Equal("locked_user_profile", locked.Tier);
+            Assert.Equal(1600, locked.TargetMaxWidth);
+            Assert.Equal(30, locked.TargetFps);
+            Assert.Equal(5500, locked.TargetBitrateKbps);
+        }
     }
 
     [Fact]
