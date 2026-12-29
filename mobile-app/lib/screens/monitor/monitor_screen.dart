@@ -271,9 +271,10 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     final online = widget.connectionManager.status.isOnline;
     final snap = _snapshot;
     final st = _runtimeStatus;
+    final topPad = MediaQuery.paddingOf(context).top;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
+      padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
       children: [
         if (_alertBanner != null) ...[
           Card(

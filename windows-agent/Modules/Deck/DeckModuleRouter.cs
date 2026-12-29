@@ -10,6 +10,7 @@ namespace CoreDeck.Agent.Modules.Deck;
 
 public sealed record PowerActionRequest(string? Action, int DelaySeconds = 0);
 public sealed record MasterAudioRequest(int? VolumePercent, bool? Mute);
+public sealed record AudioDuckRequest(bool Active, int? TargetPercent = 18);
 public sealed record MicAudioRequest(bool? Mute, bool Toggle = false);
 public sealed record AppAudioRequest(int Pid, int? VolumePercent, bool? Mute);
 public sealed record SwitchOutputRequest(string? DeviceId);
@@ -51,7 +52,8 @@ public sealed record NaraConfigRequest(
     bool? AutoFallback = null,
     string? GeminiModel = null,
     string? GroqModel = null,
-    string? OpenRouterModel = null);
+    string? OpenRouterModel = null,
+    string? PersonaTone = null);
 public sealed record NaraTestProviderRequest(string? Provider, string? ApiKey = null, string? Model = null);
 public sealed record AutoScrollRequest(string? Direction, int? Speed = null, string? Adjustment = null);
 public sealed record NaraClickOnScreenRequest(string? Target, int DisplayIndex = 0);
@@ -121,6 +123,11 @@ public sealed class DeckModuleRouter : IDisposable
     public void AttachNaraLiveProxy(NaraLiveProxyService liveProxy)
     {
         _naraLive = liveProxy;
+        _naraLive.AttachSleepScheduler(delaySeconds =>
+        {
+            var res = _power.Execute("sleep", delaySeconds);
+            return (res.Success, res.Message);
+        });
     }
 
     public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
@@ -149,6 +156,14 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var ok = _audio.SetMaster(req.VolumePercent, req.Mute);
             return ok ? Results.Ok(new { ok = true }) : Results.Problem("Gagal mengatur volume master.");
+        });
+
+        app.MapPost("/api/v1/deck/audio/duck", (AudioDuckRequest req) =>
+        {
+            var acted = req.Active
+                ? _audio.DuckPcSpeaker(req.TargetPercent ?? 18)
+                : _audio.RestorePcSpeakerDuck();
+            return Results.Ok(new { ok = true, ducked = _audio.IsPcSpeakerDucked, acted });
         });
 
         app.MapPost("/api/v1/deck/audio/mic", (MicAudioRequest req) =>
@@ -636,6 +651,7 @@ public sealed class DeckModuleRouter : IDisposable
                 ["groqModel"] = cfg.GroqModel,
                 ["openRouterModel"] = cfg.OpenRouterModel,
                 ["ttsVoice"] = cfg.TtsVoice,
+                ["personaTone"] = cfg.PersonaTone,
                 ["availableModels"] = new
                 {
                     gemini = cfg.AvailableModels?.Gemini ?? NaraAssistantService.AvailableGeminiModels,
@@ -666,7 +682,8 @@ public sealed class DeckModuleRouter : IDisposable
                 autoFallback: req.AutoFallback,
                 geminiModel: req.GeminiModel,
                 groqModel: req.GroqModel,
-                openRouterModel: req.OpenRouterModel);
+                openRouterModel: req.OpenRouterModel,
+                personaTone: req.PersonaTone);
             if (!ok)
             {
                 return Results.BadRequest(FormatNaraConfigResponse(cfg, ok: false, error: err ?? "invalid_nara_config"));
@@ -838,6 +855,47 @@ public sealed class DeckModuleRouter : IDisposable
             var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("get_system_status", null, ct, isEn: isEn);
             return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapGet("/api/v1/nara/active-context", () =>
+        {
+            var fg = _windows.GetForegroundWindowMeta();
+            return Results.Ok(new
+            {
+                ok = true,
+                appName = fg.AppName,
+                processName = fg.ProcessName,
+                title = fg.Title
+            });
+        });
+
+        app.MapPost("/api/v1/nara/som/show", async (CancellationToken ct) =>
+        {
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("show_screen_numbers", null, ct, isEn: false);
+            return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapPost("/api/v1/nara/som/click", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("click_numbered_element", doc.RootElement.Clone(), ct, isEn: false);
+            return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapPost("/api/v1/nara/routine", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara tidak aktif." });
+            using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
+            var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("run_voice_routine", doc.RootElement.Clone(), ct, isEn: false);
+            return Results.Ok(new { ok, message = summary });
+        });
+
+        app.MapGet("/api/v1/nara/resume-history", () =>
+        {
+            var items = _naraLive?.GetResumeHistory() ?? Array.Empty<NaraLiveProxyService.WatchedResumeItem>();
+            return Results.Ok(new { ok = true, count = items.Count, items });
         });
 
         // --- Fast Local Window Action (minimize / maximize / restore / focus / close) ---

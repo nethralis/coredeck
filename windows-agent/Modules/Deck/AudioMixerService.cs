@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 
@@ -16,6 +19,12 @@ public sealed record AudioAppSessionInfo(
     bool Muted,
     bool IsActive);
 
+public sealed record AudioMasterAndMicState(
+    int MasterVolumePercent,
+    bool MasterMuted,
+    bool HasMicrophone,
+    bool MicMuted);
+
 public sealed record AudioMixerSnapshot(
     int MasterVolumePercent,
     bool MasterMuted,
@@ -27,18 +36,89 @@ public sealed record AudioMixerSnapshot(
 
 /// <summary>
 /// On-demand NAudio mixer service — zero background polling so idle CPU remains ~0%.
+/// Optimized for sub-10ms responses: PID dedup before name lookup, QueryFullProcessImageName + PID cache,
+/// strict COM RCW disposal, ~1ms GetMasterAndMicState(), and 650ms snapshot micro-cache.
 /// </summary>
 public sealed class AudioMixerService : IDisposable
 {
+    private const long SnapshotCacheTtlMs = 650;
+    private const long PidNameCacheTtlMs = 30_000;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
     private readonly AudioOutputSwitcher _outputSwitcher;
+    private readonly object _cacheLock = new();
+    private AudioMixerSnapshot? _cachedSnapshot;
+    private long _cachedSnapshotTickMs;
+    private readonly ConcurrentDictionary<int, (string Name, long CachedTickMs)> _pidNameCache = new();
+    private readonly object _duckLock = new();
+    private int? _preDuckMasterVolumePercent;
+    private bool _isPcSpeakerDucked;
+    private System.Threading.Timer? _duckFailsafeTimer;
 
     public AudioMixerService(AudioOutputSwitcher outputSwitcher)
     {
         _outputSwitcher = outputSwitcher;
     }
 
-    public AudioMixerSnapshot GetSnapshot()
+    public void InvalidateCache()
     {
+        lock (_cacheLock)
+        {
+            _cachedSnapshot = null;
+            _cachedSnapshotTickMs = 0;
+        }
+    }
+
+    /// <summary>
+    /// Fast ~1ms master volume + mute + mic mute reader (skips audio session & output device enumeration).
+    /// </summary>
+    public AudioMasterAndMicState GetMasterAndMicState()
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        int masterVol = 0;
+        bool masterMuted = false;
+        try
+        {
+            using var defaultRender = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            masterVol = (int)Math.Round(defaultRender.AudioEndpointVolume.MasterVolumeLevelScalar * 100f);
+            masterMuted = defaultRender.AudioEndpointVolume.Mute;
+        }
+        catch { }
+
+        bool hasMic = false;
+        bool micMuted = false;
+        try
+        {
+            using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+            hasMic = true;
+            micMuted = mic.AudioEndpointVolume.Mute;
+        }
+        catch
+        {
+            hasMic = false;
+        }
+
+        return new AudioMasterAndMicState(
+            Math.Clamp(masterVol, 0, 100),
+            masterMuted,
+            hasMic,
+            micMuted);
+    }
+
+    public AudioMixerSnapshot GetSnapshot(bool forceRefresh = false)
+    {
+        var nowTick = Environment.TickCount64;
+        if (!forceRefresh)
+        {
+            lock (_cacheLock)
+            {
+                if (_cachedSnapshot is not null && (nowTick - _cachedSnapshotTickMs) <= SnapshotCacheTtlMs)
+                {
+                    return _cachedSnapshot;
+                }
+            }
+        }
+
         using var enumerator = new MMDeviceEnumerator();
 
         int masterVol = 0;
@@ -56,28 +136,46 @@ public sealed class AudioMixerService : IDisposable
             masterMuted = defaultRender.AudioEndpointVolume.Mute;
 
             var sessionCollection = defaultRender.AudioSessionManager.Sessions;
-            var byPid = new Dictionary<int, AudioAppSessionInfo>();
+            // 1. Dedup by PID FIRST while strictly disposing every AudioSessionControl COM RCW.
+            var rawByPid = new Dictionary<int, (int VolumePercent, bool Muted, bool IsActive, bool IsSystemSounds, string? DisplayName)>();
 
             for (int i = 0; i < sessionCollection.Count; i++)
             {
-                var session = sessionCollection[i];
-                if (session.State == AudioSessionState.AudioSessionStateExpired) continue;
+                using var session = sessionCollection[i];
+                var state = session.State;
+                if (state == AudioSessionState.AudioSessionStateExpired) continue;
 
                 var pid = (int)session.GetProcessID;
-                var name = ResolveSessionName(session, pid);
-                var vol = (int)Math.Round(session.SimpleAudioVolume.Volume * 100f);
+                var isActive = state == AudioSessionState.AudioSessionStateActive;
+                var vol = Math.Clamp((int)Math.Round(session.SimpleAudioVolume.Volume * 100f), 0, 100);
                 var muted = session.SimpleAudioVolume.Mute;
-                var isActive = session.State == AudioSessionState.AudioSessionStateActive;
+                var isSys = pid == 0 || session.IsSystemSoundsSession;
 
-                if (!byPid.TryGetValue(pid, out var existing) || (isActive && !existing.IsActive))
+                if (!rawByPid.TryGetValue(pid, out var existing) || (isActive && !existing.IsActive))
                 {
-                    byPid[pid] = new AudioAppSessionInfo(pid, name, Math.Clamp(vol, 0, 100), muted, isActive);
+                    string? displayName = null;
+                    if (!isSys)
+                    {
+                        try { displayName = session.DisplayName; } catch { }
+                    }
+                    rawByPid[pid] = (vol, muted, isActive, isSys, displayName);
                 }
             }
 
-            sessions.AddRange(byPid.Values
-                .OrderByDescending(s => s.IsActive)
-                .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase));
+            // 2. Resolve process name strictly ONCE per deduplicated PID (zero MainWindowTitle / EnumWindows!).
+            foreach (var kv in rawByPid)
+            {
+                var pid = kv.Key;
+                var raw = kv.Value;
+                var name = ResolveSessionNameCached(pid, raw.IsSystemSounds, raw.DisplayName, nowTick);
+                sessions.Add(new AudioAppSessionInfo(pid, name, raw.VolumePercent, raw.Muted, raw.IsActive));
+            }
+
+            sessions.Sort((a, b) =>
+            {
+                var actCmp = b.IsActive.CompareTo(a.IsActive);
+                return actCmp != 0 ? actCmp : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
         }
         catch
         {
@@ -120,7 +218,7 @@ public sealed class AudioMixerService : IDisposable
             hasMic = false;
         }
 
-        return new AudioMixerSnapshot(
+        var snapshot = new AudioMixerSnapshot(
             Math.Clamp(masterVol, 0, 100),
             masterMuted,
             hasMic,
@@ -128,6 +226,67 @@ public sealed class AudioMixerService : IDisposable
             defaultOutputId,
             outputs,
             sessions);
+
+        lock (_cacheLock)
+        {
+            _cachedSnapshot = snapshot;
+            _cachedSnapshotTickMs = Environment.TickCount64;
+        }
+
+        return snapshot;
+    }
+
+    public bool IsPcSpeakerDucked
+    {
+        get { lock (_duckLock) return _isPcSpeakerDucked; }
+    }
+
+    /// <summary>
+    /// Smart Auto-Ducking: lowers PC speaker master volume to [targetPercent] (15–20%) while Nara
+    /// is listening so PC speaker audio never bleeds into STT, with a 25s fail-safe restore timer.
+    /// </summary>
+    public bool DuckPcSpeaker(int targetPercent = 18)
+    {
+        var clampedTarget = Math.Clamp(targetPercent, 10, 35);
+        lock (_duckLock)
+        {
+            if (_isPcSpeakerDucked)
+            {
+                _duckFailsafeTimer?.Change(TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
+                return true;
+            }
+            var cur = GetMasterAndMicState();
+            if (cur.MasterMuted || cur.MasterVolumePercent <= clampedTarget)
+            {
+                return false;
+            }
+            _preDuckMasterVolumePercent = cur.MasterVolumePercent;
+            _isPcSpeakerDucked = true;
+            _duckFailsafeTimer?.Dispose();
+            _duckFailsafeTimer = new System.Threading.Timer(_ =>
+            {
+                try { RestorePcSpeakerDuck(); } catch { }
+            }, null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
+        }
+        return SetMaster(clampedTarget, mute: null);
+    }
+
+    /// <summary>
+    /// Restores PC speaker master volume saved prior to [DuckPcSpeaker]. Safe & idempotent.
+    /// </summary>
+    public bool RestorePcSpeakerDuck()
+    {
+        int? restoreVol;
+        lock (_duckLock)
+        {
+            if (!_isPcSpeakerDucked) return false;
+            restoreVol = _preDuckMasterVolumePercent;
+            _preDuckMasterVolumePercent = null;
+            _isPcSpeakerDucked = false;
+            _duckFailsafeTimer?.Dispose();
+            _duckFailsafeTimer = null;
+        }
+        return restoreVol.HasValue && SetMaster(restoreVol.Value, mute: null);
     }
 
     public bool SetMaster(int? volumePercent, bool? mute)
@@ -144,6 +303,7 @@ public sealed class AudioMixerService : IDisposable
             {
                 device.AudioEndpointVolume.Mute = mute.Value;
             }
+            InvalidateCache();
             return true;
         }
         catch
@@ -160,6 +320,7 @@ public sealed class AudioMixerService : IDisposable
             using var mic = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
             var target = toggle ? !mic.AudioEndpointVolume.Mute : (mute ?? mic.AudioEndpointVolume.Mute);
             mic.AudioEndpointVolume.Mute = target;
+            InvalidateCache();
             return (true, target);
         }
         catch
@@ -179,7 +340,7 @@ public sealed class AudioMixerService : IDisposable
 
             for (int i = 0; i < sessions.Count; i++)
             {
-                var session = sessions[i];
+                using var session = sessions[i];
                 if ((int)session.GetProcessID != pid) continue;
                 if (volumePercent.HasValue)
                 {
@@ -192,6 +353,7 @@ public sealed class AudioMixerService : IDisposable
                 updated = true;
             }
 
+            if (updated) InvalidateCache();
             return updated;
         }
         catch
@@ -200,41 +362,114 @@ public sealed class AudioMixerService : IDisposable
         }
     }
 
-    public Task<(bool Success, string Message)> SwitchOutputAsync(string deviceId)
+    public async Task<(bool Success, string Message)> SwitchOutputAsync(string deviceId)
     {
-        return _outputSwitcher.SetDefaultOutputAsync(deviceId);
+        var res = await _outputSwitcher.SetDefaultOutputAsync(deviceId);
+        InvalidateCache();
+        return res;
     }
 
-    private static string ResolveSessionName(AudioSessionControl session, int pid)
+    private string ResolveSessionNameCached(int pid, bool isSystemSounds, string? displayName, long nowTick)
     {
-        if (pid == 0 || session.IsSystemSoundsSession)
+        if (pid == 0 || isSystemSounds)
         {
             return "System Sounds";
         }
 
-        try
+        if (_pidNameCache.TryGetValue(pid, out var cached) && (nowTick - cached.CachedTickMs) < PidNameCacheTtlMs)
         {
-            using var proc = Process.GetProcessById(pid);
-            if (!string.IsNullOrWhiteSpace(proc.MainWindowTitle) && proc.MainWindowTitle.Length <= 32)
-            {
-                return proc.MainWindowTitle;
-            }
-            if (!string.IsNullOrWhiteSpace(proc.ProcessName))
-            {
-                var p = proc.ProcessName;
-                return char.ToUpperInvariant(p[0]) + p[1..];
-            }
-        }
-        catch
-        {
-            // Process may be elevated or short-lived.
+            return cached.Name;
         }
 
-        return string.IsNullOrWhiteSpace(session.DisplayName) ? $"App ({pid})" : session.DisplayName;
+        string? resolved = TryQueryProcessImageFriendlyName(pid);
+        if (string.IsNullOrWhiteSpace(resolved))
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                if (!string.IsNullOrWhiteSpace(proc.ProcessName))
+                {
+                    resolved = FormatFriendlyAppName(proc.ProcessName);
+                }
+            }
+            catch
+            {
+                // Process may be elevated or short-lived.
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(resolved))
+        {
+            resolved = string.IsNullOrWhiteSpace(displayName) ? $"App ({pid})" : displayName!;
+        }
+
+        if (_pidNameCache.Count > 128)
+        {
+            _pidNameCache.Clear();
+        }
+        _pidNameCache[pid] = (resolved, nowTick);
+        return resolved;
     }
+
+    private static string? TryQueryProcessImageFriendlyName(int pid)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            var sb = new StringBuilder(260);
+            int size = sb.Capacity;
+            if (QueryFullProcessImageName(handle, 0, sb, ref size) && size > 0)
+            {
+                var exeName = Path.GetFileNameWithoutExtension(sb.ToString(0, size));
+                if (!string.IsNullOrWhiteSpace(exeName))
+                {
+                    return FormatFriendlyAppName(exeName);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            CloseHandle(handle);
+        }
+        return null;
+    }
+
+    private static string FormatFriendlyAppName(string rawName)
+    {
+        var clean = rawName.Trim();
+        if (clean.Length == 0) return clean;
+        return clean.ToLowerInvariant() switch
+        {
+            "chrome" => "Chrome",
+            "msedge" => "Edge",
+            "firefox" => "Firefox",
+            "brave" => "Brave",
+            "opera" => "Opera",
+            "helium" => "Helium",
+            "spotify" => "Spotify",
+            "discord" => "Discord",
+            "code" => "VS Code",
+            "vlc" => "VLC",
+            "mpv" => "mpv",
+            _ => char.ToUpperInvariant(clean[0]) + clean[1..]
+        };
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     public void Dispose()
     {
+        try { RestorePcSpeakerDuck(); } catch { }
+        _duckFailsafeTimer?.Dispose();
         _outputSwitcher.Dispose();
     }
 }

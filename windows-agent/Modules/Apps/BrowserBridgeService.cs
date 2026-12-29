@@ -25,7 +25,7 @@ public sealed class BrowserBridgeService
     private TaskCompletionSource<bool> _connectWaiter = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _hasEverConnected;
     private string _browserName = "Helium / Browser";
-    private string _extensionVersion = "0.18.2";
+    private string _extensionVersion = "0.19.0";
 
     /// <summary>
     /// Configurable reconnect wait budget (ms) before retrying a command once on a stale/closed socket.

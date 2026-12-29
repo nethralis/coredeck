@@ -91,10 +91,13 @@ class _AppsScreenState extends State<AppsScreen> {
     final muted = theme.colorScheme.secondary;
     final online = widget.connectionManager.status.isOnline;
 
+    final topPad = MediaQuery.paddingOf(context).top;
+
     return RefreshIndicator(
+      edgeOffset: topPad,
       onRefresh: _loadQuickBadges,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
+        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
         children: [
           Text(
             'Integrasi Aplikasi PC',

@@ -117,7 +117,42 @@ class DeckService {
     );
   }
 
-  // --- Audio Mixer & Output Switcher ---
+  // --- Audio Mixer & Output Switcher (Shared Host-Keyed SWR Cache for 0ms Instant Open) ---
+  static final Map<String, ({AudioMixerSnapshot snapshot, DateTime fetchedAt})> _audioSnapshotCache = {};
+
+  String? _audioCacheKey() {
+    final creds = connectionManager.credentials;
+    final hostId = creds?.clientId.trim();
+    if (hostId != null && hostId.isNotEmpty) return hostId;
+    final base = connectionManager.status.activeBaseUrl?.trim();
+    return (base != null && base.isNotEmpty) ? base : null;
+  }
+
+  /// Returns the last known [AudioMixerSnapshot] for the active paired PC (0ms instant UI open).
+  AudioMixerSnapshot? getCachedAudioSnapshot() {
+    final key = _audioCacheKey();
+    if (key == null) return null;
+    return _audioSnapshotCache[key]?.snapshot;
+  }
+
+  void updateCachedAudioSnapshot(AudioMixerSnapshot snapshot) {
+    final key = _audioCacheKey();
+    if (key == null) return;
+    _audioSnapshotCache[key] = (snapshot: snapshot, fetchedAt: DateTime.now());
+  }
+
+  static void clearAudioSnapshotCache() {
+    _audioSnapshotCache.clear();
+  }
+
+  /// Silent fire-and-forget cache pre-warm called when the phone connects to the PC.
+  Future<void> prewarmAudioSnapshot() async {
+    if (!connectionManager.status.isOnline) return;
+    try {
+      await getAudioSnapshot();
+    } catch (_) {}
+  }
+
   Future<AudioMixerSnapshot> getAudioSnapshot() async {
     final (baseUrl, creds) = _requireOnline();
     final json = await connectionManager.apiClient.signedGet(
@@ -125,7 +160,9 @@ class DeckService {
       pathAndQuery: '/api/v1/deck/audio',
       creds: creds,
     );
-    return AudioMixerSnapshot.fromJson(json);
+    final snap = AudioMixerSnapshot.fromJson(json);
+    updateCachedAudioSnapshot(snap);
+    return snap;
   }
 
   Future<void> setMasterAudio({int? volumePercent, bool? mute}) async {
@@ -137,6 +174,21 @@ class DeckService {
       payload: {
         if (volumePercent != null) 'volumePercent': volumePercent,
         if (mute != null) 'mute': mute,
+      },
+    );
+  }
+
+  /// Smart Auto-Ducking: lowers PC speaker to ~18% while Nara listens and restores after reply.
+  Future<void> setPcSpeakerDuck(bool active, {int targetPercent = 18}) async {
+    if (!connectionManager.status.isOnline) return;
+    final (baseUrl, creds) = _requireOnline();
+    await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/deck/audio/duck',
+      creds: creds,
+      payload: {
+        'active': active,
+        'targetPercent': targetPercent.clamp(10, 35),
       },
     );
   }
@@ -178,6 +230,65 @@ class DeckService {
       payload: {'deviceId': deviceId},
     );
     return (json['message'] ?? 'Output diganti').toString();
+  }
+
+  Future<bool> setNaraPersonaTone(String personaTone) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/config',
+      creds: creds,
+      payload: {'personaTone': personaTone},
+    );
+    return json['ok'] == true;
+  }
+
+  Future<({String appName, String processName, String title})?> getActiveWindowContext() async {
+    if (!connectionManager.status.isOnline) return null;
+    try {
+      final (baseUrl, creds) = _requireOnline();
+      final json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/nara/active-context',
+        creds: creds,
+      );
+      if (json['ok'] != true) return null;
+      return (
+        appName: (json['appName'] ?? '').toString(),
+        processName: (json['processName'] ?? '').toString(),
+        title: (json['title'] ?? '').toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<({bool ok, String message})> showScreenNumbers() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/som/show',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Nomor tampil di layar.').toString(),
+    );
+  }
+
+  Future<({bool ok, String message})> sendBrowserPlayerControl(String action) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/browser/command',
+      creds: creds,
+      payload: {'command': 'player_control', 'payload': {'action': action}},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? '').toString(),
+    );
   }
 
   // --- Shortcut Pad ---

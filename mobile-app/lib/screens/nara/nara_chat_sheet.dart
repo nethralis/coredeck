@@ -443,6 +443,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     const isDark = true;
     final mq = MediaQuery.of(context);
     final isLandscape = mq.size.width > mq.size.height;
+    final useSplitLandscape = isLandscape && mq.size.width >= 560;
     final keyboardOpen = mq.viewInsets.bottom > 40;
     final sheetHeight = isLandscape ? mq.size.height * 0.94 : mq.size.height * 0.88;
     final hideOrbForTightKeyboard = isLandscape && keyboardOpen;
@@ -484,15 +485,22 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             _ => online ? cs.primary : cs.secondary,
           };
 
-          const sheetRadius = BorderRadius.vertical(top: Radius.circular(26));
+          final sheetRadius = isLandscape
+              ? BorderRadius.circular(26)
+              : const BorderRadius.vertical(top: Radius.circular(26));
 
           return Padding(
-            padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+            padding: EdgeInsets.only(
+              left: isLandscape ? 12 : 0,
+              right: isLandscape ? 12 : 0,
+              top: isLandscape ? 10 : 0,
+              bottom: mq.viewInsets.bottom + (isLandscape ? 10 : 0),
+            ),
             child: Align(
-              alignment: Alignment.bottomCenter,
+              alignment: isLandscape ? Alignment.center : Alignment.bottomCenter,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: 640,
+                  maxWidth: isLandscape ? 720 : 640,
                   maxHeight: sheetHeight,
                 ),
                 // Unified 100% Dark Frosted Glass Sheet chrome wrapped in RepaintBoundary (120fps)
@@ -538,179 +546,51 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                               ),
                             ),
                             child: SafeArea(
-                      top: false,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: () {
-                          if (_selectedReplyId != null) {
-                            setState(() => _selectedReplyId = null);
-                          }
-                        },
-                        child: Column(
-                          children: [
-                            // 1. Static Frosted Header (wrapped in RepaintBoundary)
-                            RepaintBoundary(
-                              child: _buildHeader(
-                                context,
-                                ctrl: ctrl,
-                                isDark: isDark,
-                                online: online,
-                                modeLabel: connStatus.compactModeLabel,
-                                latencyMs: ms,
-                                latColor: latColor,
-                                dotColor: dotColor,
-                                hasMessages: messages.isNotEmpty,
+                              top: false,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onTap: () {
+                                  if (_selectedReplyId != null) {
+                                    setState(() => _selectedReplyId = null);
+                                  }
+                                },
+                                child: useSplitLandscape
+                                    ? _buildLandscapeSplitLayout(
+                                        context,
+                                        ctrl: ctrl,
+                                        isDark: isDark,
+                                        online: online,
+                                        modeLabel: connStatus.compactModeLabel,
+                                        latencyMs: ms,
+                                        latColor: latColor,
+                                        dotColor: dotColor,
+                                        messages: messages,
+                                        hasLiveBubble: hasLiveBubble,
+                                        isSpeaking: isSpeaking,
+                                        showLiveSpeakingBubble: showLiveSpeakingBubble,
+                                        lastMsgMatchesSpoken: lastMsgMatchesSpoken,
+                                        liveActivity: liveActivity,
+                                        hideOrbForTightKeyboard: hideOrbForTightKeyboard,
+                                      )
+                                    : _buildPortraitFeatheredLayout(
+                                        context,
+                                        ctrl: ctrl,
+                                        isDark: isDark,
+                                        online: online,
+                                        modeLabel: connStatus.compactModeLabel,
+                                        latencyMs: ms,
+                                        latColor: latColor,
+                                        dotColor: dotColor,
+                                        messages: messages,
+                                        hasLiveBubble: hasLiveBubble,
+                                        isSpeaking: isSpeaking,
+                                        showLiveSpeakingBubble: showLiveSpeakingBubble,
+                                        lastMsgMatchesSpoken: lastMsgMatchesSpoken,
+                                        liveActivity: liveActivity,
+                                        hideOrbForTightKeyboard: hideOrbForTightKeyboard,
+                                      ),
                               ),
                             ),
-                            const Divider(
-                              height: 1,
-                              thickness: 1,
-                              color: GlassDialogTokens.hairline,
-                            ),
-
-                            // 2. Slim Live Activity Bar right under header (ONLY when activeLiveActivity != null)
-                            AnimatedSize(
-                              duration: const Duration(milliseconds: 180),
-                              curve: _emilEaseOut,
-                              child: liveActivity == null
-                                  ? const SizedBox.shrink()
-                                  : _buildLiveActivityBar(context, ctrl, liveActivity),
-                            ),
-
-                            // 3. Scrollable Chat List wrapped in smooth multi-stop Top & Bottom ShaderMask Fade
-                            Expanded(
-                              child: messages.isEmpty && !hasLiveBubble
-                                  ? _buildEmptyState(context, ctrl, isDark: isDark)
-                                  : ShaderMask(
-                                      key: const ValueKey('nara_chat_scroll_shader_mask'),
-                                      blendMode: BlendMode.dstIn,
-                                      shaderCallback: (Rect bounds) {
-                                        final h = bounds.height;
-                                        if (h <= 96) {
-                                          return const LinearGradient(
-                                            colors: [Colors.white, Colors.white],
-                                          ).createShader(bounds);
-                                        }
-                                        final topFade = (28.0 / h).clamp(0.0, 0.14);
-                                        final bottomFade = (56.0 / h).clamp(0.0, 0.24);
-                                        return LinearGradient(
-                                          begin: Alignment.topCenter,
-                                          end: Alignment.bottomCenter,
-                                          colors: const [
-                                            Colors.transparent,
-                                            Color(0x88FFFFFF),
-                                            Colors.white,
-                                            Colors.white,
-                                            Color(0x88FFFFFF),
-                                            Colors.transparent,
-                                          ],
-                                          stops: [
-                                            0.0,
-                                            topFade * 0.45,
-                                            topFade,
-                                            1.0 - bottomFade,
-                                            1.0 - bottomFade * 0.45,
-                                            1.0,
-                                          ],
-                                        ).createShader(bounds);
-                                      },
-                                      child: ListView.builder(
-                                        controller: _scrollCtrl,
-                                        physics: const BouncingScrollPhysics(
-                                          parent: AlwaysScrollableScrollPhysics(),
-                                        ),
-                                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 56),
-                                        itemCount: messages.length + (hasLiveBubble ? 1 : 0),
-                                        itemBuilder: (context, index) {
-                                          if (index < messages.length) {
-                                            return _buildMessageBubble(
-                                              context,
-                                              ctrl,
-                                              messages,
-                                              index,
-                                              isSpeakingThisBubble: isSpeaking &&
-                                                  !showLiveSpeakingBubble &&
-                                                  index == messages.length - 1 &&
-                                                  lastMsgMatchesSpoken,
-                                            );
-                                          }
-                                          return _buildLiveTurnBubble(context, ctrl);
-                                        },
-                                      ),
-                                    ),
-                            ),
-
-                            // 4. Separate Large Floating Nara Orb centered above the text input
-                            if (!hideOrbForTightKeyboard) ...[
-                              if (ctrl.isHandsFreeMode)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      InkWell(
-                                        borderRadius: BorderRadius.circular(999),
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          ctrl.setHandsFreeQuickMuted(!ctrl.handsFreeQuickMuted);
-                                        },
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 11,
-                                            vertical: 5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: ctrl.handsFreeQuickMuted
-                                                ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
-                                                : cs.primary.withValues(alpha: 0.12),
-                                            borderRadius: BorderRadius.circular(999),
-                                            border: Border.all(
-                                              color: ctrl.handsFreeQuickMuted
-                                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
-                                                  : cs.primary.withValues(alpha: 0.36),
-                                            ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                ctrl.handsFreeQuickMuted
-                                                    ? Icons.mic_off_rounded
-                                                    : Icons.hearing_rounded,
-                                                size: 13.5,
-                                                color: ctrl.handsFreeQuickMuted
-                                                    ? const Color(0xFFF59E0B)
-                                                    : cs.primary,
-                                              ),
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                ctrl.handsFreeQuickMuted
-                                                    ? 'Hands-Free Muted · Tap Unmute'
-                                                    : 'Hands-Free ${ctrl.liveMicDb.toStringAsFixed(0)} dB (Gate ${ctrl.handsFreeThresholdDb.round()} dB)',
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w600,
-                                                  color: ctrl.handsFreeQuickMuted
-                                                      ? const Color(0xFFFDE68A)
-                                                      : cs.onSurface,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              _buildCenteredFloatingOrbZone(context, ctrl, isDark: isDark),
-                            ],
-
-                            // 5. Standalone Clean Pill Text Input at the very bottom (ZERO side icons)
-                            _buildStandaloneTextInput(context, ctrl, isDark: isDark),
-                          ],
-                        ),
-                      ),
-                    ),
                           ),
                         ),
                       ),
@@ -722,6 +602,745 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           );
         },
       ),
+      ),
+    );
+  }
+
+  /// Portrait full-bleed Stack with seamless Top & Bottom feathered blur curtains
+  /// (ZERO hard 1px Divider & ZERO `h <= 96` ShaderMask kill-switch so Hold Orb growth
+  /// never creates a sharp cutoff line or clips bubbles).
+  Widget _buildPortraitFeatheredLayout(
+    BuildContext context, {
+    required JarvisController ctrl,
+    required bool isDark,
+    required bool online,
+    required String modeLabel,
+    required int? latencyMs,
+    required Color latColor,
+    required Color dotColor,
+    required List<NaraChatMessage> messages,
+    required bool hasLiveBubble,
+    required bool isSpeaking,
+    required bool showLiveSpeakingBubble,
+    required bool lastMsgMatchesSpoken,
+    required ({String id, String label, bool canStop})? liveActivity,
+    required bool hideOrbForTightKeyboard,
+  }) {
+    final topPad = (ctrl.activeProviderLabel != null ? 92.0 : 68.0) +
+        (liveActivity != null ? 36.0 : 0.0);
+    final bottomPad = hideOrbForTightKeyboard ? 76.0 : 196.0;
+
+    return Stack(
+      children: [
+        // Full-bleed scrollable chat underneath top & bottom feathered blur curtains
+        Positioned.fill(
+          child: messages.isEmpty && !hasLiveBubble
+              ? Padding(
+                  padding: EdgeInsets.only(top: topPad, bottom: bottomPad),
+                  child: _buildEmptyState(context, ctrl, isDark: isDark),
+                )
+              : _buildFeatheredChatList(
+                  context,
+                  ctrl: ctrl,
+                  messages: messages,
+                  hasLiveBubble: hasLiveBubble,
+                  isSpeaking: isSpeaking,
+                  showLiveSpeakingBubble: showLiveSpeakingBubble,
+                  lastMsgMatchesSpoken: lastMsgMatchesSpoken,
+                  padding: EdgeInsets.fromLTRB(16, topPad + 8, 16, bottomPad),
+                ),
+        ),
+
+        // Seamless Top Feathered Blur Curtain + Static Header (NO hard Divider!)
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: _buildSheetEdgeBlurCurtain(fromTop: true),
+                    ),
+                  ),
+                  RepaintBoundary(
+                    child: _buildHeader(
+                      context,
+                      ctrl: ctrl,
+                      isDark: isDark,
+                      online: online,
+                      modeLabel: modeLabel,
+                      latencyMs: latencyMs,
+                      latColor: latColor,
+                      dotColor: dotColor,
+                      hasMessages: messages.isNotEmpty,
+                    ),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: _emilEaseOut,
+                child: liveActivity == null
+                    ? const SizedBox.shrink()
+                    : _buildLiveActivityBar(context, ctrl, liveActivity),
+              ),
+            ],
+          ),
+        ),
+
+        // Seamless Bottom Feathered Blur Curtain + 1-Tap Mode Pill + Orb + Input
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: _buildSheetEdgeBlurCurtain(fromTop: false),
+                ),
+              ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!hideOrbForTightKeyboard) ...[
+                    _buildHandsFreeModeBar(context, ctrl),
+                    _buildCenteredFloatingOrbZone(context, ctrl, isDark: isDark),
+                  ],
+                  _buildStandaloneTextInput(context, ctrl, isDark: isDark),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Landscape / Monitor Mode 2-Column Split Layout (~68% Spacious Chat Left + ~32% Orb Stage Right).
+  Widget _buildLandscapeSplitLayout(
+    BuildContext context, {
+    required JarvisController ctrl,
+    required bool isDark,
+    required bool online,
+    required String modeLabel,
+    required int? latencyMs,
+    required Color latColor,
+    required Color dotColor,
+    required List<NaraChatMessage> messages,
+    required bool hasLiveBubble,
+    required bool isSpeaking,
+    required bool showLiveSpeakingBubble,
+    required bool lastMsgMatchesSpoken,
+    required ({String id, String label, bool canStop})? liveActivity,
+    required bool hideOrbForTightKeyboard,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final providerLabel = ctrl.activeProviderLabel;
+    final isLiveBadge = (providerLabel ?? '').toLowerCase().contains('live');
+    final mutedVoice = ctrl.muteNaraVoice;
+
+    return Row(
+      key: const ValueKey('nara_chat_landscape_split'),
+      children: [
+        // LEFT COLUMN (~68%): Spacious full-bleed chat with top+bottom feathered blur shade
+        Expanded(
+          flex: 68,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: messages.isEmpty && !hasLiveBubble
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 54, 12, 62),
+                        child: _buildEmptyState(context, ctrl, isDark: isDark),
+                      )
+                    : _buildFeatheredChatList(
+                        context,
+                        ctrl: ctrl,
+                        messages: messages,
+                        hasLiveBubble: hasLiveBubble,
+                        isSpeaking: isSpeaking,
+                        showLiveSpeakingBubble: showLiveSpeakingBubble,
+                        lastMsgMatchesSpoken: lastMsgMatchesSpoken,
+                        padding: EdgeInsets.fromLTRB(
+                          14,
+                          liveActivity != null ? 86 : 56,
+                          14,
+                          68,
+                        ),
+                      ),
+              ),
+
+              // Compact single-row floating header over feathered top blur shade (NO Divider!)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Stack(
+                      children: [
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: _buildSheetEdgeBlurCurtain(fromTop: true),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: dotColor,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              const Text(
+                                'Nara',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: GlassDialogTokens.textPrimary,
+                                ),
+                              ),
+                              if (online) ...[
+                                const SizedBox(width: 7),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: latColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: latColor.withValues(alpha: 0.34)),
+                                  ),
+                                  child: Text(
+                                    latencyMs != null ? '$modeLabel·${latencyMs}ms' : modeLabel,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      fontFamily: 'monospace',
+                                      color: latColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (providerLabel != null) ...[
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Container(
+                                    key: const ValueKey('nara_header_provider_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: isLiveBadge
+                                          ? cs.primary.withValues(alpha: 0.14)
+                                          : GlassDialogTokens.cardFill,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: isLiveBadge
+                                            ? cs.primary.withValues(alpha: 0.38)
+                                            : GlassDialogTokens.hairline,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      providerLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: isLiveBadge
+                                            ? cs.primary
+                                            : GlassDialogTokens.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              const Spacer(),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  ctrl.toggleLocale();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: GlassDialogTokens.cardFill,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: GlassDialogTokens.hairline),
+                                  ),
+                                  child: Text(
+                                    ctrl.isEnglish ? 'EN' : 'ID',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: GlassDialogTokens.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  ctrl.setMuteNaraVoice(!mutedVoice);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.all(5),
+                                  decoration: BoxDecoration(
+                                    color: mutedVoice
+                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
+                                        : GlassDialogTokens.cardFill,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: mutedVoice
+                                          ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+                                          : GlassDialogTokens.hairline,
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    mutedVoice ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                                    size: 14.5,
+                                    color: mutedVoice
+                                        ? const Color(0xFFF59E0B)
+                                        : GlassDialogTokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (liveActivity != null) _buildLiveActivityBar(context, ctrl, liveActivity),
+                  ],
+                ),
+              ),
+
+              // Floating bottom translucent text input over feathered bottom curtain
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: _buildSheetEdgeBlurCurtain(fromTop: false),
+                      ),
+                    ),
+                    _buildStandaloneTextInput(context, ctrl, isDark: isDark, compact: true),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Soft vertical gradient hairline divider
+        Container(
+          width: 1,
+          margin: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                Colors.white.withValues(alpha: 0.12),
+                Colors.transparent,
+              ],
+            ),
+          ),
+        ),
+
+        // RIGHT COLUMN (~32%): Dedicated Orb + Hands-Free/Hold 1-Tap Stage
+        SizedBox(
+          width: (MediaQuery.sizeOf(context).width * 0.30).clamp(180.0, 212.0),
+          child: Container(
+            color: Colors.white.withValues(alpha: 0.02),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                // Top: 1-Tap Mode Toggle Pill + Close button
+                Row(
+                  children: [
+                    Expanded(
+                      child: _buildModeToggleChip(context, ctrl, compact: true),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: widget.onClose,
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: GlassDialogTokens.cardFill,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: GlassDialogTokens.hairline),
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: GlassDialogTokens.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                // Middle: Orb + Live Status + Compact dB Meter (when Hands-Free)
+                if (!hideOrbForTightKeyboard)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildCenteredFloatingOrbZone(context, ctrl, isDark: isDark),
+                          Text(
+                            ctrl.isHandsFreeMode
+                                ? (ctrl.handsFreeQuickMuted
+                                    ? 'Mic Hands-Free muted'
+                                    : (ctrl.isHandsFreeActiveTurn
+                                        ? 'Mendengarkan...'
+                                        : 'Hands-Free siaga'))
+                                : (ctrl.isHoldRecording
+                                    ? 'Lepas untuk kirim'
+                                    : 'Tahan orb untuk bicara'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: GlassDialogTokens.textPrimary,
+                            ),
+                          ),
+                          if (ctrl.isHandsFreeMode) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              'Barge-in aktif · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: GlassDialogTokens.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(999),
+                              child: SizedBox(
+                                width: 140,
+                                height: 5,
+                                child: LinearProgressIndicator(
+                                  value: ctrl.handsFreeQuickMuted
+                                      ? 0.0
+                                      : JarvisController.dbToMeterFraction(ctrl.liveMicDb),
+                                  backgroundColor: Colors.white.withValues(alpha: 0.10),
+                                  valueColor: AlwaysStoppedAnimation<Color>(cs.primary),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+
+                // Bottom: Mute Mic + Clear Quick Buttons
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(11),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          if (ctrl.isHandsFreeMode) {
+                            ctrl.setHandsFreeQuickMuted(!ctrl.handsFreeQuickMuted);
+                          } else {
+                            ctrl.toggleHandsFreeQuick();
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: ctrl.isHandsFreeMode && ctrl.handsFreeQuickMuted
+                                ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
+                                : GlassDialogTokens.cardFill,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: ctrl.isHandsFreeMode && ctrl.handsFreeQuickMuted
+                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+                                  : GlassDialogTokens.hairline,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            ctrl.isHandsFreeMode
+                                ? (ctrl.handsFreeQuickMuted ? 'Unmute' : 'Mute Mic')
+                                : 'Hands-Free',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: GlassDialogTokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(11),
+                        onTap: messages.isNotEmpty
+                            ? () {
+                                HapticFeedback.selectionClick();
+                                ctrl.clearHistory();
+                              }
+                            : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          decoration: BoxDecoration(
+                            color: GlassDialogTokens.cardFill,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(color: GlassDialogTokens.hairline),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Clear',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: messages.isNotEmpty
+                                  ? GlassDialogTokens.textPrimary
+                                  : GlassDialogTokens.textMuted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Smooth feathered top/bottom edge blur curtain (mirrors Deck Top & Bottom blur shades).
+  Widget _buildSheetEdgeBlurCurtain({required bool fromTop}) {
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (Rect bounds) => LinearGradient(
+        begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
+        end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+        colors: const [
+          Colors.white,
+          Color(0xEBFFFFFF),
+          Color(0x66FFFFFF),
+          Colors.transparent,
+        ],
+        stops: const [0.0, 0.56, 0.84, 1.0],
+      ).createShader(bounds),
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
+                end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+                colors: [
+                  const Color(0xFF0A0D14).withValues(alpha: 0.88),
+                  const Color(0xFF0A0D14).withValues(alpha: 0.45),
+                  const Color(0xFF0A0D14).withValues(alpha: 0.0),
+                ],
+                stops: const [0.0, 0.58, 1.0],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Always-on smooth top+bottom feathered chat list (removed `if (h <= 96)` cutoff bug!).
+  Widget _buildFeatheredChatList(
+    BuildContext context, {
+    required JarvisController ctrl,
+    required List<NaraChatMessage> messages,
+    required bool hasLiveBubble,
+    required bool isSpeaking,
+    required bool showLiveSpeakingBubble,
+    required bool lastMsgMatchesSpoken,
+    required EdgeInsets padding,
+  }) {
+    return ShaderMask(
+      key: const ValueKey('nara_chat_scroll_shader_mask'),
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (Rect bounds) {
+        final h = math.max(1.0, bounds.height);
+        final topFade = (34.0 / h).clamp(0.06, 0.18);
+        final bottomFade = (48.0 / h).clamp(0.08, 0.24);
+        return LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: const [
+            Colors.transparent,
+            Color(0x99FFFFFF),
+            Colors.white,
+            Colors.white,
+            Color(0x99FFFFFF),
+            Colors.transparent,
+          ],
+          stops: [
+            0.0,
+            topFade * 0.48,
+            topFade,
+            1.0 - bottomFade,
+            1.0 - bottomFade * 0.48,
+            1.0,
+          ],
+        ).createShader(bounds);
+      },
+      child: ListView.builder(
+        controller: _scrollCtrl,
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        padding: padding,
+        itemCount: messages.length + (hasLiveBubble ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (index < messages.length) {
+            return _buildMessageBubble(
+              context,
+              ctrl,
+              messages,
+              index,
+              isSpeakingThisBubble: isSpeaking &&
+                  !showLiveSpeakingBubble &&
+                  index == messages.length - 1 &&
+                  lastMsgMatchesSpoken,
+            );
+          }
+          return _buildLiveTurnBubble(context, ctrl);
+        },
+      ),
+    );
+  }
+
+  /// 1-Tap Hands-Free <-> Hold toggle chip (overflow-proof via Flexible).
+  Widget _buildModeToggleChip(
+    BuildContext context,
+    JarvisController ctrl, {
+    bool compact = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final hf = ctrl.isHandsFreeMode;
+    final label = hf
+        ? (compact
+            ? 'Hands-Free'
+            : 'Hands-Free · ${ctrl.liveMicDb.toStringAsFixed(0)} dB (Tap -> Hold)')
+        : (compact ? 'Hold Mode' : 'Mode Hold · Tap -> Hands-Free');
+
+    return InkWell(
+      key: const ValueKey('nara_chat_mode_toggle_pill'),
+      borderRadius: BorderRadius.circular(999),
+      onTap: () => ctrl.toggleHandsFreeQuick(),
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: hf ? cs.primary.withValues(alpha: 0.15) : GlassDialogTokens.cardFill,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: hf ? cs.primary.withValues(alpha: 0.42) : GlassDialogTokens.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              hf ? Icons.hearing_rounded : Icons.touch_app_rounded,
+              size: 13.5,
+              color: hf ? cs.primary : GlassDialogTokens.textMuted,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: hf ? cs.primary : GlassDialogTokens.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHandsFreeModeBar(BuildContext context, JarvisController ctrl) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Flexible(child: _buildModeToggleChip(context, ctrl)),
+          if (ctrl.isHandsFreeMode) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: ctrl.handsFreeQuickMuted ? 'Unmute Mic' : 'Mute Mic Cepat',
+              child: InkWell(
+                key: const ValueKey('nara_chat_hf_mute_btn'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  ctrl.setHandsFreeQuickMuted(!ctrl.handsFreeQuickMuted);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: ctrl.handsFreeQuickMuted
+                        ? const Color(0xFFF59E0B).withValues(alpha: 0.18)
+                        : GlassDialogTokens.cardFill,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: ctrl.handsFreeQuickMuted
+                          ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                          : GlassDialogTokens.hairline,
+                    ),
+                  ),
+                  child: Icon(
+                    ctrl.handsFreeQuickMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    size: 13.5,
+                    color: ctrl.handsFreeQuickMuted
+                        ? const Color(0xFFF59E0B)
+                        : GlassDialogTokens.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1074,7 +1693,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final double orbDragOffsetY = isHolding ? (_dragDy * 0.42).clamp(-26.0, 28.0) : 0.0;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
       child: AnimatedBuilder(
         animation: _trashCtrl,
         builder: (context, _) {
@@ -1089,54 +1708,57 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
               SizedBox(
                 height: isHolding || isLocked ? 30 : 4,
                 child: isHolding
-                    ? AnimatedContainer(
-                        duration: const Duration(milliseconds: 150),
-                        curve: _emilEaseOut,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: lockHighlighted
-                              ? const Color(0xFF22D3EE).withValues(alpha: 0.16)
-                              : (isDark
-                                  ? Colors.white.withValues(alpha: 0.05)
-                                  : Colors.black.withValues(alpha: 0.04)),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
+                    ? FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          curve: _emilEaseOut,
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
                             color: lockHighlighted
-                                ? const Color(0xFF22D3EE).withValues(alpha: 0.60)
+                                ? const Color(0xFF22D3EE).withValues(alpha: 0.16)
                                 : (isDark
-                                    ? Colors.white.withValues(alpha: 0.12)
-                                    : theme.dividerColor),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              lockHighlighted ? Icons.lock_rounded : Icons.keyboard_arrow_up_rounded,
-                              size: 14,
-                              color: lockHighlighted ? const Color(0xFF22D3EE) : cs.secondary,
+                                    ? Colors.white.withValues(alpha: 0.05)
+                                    : Colors.black.withValues(alpha: 0.04)),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: lockHighlighted
+                                  ? const Color(0xFF22D3EE).withValues(alpha: 0.60)
+                                  : (isDark
+                                      ? Colors.white.withValues(alpha: 0.12)
+                                      : theme.dividerColor),
                             ),
-                            const SizedBox(width: 4),
-                            Text(
-                              ctrl.isEnglish ? '↑ Lock' : '↑ Kunci',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                lockHighlighted ? Icons.lock_rounded : Icons.keyboard_arrow_up_rounded,
+                                size: 14,
                                 color: lockHighlighted ? const Color(0xFF22D3EE) : cs.secondary,
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              ctrl.formattedRecordingTime,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                fontFamily: 'monospace',
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                                color: timerColor,
+                              const SizedBox(width: 4),
+                              Text(
+                                ctrl.isEnglish ? '↑ Lock' : '↑ Kunci',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: lockHighlighted ? const Color(0xFF22D3EE) : cs.secondary,
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Text(
+                                ctrl.formattedRecordingTime,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  fontFamily: 'monospace',
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                  color: timerColor,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       )
                     : (isLocked
@@ -1399,17 +2021,18 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
   }
 
-  /// Standalone clean rounded pill text input at the very bottom:
-  /// ZERO left/right icons inside the pill; submits cleanly on keyboard Send.
+  /// Translucent frosted pill text input (`GlassDialogTokens.fieldFill`) with inline Send button when text is typed.
   Widget _buildStandaloneTextInput(
     BuildContext context,
     JarvisController ctrl, {
     required bool isDark,
+    bool compact = false,
   }) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isHolding = _isOrbHolding || ctrl.isHoldRecording;
-    final bool centeredHint = _inputCtrl.text.isEmpty && !_inputFocus.hasFocus;
+    final hasText = _inputCtrl.text.trim().isNotEmpty;
+    final bool centeredHint = !hasText && !_inputFocus.hasFocus && !compact;
 
     final String hint = isHolding
         ? (ctrl.isEnglish
@@ -1417,33 +2040,59 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             : 'Mendengarkan... lepas untuk kirim')
         : (ctrl.isEnglish
             ? 'Type a command for Nara...'
-            : 'Ketik perintah untuk Nara...');
+            : 'Ketik perintah buat Nara...');
 
-    final borderIdle = isDark
-        ? Colors.white.withValues(alpha: 0.11)
-        : theme.dividerColor;
+    final borderIdle = isDark ? GlassDialogTokens.hairline : theme.dividerColor;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(12, 6, 12, 10)
+          : const EdgeInsets.fromLTRB(16, 4, 16, 14),
       child: TextField(
         controller: _inputCtrl,
         focusNode: _inputFocus,
         enabled: !isHolding,
         textAlign: centeredHint ? TextAlign.center : TextAlign.start,
         textInputAction: TextInputAction.send,
-        style: TextStyle(fontSize: 13.5, color: cs.onSurface),
+        style: TextStyle(fontSize: compact ? 13 : 13.5, color: cs.onSurface),
         decoration: InputDecoration(
           hintText: hint,
           hintStyle: TextStyle(
             color: isHolding ? cs.primary.withValues(alpha: 0.85) : cs.secondary,
-            fontSize: 13,
+            fontSize: compact ? 12.5 : 13,
           ),
           filled: true,
-          fillColor: isDark
-              ? const Color(0xFF11151E).withValues(alpha: 0.90)
-              : cs.surface,
+          fillColor: isDark ? GlassDialogTokens.fieldFill : cs.surface,
           isDense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: compact ? 16 : 20,
+            vertical: compact ? 10 : 13,
+          ),
+          suffixIcon: hasText
+              ? Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: _submitText,
+                    child: Container(
+                      width: 30,
+                      height: 30,
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      decoration: BoxDecoration(
+                        color: cs.primary.withValues(alpha: 0.24),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: cs.primary.withValues(alpha: 0.55)),
+                      ),
+                      child: Icon(
+                        Icons.arrow_upward_rounded,
+                        size: 16,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          suffixIconConstraints: const BoxConstraints(minWidth: 38, minHeight: 34),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(999),
             borderSide: BorderSide(color: borderIdle),
@@ -1526,12 +2175,16 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                         children: [
                           Icon(chip.$2, size: 15, color: cs.primary),
                           const SizedBox(width: 6),
-                          Text(
-                            chip.$1,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: cs.onSurface,
+                          Flexible(
+                            child: Text(
+                              chip.$1,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: cs.onSurface,
+                              ),
                             ),
                           ),
                         ],

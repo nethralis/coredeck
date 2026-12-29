@@ -1,5 +1,5 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.18.2';
+const EXTENSION_VERSION = '0.19.0';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
@@ -313,6 +313,48 @@ async function handleCloseTabs(payload = {}) {
 }
 
 async function execAllFramesSafe(tabId, func, args = []) {
+  // Omni-Eye v3: Isolated per-frame execution using chrome.webNavigation + Promise.allSettled
+  // so 1 broken/blocked ad iframe NEVER drops the main video player iframe (Miruro / IDLIX).
+  if (chrome.webNavigation && typeof chrome.webNavigation.getAllFrames === 'function') {
+    try {
+      const frames = await chrome.webNavigation.getAllFrames({ tabId });
+      const validFrames = (frames || []).filter((f) => {
+        if (!f || typeof f.frameId !== 'number') return false;
+        if (f.frameId === 0) return true;
+        if (f.errorOccurred) return false;
+        const u = String(f.url || '');
+        if (!u || u === 'about:blank' || u.startsWith('chrome') || u.startsWith('javascript:')) return false;
+        return u.startsWith('http://') || u.startsWith('https://');
+      });
+      if (validFrames.length > 0) {
+        const settled = await Promise.allSettled(
+          validFrames.map((f) =>
+            chrome.scripting.executeScript({
+              target: { tabId, frameIds: [f.frameId] },
+              func,
+              args
+            })
+          )
+        );
+        const merged = [];
+        for (let i = 0; i < settled.length; i++) {
+          const item = settled[i];
+          if (item.status === 'fulfilled' && Array.isArray(item.value)) {
+            for (const r of item.value) {
+              if (r && r.result && typeof r.result === 'object') {
+                r.result.frameId = validFrames[i].frameId;
+              }
+              merged.push(r);
+            }
+          }
+        }
+        if (merged.length > 0) return merged;
+      }
+    } catch (_) {
+      // Fall through to standard scripting injection below
+    }
+  }
+
   try {
     return await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
@@ -320,7 +362,6 @@ async function execAllFramesSafe(tabId, func, args = []) {
       args
     });
   } catch (_) {
-    // Fallback to top frame if a cross-origin frame blocks injection
     return await chrome.scripting.executeScript({
       target: { tabId, allFrames: false },
       func,
@@ -424,11 +465,15 @@ async function handleCommand(command, payload) {
 
       const containers = Array.isArray(top.containers) ? top.containers.slice(0, 8) : [];
       const videos = Array.isArray(top.videos) ? top.videos.slice(0, 12) : [];
-      const controls = Array.isArray(top.controls) ? top.controls.slice(0, 12) : [];
+      const controls = Array.isArray(top.controls) ? top.controls.slice(0, 20) : [];
+      const sections = Array.isArray(top.sections) ? top.sections.slice(0, 6) : [];
 
       return {
         url: top.url || tab.url || '',
         title: top.title || tab.title || '',
+        pageType: top.pageType || 'generic',
+        summary: top.summary || '',
+        sections,
         domVersion: Number(top.domVersion ?? 0),
         wasStale: !!top.wasStale,
         player: mergedPlayer,
@@ -443,8 +488,7 @@ async function handleCommand(command, payload) {
           volume: mergedPlayer.volume,
           currentTime: mergedPlayer.currentTime,
           duration: mergedPlayer.duration
-        },
-        actions: controls
+        }
       };
     }
 
@@ -455,6 +499,8 @@ async function handleCommand(command, payload) {
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return acted;
+      const needsDrag = valid.find((r) => r.needsDrag);
+      if (needsDrag) return needsDrag;
       return valid[0] || { acted: false, message: 'Container yang bisa di-scroll tidak ditemukan.' };
     }
 
@@ -555,6 +601,10 @@ async function handleCommand(command, payload) {
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return acted;
+      const needsClick = valid.find((r) => r.needsTrustedClick);
+      if (needsClick) return needsClick;
+      const adWait = valid.find((r) => r.adCountdown);
+      if (adWait) return adWait;
       return valid[0] || { acted: false, message: 'Pemutar video tidak ditemukan di halaman ini.' };
     }
 
@@ -566,6 +616,42 @@ async function handleCommand(command, payload) {
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return acted;
       return valid[0] || { acted: false, message: 'Elemen target tidak ditemukan.' };
+    }
+
+    case 'show_som_badges': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'tampilkan nomor elemen');
+      const durationMs = Math.max(2500, Math.min(15000, Number(payload.durationMs || 7000)));
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedShowSomBadges,
+        args: [{ durationMs, maxCount: Number(payload.maxCount || 24) }]
+      });
+      return res?.[0]?.result || { count: 0, items: [], message: 'Tidak ada elemen yang bisa diberi nomor.' };
+    }
+
+    case 'click_som_badge': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'klik elemen bernomor');
+      const num = Number(payload.number ?? payload.index);
+      if (!Number.isFinite(num) || num < 1) throw new Error('Nomor elemen tidak valid.');
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedClickSomBadge,
+        args: [Math.round(num)]
+      });
+      return res?.[0]?.result || { acted: false, message: `Nomor ${num} tidak ketemu.` };
+    }
+
+    case 'set_media_guardian': {
+      const enabled = payload?.enabled !== false;
+      await chrome.storage.local.set({ mediaGuardianEnabled: enabled });
+      if (enabled) {
+        await injectMediaGuardianOnActiveTab();
+      } else {
+        await disableMediaGuardianOnActiveTab();
+      }
+      return { enabled, message: enabled ? 'Auto-Pilot Media Guardian aktif (auto skip ad/intro 0-token).' : 'Auto-Pilot Media Guardian dimatikan.' };
     }
 
     case 'dom_action': {
@@ -737,8 +823,13 @@ function injectedAutoScroll(payload) {
 function injectedScrollContainer(payload) {
   const isTopFrame = window === window.top;
   const rawQuery = String(payload?.query || payload?.target || '').trim().toLowerCase();
-  const dir = String(payload?.direction || 'down').trim().toLowerCase();
+  const rawDir = String(payload?.direction || 'down').trim().toLowerCase();
+  const dir = rawDir === 'next' || rawDir === 'kanan' || rawDir === 'forward'
+    ? 'right'
+    : (rawDir === 'prev' || rawDir === 'previous' || rawDir === 'kiri' || rawDir === 'back' ? 'left' : rawDir);
   const explicitAmount = Number(payload?.amount);
+  const vw = window.innerWidth || 1600;
+  const vh = window.innerHeight || 900;
 
   const flashHighlight = (el) => {
     if (!el || !el.getBoundingClientRect) return;
@@ -751,8 +842,8 @@ function injectedScrollContainer(payload) {
         position: 'fixed',
         left: `${Math.max(0, r.left)}px`,
         top: `${Math.max(0, r.top)}px`,
-        width: `${Math.min(window.innerWidth, Math.max(8, r.width))}px`,
-        height: `${Math.min(window.innerHeight, Math.max(8, r.height))}px`,
+        width: `${Math.min(vw, Math.max(8, r.width))}px`,
+        height: `${Math.min(vh, Math.max(8, r.height))}px`,
         border: '2px solid #10B981',
         borderRadius: '10px',
         boxShadow: '0 0 0 3px rgba(16, 185, 129, 0.22)',
@@ -768,43 +859,63 @@ function injectedScrollContainer(payload) {
     } catch (_) {}
   };
 
-  const queryAllDeep = (selector) => {
+  const walkElements = () => {
     const out = [];
-    const visit = (root) => {
-      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
-      try {
-        for (const el of root.querySelectorAll('*')) {
-          if (el.shadowRoot) visit(el.shadowRoot);
-        }
-      } catch (_) {}
-    };
-    visit(document);
+    const stack = [document.body || document.documentElement].filter(Boolean);
+    while (stack.length > 0 && out.length < 3500) {
+      const node = stack.pop();
+      if (!node || node.nodeType !== 1) continue;
+      out.push(node);
+      if (node.shadowRoot) {
+        for (const ch of node.shadowRoot.children) stack.push(ch);
+      }
+      for (let i = node.children.length - 1; i >= 0; i--) {
+        stack.push(node.children[i]);
+      }
+    }
     return out;
   };
 
   const isHorizontal = dir === 'left' || dir === 'right';
-  const isVisible = (el) => {
+  const isRenderable = (el) => {
     if (!el || el === document.body || el === document.documentElement) return false;
     const r = el.getBoundingClientRect();
-    if (r.width < 80 || r.height < 80) return false;
-    if (r.bottom <= 0 || r.top >= (window.innerHeight || 900) || r.right <= 0 || r.left >= (window.innerWidth || 1600)) {
-      return false;
-    }
+    if (r.width < 80 || r.height < 60) return false;
     const st = getComputedStyle(el);
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  // Climbing ancestor heading lookup (up to 4 ancestor levels) for "Trending Now", "Latest Movies", etc.
+  const findAncestorHeading = (el) => {
+    let cur = el;
+    for (let depth = 0; depth < 4 && cur && cur !== document.body; depth++) {
+      const ownHeading = cur.querySelector?.(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > header h2, :scope > header h3, :scope > [class*="title" i], :scope > [class*="heading" i], :scope > [class*="header" i]');
+      if (ownHeading && ownHeading !== el && !el.contains(ownHeading)) {
+        const t = (ownHeading.innerText || ownHeading.textContent || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length <= 72) return t;
+      }
+      let prev = cur.previousElementSibling;
+      for (let sib = 0; sib < 2 && prev; sib++) {
+        const h = prev.matches?.('h1,h2,h3,h4') ? prev : prev.querySelector?.('h1,h2,h3,h4,[class*="title" i]');
+        const t = ((h || prev).innerText || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length >= 2 && t.length <= 72) return t;
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
   };
 
   const describeContainer = (el) => {
     const aria = el.getAttribute('aria-label') || '';
     const id = el.id || '';
     const cls = typeof el.className === 'string' ? el.className : '';
-    const heading = el.querySelector('h1, h2, h3, h4, [class*="header"], [class*="title"]')?.innerText || '';
-    const prevHeading = el.previousElementSibling?.innerText || '';
+    const heading = findAncestorHeading(el) || el.querySelector?.('h1, h2, h3, h4')?.innerText || '';
     const sample = (el.innerText || '').slice(0, 220);
-    const label = (aria || heading || prevHeading || id || cls.split(/\s+/)[0] || el.tagName.toLowerCase())
+    const label = (aria || heading || id || cls.split(/\s+/)[0] || el.tagName.toLowerCase())
       .replace(/\s+/g, ' ').trim().slice(0, 64);
-    const haystack = `${aria} ${id} ${cls} ${heading} ${prevHeading} ${sample}`.toLowerCase();
-    return { label, haystack };
+    const haystack = `${aria} ${id} ${cls} ${heading} ${sample}`.toLowerCase();
+    return { label, haystack, heading };
   };
 
   const querySynonyms = (q) => {
@@ -814,67 +925,184 @@ function injectedScrollContainer(payload) {
     if (q.includes('episode') || q.includes('ep')) extra.push('episode', 'episodes', 'ep ', 'eps', 'daftar episode', 'season');
     if (q.includes('komentar') || q.includes('comment')) extra.push('comment', 'comments', 'komentar', 'reply', 'balas');
     if (q.includes('chat')) extra.push('chat', 'message', 'pesan', 'live chat');
+    if (q.includes('trending') || q.includes('populer') || q.includes('popular')) extra.push('trending', 'popular', 'populer', 'hot', 'featured', 'top');
     if (q.includes('sidebar') || q.includes('samping') || q.includes('playlist')) extra.push('sidebar', 'playlist', 'list', 'queue', 'aside');
     return Array.from(new Set([...tokens, ...extra]));
   };
 
+  const findCarouselArrow = (container, wantRight) => {
+    const scope = container.parentElement || container;
+    const selectors = wantRight
+      ? [
+          '.owl-next', '.swiper-button-next', '.slick-next', '.handleNext',
+          'button[aria-label*="next" i]', 'button[aria-label*="right" i]', 'button[aria-label*="kanan" i]',
+          '[class*="next" i][role="button"]', 'button[class*="next" i]', '[class*="arrow-right" i]', '[class*="chevron-right" i]'
+        ]
+      : [
+          '.owl-prev', '.swiper-button-prev', '.slick-prev', '.handlePrev',
+          'button[aria-label*="prev" i]', 'button[aria-label*="left" i]', 'button[aria-label*="kiri" i]',
+          '[class*="prev" i][role="button"]', 'button[class*="prev" i]', '[class*="arrow-left" i]', '[class*="chevron-left" i]'
+        ];
+    for (const root of [container, scope, scope?.parentElement].filter(Boolean)) {
+      for (const sel of selectors) {
+        const btn = root.querySelector?.(sel);
+        if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+        const r = btn.getBoundingClientRect();
+        const st = getComputedStyle(btn);
+        if (r.width >= 10 && r.height >= 10 && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity || '1') > 0.05) {
+          return btn;
+        }
+      }
+    }
+    return null;
+  };
+
+  const isTransformCarousel = (el, st) => {
+    const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+    if (/owl-carousel|owl-stage-outer|swiper|slick-slider|slick-list|embla|lolomorow|slider|carousel/.test(cls)) {
+      return true;
+    }
+    if (st.overflowX === 'hidden') {
+      const inner = el.querySelector?.('.owl-stage, .swiper-wrapper, .slick-track, [style*="translate3d"], [style*="translateX"]');
+      if (inner) return true;
+      if (el.children.length >= 4 && el.scrollWidth > el.clientWidth + 40) return true;
+    }
+    return false;
+  };
+
   const terms = querySynonyms(rawQuery);
   const candidates = [];
-  for (const el of queryAllDeep('div, section, aside, ul, ol, main, nav, [role="list"], [role="listbox"], [role="region"]')) {
-    if (!isVisible(el)) continue;
+  const allNodes = walkElements();
+
+  for (const el of allNodes) {
+    const tag = el.tagName.toLowerCase();
+    const role = el.getAttribute('role') || '';
+    if (!['div', 'section', 'aside', 'ul', 'ol', 'main', 'nav'].includes(tag) && !['list', 'listbox', 'region'].includes(role)) {
+      continue;
+    }
+    if (!isRenderable(el)) continue;
     const st = getComputedStyle(el);
+    let carouselKind = 'native';
+
     if (isHorizontal) {
-      if (!['auto', 'scroll', 'overlay'].includes(st.overflowX)) continue;
-      if (el.scrollWidth <= el.clientWidth + 12) continue;
+      const nativeScroll = ['auto', 'scroll', 'overlay'].includes(st.overflowX) && el.scrollWidth > el.clientWidth + 12;
+      const transformCarousel = isTransformCarousel(el, st);
+      if (!nativeScroll && !transformCarousel) continue;
+      carouselKind = nativeScroll ? 'native' : 'transform';
     } else {
       if (!['auto', 'scroll', 'overlay'].includes(st.overflowY)) continue;
       if (el.scrollHeight <= el.clientHeight + 12) continue;
     }
+
     const r = el.getBoundingClientRect();
-    const { label, haystack } = describeContainer(el);
-    let score = 0;
+    const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+    if (!inViewport && !rawQuery) continue;
+
+    const { label, haystack, heading } = describeContainer(el);
+    let score = inViewport ? 12 : 0;
     if (terms.length > 0) {
       for (const t of terms) {
-        if (haystack.includes(t)) score += 30;
+        if (haystack.includes(t)) score += 32;
+        if (heading && heading.toLowerCase().includes(t)) score += 45;
       }
-      if (label.toLowerCase().includes(rawQuery)) score += 50;
+      if (label.toLowerCase().includes(rawQuery)) score += 55;
     } else {
-      // No explicit query: prefer episode/comment/list inner scroll boxes, then largest inner scroll area
-      if (/episode|comment|komentar|playlist|chat|list/i.test(haystack)) score += 25;
-      score += Math.min(40, (r.width * r.height) / 15000);
+      if (isHorizontal && carouselKind === 'transform') score += 28;
+      if (/episode|comment|komentar|playlist|chat|trending|popular|carousel|slider/i.test(haystack)) score += 25;
+      score += Math.min(35, (r.width * r.height) / 16000);
     }
-    // Prefer tighter inner scroll containers over full-viewport wrappers when scores tie
     const overflowRatio = isHorizontal
-      ? (el.scrollWidth - el.clientWidth)
-      : (el.scrollHeight - el.clientHeight);
+      ? Math.max(0, el.scrollWidth - el.clientWidth)
+      : Math.max(0, el.scrollHeight - el.clientHeight);
     score += Math.min(15, overflowRatio / 120);
-    candidates.push({ el, label, score, rect: r });
+    candidates.push({ el, label, score, rect: r, carouselKind, inViewport });
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const chosen = (rawQuery && candidates.length > 0 && candidates[0].score > 15)
+  const chosen = (rawQuery && candidates.length > 0 && candidates[0].score > 20)
     ? candidates[0]
     : (!rawQuery && candidates.length > 0 ? candidates[0] : null);
 
   if (chosen) {
     const el = chosen.el;
+    if (!chosen.inViewport) {
+      try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+    }
+
     const step = Number.isFinite(explicitAmount) && explicitAmount > 0
       ? Math.max(40, Math.min(3000, Math.round(explicitAmount)))
-      : Math.max(180, Math.round((isHorizontal ? el.clientWidth : el.clientHeight) * 0.72));
+      : Math.max(200, Math.round((isHorizontal ? el.clientWidth : el.clientHeight) * 0.72));
 
-    if (dir === 'top') {
-      el.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (dir === 'bottom') {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    } else if (dir === 'up') {
-      el.scrollBy({ top: -step, behavior: 'smooth' });
-    } else if (dir === 'left') {
-      el.scrollBy({ left: -step, behavior: 'smooth' });
-    } else if (dir === 'right') {
-      el.scrollBy({ left: step, behavior: 'smooth' });
-    } else {
-      el.scrollBy({ top: step, behavior: 'smooth' });
+    if (isHorizontal) {
+      const wantRight = dir === 'right';
+      // 1. Cascade Step 1: Click carousel next/prev arrow button if present
+      const arrow = findCarouselArrow(el, wantRight);
+      if (arrow) {
+        flashHighlight(arrow);
+        arrow.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        arrow.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        arrow.click();
+        window.__coredeckSnapshotStale = true;
+        return {
+          acted: true,
+          priority: 22,
+          method: 'arrow_click',
+          containerLabel: chosen.label,
+          direction: dir,
+          message: `Geser carousel "${chosen.label}" ke ${wantRight ? 'kanan (berikutnya)' : 'kiri (sebelumnya)'}.`
+        };
+      }
+
+      // 2. Cascade Step 2: Native scrollBy + verify scrollLeft actually changed
+      const beforeLeft = el.scrollLeft;
+      el.scrollBy({ left: wantRight ? step : -step, behavior: 'instant' });
+      const afterLeft = el.scrollLeft;
+      if (Math.abs(afterLeft - beforeLeft) >= 10) {
+        flashHighlight(el);
+        window.__coredeckSnapshotStale = true;
+        return {
+          acted: true,
+          priority: 18,
+          method: 'native_scroll',
+          containerLabel: chosen.label,
+          direction: dir,
+          scrollLeft: Math.round(afterLeft),
+          message: `Geser "${chosen.label}" ke ${wantRight ? 'kanan' : 'kiri'}.`
+        };
+      }
+
+      // 3. Cascade Step 3: Transform / drag-only carousel -> return normalized drag coordinates for Agent SendInput drag_mouse!
+      const r = el.getBoundingClientRect();
+      const startNx = wantRight
+        ? Math.min(0.92, (r.left + r.width * 0.78) / vw)
+        : Math.max(0.08, (r.left + r.width * 0.22) / vw);
+      const endNx = wantRight
+        ? Math.max(0.08, (r.left + r.width * 0.20) / vw)
+        : Math.min(0.92, (r.left + r.width * 0.80) / vw);
+      const cy = Math.max(0.08, Math.min(0.92, (r.top + r.height * 0.52) / vh));
+      flashHighlight(el);
+      return {
+        acted: false,
+        needsDrag: true,
+        priority: 16,
+        containerLabel: chosen.label,
+        direction: dir,
+        drag: {
+          startX: Number(startNx.toFixed(4)),
+          startY: Number(cy.toFixed(4)),
+          endX: Number(endNx.toFixed(4)),
+          endY: Number(cy.toFixed(4))
+        },
+        message: `Carousel "${chosen.label}" perlu drag mouse.`
+      };
     }
+
+    if (dir === 'top') el.scrollTo({ top: 0, behavior: 'smooth' });
+    else if (dir === 'bottom') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    else if (dir === 'up') el.scrollBy({ top: -step, behavior: 'smooth' });
+    else el.scrollBy({ top: step, behavior: 'smooth' });
     flashHighlight(el);
     window.__coredeckSnapshotStale = true;
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -890,11 +1118,10 @@ function injectedScrollContainer(payload) {
     };
   }
 
-  // Fallback to top-frame window scroll only when no matching inner container exists
   if (isTopFrame) {
     const step = Number.isFinite(explicitAmount) && explicitAmount > 0
       ? Math.max(40, Math.min(3000, Math.round(explicitAmount)))
-      : Math.round((window.innerHeight || 800) * 0.72);
+      : Math.round(vh * 0.72);
     if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
     else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
     else if (dir === 'up') window.scrollBy({ top: -step, behavior: 'smooth' });
@@ -907,7 +1134,7 @@ function injectedScrollContainer(payload) {
       priority: 4,
       containerLabel: 'page',
       scrollTop: Math.round(window.scrollY || 0),
-      maxScrollTop: Math.max(0, (document.documentElement.scrollHeight || 0) - (window.innerHeight || 0)),
+      maxScrollTop: Math.max(0, (document.documentElement.scrollHeight || 0) - vh),
       atTop: (window.scrollY || 0) <= 2,
       atBottom: false,
       message: `Scroll halaman ke ${dir}.`
@@ -920,7 +1147,7 @@ function injectedScrollContainer(payload) {
 function injectedGetPageSnapshot() {
   const isTopFrame = window === window.top;
 
-  // Idempotent MutationObserver auto-invalidate (marks snapshot stale on episode switch / modal / SPA route change)
+  // Omni-Eye v3: Scoped MutationObserver (childList ONLY — zero style/class progress-bar thrashing!) + SPA Navigation API
   if (!window.__coredeckObserverInstalled) {
     window.__coredeckObserverInstalled = true;
     window.__coredeckDomVersion = 1;
@@ -933,7 +1160,7 @@ function injectedGetPageSnapshot() {
         pendingBump = null;
         window.__coredeckDomVersion = (window.__coredeckDomVersion || 1) + 1;
         window.__coredeckRefsStale = true;
-      }, 150);
+      }, 220);
     };
     try {
       const target = document.body || document.documentElement;
@@ -941,29 +1168,29 @@ function injectedGetPageSnapshot() {
         const obs = new MutationObserver((mutations) => {
           for (const m of mutations) {
             if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-              // Ignore our own emerald flash box
               const onlyFlash = Array.from(m.addedNodes).concat(Array.from(m.removedNodes))
                 .every((n) => n?.nodeType === 1 && n.getAttribute?.('data-coredeck-flash') === '1');
               if (!onlyFlash) {
                 markStale();
                 return;
               }
-            } else if (m.type === 'attributes') {
-              markStale();
-              return;
             }
           }
         });
-        obs.observe(target, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['src', 'class', 'style', 'hidden', 'aria-hidden', 'open', 'data-episode', 'data-state']
-        });
+        obs.observe(target, { childList: true, subtree: true });
         window.__coredeckMutationObserver = obs;
       }
       window.addEventListener('popstate', markStale, { passive: true });
       window.addEventListener('hashchange', markStale, { passive: true });
+      if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+        window.navigation.addEventListener('navigatesuccess', markStale);
+      } else if (!history.__coredeckHooked) {
+        history.__coredeckHooked = true;
+        const origPush = history.pushState.bind(history);
+        const origReplace = history.replaceState.bind(history);
+        history.pushState = function (...a) { const r = origPush(...a); markStale(); return r; };
+        history.replaceState = function (...a) { const r = origReplace(...a); markStale(); return r; };
+      }
     } catch (_) {}
   }
 
@@ -976,19 +1203,60 @@ function injectedGetPageSnapshot() {
   window.__coredeckSnapshotStale = false;
   window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
 
-  const queryAllDeep = (selector) => {
-    const out = [];
-    const visit = (root) => {
-      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
-      try {
-        for (const el of root.querySelectorAll('*')) {
-          if (el.shadowRoot) visit(el.shadowRoot);
-        }
-      } catch (_) {}
-    };
-    visit(document);
-    return out;
+  const vh = window.innerHeight || 900;
+  const vw = window.innerWidth || 1600;
+
+  // Single-pass Shadow DOM walker (collects all relevant elements in 1 traversal!)
+  const allVideos = [];
+  const allIframes = [];
+  const allInteractive = [];
+  const allScrollables = [];
+  const allHeadings = [];
+
+  const getShadow = (el) => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === 'function') {
+        return chrome.dom.openOrClosedShadowRoot(el) || el.shadowRoot;
+      }
+    } catch (_) {}
+    return el.shadowRoot || null;
   };
+
+  const stack = [document.body || document.documentElement].filter(Boolean);
+  let visited = 0;
+  while (stack.length > 0 && visited < 4200) {
+    const el = stack.pop();
+    if (!el || el.nodeType !== 1) continue;
+    visited++;
+
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'svg') continue;
+
+    if (tag === 'video') allVideos.push(el);
+    else if (tag === 'iframe') allIframes.push(el);
+    else if (tag === 'h1' || tag === 'h2' || tag === 'h3') allHeadings.push(el);
+
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    if (
+      tag === 'button' || tag === 'a' || tag === 'input' || tag === 'select' || tag === 'textarea' ||
+      tag === 'media-play-button' || tag === 'media-gesture' ||
+      ['button', 'tab', 'menuitem', 'option', 'switch', 'checkbox', 'radio', 'slider', 'combobox', 'searchbox'].includes(role) ||
+      el.hasAttribute('contenteditable')
+    ) {
+      allInteractive.push(el);
+    } else if (isTopFrame && ['div', 'section', 'aside', 'ul', 'ol', 'main', 'nav'].includes(tag)) {
+      allScrollables.push(el);
+    }
+
+    const sr = getShadow(el);
+    if (sr && sr.children) {
+      for (let i = sr.children.length - 1; i >= 0; i--) stack.push(sr.children[i]);
+    }
+    if (el.children) {
+      for (let i = el.children.length - 1; i >= 0; i--) stack.push(el.children[i]);
+    }
+  }
+
   const isVisible = (el) => {
     if (!el) return false;
     const r = el.getBoundingClientRect();
@@ -997,11 +1265,8 @@ function injectedGetPageSnapshot() {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
   };
 
-  const vh = window.innerHeight || 900;
-  const vw = window.innerWidth || 1600;
-
   // 1. Player detection: <video> + lazy/embed <iframe> + fake poster/overlay Play button
-  const vids = queryAllDeep('video').filter((v) => {
+  const vids = allVideos.filter((v) => {
     const r = v.getBoundingClientRect();
     return r.width > 40 && r.height > 40;
   });
@@ -1016,10 +1281,9 @@ function injectedGetPageSnapshot() {
     if (aPlay !== bPlay) return bPlay - aPlay;
     return (rb.width * rb.height) - (ra.width * ra.height);
   });
-  const bestVid = vids[0] || queryAllDeep('video')[0] || null;
+  const bestVid = vids[0] || allVideos[0] || null;
 
-  // Detect player / embed <iframe> (Miruro TV, HiAnime, JWPlayer, VidPlay, MegaCloud, etc.)
-  const playerIframes = queryAllDeep('iframe').filter((f) => {
+  const playerIframes = allIframes.filter((f) => {
     if (!isVisible(f)) return false;
     const r = f.getBoundingClientRect();
     return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < vh;
@@ -1027,7 +1291,7 @@ function injectedGetPageSnapshot() {
     const scoreFrame = (f) => {
       const src = `${f.src || ''} ${f.id || ''} ${f.className || ''} ${f.title || ''}`.toLowerCase();
       let s = 0;
-      if (/embed|player|stream|vid|mega|cloud|bunny|kwik|miruro|anime|video|jw|plyr|art|watch/.test(src)) s += 50;
+      if (/embed|player|stream|vid|mega|cloud|bunny|kwik|miruro|anime|video|jw|plyr|art|watch|shaka|clappr/.test(src)) s += 50;
       if (f.allowFullscreen || (f.getAttribute('allow') || '').includes('fullscreen')) s += 20;
       const r = f.getBoundingClientRect();
       return s + (r.width * r.height) / 10000;
@@ -1036,14 +1300,16 @@ function injectedGetPageSnapshot() {
   });
   const bestIframe = playerIframes[0] || null;
 
-  // Detect center overlay / poster Play button (fake player before click)
   const overlaySelectors = [
+    'media-play-button',
     '.vjs-big-play-button',
     '.plyr__control--overlaid',
+    '.shaka-play-button',
     '.art-state',
     '.jw-display-icon-container',
     '.jw-icon-display',
     '.dplayer-play-icon',
+    '.player-poster',
     'button.ytp-large-play-button',
     '[class*="play-overlay" i]',
     '[class*="play-btn" i]',
@@ -1055,15 +1321,14 @@ function injectedGetPageSnapshot() {
   ];
   let playOverlayEl = null;
   for (const sel of overlaySelectors) {
-    const found = queryAllDeep(sel).find((el) => {
-      if (!isVisible(el)) return false;
-      const r = el.getBoundingClientRect();
-      return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    });
-    if (found) {
-      playOverlayEl = found;
-      break;
-    }
+    try {
+      const found = Array.from(document.querySelectorAll(sel)).find((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+      });
+      if (found) { playOverlayEl = found; break; }
+    } catch (_) {}
   }
   let playOverlayRef = null;
   if (playOverlayEl) {
@@ -1087,6 +1352,15 @@ function injectedGetPageSnapshot() {
     rect: null
   };
 
+  const toNormRect = (r) => ({
+    x: Math.round(r.left),
+    y: Math.round(r.top),
+    w: Math.round(r.width),
+    h: Math.round(r.height),
+    nx: Number(((r.left + r.width / 2) / vw).toFixed(4)),
+    ny: Number(((r.top + r.height / 2) / vh).toFixed(4))
+  });
+
   if (bestVid) {
     const vr = bestVid.getBoundingClientRect();
     player = {
@@ -1102,7 +1376,7 @@ function injectedGetPageSnapshot() {
       iframeSrc: bestIframe?.src || null,
       hasPlayOverlay: !!playOverlayEl,
       playOverlayRef,
-      rect: { x: Math.round(vr.left), y: Math.round(vr.top), w: Math.round(vr.width), h: Math.round(vr.height) }
+      rect: toNormRect(vr)
     };
   } else if (bestIframe) {
     const fr = bestIframe.getBoundingClientRect();
@@ -1119,7 +1393,7 @@ function injectedGetPageSnapshot() {
       iframeSrc: bestIframe.src || '',
       hasPlayOverlay: !!playOverlayEl,
       playOverlayRef,
-      rect: { x: Math.round(fr.left), y: Math.round(fr.top), w: Math.round(fr.width), h: Math.round(fr.height) }
+      rect: toNormRect(fr)
     };
   } else if (playOverlayEl) {
     const pr = playOverlayEl.getBoundingClientRect();
@@ -1136,28 +1410,31 @@ function injectedGetPageSnapshot() {
       iframeSrc: null,
       hasPlayOverlay: true,
       playOverlayRef,
-      rect: { x: Math.round(pr.left), y: Math.round(pr.top), w: Math.round(pr.width), h: Math.round(pr.height) }
+      rect: toNormRect(pr)
     };
   }
 
   let containers = [];
   let videos = [];
   let controls = [];
+  let sections = [];
+  let pageType = 'generic';
+  let summary = '';
 
   if (isTopFrame) {
-    // 2. Scrollable inner containers (episode lists, comments, sidebars)
-    const scrollEls = queryAllDeep('div, section, aside, ul, ol, main, [role="list"], [role="listbox"]')
-      .filter((el) => {
-        if (!isVisible(el) || el === document.body || el === document.documentElement) return false;
-        const st = getComputedStyle(el);
-        if (!['auto', 'scroll', 'overlay'].includes(st.overflowY)) return false;
-        const r = el.getBoundingClientRect();
-        return r.width >= 100 && r.height >= 100 && el.scrollHeight > el.clientHeight + 16 && r.bottom > 0 && r.top < vh;
-      });
-    for (const el of scrollEls) {
+    // 2. Scrollable containers (vertical lists + horizontal carousels)
+    for (const el of allScrollables) {
       if (containers.length >= 8) break;
+      if (!isVisible(el) || el === document.body || el === document.documentElement) continue;
+      const st = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (r.width < 100 || r.height < 80 || r.bottom <= 0 || r.top >= vh) continue;
+      const vertScroll = ['auto', 'scroll', 'overlay'].includes(st.overflowY) && el.scrollHeight > el.clientHeight + 16;
+      const horizScroll = (['auto', 'scroll', 'overlay'].includes(st.overflowX) && el.scrollWidth > el.clientWidth + 16) ||
+        /owl-carousel|swiper|slick-slider|lolomorow|carousel/i.test(String(el.className || ''));
+      if (!vertScroll && !horizScroll) continue;
       const aria = el.getAttribute('aria-label') || '';
-      const heading = el.querySelector('h1, h2, h3, h4')?.innerText || el.previousElementSibling?.innerText || '';
+      const heading = el.querySelector?.('h1, h2, h3, h4')?.innerText || el.previousElementSibling?.innerText || '';
       const label = (aria || heading || el.id || (typeof el.className === 'string' ? el.className.split(/\s+/)[0] : '') || 'container')
         .replace(/\s+/g, ' ').trim().slice(0, 48);
       const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -1166,6 +1443,7 @@ function injectedGetPageSnapshot() {
       containers.push({
         index: containers.length + 1,
         label,
+        axis: horizScroll && !vertScroll ? 'horizontal' : 'vertical',
         role: el.getAttribute('role') || el.tagName.toLowerCase(),
         scrollTop: Math.round(el.scrollTop),
         maxScrollTop: Math.round(maxScrollTop),
@@ -1176,42 +1454,34 @@ function injectedGetPageSnapshot() {
     }
 
     // 3. Compact visible video / episode items
-    const epOrVidLinks = queryAllDeep(
-      'a[href*="/watch"], a[href*="/episode"], a[href*="/ep"], a[href*="/video/"], [class*="episode" i] a, [class*="episode" i] button, ytd-rich-item-renderer a#video-title-link, ytd-compact-video-renderer a#video-title'
-    ).filter((el) => {
-      if (!isVisible(el)) return false;
-      const r = el.getBoundingClientRect();
-      return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    });
     const seenVid = new Set();
-    for (const el of epOrVidLinks) {
+    for (const el of allInteractive) {
       if (videos.length >= 12) break;
+      const href = el.href || '';
+      const cls = typeof el.className === 'string' ? el.className : '';
+      const isVidOrEp = /\/watch|\/episode|\/ep[/-]|\/video\/|\/movie\/|\/tv\//i.test(href) ||
+        /episode|video-title/i.test(cls);
+      if (!isVidOrEp || !isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
       const title = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || '')
         .replace(/\s+/g, ' ').trim().slice(0, 72);
       if (!title) continue;
-      const key = `${el.href || ''}|${title.toLowerCase()}`;
+      const key = `${href}|${title.toLowerCase()}`;
       if (seenVid.has(key)) continue;
       seenVid.add(key);
       const refId = `vid_${videos.length + 1}`;
       window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
-      videos.push({
-        index: videos.length + 1,
-        title,
-        clickRef: refId
-      });
+      videos.push({ index: videos.length + 1, title, clickRef: refId });
     }
 
-    // 4. Primary interactive controls
+    // 4. Viewport-priority ranked interactive controls (player/skip-ad/search/episode/carousel ABOVE navbar!)
+    const scoredControls = [];
     const seenCtrl = new Set();
-    const candidates = queryAllDeep('input[type="search"], [role="searchbox"], input[type="text"], button, [role="button"], a[href]')
-      .filter((el) => {
-        if (!isVisible(el)) return false;
-        const r = el.getBoundingClientRect();
-        return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-      });
-
-    for (const el of candidates) {
-      if (controls.length >= 12) break;
+    for (const el of allInteractive) {
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
       const tag = el.tagName.toLowerCase();
       const role = el.getAttribute('role') || (tag === 'input' ? (el.type || 'input') : tag);
       const label = (
@@ -1226,22 +1496,82 @@ function injectedGetPageSnapshot() {
       if (seenCtrl.has(key)) continue;
       seenCtrl.add(key);
 
+      const lower = label.toLowerCase();
+      const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+      const inNavHeader = !!el.closest?.('header, nav, [role="navigation"]');
+      let score = 10;
+      if (/skip\s*(ad|iklan|intro|op|recap)|lewati\s*iklan/.test(lower) || /ytp-skip-ad|ytp-ad-skip/.test(cls)) score += 100;
+      else if (/play|pause|fullscreen|mute|unmute|theater|sub|dub|quality|server|episode|next\s*ep|prev\s*ep/.test(lower) || /ytp-|plyr|vjs-|art-|jw-|shaka|media-play/.test(cls)) score += 75;
+      else if (tag === 'input' || role === 'searchbox' || /search|cari/.test(lower)) score += 60;
+      else if (/owl-next|owl-prev|swiper-button|slick-next|slick-prev/.test(cls)) score += 55;
+      else if (tag === 'button' || role === 'button' || role === 'tab') score += 30;
+      if (r.top >= vh * 0.14 && r.bottom <= vh * 0.90) score += 22; // Center viewport bonus
+      if (inNavHeader) score -= 28; // Demote generic top-navbar links!
+
+      scoredControls.push({ el, role, label, tag, score, rect: toNormRect(r) });
+    }
+    scoredControls.sort((a, b) => b.score - a.score);
+    for (const item of scoredControls.slice(0, 20)) {
       const refId = `act_${controls.length + 1}`;
-      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
       controls.push({
         index: controls.length + 1,
-        role,
-        label,
-        tag,
+        role: item.role,
+        label: item.label,
+        tag: item.tag,
+        nx: item.rect.nx,
+        ny: item.rect.ny,
         clickRef: refId
       });
     }
+
+    // 5. Compact Semantic Page Digest (pageType + sections + ~250-char anti-dump summary)
+    const hrefLower = location.href.toLowerCase();
+    for (const h of allHeadings) {
+      if (sections.length >= 6) break;
+      if (!isVisible(h)) continue;
+      const label = (h.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+      if (!label || label.length < 2) continue;
+      const parentSec = h.closest?.('section, [class*="row" i], [class*="module" i], [class*="list" i], [class*="carousel" i]') || h.parentElement;
+      const cards = parentSec ? Array.from(parentSec.querySelectorAll('a[title], a[href*="/movie"], a[href*="/tv"], a[href*="/watch"], a[href*="/anime"], h3, h4')) : [];
+      const sample = [];
+      const seenT = new Set();
+      for (const c of cards) {
+        if (sample.length >= 4) break;
+        const t = (c.getAttribute('title') || c.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 42);
+        if (!t || t === label || seenT.has(t.toLowerCase())) continue;
+        seenT.add(t.toLowerCase());
+        sample.push(t);
+      }
+      if (sample.length > 0 || sections.length < 3) {
+        sections.push({ label, count: Math.max(sample.length, cards.length), sample });
+      }
+    }
+
+    if (player.found || /\/watch|\/episode|\/play/.test(hrefLower)) pageType = 'watch';
+    else if (/[?&](q|query|search_query|s)=|\/search/.test(hrefLower)) pageType = 'search';
+    else if (sections.length >= 2 || videos.length >= 4) pageType = 'catalog';
+    else if (document.querySelector('article, #mw-content-text')) pageType = 'article';
+    else if (/x\.com|twitter\.com|reddit\.com|instagram\.com|tiktok\.com|discord\.com/.test(hrefLower)) pageType = 'social';
+
+    const host = location.hostname.replace(/^www\./, '');
+    const cleanTitle = (document.title || host).replace(/\s+/g, ' ').trim().slice(0, 80);
+    const secPreview = sections.slice(0, 2).map((s) =>
+      s.sample.length > 0 ? `${s.label} (${s.sample.slice(0, 2).join(', ')})` : s.label
+    ).join('; ');
+    const playerNote = player.found
+      ? (player.playing ? 'video lagi play' : (player.kind === 'iframe' ? 'player iframe siap' : 'video lagi pause'))
+      : '';
+    summary = [cleanTitle, playerNote, secPreview].filter(Boolean).join(' · ').slice(0, 250);
   }
 
   return {
     isTopFrame,
     url: location.href,
     title: document.title || '',
+    pageType,
+    summary,
+    sections,
     domVersion,
     wasStale,
     player,
@@ -1580,29 +1910,42 @@ function injectedReadVideoInfo() {
 function injectedReadPageText(maxChars) {
   const title = document.title || '';
   const url = location.href;
-  const root = document.querySelector('#mw-content-text, article, main, [role="main"]') || document.body;
+  // Omni-Eye v3: Prioritize <main> / [role="main"] ABOVE <article> so catalog sites like IDLIX
+  // never grab just the first movie card <article>, and read live visible DOM text directly!
+  const root = document.querySelector('#mw-content-text, main, [role="main"]') ||
+    document.querySelector('article') ||
+    document.body;
   if (!root) return { title, url, text: '', charCount: 0 };
 
-  const clone = root.cloneNode(true);
-  const removeSelectors = [
-    'script', 'style', 'noscript', 'svg', 'canvas', 'iframe',
-    'nav', 'header', 'footer', 'aside',
-    '.mw-editsection', '.navbox', '.vertical-navbox', '.reflist',
-    '[aria-hidden="true"]', '[hidden]'
-  ];
-  try {
-    for (const junk of clone.querySelectorAll(removeSelectors.join(','))) {
-      junk.remove();
+  const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'CANVAS', 'IFRAME', 'NAV', 'HEADER', 'FOOTER', 'ASIDE']);
+  const chunks = [];
+  let total = 0;
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const val = node.nodeValue;
+      if (!val || !val.trim()) return NodeFilter.FILTER_REJECT;
+      let cur = node.parentElement;
+      while (cur && cur !== root) {
+        if (skipTags.has(cur.tagName)) return NodeFilter.FILTER_REJECT;
+        if (cur.hasAttribute('hidden') || cur.getAttribute('aria-hidden') === 'true') return NodeFilter.FILTER_REJECT;
+        const st = getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
+        cur = cur.parentElement;
+      }
+      return NodeFilter.FILTER_ACCEPT;
     }
-  } catch (_) {}
+  });
 
-  const raw = (clone.innerText || clone.textContent || '')
-    .replace(/\r/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  let n;
+  while ((n = walker.nextNode()) && total < maxChars + 200) {
+    const cleaned = n.nodeValue.replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    chunks.push(cleaned);
+    total += cleaned.length + 1;
+  }
 
-  const text = raw.slice(0, maxChars);
+  const text = chunks.join(' ').replace(/\s{2,}/g, ' ').trim().slice(0, maxChars);
   return { title, url, text, charCount: text.length };
 }
 
@@ -1747,9 +2090,13 @@ function injectedSearchOnPage(payload) {
   };
 }
 
-function injectedPlayerControl(payload) {
+async function injectedPlayerControl(payload) {
   const rawAction = String(payload?.control || payload?.action || '').trim().toLowerCase();
   const isTopFrame = window === window.top;
+  const vw = window.innerWidth || 1600;
+  const vh = window.innerHeight || 900;
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const flashClickHighlight = (el) => {
     if (!el || !el.getBoundingClientRect) return;
@@ -1801,9 +2148,36 @@ function injectedPlayerControl(payload) {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
   };
 
+  const toNormCenter = (el) => {
+    const r = el.getBoundingClientRect();
+    return {
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+      nx: Number(((r.left + r.width / 2) / vw).toFixed(4)),
+      ny: Number(((r.top + r.height / 2) / vh).toFixed(4))
+    };
+  };
+
+  const dispatchFullPointerClick = (el) => {
+    const target = el.closest?.('button, a, [role="button"], media-play-button') || el;
+    const r = target.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    flashClickHighlight(target);
+    const common = { clientX: cx, clientY: cy, bubbles: true, cancelable: true, view: window };
+    try { target.dispatchEvent(new PointerEvent('pointermove', common)); } catch (_) {}
+    try { target.dispatchEvent(new MouseEvent('mousemove', common)); } catch (_) {}
+    try { target.dispatchEvent(new PointerEvent('pointerdown', { ...common, pointerId: 1, button: 0 })); } catch (_) {}
+    try { target.dispatchEvent(new MouseEvent('mousedown', { ...common, button: 0 })); } catch (_) {}
+    try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1, button: 0 })); } catch (_) {}
+    try { target.dispatchEvent(new MouseEvent('mouseup', { ...common, button: 0 })); } catch (_) {}
+    try { target.click(); } catch (_) {}
+    return target;
+  };
+
   const findBestInViewport = (selectors) => {
-    const vh = window.innerHeight || 900;
-    const vw = window.innerWidth || 1600;
     const centerY = vh / 2;
     let best = null;
     let bestDist = Infinity;
@@ -1830,7 +2204,6 @@ function injectedPlayerControl(payload) {
       return r.width > 40 && r.height > 40;
     });
     if (vids.length === 0) return queryAllDeep('video')[0] || null;
-    const vh = window.innerHeight || 900;
     vids.sort((a, b) => {
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
@@ -1845,12 +2218,57 @@ function injectedPlayerControl(payload) {
     return vids[0];
   };
 
-  const clickWithFlash = (el) => {
-    const target = el.closest?.('button, a, [role="button"]') || el;
-    flashClickHighlight(target);
-    target.click();
-    return target;
-  };
+  const clickWithFlash = (el) => dispatchFullPointerClick(el);
+
+  // Deterministic YouTube / streaming skip_ad & skip_intro fast-path!
+  if (rawAction === 'skip_ad' || rawAction === 'skip_intro' || rawAction === 'skip') {
+    const skipSelectors = rawAction === 'skip_intro'
+      ? [
+          '[data-uia="player-skip-intro"]',
+          '[data-uia="player-skip-recap"]',
+          '[class*="skip-op" i]',
+          '[class*="skip-intro" i]',
+          '[class*="skip-ed" i]',
+          'button[aria-label*="Skip Intro" i]',
+          'button[aria-label*="Skip Opening" i]',
+          'button[aria-label*="Lewati Intro" i]'
+        ]
+      : [
+          'button.ytp-skip-ad-button',
+          'button.ytp-ad-skip-button',
+          'button.ytp-ad-skip-button-modern',
+          '.ytp-ad-skip-button-slot button',
+          '.ytp-skip-ad-button__text',
+          '[data-uia="player-skip-intro"]',
+          '[data-uia="player-skip-recap"]',
+          '[class*="skip-op" i]',
+          '[class*="skip-intro" i]',
+          '[class*="skip-ad" i]',
+          'button[aria-label*="Skip Ad" i]',
+          'button[aria-label*="Lewati Iklan" i]',
+          'button[aria-label*="Skip" i]'
+        ];
+    const skipBtn = findBestInViewport(skipSelectors);
+    if (skipBtn) {
+      dispatchFullPointerClick(skipBtn);
+      return {
+        acted: true,
+        priority: 25,
+        message: rawAction === 'skip_intro' ? 'Intro/Opening udah di-skip.' : 'Iklan udah di-skip.'
+      };
+    }
+    const previewEl = queryAllDeep('.ytp-ad-preview-text, .ytp-preview-ad__text, .ytp-ad-duration-remaining').find(isVisible);
+    if (previewEl) {
+      const countdown = (previewEl.innerText || '').replace(/\s+/g, ' ').trim();
+      return {
+        acted: false,
+        priority: 12,
+        adCountdown: countdown || 'countdown',
+        message: countdown ? `Iklan belum bisa di-skip (${countdown}).` : 'Iklan masih countdown, belum bisa di-skip.'
+      };
+    }
+    return { acted: false, priority: 0, message: 'Tombol skip iklan/intro nggak kelihatan sekarang.' };
+  }
 
   const video = findBestVideo();
 
@@ -1858,12 +2276,17 @@ function injectedPlayerControl(payload) {
     const playerBtn = findBestInViewport([
       'button.ytp-play-button',
       'button.ytp-large-play-button',
+      'media-play-button',
+      '[data-media-play-button]',
+      'media-gesture[action="toggle:paused"]',
       '.bpx-player-ctrl-play',
       '.bilibili-player-video-btn-start',
       '[data-e2e="video-play-icon"]',
       '.xgplayer-play',
       '.plyr__control--overlaid',
       '[data-plyr="play"]',
+      '.shaka-play-button',
+      '.shaka-small-play-button',
       '.vjs-big-play-button',
       '.vjs-play-control',
       '.jw-display-icon-container',
@@ -1871,6 +2294,8 @@ function injectedPlayerControl(payload) {
       '.dplayer-play-icon',
       '.art-state',
       '.art-control-playAndPause',
+      '.player-poster',
+      '[data-playpause]',
       '[class*="play-overlay" i]',
       '[class*="play-btn" i]',
       '[class*="play_btn" i]',
@@ -1878,65 +2303,98 @@ function injectedPlayerControl(payload) {
       'button[aria-label*="Pause" i]',
       '[role="button"][aria-label*="Play" i]'
     ]);
+
     if (video) {
-      if (rawAction === 'play') {
-        if (video.paused) {
-          flashClickHighlight(video);
-          video.play().catch(() => { if (playerBtn) clickWithFlash(playerBtn); });
-        }
-        return { acted: true, priority: 15, playing: true, message: 'Video diputar' };
-      }
-      if (rawAction === 'pause') {
+      const wantPlay = rawAction === 'play' || ((rawAction === 'toggle_play' || rawAction === 'play_pause') && video.paused);
+      if (!wantPlay) {
         if (!video.paused) {
           flashClickHighlight(video);
           video.pause();
         }
-        return { acted: true, priority: 15, playing: false, message: 'Video dijeda' };
+        return { acted: true, priority: 18, playing: false, message: 'Video dijeda' };
       }
-    }
-    if (playerBtn) {
-      clickWithFlash(playerBtn);
-      return { acted: true, priority: 14, message: 'Toggle Play/Pause pemutar video' };
-    }
-    if (video) {
+
+      // Async verified Play: NEVER claim playing=true until !video.paused is verified after 150ms!
+      if (!video.paused && !video.ended) {
+        return { acted: true, priority: 18, playing: true, message: 'Video udah lagi jalan' };
+      }
       flashClickHighlight(video);
-      if (video.paused) {
-        video.play().catch(() => {});
-        return { acted: true, priority: 13, playing: true, message: 'Video diputar' };
+      try {
+        await video.play();
+      } catch (_) {}
+      await sleep(150);
+      if (!video.paused && !video.ended) {
+        return { acted: true, priority: 20, playing: true, message: 'Video diputar' };
       }
-      video.pause();
-      return { acted: true, priority: 13, playing: false, message: 'Video dijeda' };
+      // Retry via full pointer sequence on player button or video surface
+      if (playerBtn) {
+        dispatchFullPointerClick(playerBtn);
+        await sleep(160);
+        if (!video.paused && !video.ended) {
+          return { acted: true, priority: 19, playing: true, message: 'Video diputar lewat tombol player' };
+        }
+      }
+      dispatchFullPointerClick(video);
+      await sleep(160);
+      if (!video.paused && !video.ended) {
+        return { acted: true, priority: 18, playing: true, message: 'Video diputar' };
+      }
+      // Still paused (autoplay/user-gesture lock) -> signal Agent to click trusted OS coordinate!
+      const rectTarget = playerBtn || video;
+      return {
+        acted: false,
+        needsTrustedClick: true,
+        kind: 'video',
+        priority: 15,
+        playing: false,
+        rect: toNormCenter(rectTarget),
+        message: 'Player butuh klik mouse asli (autoplay policy).'
+      };
     }
-    // Fake player / lazy iframe fallback: click centered poster wrapper or player iframe overlay
+
+    if (playerBtn) {
+      dispatchFullPointerClick(playerBtn);
+      return { acted: true, priority: 14, message: 'Tombol Play/Pause player diklik' };
+    }
+
+    // Fake player / lazy cross-origin iframe -> return needsTrustedClick + exact normalized center rect!
     const lazyIframe = queryAllDeep('iframe').find((f) => {
       if (!isVisible(f)) return false;
       const r = f.getBoundingClientRect();
-      return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < (window.innerHeight || 900);
+      return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < vh;
     });
     if (lazyIframe) {
       const wrapper = lazyIframe.parentElement;
-      const overlayPlay = wrapper?.querySelector?.('button, [role="button"], [class*="play" i], svg');
+      const overlayPlay = wrapper?.querySelector?.('button, [role="button"], [class*="play" i], media-play-button');
       if (overlayPlay && isVisible(overlayPlay)) {
-        clickWithFlash(overlayPlay);
-        return { acted: true, priority: 11, message: 'Tombol Play overlay anime diklik' };
+        dispatchFullPointerClick(overlayPlay);
+        return {
+          acted: false,
+          needsTrustedClick: true,
+          kind: 'iframe',
+          priority: 14,
+          rect: toNormCenter(overlayPlay),
+          message: 'Player iframe butuh klik OS langsung di tombol Play.'
+        };
       }
       flashClickHighlight(lazyIframe);
-      try { lazyIframe.focus(); } catch (_) {}
-      if (wrapper) {
-        const r = lazyIframe.getBoundingClientRect();
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        wrapper.dispatchEvent(new MouseEvent('click', { clientX: cx, clientY: cy, bubbles: true }));
-      }
-      return { acted: true, priority: 7, message: 'Player iframe difokuskan untuk mulai putar' };
+      return {
+        acted: false,
+        needsTrustedClick: true,
+        kind: 'iframe',
+        priority: 12,
+        rect: toNormCenter(lazyIframe),
+        message: 'Player iframe lintas-domain butuh klik OS di tengah player.'
+      };
     }
+
     const audio = queryAllDeep('audio')[0];
     if (audio) {
-      if (rawAction === 'play') audio.play().catch(() => {});
+      if (rawAction === 'play') { try { await audio.play(); } catch (_) {} }
       else if (rawAction === 'pause') audio.pause();
-      else if (audio.paused) audio.play().catch(() => {});
+      else if (audio.paused) { try { await audio.play(); } catch (_) {} }
       else audio.pause();
-      return { acted: true, priority: 8, message: audio.paused ? 'Audio dijeda' : 'Audio diputar' };
+      return { acted: true, priority: 8, playing: !audio.paused, message: audio.paused ? 'Audio dijeda' : 'Audio diputar' };
     }
     return { acted: false, priority: 0, message: 'Tidak ada pemutar media di halaman ini' };
   }
@@ -2424,6 +2882,234 @@ function injectedWhatsAppSend(text) {
   return { sent: true, text };
 }
 
+// ============================================================================
+// Set-of-Mark ("kasih nomor") Visual Number Overlay + Click by Number
+// ============================================================================
+function injectedShowSomBadges(opts) {
+  const durationMs = Math.max(2500, Math.min(15000, Number(opts?.durationMs || 7000)));
+  const maxCount = Math.max(6, Math.min(30, Number(opts?.maxCount || 24)));
+  const vw = window.innerWidth || 1600;
+  const vh = window.innerHeight || 900;
+
+  // Remove any previous overlay badges
+  try {
+    for (const old of document.querySelectorAll('[data-coredeck-som="1"]')) old.remove();
+  } catch (_) {}
+  if (window.__coredeckSomTimer) {
+    clearTimeout(window.__coredeckSomTimer);
+    window.__coredeckSomTimer = null;
+  }
+
+  const isVisible = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 18 || r.height < 16) return false;
+    if (r.bottom <= 4 || r.top >= vh - 4 || r.right <= 4 || r.left >= vw - 4) return false;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.05;
+  };
+
+  const candidates = [];
+  const seenRect = [];
+  const nodes = Array.from(document.querySelectorAll(
+    'a[href], button, [role="button"], [role="tab"], input[type="search"], input[type="text"], article a, [class*="card" i] a, [class*="episode" i]'
+  ));
+
+  for (const el of nodes) {
+    if (!isVisible(el)) continue;
+    const r = el.getBoundingClientRect();
+    const label = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 56);
+    if (!label) continue;
+    // Avoid duplicate overlapping badges within 24px
+    const dup = seenRect.some((o) => Math.abs(o.left - r.left) < 24 && Math.abs(o.top - r.top) < 24);
+    if (dup) continue;
+    seenRect.push(r);
+
+    const inMain = !el.closest('header, nav, footer');
+    let score = inMain ? 40 : 8;
+    if (r.width >= 90 && r.height >= 90) score += 25; // Poster/card priority
+    if (r.top >= vh * 0.12 && r.bottom <= vh * 0.92) score += 18;
+    candidates.push({ el, label, rect: r, score });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const picked = candidates.slice(0, maxCount).sort((a, b) => {
+    const rowDiff = Math.round(a.rect.top / 60) - Math.round(b.rect.top / 60);
+    return rowDiff !== 0 ? rowDiff : (a.rect.left - b.rect.left);
+  });
+
+  window.__coredeckSomRefs = Object.create(null);
+  const items = [];
+  const root = document.body || document.documentElement;
+
+  picked.forEach((item, idx) => {
+    const num = idx + 1;
+    window.__coredeckSomRefs[num] = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
+
+    const badge = document.createElement('div');
+    badge.setAttribute('data-coredeck-som', '1');
+    badge.setAttribute('data-coredeck-flash', '1');
+    badge.textContent = String(num);
+    Object.assign(badge.style, {
+      position: 'fixed',
+      left: `${Math.max(4, Math.min(vw - 32, Math.round(item.rect.left + 4)))}px`,
+      top: `${Math.max(4, Math.min(vh - 28, Math.round(item.rect.top + 4)))}px`,
+      minWidth: '24px',
+      height: '24px',
+      padding: '0 6px',
+      borderRadius: '999px',
+      background: 'rgba(16, 185, 129, 0.94)',
+      color: '#04120c',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      fontSize: '12px',
+      fontWeight: '800',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxShadow: '0 4px 12px rgba(0,0,0,0.65), 0 0 0 1.5px rgba(255,255,255,0.85)',
+      pointerEvents: 'none',
+      zIndex: '2147483647'
+    });
+    root.appendChild(badge);
+    items.push({
+      index: num,
+      label: item.label,
+      nx: Number(((item.rect.left + item.rect.width / 2) / vw).toFixed(4)),
+      ny: Number(((item.rect.top + item.rect.height / 2) / vh).toFixed(4))
+    });
+  });
+
+  window.__coredeckSomTimer = setTimeout(() => {
+    try {
+      for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
+    } catch (_) {}
+    window.__coredeckSomTimer = null;
+  }, durationMs);
+
+  return {
+    count: items.length,
+    items,
+    message: items.length > 0
+      ? `Nomor [1] sampai [${items.length}] udah tampil di layar (${Math.round(durationMs / 1000)} detik). Tinggal sebut nomornya.`
+      : 'Nggak ada elemen yang kelihatan buat dikasih nomor.'
+  };
+}
+
+function injectedClickSomBadge(num) {
+  const refs = window.__coredeckSomRefs || {};
+  const raw = refs[num];
+  const el = raw && typeof raw.deref === 'function' ? raw.deref() : raw;
+  try {
+    for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
+  } catch (_) {}
+  if (!el || !el.isConnected) {
+    return { acted: false, message: `Nomor ${num} udah nggak aktif. Bilang "kasih nomor" lagi ya.` };
+  }
+  const label = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || `#${num}`)
+    .replace(/\s+/g, ' ').trim().slice(0, 64);
+  try { el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+  const r = el.getBoundingClientRect();
+  const common = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true, view: window };
+  try { el.dispatchEvent(new PointerEvent('pointerdown', { ...common, button: 0 })); } catch (_) {}
+  try { el.dispatchEvent(new MouseEvent('mousedown', { ...common, button: 0 })); } catch (_) {}
+  try { el.dispatchEvent(new PointerEvent('pointerup', { ...common, button: 0 })); } catch (_) {}
+  try { el.dispatchEvent(new MouseEvent('mouseup', { ...common, button: 0 })); } catch (_) {}
+  el.click();
+  window.__coredeckSnapshotStale = true;
+  return { acted: true, number: num, label, message: `Udah gue buka nomor ${num} (${label}).` };
+}
+
+// ============================================================================
+// Auto-Pilot Media Guardian (0-token opt-in auto Skip Ad / Intro & close ad overlay)
+// ============================================================================
+function injectedToggleMediaGuardian(enabled) {
+  if (window.__coredeckMediaGuardianTimer) {
+    clearInterval(window.__coredeckMediaGuardianTimer);
+    window.__coredeckMediaGuardianTimer = null;
+  }
+  if (!enabled) {
+    window.__coredeckMediaGuardianActive = false;
+    return { active: false };
+  }
+  window.__coredeckMediaGuardianActive = true;
+  const skipSelectors = [
+    'button.ytp-skip-ad-button',
+    'button.ytp-ad-skip-button',
+    'button.ytp-ad-skip-button-modern',
+    '.ytp-ad-skip-button-slot button',
+    '[data-uia="player-skip-intro"]',
+    '[data-uia="player-skip-recap"]',
+    '[class*="skip-op" i]',
+    '[class*="skip-intro" i]',
+    '.ytp-ad-overlay-close-button',
+    '[class*="close-ad" i]'
+  ];
+  window.__coredeckMediaGuardianTimer = setInterval(() => {
+    if (document.hidden) return;
+    for (const sel of skipSelectors) {
+      try {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        if (r.width >= 10 && r.height >= 10 && st.display !== 'none' && st.visibility !== 'hidden') {
+          el.click();
+          break;
+        }
+      } catch (_) {}
+    }
+  }, 1200);
+  return { active: true };
+}
+
+async function injectMediaGuardianOnTab(tabId, url) {
+  if (!tabId || !url) return;
+  const lower = String(url).toLowerCase();
+  if (!/(youtube\.com|miruro|idlix|netflix\.com|hianime|aniwatch|bilibili\.tv|bilibili\.com)/.test(lower)) return;
+  const { mediaGuardianEnabled } = await chrome.storage.local.get(['mediaGuardianEnabled']);
+  if (!mediaGuardianEnabled) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: injectedToggleMediaGuardian,
+      args: [true]
+    });
+  } catch (_) {}
+}
+
+async function injectMediaGuardianOnActiveTab() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.id && tab.url && /^https?:\/\//i.test(tab.url)) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedToggleMediaGuardian,
+        args: [true]
+      });
+    }
+  } catch (_) {}
+}
+
+async function disableMediaGuardianOnActiveTab() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.id && tab.url && /^https?:\/\//i.test(tab.url)) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: injectedToggleMediaGuardian,
+        args: [false]
+      });
+    }
+  } catch (_) {}
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab?.url) {
+    injectMediaGuardianOnTab(tabId, tab.url);
+  }
+});
+
 // Keepalive alarm + 16s ping interval to prevent MV3 service worker sleep in Helium/Chromium
 chrome.alarms.create('coredeck_keepalive', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -2438,7 +3124,25 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onMessage.addListener((req, _sender, sendResponseCb) => {
   if (req?.type === 'get_status') {
-    getConfig().then((cfg) => sendResponseCb({ ...currentState, version: EXTENSION_VERSION, hasToken: !!cfg.token, wsUrl: cfg.wsUrl }));
+    getConfig().then(async (cfg) => {
+      const { mediaGuardianEnabled } = await chrome.storage.local.get(['mediaGuardianEnabled']);
+      sendResponseCb({
+        ...currentState,
+        version: EXTENSION_VERSION,
+        hasToken: !!cfg.token,
+        wsUrl: cfg.wsUrl,
+        mediaGuardianEnabled: !!mediaGuardianEnabled
+      });
+    });
+    return true;
+  }
+  if (req?.type === 'set_media_guardian') {
+    const enabled = !!req.enabled;
+    chrome.storage.local.set({ mediaGuardianEnabled: enabled }).then(async () => {
+      if (enabled) await injectMediaGuardianOnActiveTab();
+      else await disableMediaGuardianOnActiveTab();
+      sendResponseCb({ ok: true, enabled });
+    });
     return true;
   }
   if (req?.type === 'reconnect') {

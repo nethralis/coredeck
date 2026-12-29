@@ -1736,11 +1736,12 @@ class _DeckScreenState extends State<DeckScreen> {
     final status = widget.connectionManager.status;
     final creds = widget.connectionManager.credentials;
     final online = status.isOnline;
+    final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = math.max(114.0, MediaQuery.paddingOf(context).bottom + 28.0);
 
     if (!widget.connectionManager.isPaired) {
       return ListView(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, bottomPad),
+        padding: EdgeInsets.fromLTRB(16, topPad + 16, 16, bottomPad),
         children: [
           GlassSurface(
             enableBlur: false,
@@ -1795,6 +1796,7 @@ class _DeckScreenState extends State<DeckScreen> {
     final hostName = status.hostName ?? creds?.hostName ?? 'Windows PC';
 
     return RefreshIndicator(
+      edgeOffset: topPad,
       onRefresh: () async {
         await widget.connectionManager.reconnect();
         if (widget.connectionManager.status.isOnline) {
@@ -1802,7 +1804,7 @@ class _DeckScreenState extends State<DeckScreen> {
         }
       },
       child: ListView(
-        padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPad),
+        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, bottomPad),
         children: [
           // =================================================================
           // Minimal Floating PC Status Header (leaves wallpaper open around it)

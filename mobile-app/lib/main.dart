@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -64,6 +65,15 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   final ValueNotifier<String?> _sharedHandoffNotifier = ValueNotifier<String?>(null);
   StreamSubscription<Map<String, dynamic>>? _globalWsSub;
   AppThemePreset _themePreset = AppThemePreset.dark;
+  bool _wasOnlineForAudioPrewarm = false;
+
+  void _onConnectionChangedForPrewarm() {
+    final online = _connectionManager.status.isOnline;
+    if (online && !_wasOnlineForAudioPrewarm) {
+      unawaited(DeckService(_connectionManager).prewarmAudioSnapshot());
+    }
+    _wasOnlineForAudioPrewarm = online;
+  }
 
   @override
   void initState() {
@@ -71,6 +81,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _loadTheme();
     _connectionManager.initialize();
+    _connectionManager.addListener(_onConnectionChangedForPrewarm);
     _quickAccessController.load();
     _jarvisController.load();
     AutoHideTabController.instance.load();
@@ -161,6 +172,13 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
             id: 5182,
           ),
         );
+        // Proactive short whisper inside Monitor Mode when a watched build/process finishes!
+        if (_jarvisController.activeVideoBounds.value != null) {
+          final whisper = autoSleep
+              ? 'Eh, $procName udah kelar nih — PC lanjut masuk Sleep.'
+              : 'Eh, $procName udah kelar nih.';
+          _jarvisController.announceProactiveWhisper(whisper);
+        }
         return;
       }
 
@@ -196,6 +214,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _connectionManager.removeListener(_onConnectionChangedForPrewarm);
     _globalWsSub?.cancel();
     NativeMediaBridge.setSharedTextCallback(null);
     _sharedHandoffNotifier.dispose();
@@ -443,13 +462,24 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
               ),
               Scaffold(
                 extendBody: true,
+                extendBodyBehindAppBar: transparentScaffold,
                 backgroundColor: transparentScaffold
                     ? Colors.transparent
                     : theme.scaffoldBackgroundColor,
                 appBar: AppBar(
                   backgroundColor: transparentScaffold ? Colors.transparent : null,
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  scrolledUnderElevation: 0,
                   flexibleSpace: transparentScaffold
-                      ? const CoreDeckFrostedAppBarBackground(blurSigma: 16.0)
+                      ? CoreDeckFrostedAppBarBackground(
+                          blurSigma: 16.0,
+                          feathered: true,
+                          curtainHeight: math.max(
+                            112.0,
+                            MediaQuery.paddingOf(context).top + kToolbarHeight + 24.0,
+                          ),
+                        )
                       : null,
                   titleSpacing: 16,
                   title: Row(

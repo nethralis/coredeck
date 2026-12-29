@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../core/auto_hide_tab_prefs.dart';
 import '../core/jarvis_controller.dart';
 import '../screens/nara/nara_chat_sheet.dart';
+import 'glass_dialog.dart';
 
 /// Global Nara Floating Orb Overlay (CoreDeck v0.17.0):
 /// - **iPhone-like Translucent Frosted Glass Orb**: subtle `BackdropFilter` + `Colors.white.withOpacity(0.10)`
@@ -344,85 +345,101 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     Color accent,
   ) {
     return RepaintBoundary(
-      child: Material(
-        color: Colors.transparent,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-          decoration: BoxDecoration(
-            color: const Color(0xF20F1218),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: accent.withValues(alpha: 0.42),
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.46),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 13,
-                height: 13,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.9,
-                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(999),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+              decoration: BoxDecoration(
+                color: GlassDialogTokens.sheetBase,
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    GlassDialogTokens.surfaceTop,
+                    GlassDialogTokens.sheetBase,
+                    GlassDialogTokens.surfaceBottom,
+                  ],
+                  stops: [0.0, 0.48, 1.0],
                 ),
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  activity.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFFF1F5F9),
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: accent.withValues(alpha: 0.42),
+                  width: 1.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.46),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
                   ),
-                ),
+                ],
               ),
-              if (activity.canStop) ...[
-                const SizedBox(width: 8),
-                InkWell(
-                  borderRadius: BorderRadius.circular(999),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    ctrl.stopLiveActivity();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEF4444).withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: const Color(0xFFEF4444).withValues(alpha: 0.50),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.9,
+                      valueColor: AlwaysStoppedAnimation<Color>(accent),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      activity.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: GlassDialogTokens.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
-                        SizedBox(width: 4),
-                        Text(
-                          'Stop',
-                          style: TextStyle(
-                            color: Color(0xFFFCA5A5),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                  ),
+                  if (activity.canStop) ...[
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ctrl.stopLiveActivity();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: const Color(0xFFEF4444).withValues(alpha: 0.50),
                           ),
                         ),
-                      ],
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                            SizedBox(width: 4),
+                            Text(
+                              'Stop',
+                              style: TextStyle(
+                                color: Color(0xFFFCA5A5),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ],
-            ],
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -628,11 +645,15 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                       ? ctrl.liveTranscript
                       : (ctrl.responseText.isNotEmpty
                           ? ctrl.responseText
-                          : (ctrl.isHoldRecording
+                          : (ctrl.isHandsFreeActiveTurn
                               ? (ctrl.isEnglish
-                                  ? 'Hold & speak · release to send'
-                                  : 'Tahan & bicara · lepas untuk kirim')
-                              : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...'))),
+                                  ? 'Listening (Hands-Free)...'
+                                  : 'Mendengarkan (Hands-Free)...')
+                              : (ctrl.isHoldRecording
+                                  ? (ctrl.isEnglish
+                                      ? 'Hold & speak · release to send'
+                                      : 'Tahan & bicara · lepas untuk kirim')
+                                  : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...')))),
                   JarvisVisualState.thinking =>
                     ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
                   JarvisVisualState.scanning => ctrl.scanningAppName.isNotEmpty
@@ -640,9 +661,13 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                       : (ctrl.responseText.isNotEmpty ? ctrl.responseText : 'Scan layar...'),
                   JarvisVisualState.ready => ctrl.responseText.isNotEmpty
                       ? ctrl.responseText
-                      : (ctrl.isHoldToTalk
-                          ? (ctrl.isEnglish ? 'Hold orb to speak' : 'Tahan orb untuk bicara')
-                          : (ctrl.isEnglish ? 'Tap orb to speak' : 'Tap orb untuk bicara')),
+                      : (ctrl.isHandsFreeMode
+                          ? (ctrl.isEnglish
+                              ? 'Hands-Free ready · speak anytime'
+                              : 'Hands-Free siaga · langsung bicara')
+                          : (ctrl.isHoldToTalk
+                              ? (ctrl.isEnglish ? 'Hold orb to speak' : 'Tahan orb untuk bicara')
+                              : (ctrl.isEnglish ? 'Tap orb to speak' : 'Tap orb untuk bicara'))),
                   JarvisVisualState.confirming => ctrl.responseText,
                   JarvisVisualState.speaking || JarvisVisualState.success => ctrl.responseText.isNotEmpty
                       ? ctrl.responseText
@@ -652,11 +677,17 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 };
 
                 final String? pillSubHint = switch (state) {
+                  JarvisVisualState.listening when ctrl.isHandsFreeActiveTurn =>
+                    'Hands-Free · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
                   JarvisVisualState.listening when ctrl.isHoldRecording =>
                     '${ctrl.formattedRecordingTime} · ${ctrl.isEnglish ? "Release to send" : "Lepas untuk kirim"}',
                   JarvisVisualState.speaking || JarvisVisualState.success
                       when ctrl.activeProviderLabel != null =>
                     ctrl.activeProviderLabel,
+                  _ when ctrl.isHandsFreeMode =>
+                    ctrl.handsFreeQuickMuted
+                        ? 'Hands-Free Muted'
+                        : 'Hands-Free siaga · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
                   _ => null,
                 };
 
@@ -727,37 +758,53 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   const SizedBox(height: 6),
                                 ],
                                 RepaintBoundary(
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 180),
-                                      curve: _emilEaseOut,
-                                      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xF50E1117),
-                                        borderRadius: BorderRadius.circular(
-                                          state == JarvisVisualState.confirming ? 18 : 22,
-                                        ),
-                                        border: Border.all(
-                                          color: isAmber
-                                              ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
-                                              : Colors.white.withValues(alpha: 0.13),
-                                          width: 1.0,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(alpha: 0.52),
-                                            blurRadius: 20,
-                                            offset: const Offset(0, 8),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(
+                                      state == JarvisVisualState.confirming ? 18 : 22,
+                                    ),
+                                    child: BackdropFilter(
+                                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 180),
+                                          curve: _emilEaseOut,
+                                          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                                          decoration: BoxDecoration(
+                                            color: GlassDialogTokens.sheetBase,
+                                            gradient: const LinearGradient(
+                                              begin: Alignment.topCenter,
+                                              end: Alignment.bottomCenter,
+                                              colors: [
+                                                GlassDialogTokens.surfaceTop,
+                                                GlassDialogTokens.sheetBase,
+                                                GlassDialogTokens.surfaceBottom,
+                                              ],
+                                              stops: [0.0, 0.45, 1.0],
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              state == JarvisVisualState.confirming ? 18 : 22,
+                                            ),
+                                            border: Border.all(
+                                              color: isAmber
+                                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                                  : GlassDialogTokens.hairline,
+                                              width: 1.0,
+                                            ),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: Colors.black.withValues(alpha: 0.52),
+                                                blurRadius: 20,
+                                                offset: const Offset(0, 8),
+                                              ),
+                                            ],
                                           ),
-                                        ],
-                                      ),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                children: [
                                             Expanded(
                                               child: InkWell(
                                                 borderRadius: BorderRadius.circular(14),
@@ -832,6 +879,43 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                         ),
                                                       ),
                                                     ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            // 1-Tap Hands-Free <-> Hold Toggle Pill inside Adaptive Pill
+                                            Tooltip(
+                                              message: ctrl.isHandsFreeMode
+                                                  ? 'Switch ke Hold-to-Talk'
+                                                  : 'Aktifkan Hands-Free',
+                                              child: InkWell(
+                                                key: const ValueKey('nara_pill_mode_toggle'),
+                                                borderRadius: BorderRadius.circular(999),
+                                                onTap: () => ctrl.toggleHandsFreeQuick(),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(
+                                                    horizontal: 7,
+                                                    vertical: 5,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: ctrl.isHandsFreeMode
+                                                        ? themePrimary.withValues(alpha: 0.18)
+                                                        : GlassDialogTokens.cardFill,
+                                                    borderRadius: BorderRadius.circular(999),
+                                                    border: Border.all(
+                                                      color: ctrl.isHandsFreeMode
+                                                          ? themePrimary.withValues(alpha: 0.45)
+                                                          : GlassDialogTokens.hairline,
+                                                    ),
+                                                  ),
+                                                  child: Icon(
+                                                    ctrl.isHandsFreeMode
+                                                        ? Icons.hearing_rounded
+                                                        : Icons.touch_app_rounded,
+                                                    size: 14,
+                                                    color: ctrl.isHandsFreeMode
+                                                        ? themePrimary
+                                                        : const Color(0xFF94A3B8),
                                                   ),
                                                 ),
                                               ),
@@ -928,6 +1012,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   ),
                                 ),
                               ),
+                            ),
+                          ),
                               ],
                             ),
                           ),

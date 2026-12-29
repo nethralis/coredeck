@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
 import '../core/ui_style_prefs.dart';
+import 'glass_dialog.dart';
 import 'glass_surface.dart';
 import 'tactile_press.dart';
 
@@ -1216,46 +1217,66 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
 
           const SizedBox(height: 8),
 
-          // Model Dropdown + Test Connection button
+          // Model Picker (Unified Dark Frosted Glass Options Sheet) + Test Connection button
           Row(
             children: [
               Expanded(
-                child: DropdownButtonFormField<String>(
-                  initialValue: selectedModel,
-                  isExpanded: true,
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                  ),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: cs.onSurface,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  items: [
-                    for (final m in safeModels)
-                      DropdownMenuItem<String>(
-                        value: m,
-                        child: Text(
-                          m,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                  ],
-                  onChanged: enabled
-                      ? (v) {
-                          if (v != null) {
-                            HapticFeedback.selectionClick();
-                            onModelChanged(v);
+                child: InkWell(
+                  key: ValueKey('api_model_picker_$providerId'),
+                  borderRadius: BorderRadius.circular(11),
+                  onTap: enabled
+                      ? () async {
+                          HapticFeedback.selectionClick();
+                          final picked = await showGlassOptionsSheet<String>(
+                            context: context,
+                            title: 'Pilih Model ($title)',
+                            subtitle: 'Model aktif untuk provider ini',
+                            options: [
+                              for (final m in safeModels)
+                                GlassOptionItem<String>(
+                                  value: m,
+                                  label: m,
+                                  icon: Icons.auto_awesome_rounded,
+                                  selected: m == selectedModel,
+                                ),
+                            ],
+                          );
+                          if (picked != null && picked != selectedModel) {
+                            onModelChanged(picked);
                           }
                         }
                       : null,
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: GlassDialogTokens.fieldFill,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: GlassDialogTokens.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            selectedModel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: enabled ? cs.onSurface : cs.secondary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: cs.secondary,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),

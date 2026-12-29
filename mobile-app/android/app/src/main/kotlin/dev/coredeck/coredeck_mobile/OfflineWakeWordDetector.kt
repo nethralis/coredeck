@@ -27,9 +27,153 @@ class OfflineWakeWordDetector(
 
     private val running = AtomicBoolean(false)
     @Volatile
+    private var sharedStreamMode = false
+    @Volatile
     private var recorder: AudioRecord? = null
     @Volatile
     private var thread: Thread? = null
+
+    // Shared streaming KWS state (used by both feedPcm16() on PhoneMicStreamer and standalone loop)
+    private var kwsNoiseFloor = 380.0
+    private var kwsWarmupFrames = 0
+    private var kwsState = 0
+    private var kwsSyl1Frames = 0
+    private var kwsDipFrames = 0
+    private var kwsSyl2Frames = 0
+    private var kwsSyl1Peak = 0.0
+    private var kwsSyl2Peak = 0.0
+    private var kwsQuietAfter = 0
+    private var kwsLastTriggerMs = 0L
+
+    private fun resetKwsState() {
+        kwsNoiseFloor = 380.0
+        kwsWarmupFrames = 0
+        kwsState = 0
+        kwsSyl1Frames = 0
+        kwsDipFrames = 0
+        kwsSyl2Frames = 0
+        kwsSyl1Peak = 0.0
+        kwsSyl2Peak = 0.0
+        kwsQuietAfter = 0
+    }
+
+    /**
+     * Enables passive shared-stream mode (fed directly from PhoneMicStreamer's 16kHz PCM chunks,
+     * zero second AudioRecord instance).
+     */
+    fun startSharedStream(): Boolean {
+        resetKwsState()
+        sharedStreamMode = true
+        running.set(true)
+        return true
+    }
+
+    /**
+     * Feeds 16kHz mono PCM16 bytes from the shared [PhoneMicStreamer] pipeline into the lightweight
+     * foreground KWS detector (slices into 20ms / 320-sample frames).
+     */
+    fun feedPcm16(bytes: ByteArray) {
+        if (!running.get() || bytes.size < 2) return
+        val totalSamples = bytes.size / 2
+        val frame = ShortArray(FRAME_SAMPLES)
+        var offset = 0
+        while (offset + FRAME_SAMPLES <= totalSamples && running.get()) {
+            for (i in 0 until FRAME_SAMPLES) {
+                val bi = (offset + i) * 2
+                frame[i] = ((bytes[bi + 1].toInt() shl 8) or (bytes[bi].toInt() and 0xFF)).toShort()
+            }
+            if (processFrame(frame, FRAME_SAMPLES)) {
+                onDetected()
+                return
+            }
+            offset += FRAME_SAMPLES
+        }
+    }
+
+    private fun processFrame(pcm: ShortArray, read: Int): Boolean {
+        var sumSq = 0.0
+        var zc = 0
+        var prev = pcm[0].toInt()
+        for (i in 0 until read) {
+            val s = pcm[i].toInt()
+            sumSq += s.toDouble() * s.toDouble()
+            if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zc++
+            prev = s
+        }
+        val rms = sqrt(sumSq / read)
+        val zcr = zc.toDouble() / read
+
+        if (kwsWarmupFrames < 20) {
+            kwsNoiseFloor = kwsNoiseFloor * 0.85 + rms * 0.15
+            kwsWarmupFrames++
+            return false
+        }
+
+        val speechThreshold = maxOf(960.0, kwsNoiseFloor * 3.25)
+        val dipThreshold = maxOf(520.0, kwsNoiseFloor * 1.85)
+        val isVoicedSpeech = rms > speechThreshold && zcr in 0.02..0.22
+
+        if (kwsState == 0 && rms < speechThreshold) {
+            kwsNoiseFloor = (kwsNoiseFloor * 0.985 + rms * 0.015).coerceIn(180.0, 2200.0)
+        }
+
+        when (kwsState) {
+            0 -> {
+                if (isVoicedSpeech) {
+                    kwsState = 1
+                    kwsSyl1Frames = 1
+                    kwsSyl1Peak = rms
+                    kwsDipFrames = 0
+                    kwsSyl2Frames = 0
+                    kwsSyl2Peak = 0.0
+                    kwsQuietAfter = 0
+                }
+            }
+            1 -> {
+                if (isVoicedSpeech) {
+                    kwsSyl1Frames++
+                    if (rms > kwsSyl1Peak) kwsSyl1Peak = rms
+                    if (kwsSyl1Frames > 18) kwsState = 0
+                } else if (kwsSyl1Frames in 3..15 && rms < kwsSyl1Peak * 0.68) {
+                    kwsState = 2
+                    kwsDipFrames = 1
+                } else {
+                    kwsState = 0
+                }
+            }
+            2 -> {
+                if (isVoicedSpeech && rms > dipThreshold) {
+                    kwsState = 3
+                    kwsSyl2Frames = 1
+                    kwsSyl2Peak = rms
+                } else {
+                    kwsDipFrames++
+                    if (kwsDipFrames > 8) kwsState = 0
+                }
+            }
+            3 -> {
+                if (isVoicedSpeech) {
+                    kwsSyl2Frames++
+                    if (rms > kwsSyl2Peak) kwsSyl2Peak = rms
+                    if (kwsSyl2Frames > 22) kwsState = 0
+                } else {
+                    kwsQuietAfter++
+                    if (kwsSyl2Frames in 4..16 && kwsQuietAfter >= 3) {
+                        val now = System.currentTimeMillis()
+                        val balancedPeaks = abs(kwsSyl1Peak - kwsSyl2Peak) < maxOf(kwsSyl1Peak, kwsSyl2Peak) * 0.58
+                        kwsState = 0
+                        if (balancedPeaks && now - kwsLastTriggerMs > 4500L) {
+                            kwsLastTriggerMs = now
+                            return true
+                        }
+                    } else if (kwsQuietAfter > 5) {
+                        kwsState = 0
+                    }
+                }
+            }
+        }
+        return false
+    }
 
     @SuppressLint("MissingPermission")
     fun start(): Boolean {

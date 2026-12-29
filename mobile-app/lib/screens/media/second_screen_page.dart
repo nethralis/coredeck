@@ -430,6 +430,40 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   static const _doubleTapSlopPx = 34.0;
   static const _moveSlopPx = 10.0;
 
+  String? _smartContextKind; // 'youtube' | 'streaming' | 'vscode' | null
+  Timer? _smartContextTimer;
+
+  static String? classifySmartContext(String appName, String title) {
+    final hay = '$appName $title'.toLowerCase();
+    if (hay.contains('youtube')) return 'youtube';
+    if (hay.contains('miruro') ||
+        hay.contains('idlix') ||
+        hay.contains('netflix') ||
+        hay.contains('hianime') ||
+        hay.contains('bilibili')) {
+      return 'streaming';
+    }
+    if (hay.contains('visual studio code') ||
+        hay.contains('vs code') ||
+        hay.contains('vscode') ||
+        hay.contains('powershell') ||
+        hay.contains('terminal') ||
+        hay.contains('windows terminal')) {
+      return 'vscode';
+    }
+    return null;
+  }
+
+  Future<void> _refreshSmartContext() async {
+    if (!mounted || !_showOverlay || !widget.connectionManager.status.isOnline) return;
+    final ctx = await _deckService.getActiveWindowContext();
+    if (!mounted || ctx == null) return;
+    final nextKind = classifySmartContext(ctx.appName, ctx.title);
+    if (nextKind != _smartContextKind) {
+      setState(() => _smartContextKind = nextKind);
+    }
+  }
+
   late final MediaService _mediaService;
   late final DeckService _deckService;
   AudioRoutingController? _fallbackAudioRouting;
@@ -544,6 +578,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _deckService = DeckService(widget.connectionManager);
     _lastTransportMode = widget.connectionManager.status.mode;
     widget.connectionManager.addListener(_onConnectionStateChanged);
+    _smartContextTimer = Timer.periodic(
+      const Duration(milliseconds: 4500),
+      (_) => unawaited(_refreshSmartContext()),
+    );
+    unawaited(_refreshSmartContext());
 
     NativeMediaBridge.setCallbacks(
       onDecodeError: _handleH264DecodeError,
@@ -702,6 +741,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     WidgetsBinding.instance.removeObserver(this);
     _holdTimer?.cancel();
     _singleTapTimer?.cancel();
+    _smartContextTimer?.cancel();
     _volumeDebounce?.cancel();
     for (final t in _appVolumeDebounces.values) {
       t.cancel();
@@ -2487,6 +2527,154 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     return created;
   }
 
+  Widget _buildContextualSmartPill(Rect safeVideo, Color accent) {
+    final kind = _smartContextKind;
+    if (kind == null) return const SizedBox.shrink();
+
+    final actions = switch (kind) {
+      'youtube' => <({String label, IconData icon, VoidCallback onTap})>[
+          (
+            label: 'Skip Ad',
+            icon: Icons.skip_next_rounded,
+            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('skip_ad').catchError((_) => (ok: false, message: ''))),
+          ),
+          (
+            label: '-10s',
+            icon: Icons.replay_10_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['J']),
+          ),
+          (
+            label: '+10s',
+            icon: Icons.forward_10_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['L']),
+          ),
+          (
+            label: 'Theater',
+            icon: Icons.crop_16_9_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['T']),
+          ),
+        ],
+      'streaming' => <({String label, IconData icon, VoidCallback onTap})>[
+          (
+            label: 'Play',
+            icon: Icons.play_arrow_rounded,
+            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('toggle_play').catchError((_) => (ok: false, message: ''))),
+          ),
+          (
+            label: 'Next Ep',
+            icon: Icons.skip_next_rounded,
+            onTap: () => unawaited(_deckService.sendBrowserPlayerControl('next').catchError((_) => (ok: false, message: ''))),
+          ),
+          (
+            label: 'Nomor',
+            icon: Icons.pin_outlined,
+            onTap: () => unawaited(_deckService.showScreenNumbers().catchError((_) => (ok: false, message: ''))),
+          ),
+          (
+            label: 'Full',
+            icon: Icons.fullscreen_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['F']),
+          ),
+        ],
+      'vscode' => <({String label, IconData icon, VoidCallback onTap})>[
+          (
+            label: 'Save',
+            icon: Icons.save_outlined,
+            onTap: () => _deckService.sendKeyboardCombo(const ['CTRL', 'S']),
+          ),
+          (
+            label: 'Run',
+            icon: Icons.play_arrow_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['F5']),
+          ),
+          (
+            label: 'Bottom',
+            icon: Icons.vertical_align_bottom_rounded,
+            onTap: () => _deckService.sendKeyboardCombo(const ['CTRL', 'END']),
+          ),
+        ],
+      _ => <({String label, IconData icon, VoidCallback onTap})>[],
+    };
+
+    if (actions.isEmpty) return const SizedBox.shrink();
+
+    return Positioned(
+      key: const ValueKey('monitor_contextual_smart_pill'),
+      left: safeVideo.left + 12,
+      right: safeVideo.width > 0 ? null : 12,
+      top: safeVideo.top + 48,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: math.max(180.0, safeVideo.width - 24)),
+        child: RepaintBoundary(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: GlassDialogTokens.sheetBase,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      GlassDialogTokens.surfaceTop,
+                      GlassDialogTokens.sheetBase,
+                      GlassDialogTokens.surfaceBottom,
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: GlassDialogTokens.hairline),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (int i = 0; i < actions.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 5),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            actions[i].onTap();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: GlassDialogTokens.cardFill,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: GlassDialogTokens.hairline),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(actions[i].icon, size: 13.5, color: accent),
+                                const SizedBox(width: 4),
+                                Text(
+                                  actions[i].label,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: GlassDialogTokens.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildUnifiedRightPopover(Rect safeVideo, Size boxSize, Color accent) {
     final routingCtrl = widget.audioRoutingController ?? _fallbackAudioRouting;
     final phoneMicCtrl = widget.phoneMicController ?? _fallbackPhoneMic;
@@ -2495,7 +2683,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     const mutedRed = Color(0xFFF87171);
 
     final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
-    final double targetW = _audioSectionExpanded ? 256.0 : 232.0;
+    final double targetW = _audioSectionExpanded ? 264.0 : 256.0;
     final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
     final double panelRight = safeVideo.right - 8.0;
     final double panelLeft = (panelRight - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
@@ -2518,20 +2706,33 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       height: panelH,
       child: RepaintBoundary(
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            filter: ImageFilter.blur(
+              sigmaX: GlassDialogTokens.blurSigma,
+              sigmaY: GlassDialogTokens.blurSigma,
+            ),
             child: Material(
               color: Colors.transparent,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: _emilEaseOut,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(13),
                 decoration: BoxDecoration(
-                  color: _frostedGlassFill,
-                  borderRadius: BorderRadius.circular(18),
+                  color: GlassDialogTokens.sheetBase,
+                  gradient: const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      GlassDialogTokens.surfaceTop,
+                      GlassDialogTokens.sheetBase,
+                      GlassDialogTokens.surfaceBottom,
+                    ],
+                    stops: [0.0, 0.44, 1.0],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
+                    color: GlassDialogTokens.hairline,
                     width: 1,
                   ),
                   boxShadow: [
@@ -2551,16 +2752,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       // Mini Header (NO Tutup button: tap display outside drawer to dismiss smoothly)
                       Row(
                         children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(right: 7),
+                            decoration: BoxDecoration(
+                              color: accent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                           const Expanded(
                             child: Text(
                               'Quick Controls',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: Color(0xFFE2E8F0),
-                                fontSize: 11.5,
+                                color: GlassDialogTokens.textPrimary,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                letterSpacing: 0.1,
+                                letterSpacing: -0.1,
                               ),
                             ),
                           ),
@@ -2575,14 +2785,42 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
                                 }
                               },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                child: Icon(
-                                  Icons.tune_rounded,
-                                  size: 14,
+                              child: Container(
+                                constraints: const BoxConstraints(minWidth: 36, minHeight: 30),
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                decoration: BoxDecoration(
                                   color: _audioSectionExpanded
-                                      ? accent
-                                      : const Color(0xFF94A3B8),
+                                      ? accent.withValues(alpha: 0.18)
+                                      : GlassDialogTokens.cardFill,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: _audioSectionExpanded
+                                        ? accent.withValues(alpha: 0.48)
+                                        : GlassDialogTokens.hairline,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.tune_rounded,
+                                      size: 14.5,
+                                      color: _audioSectionExpanded
+                                          ? accent
+                                          : GlassDialogTokens.textPrimary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Mixer',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: _audioSectionExpanded
+                                            ? accent
+                                            : GlassDialogTokens.textPrimary,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -2908,7 +3146,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 decoration: BoxDecoration(
                                   color: _altTabHoldActive
                                       ? emerald.withValues(alpha: 0.22)
-                                      : const Color(0xFF1A202C),
+                                      : GlassDialogTokens.cardFill,
                                   borderRadius: BorderRadius.circular(11),
                                   border: Border.all(
                                     color: _altTabHoldActive
@@ -3004,10 +3242,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           height: 38,
           padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            color: active ? activeColor.withValues(alpha: 0.16) : const Color(0xFF191C24),
-            borderRadius: BorderRadius.circular(10),
+            color: active ? activeColor.withValues(alpha: 0.16) : GlassDialogTokens.cardFill,
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(
-              color: active ? activeColor.withValues(alpha: 0.6) : Colors.transparent,
+              color: active ? activeColor.withValues(alpha: 0.6) : GlassDialogTokens.hairline,
               width: 1,
             ),
           ),
@@ -3678,6 +3916,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             child: const SizedBox.expand(),
                           ),
                         ),
+
+                      if (_showOverlay && _smartContextKind != null && !_rightUtilityOpen)
+                        _buildContextualSmartPill(safeVideo, accent),
 
                       if (_rightUtilityOpen) _buildUnifiedRightPopover(safeVideo, boxSize, accent),
 

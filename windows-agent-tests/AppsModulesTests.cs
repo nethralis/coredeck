@@ -313,11 +313,12 @@ public sealed class AppsModulesTests
             Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "faster", null) > 110);
             Assert.Equal(600, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(500, "faster", null));
 
-            // 8. press_key rejects sentences with clear guidance to use type_text
+            // 8. press_key rejects sentences with natural guidance (zero snake_case tool-name leak)
             using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
             var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None, sid);
             Assert.False(badKeyOk);
-            Assert.Contains("type_text", badKeyMsg);
+            Assert.Contains("ketik", badKeyMsg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("type_text", badKeyMsg);
 
             // 9. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W
             using var closeIdxArgs = JsonDocument.Parse("""{"indices":[1,3]}""");

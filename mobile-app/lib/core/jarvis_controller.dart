@@ -253,11 +253,16 @@ class JarvisController extends ChangeNotifier {
   static const _prefInputModeKey = 'coredeck_nara_input_mode_v1';
   static const _prefMuteVoiceKey = 'coredeck_nara_mute_voice_v1';
   static const _prefHandsFreeDbKey = 'coredeck_nara_handsfree_db_v1';
+  static const _prefPersonaToneKey = 'coredeck_nara_persona_tone_v1';
   static const double minHandsFreeDb = -55.0;
   static const double maxHandsFreeDb = -15.0;
   static const double defaultHandsFreeDb = -34.0;
   static const double _handsFreeHysteresisDb = 4.0;
-  static const Duration _handsFreeSilenceHang = Duration(milliseconds: 1100);
+  static const Duration _handsFreeSilenceHang = Duration(milliseconds: 900);
+  static const int _handsFreeOnsetRequiredFrames = 3;
+  static const int _handsFreeBargeInRequiredFrames = 4;
+  static const double _handsFreeBargeInBoostDb = 8.0;
+  static const Duration _handsFreeBargeInGrace = Duration(milliseconds: 350);
   static const _maxHistoryMessages = 60;
   static const _multiStepDelay = Duration(milliseconds: 450);
   static const _maxPreConnectPcmBytes = 160 * 1024; // ~5s of 16kHz PCM16 mono
@@ -340,11 +345,19 @@ class JarvisController extends ChangeNotifier {
   bool _wakeWordEnabled = false; // Default OFF (opt-in, foreground-only with strict cooldown)
   bool _muteNaraVoice = false; // Default OFF (when true: text/tools still run, Nara voice audio & reply ducking suppressed)
   NaraInputMode _inputMode = NaraInputMode.holdToTalk;
+  String _personaTone = 'casual'; // 'casual' (gue/lo santai) | 'neutral' (Netral)
   double _handsFreeThresholdDb = defaultHandsFreeDb;
   double _liveMicDb = -60.0;
+  double _handsFreeNoiseFloorDb = -54.0;
   bool _handsFreeQuickMuted = false;
   bool _handsFreeMonitoring = false;
   bool _handsFreeGateOpen = false;
+  bool _isHandsFreeActiveTurn = false;
+  bool _handsFreeTurnEndPending = false;
+  bool _handsFreeUsesGroqStt = false;
+  int _handsFreeOnsetFrames = 0;
+  int _handsFreeBargeInFrames = 0;
+  DateTime? _handsFreeSpeakingStartedAt;
   Timer? _handsFreeSilenceTimer;
   bool _appForeground = true;
   double _normX = 0.0;
@@ -806,9 +819,13 @@ class JarvisController extends ChangeNotifier {
   bool get isHandsFreeMode => _inputMode == NaraInputMode.handsFree;
   double get handsFreeThresholdDb => _handsFreeThresholdDb;
   double get liveMicDb => _liveMicDb;
+  double get handsFreeNoiseFloorDb => _handsFreeNoiseFloorDb;
   bool get handsFreeQuickMuted => _handsFreeQuickMuted;
   bool get isHandsFreeGateOpen => _handsFreeGateOpen;
+  bool get isHandsFreeActiveTurn => _isHandsFreeActiveTurn;
   bool get isHandsFreeMonitoring => _handsFreeMonitoring;
+  String get personaTone => _personaTone;
+  bool get isCasualPersona => _personaTone != 'neutral';
   bool get isHoldRecording => _isHoldRecording;
   bool get isHoldLocked => _isHoldLocked;
   int get recordingSeconds => _recordingSeconds;
@@ -850,6 +867,25 @@ class JarvisController extends ChangeNotifier {
     if (open) {
       unawaited(_peekConfigProviderIfNeeded());
     }
+  }
+
+  /// Proactive short whisper in Monitor Mode (e.g. when a watched PC build/process finishes).
+  /// Never interrupts an active user voice recording.
+  void announceProactiveWhisper(String text) {
+    if (_disposed || !_enabled || _isHoldRecording || _isHandsFreeActiveTurn) return;
+    final clean = sanitizeVisibleText(text).trim();
+    if (clean.isEmpty) return;
+    final gen = ++_sessionGen;
+    _showResult(
+      JarvisVisualState.success,
+      clean,
+      speak: !_muteNaraVoice,
+      recordInHistory: true,
+      provider: 'local',
+      model: 'watch_done',
+      gen: gen,
+      autoHideMs: 4200,
+    );
   }
 
   Future<void> stopLiveActivity() async {
@@ -938,6 +974,7 @@ class JarvisController extends ChangeNotifier {
     };
     _handsFreeThresholdDb = (prefs.getDouble(_prefHandsFreeDbKey) ?? defaultHandsFreeDb)
         .clamp(minHandsFreeDb, maxHandsFreeDb);
+    _personaTone = prefs.getString(_prefPersonaToneKey) == 'neutral' ? 'neutral' : 'casual';
     _normX = (prefs.getDouble(_prefPosXKey) ?? 0.0).clamp(0.0, 1.0);
     _normY = (prefs.getDouble(_prefPosYKey) ?? 0.84).clamp(0.0, 1.0);
     _localeId = prefs.getString(_prefLocaleKey) ?? 'id_ID';
@@ -977,6 +1014,7 @@ class JarvisController extends ChangeNotifier {
   /// - Otherwise                                -> `1.0` (full laptop speaker audio)
   void _syncMusicDuck({bool delayRestore = false}) {
     final bool micOpen = _isHoldRecording ||
+        _isHandsFreeActiveTurn ||
         _holdReleaseTailTimer != null ||
         _visualState == JarvisVisualState.listening;
     final bool naraSpeaking = !_muteNaraVoice &&
@@ -1010,6 +1048,7 @@ class JarvisController extends ChangeNotifier {
         _musicUnduckTimer = null;
         if (_disposed) return;
         final stillBusy = _isHoldRecording ||
+            _isHandsFreeActiveTurn ||
             _holdReleaseTailTimer != null ||
             _visualState == JarvisVisualState.listening ||
             (!_muteNaraVoice &&
@@ -1032,6 +1071,15 @@ class JarvisController extends ChangeNotifier {
     if ((_lastMusicDuckGain - gain).abs() < 0.005) return;
     _lastMusicDuckGain = gain;
     unawaited(NativeMediaBridge.setMusicAudioDuck(gain, rampMs: rampMs));
+    // Smart Auto-Ducking speaker PC (18% while Nara is summoned/listening, restore on idle)
+    if (connectionManager.status.isOnline) {
+      final shouldDuckPc = gain < 0.5;
+      unawaited(
+        DeckService(connectionManager)
+            .setPcSpeakerDuck(shouldDuckPc, targetPercent: 18)
+            .catchError((_) {}),
+      );
+    }
   }
 
   /// Converts normalized RMS/peak mic level (`0.0..1.0`) into dBFS (`-60.0..0.0`).
@@ -1056,15 +1104,30 @@ class JarvisController extends ChangeNotifier {
     await prefs.setDouble(_prefHandsFreeDbKey, clamped);
   }
 
+  /// 1-tap toggle between Hands-Free 2.0 and Hold-to-Talk without opening Settings.
+  Future<void> toggleHandsFreeQuick() async {
+    HapticFeedback.selectionClick();
+    final next = _inputMode == NaraInputMode.handsFree
+        ? NaraInputMode.holdToTalk
+        : NaraInputMode.handsFree;
+    await setInputMode(next);
+  }
+
   void setHandsFreeQuickMuted(bool muted) {
     if (_handsFreeQuickMuted == muted) return;
     _handsFreeQuickMuted = muted;
     if (muted) {
       _handsFreeSilenceTimer?.cancel();
       _handsFreeSilenceTimer = null;
-      if (_handsFreeGateOpen) {
+      _handsFreeOnsetFrames = 0;
+      _handsFreeBargeInFrames = 0;
+      _handsFreeSpeakingStartedAt = null;
+      if (_handsFreeGateOpen || _isHandsFreeActiveTurn) {
         _handsFreeGateOpen = false;
-        unawaited(cancelHoldToTalk());
+        _isHandsFreeActiveTurn = false;
+        _handsFreeTurnEndPending = false;
+        _handsFreeUsesGroqStt = false;
+        unawaited(_abortHandsFreeTurn());
       }
       _stopHandsFreeMonitor();
       _liveMicDb = -60.0;
@@ -1072,6 +1135,18 @@ class JarvisController extends ChangeNotifier {
       _reconcileHandsFreeMonitor();
     }
     notifyListeners();
+  }
+
+  void _resetHandsFreeTurnFlags() {
+    _handsFreeSilenceTimer?.cancel();
+    _handsFreeSilenceTimer = null;
+    _handsFreeGateOpen = false;
+    _isHandsFreeActiveTurn = false;
+    _handsFreeTurnEndPending = false;
+    _handsFreeUsesGroqStt = false;
+    _handsFreeOnsetFrames = 0;
+    _handsFreeBargeInFrames = 0;
+    _handsFreeSpeakingStartedAt = null;
   }
 
   void _reconcileHandsFreeMonitor() {
@@ -1085,7 +1160,7 @@ class JarvisController extends ChangeNotifier {
       _stopHandsFreeMonitor();
       return;
     }
-    if (_handsFreeMonitoring || _isHoldRecording || _isHandlingCommand || _speechInProgress) {
+    if (_handsFreeMonitoring || _isHoldRecording) {
       return;
     }
     _startHandsFreeMonitor();
@@ -1094,10 +1169,30 @@ class JarvisController extends ChangeNotifier {
   void _startHandsFreeMonitor() {
     if (_handsFreeMonitoring || _disposed) return;
     _handsFreeMonitoring = true;
+    _handsFreeOnsetFrames = 0;
+    _handsFreeBargeInFrames = 0;
     NativeMediaBridge.setMicCallbacks(
-      onPcmChunk: (_) {},
+      onPcmChunk: (pcm) {
+        if (_disposed || pcm.isEmpty || !_isHandsFreeActiveTurn) return;
+        _appendHoldSttPcm(pcm);
+        if (_handsFreeUsesGroqStt) return;
+        final s = _liveSocket;
+        if (_liveActive && s != null && s.readyState == WebSocket.open) {
+          try {
+            s.add(pcm);
+            _liveSentPcmBytes += pcm.length;
+          } catch (_) {}
+        } else {
+          _enqueuePreConnectPcm(pcm);
+        }
+      },
       onLevel: (lvl) {
         if (_disposed || !_handsFreeMonitoring) return;
+        if (_isHandsFreeActiveTurn) {
+          final mapped = (0.14 + (lvl * 4.5).clamp(0.0, 1.0) * 0.86).clamp(0.12, 1.0);
+          _pushWaveformSample(mapped);
+          _soundLevel = mapped;
+        }
         processHandsFreeMicLevel(lvl);
       },
     );
@@ -1105,6 +1200,7 @@ class JarvisController extends ChangeNotifier {
       NativeMediaBridge.startPhoneMicCapture().then((ok) {
         if (!ok && !_disposed) {
           _handsFreeMonitoring = false;
+          _resetHandsFreeTurnFlags();
           _liveMicDb = -60.0;
           notifyListeners();
         }
@@ -1113,11 +1209,9 @@ class JarvisController extends ChangeNotifier {
   }
 
   void _stopHandsFreeMonitor() {
-    _handsFreeSilenceTimer?.cancel();
-    _handsFreeSilenceTimer = null;
+    _resetHandsFreeTurnFlags();
     if (!_handsFreeMonitoring) return;
     _handsFreeMonitoring = false;
-    _handsFreeGateOpen = false;
     _liveMicDb = -60.0;
     if (!_isHoldRecording) {
       NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
@@ -1125,9 +1219,263 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  /// Processes a live normalized mic sample (`0.0..1.0`) for the Hands-Free Auto dB Gate.
-  /// Opens the gate once `liveMicDb >= handsFreeThresholdDb` (when unmuted & idle) and commits
-  /// cleanly after `_handsFreeSilenceHang` below `threshold - 4 dB`.
+  Future<void> _abortHandsFreeTurn() async {
+    _stopRecordingTelemetry();
+    _resetHandsFreeTurnFlags();
+    _liveInputBuffer = '';
+    _liveTranscript = '';
+    _liveCommittedUserMessageId = null;
+    _pendingLiveToolSummary = null;
+    _clearHoldSttPcm();
+    _livePreConnectPcmQueue.clear();
+    _livePreConnectBufferedBytes = 0;
+    await _stopLiveSession(keepHandsFreeMic: _handsFreeMonitoring);
+    _collapseToIdle();
+  }
+
+  /// True Barge-In: immediately flushes Nara's audio playback, locks whatever Nara already spoke
+  /// into chat history, and seamlessly opens a fresh Hands-Free turn carrying the 400ms pre-roll.
+  Future<void> interruptForBargeIn() async {
+    if (_disposed || _inputMode != NaraInputMode.handsFree || _handsFreeQuickMuted) return;
+    _commitLiveOutputIfNeeded();
+    _liveAudioPlaying = false;
+    _speechRequestId++;
+    await NativeMediaBridge.flushNaraAudioPlayback();
+    await _stopAllSpeech();
+    _handsFreeBargeInFrames = 0;
+    _handsFreeSpeakingStartedAt = null;
+    _handsFreeGateOpen = true;
+    _isHandsFreeActiveTurn = true;
+    _handsFreeSilenceTimer?.cancel();
+    _handsFreeSilenceTimer = null;
+    await _startHandsFreeTurn(isBargeIn: true);
+  }
+
+  /// Dedicated Hands-Free 2.0 turn starter — completely decoupled from Hold-to-Talk (`_isHoldRecording`).
+  /// Keeps the persistent 16kHz PhoneMicStreamer & `onLevel` callback running so auto-endpointing
+  /// and barge-in work reliably without restarting AudioRecord.
+  Future<void> _startHandsFreeTurn({bool isBargeIn = false}) async {
+    if (_disposed || !_enabled || _inputMode != NaraInputMode.handsFree) return;
+    _stopWakeWordListening();
+    _autoCollapseTimer?.cancel();
+    _confirmTimer?.cancel();
+    _followUpSilenceTimer?.cancel();
+    _followUpStartTimer?.cancel();
+    _pendingConfirmIntent = null;
+    _isHandlingCommand = false;
+    _finalHandledForCurrentSession = false;
+    _expectFollowUpAfterSpeech = false;
+    _speechRequestId++;
+
+    _commitLiveInputIfNeeded();
+    _commitLiveOutputIfNeeded();
+
+    HapticFeedback.lightImpact();
+
+    final preRoll = await NativeMediaBridge.getPhoneMicPreRoll();
+    if (_disposed || !_handsFreeGateOpen) return;
+
+    // Fast path: reuse existing open Live session with 0ms reconnect
+    final existing = _liveSocket;
+    if (_liveActive &&
+        _liveManualVad &&
+        !_prefersGroqWhisperHoldPath &&
+        existing != null &&
+        existing.readyState == WebSocket.open) {
+      await NativeMediaBridge.flushNaraAudioPlayback();
+      if (!_muteNaraVoice && !_naraTrackStarted) {
+        _naraTrackStarted = await NativeMediaBridge.startNaraAudioPlayback(
+          sampleRate: 24000,
+          channels: 1,
+        );
+      }
+      await _stopAllSpeech();
+      _liveAudioPlaying = false;
+      _liveInputBuffer = '';
+      _liveOutputBuffer = '';
+      _pendingLiveToolSummary = null;
+      _liveCommittedUserMessageId = null;
+      _liveTurnProvider = _activeProvider ?? 'gemini_live';
+      _liveTurnModel = _activeModel;
+      _liveSentPcmBytes = 0;
+      _handsFreeUsesGroqStt = false;
+      _handsFreeTurnEndPending = false;
+      _clearHoldSttPcm();
+      _livePreConnectPcmQueue.clear();
+      _livePreConnectBufferedBytes = 0;
+      _isHandsFreeActiveTurn = true;
+      _startRecordingTelemetry();
+      _visualState = JarvisVisualState.listening;
+      _liveTranscript = '';
+      _responseText = isBargeIn
+          ? (isEnglish ? 'Listening (interrupted)...' : 'Mendengarkan...')
+          : (isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...');
+      _soundLevel = 0.30;
+      _syncMusicDuck();
+      notifyListeners();
+
+      try {
+        existing.add(jsonEncode({'type': 'activity_start'}));
+        if (preRoll.isNotEmpty) {
+          existing.add(preRoll);
+          _liveSentPcmBytes += preRoll.length;
+          _appendHoldSttPcm(preRoll);
+        }
+      } catch (_) {}
+      return;
+    }
+
+    // Fresh Live or Groq Whisper STT turn while preserving the persistent Hands-Free mic monitor!
+    await _stopLiveSession(keepHandsFreeMic: true);
+    if (_disposed || !_handsFreeGateOpen) return;
+    final gen = ++_sessionGen;
+    _isHandsFreeActiveTurn = true;
+    _handsFreeTurnEndPending = false;
+    _handsFreeUsesGroqStt = false;
+    _clearHoldSttPcm();
+    _liveInputBuffer = '';
+    _liveOutputBuffer = '';
+    _pendingLiveToolSummary = null;
+    _liveCommittedUserMessageId = null;
+    _liveSentPcmBytes = 0;
+    _livePreConnectPcmQueue.clear();
+    _livePreConnectBufferedBytes = 0;
+
+    if (preRoll.isNotEmpty) {
+      _appendHoldSttPcm(preRoll);
+      _enqueuePreConnectPcm(preRoll);
+    }
+
+    _startRecordingTelemetry();
+    _visualState = JarvisVisualState.listening;
+    _liveTranscript = '';
+    _responseText = isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...';
+    _soundLevel = 0.30;
+    _syncMusicDuck();
+    notifyListeners();
+
+    await _stopAllSpeech();
+    if (gen != _sessionGen || _disposed) return;
+
+    if (connectionManager.status.isOnline && !_pausedByExternalMic) {
+      if (_prefersGroqWhisperHoldPath) {
+        _handsFreeUsesGroqStt = true;
+        if (_handsFreeTurnEndPending && !_isHandsFreeActiveTurn) {
+          _handsFreeTurnEndPending = false;
+          await _finalizeGroqWhisperHandsFreeTurn(gen);
+        }
+        return;
+      }
+
+      final liveRes = await _tryStartGeminiLiveSession(
+        gen,
+        manualVad: true,
+        micAlreadyStarted: true,
+      );
+      if (liveRes.started || gen != _sessionGen) return;
+
+      // Seamless fallback to Groq Whisper STT without breaking persistent Hands-Free mic
+      _livePreConnectPcmQueue.clear();
+      _livePreConnectBufferedBytes = 0;
+      _handsFreeUsesGroqStt = true;
+      if (!_isHandsFreeActiveTurn) {
+        if (_holdSttPcmBuffer.length >= 3200) {
+          await _finalizeGroqWhisperHandsFreeTurn(gen);
+        } else {
+          _clearHoldSttPcm();
+          _collapseToIdle();
+        }
+      }
+      return;
+    }
+
+    // Offline fallback
+    _resetHandsFreeTurnFlags();
+    _collapseToIdle();
+  }
+
+  /// Auto-endpointing commit for Hands-Free 2.0 (~900ms silence detected).
+  /// Keeps the persistent mic monitor alive so True Barge-In & rapid re-arm work seamlessly.
+  Future<void> _finishHandsFreeTurn() async {
+    if (!_isHandsFreeActiveTurn && !_handsFreeGateOpen) return;
+    final gen = _sessionGen;
+    _handsFreeSilenceTimer?.cancel();
+    _handsFreeSilenceTimer = null;
+    _handsFreeGateOpen = false;
+    _isHandsFreeActiveTurn = false;
+    _handsFreeOnsetFrames = 0;
+    _stopRecordingTelemetry();
+
+    _commitLiveInputIfNeeded();
+    _liveTranscript = '';
+    _visualState = JarvisVisualState.thinking;
+    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+    _soundLevel = 0.0;
+    _syncMusicDuck();
+    notifyListeners();
+
+    if (_handsFreeUsesGroqStt) {
+      await _finalizeGroqWhisperHandsFreeTurn(gen);
+      return;
+    }
+
+    final s = _liveSocket;
+    if (_liveActive && s != null && s.readyState == WebSocket.open) {
+      _flushPreConnectPcm(s);
+      if (_liveSentPcmBytes < 3200) {
+        _clearHoldSttPcm();
+        _collapseToIdle();
+        return;
+      }
+      _sendLiveSilencePadAndActivityEnd(s);
+      _clearHoldSttPcm();
+      return;
+    }
+
+    if (_liveConnecting) {
+      _handsFreeTurnEndPending = true;
+      return;
+    }
+
+    if (_holdSttPcmBuffer.length >= 3200 && connectionManager.status.isOnline) {
+      await _finalizeGroqWhisperHandsFreeTurn(gen);
+      return;
+    }
+
+    _collapseToIdle();
+  }
+
+  Future<void> _finalizeGroqWhisperHandsFreeTurn(int gen) async {
+    _syncMusicDuck();
+    if (gen != _sessionGen) return;
+
+    final pcmBytes = _holdSttPcmBuffer.takeBytes();
+    _handsFreeUsesGroqStt = false;
+    if (pcmBytes.length < 3200) {
+      _collapseToIdle();
+      return;
+    }
+
+    _visualState = JarvisVisualState.thinking;
+    _responseText = isEnglish ? 'Transcribing...' : 'Mentranskrip...';
+    _soundLevel = 0.0;
+    notifyListeners();
+
+    final sttRes = await transcribeWithGroqWhisper(pcmBytes);
+    if (gen != _sessionGen) return;
+    if (sttRes == null || !sttRes.ok || sttRes.text.isEmpty) {
+      _collapseToIdle();
+      return;
+    }
+
+    await _handleFinalTranscript(sttRes.text, gen, speakReply: true);
+  }
+
+  /// Processes a live normalized unboosted RMS sample (`0.0..1.0`) for Hands-Free 2.0:
+  /// - Tracks adaptive ambient noise floor (`_handsFreeNoiseFloorDb`) while idle.
+  /// - Requires `_handsFreeOnsetRequiredFrames` (~120ms) above `max(threshold, noiseFloor + 8dB)` to trigger.
+  /// - Continuously monitors during speech and commits via `_finishHandsFreeTurn()` after 900ms silence.
+  /// - Supports True Barge-In while Nara is speaking (350ms grace + `+8 dB` stricter threshold).
   @visibleForTesting
   void processHandsFreeMicLevel(double normalizedLevel) {
     if (_disposed || _inputMode != NaraInputMode.handsFree || _handsFreeQuickMuted) {
@@ -1139,19 +1487,59 @@ class JarvisController extends ChangeNotifier {
     final changed = (db - _liveMicDb).abs() >= 0.6;
     _liveMicDb = db;
 
-    // Suppress trigger while Nara is actively speaking or processing a turn
-    if (_speechInProgress || _isHandlingCommand || _visualState == JarvisVisualState.confirming) {
+    final bool naraSpeaking = _liveAudioPlaying ||
+        _speechInProgress ||
+        _visualState == JarvisVisualState.speaking;
+
+    // True Barge-In while Nara is speaking (hardware AEC active on VOICE_COMMUNICATION)
+    if (naraSpeaking && !_handsFreeGateOpen) {
+      final now = DateTime.now();
+      _handsFreeSpeakingStartedAt ??= now;
+      if (now.difference(_handsFreeSpeakingStartedAt!) >= _handsFreeBargeInGrace) {
+        final bargeInThreshold = math
+            .max(_handsFreeThresholdDb + _handsFreeBargeInBoostDb, _handsFreeNoiseFloorDb + 10.0)
+            .clamp(minHandsFreeDb, -6.0);
+        if (db >= bargeInThreshold) {
+          _handsFreeBargeInFrames++;
+          if (_handsFreeBargeInFrames >= _handsFreeBargeInRequiredFrames) {
+            unawaited(interruptForBargeIn());
+          }
+        } else {
+          _handsFreeBargeInFrames = 0;
+        }
+      }
+      if (changed) notifyListeners();
+      return;
+    }
+
+    _handsFreeSpeakingStartedAt = null;
+    _handsFreeBargeInFrames = 0;
+
+    if (_isHandlingCommand || _visualState == JarvisVisualState.confirming) {
       if (changed) notifyListeners();
       return;
     }
 
     if (!_handsFreeGateOpen) {
-      if (db >= _handsFreeThresholdDb) {
-        _handsFreeGateOpen = true;
-        _handsFreeMonitoring = false;
-        _handsFreeSilenceTimer?.cancel();
-        _handsFreeSilenceTimer = null;
-        unawaited(startHoldToTalk(skipHaptic: false));
+      final onsetThreshold = math
+          .max(_handsFreeThresholdDb, _handsFreeNoiseFloorDb + 8.0)
+          .clamp(minHandsFreeDb, -8.0);
+      if (db >= onsetThreshold) {
+        _handsFreeOnsetFrames++;
+        if (_handsFreeOnsetFrames >= _handsFreeOnsetRequiredFrames) {
+          _handsFreeOnsetFrames = 0;
+          _handsFreeGateOpen = true;
+          _isHandsFreeActiveTurn = true;
+          _handsFreeSilenceTimer?.cancel();
+          _handsFreeSilenceTimer = null;
+          unawaited(_startHandsFreeTurn());
+        }
+      } else {
+        _handsFreeOnsetFrames = 0;
+        if (db < _handsFreeThresholdDb) {
+          _handsFreeNoiseFloorDb =
+              (_handsFreeNoiseFloorDb * 0.94 + db * 0.06).clamp(-60.0, -25.0);
+        }
       }
     } else {
       if (db >= _handsFreeThresholdDb - _handsFreeHysteresisDb) {
@@ -1161,8 +1549,7 @@ class JarvisController extends ChangeNotifier {
         _handsFreeSilenceTimer ??= Timer(_handsFreeSilenceHang, () {
           _handsFreeSilenceTimer = null;
           if (_disposed || !_handsFreeGateOpen) return;
-          _handsFreeGateOpen = false;
-          unawaited(finishHoldToTalk());
+          unawaited(_finishHandsFreeTurn());
         });
       }
     }
@@ -1226,6 +1613,22 @@ class JarvisController extends ChangeNotifier {
       _scheduleWakeWordLoop(delayMs: 400);
     } else if (!value) {
       _stopWakeWordListening();
+    }
+  }
+
+  Future<void> setPersonaTone(String tone) async {
+    final normalized = tone.trim().toLowerCase() == 'neutral' ? 'neutral' : 'casual';
+    if (_personaTone == normalized) return;
+    _personaTone = normalized;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefPersonaToneKey, normalized);
+    if (connectionManager.status.isOnline) {
+      unawaited(
+        DeckService(connectionManager)
+            .setNaraPersonaTone(normalized)
+            .catchError((_) => false),
+      );
     }
   }
 
@@ -1315,7 +1718,9 @@ class JarvisController extends ChangeNotifier {
         });
       } else {
         _expectFollowUpAfterSpeech = false;
-        _autoCollapseTimer = Timer(const Duration(milliseconds: 650), _collapseToIdle);
+        _resetHandsFreeTurnFlags();
+        final delayMs = _inputMode == NaraInputMode.handsFree ? 280 : 650;
+        _autoCollapseTimer = Timer(Duration(milliseconds: delayMs), _collapseToIdle);
       }
     }
   }
@@ -1680,10 +2085,16 @@ class JarvisController extends ChangeNotifier {
       if (_recordingSeconds == 25) {
         HapticFeedback.lightImpact();
       }
-      if (_recordingSeconds >= 30 && _isHoldRecording) {
-        // Gentle auto-finish at 30s safety cap
-        finishHoldToTalk(forceImmediate: true);
-        return;
+      if (_recordingSeconds >= 30) {
+        if (_isHoldRecording) {
+          // Gentle auto-finish at 30s safety cap
+          finishHoldToTalk(forceImmediate: true);
+          return;
+        }
+        if (_isHandsFreeActiveTurn) {
+          unawaited(_finishHandsFreeTurn());
+          return;
+        }
       }
       notifyListeners();
     });
@@ -1975,7 +2386,8 @@ class JarvisController extends ChangeNotifier {
         },
         onLevel: (lvl) {
           if (gen == _sessionGen && _isHoldRecording) {
-            final mapped = (0.14 + lvl * 0.86).clamp(0.12, 1.0);
+            final visualLvl = (lvl * 4.5).clamp(0.0, 1.0);
+            final mapped = (0.14 + visualLvl * 0.86).clamp(0.12, 1.0);
             _pushWaveformSample(mapped);
             if ((mapped - _soundLevel).abs() > 0.015) {
               _soundLevel = mapped;
@@ -2320,7 +2732,8 @@ class JarvisController extends ChangeNotifier {
                     },
                     onLevel: (lvl) {
                       if (gen == _sessionGen && _liveActive && _visualState == JarvisVisualState.listening) {
-                        final mapped = (0.14 + lvl * 0.86).clamp(0.12, 1.0);
+                        final visualLvl = (lvl * 4.5).clamp(0.0, 1.0);
+                        final mapped = (0.14 + visualLvl * 0.86).clamp(0.12, 1.0);
                         if ((mapped - _soundLevel).abs() > 0.02) {
                           _soundLevel = mapped;
                           notifyListeners();
@@ -2359,21 +2772,29 @@ class JarvisController extends ChangeNotifier {
                 }
                 _flushPreConnectPcm(socket);
 
-                if (_holdEndPending) {
+                if (_holdEndPending || _handsFreeTurnEndPending) {
+                  final wasHandsFree = _handsFreeTurnEndPending && !_holdEndPending;
                   _holdEndPending = false;
-                  await NativeMediaBridge.stopPhoneMicCapture();
+                  _handsFreeTurnEndPending = false;
+                  if (!wasHandsFree) {
+                    await NativeMediaBridge.stopPhoneMicCapture();
+                  }
                   if (_liveSentPcmBytes < 3200) {
                     _clearHoldSttPcm();
-                    _visualState = JarvisVisualState.ready;
-                    _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
-                    _soundLevel = 0.0;
-                    notifyListeners();
-                    _autoCollapseTimer?.cancel();
-                    _autoCollapseTimer = Timer(const Duration(seconds: 4), () {
-                      if (_visualState == JarvisVisualState.ready && !_isHoldRecording) {
-                        cancel();
-                      }
-                    });
+                    if (wasHandsFree) {
+                      _collapseToIdle();
+                    } else {
+                      _visualState = JarvisVisualState.ready;
+                      _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+                      _soundLevel = 0.0;
+                      notifyListeners();
+                      _autoCollapseTimer?.cancel();
+                      _autoCollapseTimer = Timer(const Duration(seconds: 4), () {
+                        if (_visualState == JarvisVisualState.ready && !_isHoldRecording) {
+                          cancel();
+                        }
+                      });
+                    }
                   } else {
                     _sendLiveSilencePadAndActivityEnd(socket);
                     _clearHoldSttPcm();
@@ -2386,9 +2807,11 @@ class JarvisController extends ChangeNotifier {
                   }
                 } else {
                   _visualState = JarvisVisualState.listening;
-                  _responseText = _isHoldRecording
-                      ? (isEnglish ? 'Hold & speak...' : 'Tahan & bicara...')
-                      : (isEnglish ? 'Nara · Speak now' : 'Nara · Silakan bicara');
+                  _responseText = _isHandsFreeActiveTurn
+                      ? (isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...')
+                      : (_isHoldRecording
+                          ? (isEnglish ? 'Hold & speak...' : 'Tahan & bicara...')
+                          : (isEnglish ? 'Nara · Speak now' : 'Nara · Silakan bicara'));
                   _soundLevel = 0.28;
                   notifyListeners();
 
@@ -2590,27 +3013,47 @@ class JarvisController extends ChangeNotifier {
                 _liveInputBuffer = '';
                 _liveCommittedUserMessageId = null;
 
-                // Strictly 1 reply per turn (anti-spam): stop mic capture & move to calm ready/success state!
+                // Reset Hands-Free turn state cleanly so next utterance can re-arm immediately!
+                _resetHandsFreeTurnFlags();
+
+                // Strictly 1 reply per turn (anti-spam): stop mic capture (except persistent Hands-Free)
+                // & move to calm ready/armed state!
                 if (!_isHoldRecording) {
-                  await NativeMediaBridge.stopPhoneMicCapture();
+                  final keepHandsFree = _inputMode == NaraInputMode.handsFree && !_handsFreeQuickMuted;
+                  if (!keepHandsFree) {
+                    await NativeMediaBridge.stopPhoneMicCapture();
+                  }
                   _visualState = JarvisVisualState.ready;
                   _soundLevel = 0.0;
                   _syncMusicDuck(delayRestore: hadLiveAudio);
                   if (_responseText.trim().isEmpty) {
-                    _responseText = isHoldToTalk
-                        ? (isEnglish ? 'Hold orb to speak again' : 'Tahan orb untuk bicara lagi')
-                        : (isEnglish ? 'Tap orb to speak again' : 'Tap orb untuk bicara lagi');
+                    _responseText = keepHandsFree
+                        ? (isEnglish ? 'Hands-Free ready · speak anytime' : 'Hands-Free siaga · langsung bicara')
+                        : (isHoldToTalk
+                            ? (isEnglish ? 'Hold orb to speak again' : 'Tahan orb untuk bicara lagi')
+                            : (isEnglish ? 'Tap orb to speak again' : 'Tap orb untuk bicara lagi'));
                   }
                   notifyListeners();
+                  if (keepHandsFree) {
+                    _reconcileHandsFreeMonitor();
+                  }
                   _autoCollapseTimer?.cancel();
-                  _autoCollapseTimer = Timer(const Duration(milliseconds: 5200), () {
-                    if (gen == _sessionGen &&
-                        !_isHoldRecording &&
-                        !_liveAudioPlaying &&
-                        _visualState == JarvisVisualState.ready) {
-                      cancel();
-                    }
-                  });
+                  _autoCollapseTimer = Timer(
+                    Duration(milliseconds: keepHandsFree ? 1800 : 5200),
+                    () {
+                      if (gen == _sessionGen &&
+                          !_isHoldRecording &&
+                          !_isHandsFreeActiveTurn &&
+                          !_liveAudioPlaying &&
+                          _visualState == JarvisVisualState.ready) {
+                        if (keepHandsFree) {
+                          _collapseToIdle();
+                        } else {
+                          cancel();
+                        }
+                      }
+                    },
+                  );
                 }
               } else if (type == 'live_error') {
                 final msg = (map['message'] ?? 'Koneksi Nara terputus.').toString();
@@ -2694,7 +3137,7 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  Future<void> _stopLiveSession() async {
+  Future<void> _stopLiveSession({bool keepHandsFreeMic = false}) async {
     // Bug #6: Lock any uncommitted spoken reply permanently into history before tearing down session.
     _commitLiveInputIfNeeded();
     _commitLiveOutputIfNeeded();
@@ -2704,7 +3147,7 @@ class JarvisController extends ChangeNotifier {
     _holdReleaseTailTimer?.cancel();
     _holdReleaseTailTimer = null;
     _stopRecordingTelemetry();
-    final wasActive = _liveActive || _liveConnecting || _liveSocket != null || _isHoldRecording;
+    final wasActive = _liveActive || _liveConnecting || _liveSocket != null || _isHoldRecording || _isHandsFreeActiveTurn;
     _liveActive = false;
     _liveConnecting = false;
     _liveAudioPlaying = false;
@@ -2712,6 +3155,14 @@ class JarvisController extends ChangeNotifier {
     _isHoldRecording = false;
     _isHoldLocked = false;
     _holdEndPending = false;
+    if (!keepHandsFreeMic) {
+      _resetHandsFreeTurnFlags();
+    } else {
+      _handsFreeSilenceTimer?.cancel();
+      _handsFreeSilenceTimer = null;
+      _handsFreeTurnEndPending = false;
+      _handsFreeUsesGroqStt = false;
+    }
     _liveInputBuffer = '';
     _liveOutputBuffer = '';
     _pendingLiveToolSummary = null;
@@ -2724,8 +3175,10 @@ class JarvisController extends ChangeNotifier {
 
     if (wasActive) {
       _armWakeWordCooldown();
-      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
-      await NativeMediaBridge.stopPhoneMicCapture();
+      if (!keepHandsFreeMic) {
+        NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+        await NativeMediaBridge.stopPhoneMicCapture();
+      }
       await NativeMediaBridge.stopNaraAudioPlayback();
       _syncMusicDuck();
     }
@@ -3867,6 +4320,7 @@ class JarvisController extends ChangeNotifier {
     _confirmTimer?.cancel();
     _followUpSilenceTimer?.cancel();
     _followUpStartTimer?.cancel();
+    _resetHandsFreeTurnFlags();
     _armWakeWordCooldown();
     _visualState = JarvisVisualState.idle;
     _liveTranscript = '';
