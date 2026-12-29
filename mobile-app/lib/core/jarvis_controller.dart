@@ -253,15 +253,23 @@ class JarvisController extends ChangeNotifier {
   static const _prefInputModeKey = 'coredeck_nara_input_mode_v1';
   static const _prefMuteVoiceKey = 'coredeck_nara_mute_voice_v1';
   static const _prefHandsFreeDbKey = 'coredeck_nara_handsfree_db_v1';
+  static const _prefHandsFreeAutoBargeInKey = 'coredeck_nara_handsfree_bargein_v1';
   static const _prefPersonaToneKey = 'coredeck_nara_persona_tone_v1';
   static const double minHandsFreeDb = -55.0;
   static const double maxHandsFreeDb = -15.0;
   static const double defaultHandsFreeDb = -34.0;
   static const double _handsFreeHysteresisDb = 4.0;
   static const Duration _handsFreeSilenceHang = Duration(milliseconds: 900);
-  static const int _handsFreeOnsetRequiredFrames = 3;
-  static const int _handsFreeBargeInRequiredFrames = 4;
+  // Anti-background-noise gate: >= 200ms attack (5 x 40ms voiced frames), +12 dB noise-floor margin,
+  // and human vocal ZCR band (0.015..0.30) so fans/AC/clicks never false-trigger Hands-Free.
+  static const int _handsFreeOnsetRequiredFrames = 5;
+  static const double _handsFreeNoiseFloorMarginDb = 12.0;
+  static const double _handsFreeVocalZcrMin = 0.015;
+  static const double _handsFreeVocalZcrMax = 0.30;
+  // Auto Barge-In (opt-in, default OFF): >= 400ms (10 x 40ms) at >= noiseFloor + 14 dB
+  static const int _handsFreeBargeInRequiredFrames = 10;
   static const double _handsFreeBargeInBoostDb = 8.0;
+  static const double _handsFreeBargeInNoiseMarginDb = 14.0;
   static const Duration _handsFreeBargeInGrace = Duration(milliseconds: 350);
   static const _maxHistoryMessages = 60;
   static const _multiStepDelay = Duration(milliseconds: 450);
@@ -347,6 +355,7 @@ class JarvisController extends ChangeNotifier {
   NaraInputMode _inputMode = NaraInputMode.holdToTalk;
   String _personaTone = 'casual'; // 'casual' (gue/lo santai) | 'neutral' (Netral)
   double _handsFreeThresholdDb = defaultHandsFreeDb;
+  bool _handsFreeAutoBargeInEnabled = false;
   double _liveMicDb = -60.0;
   double _handsFreeNoiseFloorDb = -54.0;
   bool _handsFreeQuickMuted = false;
@@ -819,6 +828,7 @@ class JarvisController extends ChangeNotifier {
   bool get isHoldToTalk => _inputMode == NaraInputMode.holdToTalk;
   bool get isHandsFreeMode => _inputMode == NaraInputMode.handsFree;
   double get handsFreeThresholdDb => _handsFreeThresholdDb;
+  bool get handsFreeAutoBargeInEnabled => _handsFreeAutoBargeInEnabled;
   double get liveMicDb => _liveMicDb;
   double get handsFreeNoiseFloorDb => _handsFreeNoiseFloorDb;
   bool get handsFreeQuickMuted => _handsFreeQuickMuted;
@@ -975,6 +985,7 @@ class JarvisController extends ChangeNotifier {
     };
     _handsFreeThresholdDb = (prefs.getDouble(_prefHandsFreeDbKey) ?? defaultHandsFreeDb)
         .clamp(minHandsFreeDb, maxHandsFreeDb);
+    _handsFreeAutoBargeInEnabled = prefs.getBool(_prefHandsFreeAutoBargeInKey) ?? false;
     _personaTone = prefs.getString(_prefPersonaToneKey) == 'neutral' ? 'neutral' : 'casual';
     _normX = (prefs.getDouble(_prefPosXKey) ?? 0.0).clamp(0.0, 1.0);
     _normY = (prefs.getDouble(_prefPosYKey) ?? 0.84).clamp(0.0, 1.0);
@@ -1105,6 +1116,15 @@ class JarvisController extends ChangeNotifier {
     await prefs.setDouble(_prefHandsFreeDbKey, clamped);
   }
 
+  Future<void> setHandsFreeAutoBargeInEnabled(bool enabled) async {
+    if (_handsFreeAutoBargeInEnabled == enabled) return;
+    _handsFreeAutoBargeInEnabled = enabled;
+    _handsFreeBargeInFrames = 0;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefHandsFreeAutoBargeInKey, enabled);
+  }
+
   /// 1-tap toggle between Hands-Free 2.0 and Hold-to-Talk without opening Settings.
   Future<void> toggleHandsFreeQuick() async {
     HapticFeedback.selectionClick();
@@ -1201,14 +1221,14 @@ class JarvisController extends ChangeNotifier {
           _enqueuePreConnectPcm(pcm);
         }
       },
-      onLevel: (lvl) {
+      onVoiceMetrics: (rms, zcr) {
         if (_disposed || !_handsFreeMonitoring) return;
         if (_isHandsFreeActiveTurn) {
-          final mapped = (0.14 + (lvl * 4.5).clamp(0.0, 1.0) * 0.86).clamp(0.12, 1.0);
+          final mapped = (0.14 + (rms * 4.5).clamp(0.0, 1.0) * 0.86).clamp(0.12, 1.0);
           _pushWaveformSample(mapped);
           _soundLevel = mapped;
         }
-        processHandsFreeMicLevel(lvl);
+        processHandsFreeMicLevel(rms, zcr: zcr);
       },
     );
     unawaited(
@@ -1230,7 +1250,7 @@ class JarvisController extends ChangeNotifier {
     _handsFreeMonitoring = false;
     _liveMicDb = -60.0;
     if (!_isHoldRecording) {
-      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null);
+      NativeMediaBridge.setMicCallbacks(onPcmChunk: null, onLevel: null, onVoiceMetrics: null);
       unawaited(NativeMediaBridge.stopPhoneMicCapture());
     }
   }
@@ -1492,12 +1512,38 @@ class JarvisController extends ChangeNotifier {
   }
 
   /// Processes a live normalized unboosted RMS sample (`0.0..1.0`) for Hands-Free 2.0:
+  /// Returns true when a transcript is pure background noise (`<noise>`, `[music]`,
+  /// punctuation-only, or fewer than 2 letters) and must be ignored silently with zero reply.
+  static bool isGarbageUtterance(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return true;
+    final strippedTags = trimmed
+        .replaceAll(RegExp(r'<[^>]*>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\[[^\]]*\]', caseSensitive: false), ' ')
+        .trim();
+    if (strippedTags.isEmpty) return true;
+    final lettersOnly = strippedTags.replaceAll(RegExp(r'[^a-zA-Z\u00C0-\u024F]'), '');
+    if (lettersOnly.length < 2) return true;
+    final lower = strippedTags.toLowerCase();
+    if (lower == 'noise' || lower == 'silence' || lower == 'inaudible' || lower == 'hmm' || lower == 'uh') {
+      return true;
+    }
+    return false;
+  }
+
+  /// Checks whether per-frame Zero-Crossing Rate lies inside human vocal band (0.015..0.30)
+  /// to reject steady AC/fan hiss (>0.30) and low-frequency rumble/hum (<0.015).
+  static bool isVocalZcr(double zcr) =>
+      zcr >= _handsFreeVocalZcrMin && zcr <= _handsFreeVocalZcrMax;
+
+  /// Processes a live normalized unboosted RMS sample (`0.0..1.0`) + optional ZCR for Hands-Free 2.0:
   /// - Tracks adaptive ambient noise floor (`_handsFreeNoiseFloorDb`) while idle.
-  /// - Requires `_handsFreeOnsetRequiredFrames` (~120ms) above `max(threshold, noiseFloor + 8dB)` to trigger.
-  /// - Continuously monitors during speech and commits via `_finishHandsFreeTurn()` after 900ms silence.
-  /// - Supports True Barge-In while Nara is speaking (350ms grace + `+8 dB` stricter threshold).
+  /// - Requires >= 200ms attack (5 consecutive 40ms voiced frames) above `max(threshold, noiseFloor + 12 dB)`
+  ///   AND vocal ZCR band to trigger.
+  /// - Auto Barge-In is opt-in (default OFF); when ON, requires >= 400ms (10 frames) at `>= noiseFloor + 14 dB`
+  ///   and vocal ZCR so nearby speech / Reels on another phone won't cut Nara off.
   @visibleForTesting
-  void processHandsFreeMicLevel(double normalizedLevel) {
+  void processHandsFreeMicLevel(double normalizedLevel, {double zcr = 0.08}) {
     if (_disposed || _inputMode != NaraInputMode.handsFree || _handsFreeQuickMuted) {
       _liveMicDb = -60.0;
       return;
@@ -1506,20 +1552,29 @@ class JarvisController extends ChangeNotifier {
     final db = levelToDbfs(normalizedLevel);
     final changed = (db - _liveMicDb).abs() >= 0.6;
     _liveMicDb = db;
+    final bool vocalOk = isVocalZcr(zcr);
 
     final bool naraSpeaking = _liveAudioPlaying ||
         _speechInProgress ||
         _visualState == JarvisVisualState.speaking;
 
-    // True Barge-In while Nara is speaking (hardware AEC active on VOICE_COMMUNICATION)
+    // Optional Auto Barge-In while Nara is speaking (default OFF; strict +14 dB / >= 400ms when ON)
     if (naraSpeaking && !_handsFreeGateOpen) {
+      if (!_handsFreeAutoBargeInEnabled) {
+        _handsFreeBargeInFrames = 0;
+        if (changed) notifyListeners();
+        return;
+      }
       final now = DateTime.now();
       _handsFreeSpeakingStartedAt ??= now;
       if (now.difference(_handsFreeSpeakingStartedAt!) >= _handsFreeBargeInGrace) {
         final bargeInThreshold = math
-            .max(_handsFreeThresholdDb + _handsFreeBargeInBoostDb, _handsFreeNoiseFloorDb + 10.0)
-            .clamp(minHandsFreeDb, -6.0);
-        if (db >= bargeInThreshold) {
+            .max(
+              _handsFreeThresholdDb + _handsFreeBargeInBoostDb,
+              _handsFreeNoiseFloorDb + _handsFreeBargeInNoiseMarginDb,
+            )
+            .clamp(minHandsFreeDb, -4.0);
+        if (db >= bargeInThreshold && vocalOk) {
           _handsFreeBargeInFrames++;
           if (_handsFreeBargeInFrames >= _handsFreeBargeInRequiredFrames) {
             unawaited(interruptForBargeIn());
@@ -1542,9 +1597,9 @@ class JarvisController extends ChangeNotifier {
 
     if (!_handsFreeGateOpen) {
       final onsetThreshold = math
-          .max(_handsFreeThresholdDb, _handsFreeNoiseFloorDb + 8.0)
-          .clamp(minHandsFreeDb, -8.0);
-      if (db >= onsetThreshold) {
+          .max(_handsFreeThresholdDb, _handsFreeNoiseFloorDb + _handsFreeNoiseFloorMarginDb)
+          .clamp(minHandsFreeDb, -6.0);
+      if (db >= onsetThreshold && vocalOk) {
         _handsFreeOnsetFrames++;
         if (_handsFreeOnsetFrames >= _handsFreeOnsetRequiredFrames) {
           _handsFreeOnsetFrames = 0;
@@ -1556,13 +1611,13 @@ class JarvisController extends ChangeNotifier {
         }
       } else {
         _handsFreeOnsetFrames = 0;
-        if (db < _handsFreeThresholdDb) {
+        if (db < _handsFreeThresholdDb || !vocalOk) {
           _handsFreeNoiseFloorDb =
-              (_handsFreeNoiseFloorDb * 0.94 + db * 0.06).clamp(-60.0, -25.0);
+              (_handsFreeNoiseFloorDb * 0.94 + db * 0.06).clamp(-60.0, -22.0);
         }
       }
     } else {
-      if (db >= _handsFreeThresholdDb - _handsFreeHysteresisDb) {
+      if (db >= _handsFreeThresholdDb - _handsFreeHysteresisDb && vocalOk) {
         _handsFreeSilenceTimer?.cancel();
         _handsFreeSilenceTimer = null;
       } else {
@@ -3633,7 +3688,7 @@ class JarvisController extends ChangeNotifier {
 
     _followUpSilenceTimer?.cancel();
     final clean = transcript.trim();
-    if (clean.isEmpty) {
+    if (clean.isEmpty || isGarbageUtterance(clean)) {
       _collapseToIdle();
       return;
     }

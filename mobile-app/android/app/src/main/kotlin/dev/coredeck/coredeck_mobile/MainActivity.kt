@@ -564,6 +564,14 @@ class MainActivity : FlutterActivity() {
                                 channel.invokeMethod("micLevel", lvl.toDouble())
                             }
                         },
+                        onVoiceMetrics = { rms, zcr ->
+                            runOnUiThread {
+                                channel.invokeMethod(
+                                    "micVoiceMetrics",
+                                    mapOf("rms" to rms.toDouble(), "zcr" to zcr.toDouble()),
+                                )
+                            }
+                        },
                     )
                     val ok = streamer.start()
                     if (ok) {

@@ -54,6 +54,7 @@ public sealed class AudioMixerService : IDisposable
     private int? _preDuckMasterVolumePercent;
     private bool _isPcSpeakerDucked;
     private System.Threading.Timer? _duckFailsafeTimer;
+    private CancellationTokenSource? _duckRampCts;
 
     public AudioMixerService(AudioOutputSwitcher outputSwitcher)
     {
@@ -248,12 +249,63 @@ public sealed class AudioMixerService : IDisposable
     }
 
     /// <summary>
-    /// Smart Auto-Ducking: lowers PC speaker master volume to [targetPercent] (15–20%) while Nara
-    /// is listening so PC speaker audio never bleeds into STT, with a 25s fail-safe restore timer.
+    /// Computes smooth intermediate volume ramp steps from [fromPercent] to [toPercent]
+    /// using ease-out (fade-down) or ease-in-out (fade-up) so volume changes never teleport.
+    /// </summary>
+    public static int[] BuildVolumeRampSteps(int fromPercent, int toPercent, int steps)
+    {
+        var clampedSteps = Math.Clamp(steps, 1, 20);
+        var from = Math.Clamp(fromPercent, 0, 100);
+        var to = Math.Clamp(toPercent, 0, 100);
+        if (from == to) return new[] { to };
+
+        var result = new int[clampedSteps];
+        var fadingDown = to < from;
+        for (int i = 1; i <= clampedSteps; i++)
+        {
+            double t = (double)i / clampedSteps;
+            double eased = fadingDown
+                ? 1.0 - Math.Pow(1.0 - t, 2.0) // Crisp ease-out fade-down
+                : (t < 0.5 ? 2.0 * t * t : 1.0 - Math.Pow(-2.0 * t + 2.0, 2.0) / 2.0); // Smooth ease-in-out fade-up
+            result[i - 1] = i == clampedSteps
+                ? to
+                : Math.Clamp((int)Math.Round(from + (to - from) * eased), 0, 100);
+        }
+        return result;
+    }
+
+    private void StartVolumeRampAsync(int fromPercent, int toPercent, int steps, int totalDurationMs, CancellationToken ct)
+    {
+        var seq = BuildVolumeRampSteps(fromPercent, toPercent, steps);
+        var stepDelayMs = Math.Max(15, totalDurationMs / Math.Max(1, seq.Length));
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (int i = 0; i < seq.Length; i++)
+                {
+                    if (ct.IsCancellationRequested) return;
+                    SetMaster(seq[i], mute: null);
+                    if (i + 1 < seq.Length)
+                    {
+                        await Task.Delay(stepDelayMs, ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, ct);
+    }
+
+    /// <summary>
+    /// Smart Auto-Ducking: smoothly fades PC speaker master volume down to [targetPercent] (15–20%)
+    /// over ~270ms (9 steps) while Nara is listening/speaking, with a 25s fail-safe restore timer.
     /// </summary>
     public bool DuckPcSpeaker(int targetPercent = 18)
     {
         var clampedTarget = Math.Clamp(targetPercent, 10, 35);
+        int startVol;
+        CancellationToken rampToken;
         lock (_duckLock)
         {
             if (_isPcSpeakerDucked)
@@ -266,23 +318,31 @@ public sealed class AudioMixerService : IDisposable
             {
                 return false;
             }
-            _preDuckMasterVolumePercent = cur.MasterVolumePercent;
+            startVol = cur.MasterVolumePercent;
+            _preDuckMasterVolumePercent = startVol;
             _isPcSpeakerDucked = true;
+            _duckRampCts?.Cancel();
+            _duckRampCts?.Dispose();
+            _duckRampCts = new CancellationTokenSource();
+            rampToken = _duckRampCts.Token;
             _duckFailsafeTimer?.Dispose();
             _duckFailsafeTimer = new System.Threading.Timer(_ =>
             {
                 try { RestorePcSpeakerDuck(); } catch { }
             }, null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
         }
-        return SetMaster(clampedTarget, mute: null);
+        StartVolumeRampAsync(startVol, clampedTarget, steps: 9, totalDurationMs: 270, rampToken);
+        return true;
     }
 
     /// <summary>
-    /// Restores PC speaker master volume saved prior to [DuckPcSpeaker]. Safe & idempotent.
+    /// Smoothly fades PC speaker master volume back up over ~480ms (12 steps) to the level saved
+    /// prior to [DuckPcSpeaker]. Pass [immediate: true] only during shutdown/dispose.
     /// </summary>
-    public bool RestorePcSpeakerDuck()
+    public bool RestorePcSpeakerDuck(bool immediate = false)
     {
         int? restoreVol;
+        CancellationToken rampToken;
         lock (_duckLock)
         {
             if (!_isPcSpeakerDucked) return false;
@@ -291,8 +351,27 @@ public sealed class AudioMixerService : IDisposable
             _isPcSpeakerDucked = false;
             _duckFailsafeTimer?.Dispose();
             _duckFailsafeTimer = null;
+            _duckRampCts?.Cancel();
+            _duckRampCts?.Dispose();
+            if (immediate)
+            {
+                _duckRampCts = null;
+                rampToken = CancellationToken.None;
+            }
+            else
+            {
+                _duckRampCts = new CancellationTokenSource();
+                rampToken = _duckRampCts.Token;
+            }
         }
-        return restoreVol.HasValue && SetMaster(restoreVol.Value, mute: null);
+        if (!restoreVol.HasValue) return false;
+        if (immediate)
+        {
+            return SetMaster(restoreVol.Value, mute: null);
+        }
+        var currentVol = GetMasterAndMicState().MasterVolumePercent;
+        StartVolumeRampAsync(currentVol, restoreVol.Value, steps: 12, totalDurationMs: 480, rampToken);
+        return true;
     }
 
     public bool SetMaster(int? volumePercent, bool? mute)
@@ -485,11 +564,14 @@ public sealed class AudioMixerService : IDisposable
 
     public void Dispose()
     {
-        try { RestorePcSpeakerDuck(); } catch { }
+        try { RestorePcSpeakerDuck(immediate: true); } catch { }
         lock (_duckLock)
         {
             _duckFailsafeTimer?.Dispose();
             _duckFailsafeTimer = null;
+            _duckRampCts?.Cancel();
+            _duckRampCts?.Dispose();
+            _duckRampCts = null;
         }
         _outputSwitcher.Dispose();
     }

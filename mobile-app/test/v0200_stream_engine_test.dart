@@ -1,6 +1,10 @@
+import 'package:coredeck_mobile/core/connection_manager.dart';
+import 'package:coredeck_mobile/core/jarvis_controller.dart';
 import 'package:coredeck_mobile/core/native_media_bridge.dart';
+import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -77,6 +81,47 @@ void main() {
       expect(receivedText, '{"type":"display_info","codec":"h264"}');
       expect(firstFrameCount, 1);
       expect(closeReason, 'eof');
+    });
+
+    test('v0.20.1: EMA Ping smoothing, garbage utterance filter, vocal ZCR, and Auto Barge-In default OFF', () async {
+      SharedPreferences.setMockInitialValues({});
+
+      // EMA smoothing dampens sudden 120ms Wi-Fi spike smoothly
+      final s1 = DisplayTouchMapper.smoothPingEma(null, 12);
+      expect(s1, 12.0);
+      final s2 = DisplayTouchMapper.smoothPingEma(s1, 120);
+      expect(s2, closeTo(42.24, 0.1));
+      final s3 = DisplayTouchMapper.smoothPingEma(s2, 12);
+      expect(s3!, lessThan(35.0));
+
+      // Garbage utterance silent filter
+      expect(JarvisController.isGarbageUtterance('<noise>'), isTrue);
+      expect(JarvisController.isGarbageUtterance('...?!'), isTrue);
+      expect(JarvisController.isGarbageUtterance('a'), isTrue);
+      expect(JarvisController.isGarbageUtterance('[music]'), isTrue);
+      expect(JarvisController.isGarbageUtterance('buka youtube'), isFalse);
+
+      // Vocal ZCR filter rejects steady fan hiss (>0.30) and low hum (<0.015)
+      expect(JarvisController.isVocalZcr(0.08), isTrue);
+      expect(JarvisController.isVocalZcr(0.42), isFalse);
+      expect(JarvisController.isVocalZcr(0.004), isFalse);
+
+      // Hands-Free Auto Barge-In defaults OFF and persists toggle
+      final conn = ConnectionManager();
+      final ctrl = JarvisController(conn);
+      expect(ctrl.handsFreeAutoBargeInEnabled, isFalse);
+      await ctrl.setHandsFreeAutoBargeInEnabled(true);
+      expect(ctrl.handsFreeAutoBargeInEnabled, isTrue);
+
+      // Non-vocal ZCR fan hiss never opens Hands-Free gate even above threshold
+      await ctrl.setInputMode(NaraInputMode.handsFree);
+      for (int i = 0; i < 8; i++) {
+        ctrl.processHandsFreeMicLevel(0.25, zcr: 0.45);
+      }
+      expect(ctrl.isHandsFreeActiveTurn, isFalse);
+
+      ctrl.dispose();
+      conn.dispose();
     });
   });
 }

@@ -53,10 +53,10 @@ void main() {
       final startsBeforeMute = methodCalls.where((m) => m == 'micStreamStart').length;
       expect(startsBeforeMute, greaterThanOrEqualTo(1));
 
-      // Trigger an active Hands-Free turn (3 loud onset frames)
-      ctrl.processHandsFreeMicLevel(0.8);
-      ctrl.processHandsFreeMicLevel(0.8);
-      ctrl.processHandsFreeMicLevel(0.8);
+      // Trigger an active Hands-Free turn (v0.20.1 requires >= 200ms = 5 consecutive voiced frames)
+      for (int i = 0; i < 5; i++) {
+        ctrl.processHandsFreeMicLevel(0.8);
+      }
       expect(ctrl.isHandsFreeGateOpen, isTrue);
       expect(ctrl.isHandsFreeActiveTurn, isTrue);
 
@@ -83,10 +83,10 @@ void main() {
       final startsAfterUnmute = methodCalls.where((m) => m == 'micStreamStart').length;
       expect(startsAfterUnmute, greaterThan(startsBeforeMute));
 
-      // Loud speech after unmute MUST immediately re-open the Hands-Free gate!
-      ctrl.processHandsFreeMicLevel(0.85);
-      ctrl.processHandsFreeMicLevel(0.85);
-      ctrl.processHandsFreeMicLevel(0.85);
+      // Loud speech after unmute MUST immediately re-open the Hands-Free gate (5 voiced frames = 200ms)!
+      for (int i = 0; i < 5; i++) {
+        ctrl.processHandsFreeMicLevel(0.85);
+      }
       expect(ctrl.isHandsFreeGateOpen, isTrue);
       expect(ctrl.isHandsFreeActiveTurn, isTrue);
     });
