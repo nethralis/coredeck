@@ -30,6 +30,7 @@ public sealed class AudioStreamService : IDisposable
 {
     public const int TargetSampleRate = 48000;
     public const int TargetChannels = 2;
+    public const int SubscriberQueueCapacity = 4;
 
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<string, Channel<byte[]>> _subscribers = new();
@@ -111,7 +112,7 @@ public sealed class AudioStreamService : IDisposable
     {
         var effectiveMode = requestedMode == AudioRoutingMode.PcOnly ? AudioRoutingMode.PhoneOnly : requestedMode;
         var id = Guid.NewGuid().ToString("N");
-        var ch = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(4)
+        var ch = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SubscriberQueueCapacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,

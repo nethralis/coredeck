@@ -12,6 +12,7 @@ import '../../core/audio_routing_controller.dart';
 import '../../core/auto_hide_tab_prefs.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/hmac_signer.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/media_service.dart';
 import '../../core/native_media_bridge.dart';
@@ -557,6 +558,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   WebSocketChannel? _ws;
   StreamSubscription? _wsSub;
+  bool _usingNativeDisplayStream = false;
   TransportMode? _lastTransportMode;
   bool _showOverlay = true;
   bool _showKeyboard = false;
@@ -625,7 +627,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         final fps = (stats['decodedFps'] is num) ? (stats['decodedFps'] as num).toDouble() : null;
         final now = DateTime.now();
         final elapsedMs = math.max(1, now.difference(_rxWindowStart).inMilliseconds);
-        final bitrateKbps = (_rxBytesWindow * 8.0) / elapsedMs;
+        final nativeRx = (stats['rxBytes'] is num) ? (stats['rxBytes'] as num).toInt() : 0;
+        final totalRxBytes = _usingNativeDisplayStream && nativeRx > 0 ? nativeRx : _rxBytesWindow;
+        final bitrateKbps = (totalRxBytes * 8.0) / elapsedMs;
         _rxBytesWindow = 0;
         _rxWindowStart = now;
         setState(() {
@@ -645,11 +649,32 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         );
       },
       onRequestIdr: () {
-        final ws = _ws;
-        if (ws == null) return;
-        try {
-          ws.sink.add(jsonEncode(const {'type': 'request_idr'}));
-        } catch (_) {}
+        _sendStreamJson(const {'type': 'request_idr'});
+      },
+    );
+    NativeMediaBridge.setDisplayStreamCallbacks(
+      onText: _handleDisplayStreamText,
+      onJpeg: _handleDisplayStreamJpeg,
+      onFirstFrame: () {
+        if (!mounted) return;
+        if (_statusMessage != null || _transitionMessage != null || _awaitingFreshStreamFrame) {
+          _awaitingFreshStreamFrame = false;
+          setState(() {
+            _statusMessage = null;
+            _transitionMessage = null;
+            _pausedForGame = false;
+          });
+        }
+      },
+      onClosed: (_) {
+        if (!mounted || !_usingNativeDisplayStream) return;
+        setState(() {
+          if (_hasRenderedFrame) {
+            _transitionMessage = 'Stream terhenti, menyambung...';
+          } else {
+            _statusMessage = 'Stream layar terputus.';
+          }
+        });
       },
     );
 
@@ -869,6 +894,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
     widget.connectionManager.removeListener(_onConnectionStateChanged);
     NativeMediaBridge.setWifiLowLatencyLock(false);
+    NativeMediaBridge.setDisplayStreamCallbacks();
     NativeMediaBridge.setCallbacks(
       onDecodeError: null,
       onDecodeStats: null,
@@ -1047,15 +1073,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Future<void> _toggleAutoHideCursor(bool enabled) async {
     HapticFeedback.selectionClick();
     await AutoHideTabController.instance.setAutoHideCursor(enabled);
-    final ws = _ws;
-    if (ws != null) {
-      try {
-        ws.sink.add(jsonEncode({
-          'type': 'set_auto_hide_cursor',
-          'enabled': enabled,
-        }));
-      } catch (_) {}
-    }
+    _sendStreamJson({'type': 'set_auto_hide_cursor', 'enabled': enabled});
   }
 
   Future<void> _loadAudioQuickState({bool showLoading = false}) async {
@@ -1446,6 +1464,28 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       final autoHideCursor = AutoHideTabController.instance.autoHideCursor;
       final streamPath =
           '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=true&autoExtend=true&autoHideCursor=$autoHideCursor&transport=$resolvedTransport';
+
+      // Preferred v0.20.0 zero-latency path: Native Kotlin TCP_NODELAY WebSocket feeding
+      // H264SurfaceDecoder directly on an URGENT_DISPLAY thread (0 Dart/Main UI hops!).
+      if (_preferH264) {
+        final wsBase = baseUrl.replaceFirst('http://', 'ws://').replaceFirst('https://', 'wss://');
+        final authHeaders = HmacSigner.buildAuthHeaders(
+          clientId: creds.clientId,
+          clientSecretBase64: creds.clientSecretBase64,
+          method: 'GET',
+          pathAndQuery: streamPath,
+        );
+        final nativeStarted = await NativeMediaBridge.startNativeDisplayStream(
+          url: '$wsBase$streamPath',
+          headers: authHeaders,
+        );
+        if (nativeStarted) {
+          _usingNativeDisplayStream = true;
+          return;
+        }
+      }
+
+      // Seamless fallback: Dart TCP_NODELAY WebSocket -> h264_frame background TaskQueue
       final ws = await widget.connectionManager.apiClient.connectSignedSocket(
         baseUrl: baseUrl,
         pathAndQuery: streamPath,
@@ -1461,22 +1501,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
             final isJpeg = bytes[0] == 0xFF && bytes[1] == 0xD8;
             if (isJpeg) {
-              final shouldDisposeOldH264 = _h264TextureId != null || _pendingDisposeOldH264OnJpeg;
-              _pendingDisposeOldH264OnJpeg = false;
-              _awaitingFreshStreamFrame = false;
-              if (mounted) {
-                setState(() {
-                  _h264TextureId = null;
-                  _currentJpegFrame = bytes;
-                  _statusMessage = null;
-                  _transitionMessage = null;
-                  _pausedForGame = false;
-                });
-              }
-              if (shouldDisposeOldH264) {
-                // Only dispose old H.264 decoder AFTER replacement JPEG frame is on screen
-                NativeMediaBridge.disposeH264Decoder();
-              }
+              _handleDisplayStreamJpeg(bytes);
             } else if (_deferredReinitWidth != null && _deferredReinitHeight != null) {
               // Hold last valid Texture while waiting for the first new IDR frame of the resized stream
               if (_containsH264Keyframe(bytes)) {
@@ -1514,73 +1539,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               _pendingInitH264Frames.add(bytes);
             }
           } else {
-            try {
-              final map = jsonDecode(event.toString());
-              if (map is Map<String, dynamic>) {
-                final type = map['type']?.toString();
-                if (type == 'display_info') {
-                  final w = (map['width'] is num) ? (map['width'] as num).toDouble() : _sourceSize.width;
-                  final h = (map['height'] is num) ? (map['height'] as num).toDouble() : _sourceSize.height;
-                  final sw = (map['streamWidth'] is int) ? map['streamWidth'] as int : w.round();
-                  final sh = (map['streamHeight'] is int) ? map['streamHeight'] as int : h.round();
-                  final codec = (map['codec'] ?? 'mjpeg').toString();
-                  final engine = (map['engine'] ?? '').toString();
-
-                  if (mounted) {
-                    setState(() {
-                      if (w > 0 && h > 0) _sourceSize = Size(w, h);
-                      _activeCodecLabel = codec == 'h264' ? 'H.264' : 'JPG';
-                      _activeEngineName = engine;
-                    });
-                    _recomputeAndPushVideoBounds(forceNotify: true);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      _recomputeAndPushVideoBounds(forceNotify: true);
-                    });
-                  }
-                  if (codec == 'h264') {
-                    final sizeChanged = _h264TextureId != null &&
-                        (_h264TexWidth != sw || _h264TexHeight != sh);
-                    _ensureH264Decoder(sw, sh, deferUntilKeyframe: sizeChanged);
-                  } else {
-                    // Anti White-Screen: keep holding old H.264 texture until first JPEG arrives
-                    _h264Initializing = false;
-                    _h264InitGen++;
-                    _deferredReinitWidth = null;
-                    _deferredReinitHeight = null;
-                    _pendingInitH264Frames.clear();
-                    _pendingDisposeOldH264OnJpeg = _h264TextureId != null;
-                  }
-                } else if (type == 'stream_stats') {
-                  final capMs = (map['avgCaptureMs'] is num) ? (map['avgCaptureMs'] as num).toDouble() : 0.0;
-                  final qMs = (map['avgQueueMs'] is num) ? (map['avgQueueMs'] as num).toDouble() : 0.0;
-                  final sendMs = (map['avgSendMs'] is num) ? (map['avgSendMs'] as num).toDouble() : 0.0;
-                  final drop = (map['droppedFrames'] is int) ? map['droppedFrames'] as int : 0;
-                  final decPart = _lastDecodeMs != null ? ' · dec ${_lastDecodeMs!.toStringAsFixed(1)}ms' : '';
-                  final summary =
-                      'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
-                      'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
-                  debugPrint('[CoreDeck Monitor Perf] $_activeEngineName | $summary');
-                  if (mounted) {
-                    setState(() => _perfSummary = summary);
-                  }
-                } else if (DisplayTouchMapper.shouldAutoShowKeyboard(map)) {
-                  // Ignore stale events right after user manually dismissed the keyboard
-                  if (DateTime.now().difference(_lastManualKeyboardClose).inMilliseconds > 350) {
-                    _openSoftKeyboard();
-                  }
-                } else if (type == 'display_paused') {
-                  if (mounted) {
-                    setState(() {
-                      _pausedForGame = true;
-                      _transitionMessage = null;
-                      _statusMessage = 'Auto-paused saat game fullscreen aktif (hemat GPU/FPS).';
-                    });
-                  }
-                } else if (type == 'display_resumed') {
-                  if (mounted) setState(() => _pausedForGame = false);
-                }
-              }
-            } catch (_) {}
+            _handleDisplayStreamText(event.toString());
           }
         },
         onError: (_) {
@@ -1616,8 +1575,120 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
   }
 
+  void _handleDisplayStreamJpeg(Uint8List bytes) {
+    final shouldDisposeOldH264 = _h264TextureId != null || _pendingDisposeOldH264OnJpeg;
+    _pendingDisposeOldH264OnJpeg = false;
+    _awaitingFreshStreamFrame = false;
+    if (mounted) {
+      setState(() {
+        _h264TextureId = null;
+        _currentJpegFrame = bytes;
+        _statusMessage = null;
+        _transitionMessage = null;
+        _pausedForGame = false;
+      });
+    }
+    if (shouldDisposeOldH264) {
+      // Only dispose old H.264 decoder AFTER replacement JPEG frame is on screen
+      NativeMediaBridge.disposeH264Decoder();
+    }
+  }
+
+  void _handleDisplayStreamText(String raw) {
+    try {
+      final map = jsonDecode(raw);
+      if (map is! Map<String, dynamic>) return;
+      final type = map['type']?.toString();
+      if (type == 'display_info') {
+        final w = (map['width'] is num) ? (map['width'] as num).toDouble() : _sourceSize.width;
+        final h = (map['height'] is num) ? (map['height'] as num).toDouble() : _sourceSize.height;
+        final sw = (map['streamWidth'] is int) ? map['streamWidth'] as int : w.round();
+        final sh = (map['streamHeight'] is int) ? map['streamHeight'] as int : h.round();
+        final codec = (map['codec'] ?? 'mjpeg').toString();
+        final engine = (map['engine'] ?? '').toString();
+
+        if (mounted) {
+          setState(() {
+            if (w > 0 && h > 0) _sourceSize = Size(w, h);
+            _activeCodecLabel = codec == 'h264' ? 'H.264' : 'JPG';
+            _activeEngineName = engine;
+          });
+          _recomputeAndPushVideoBounds(forceNotify: true);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _recomputeAndPushVideoBounds(forceNotify: true);
+          });
+        }
+        if (codec == 'h264') {
+          final sizeChanged = _h264TextureId != null &&
+              (_h264TexWidth != sw || _h264TexHeight != sh);
+          // In native stream mode, H.264 frames are buffered/fed directly in Kotlin without Dart visibility
+          _ensureH264Decoder(
+            sw,
+            sh,
+            deferUntilKeyframe: sizeChanged && !_usingNativeDisplayStream,
+          );
+        } else {
+          // Anti White-Screen: keep holding old H.264 texture until first JPEG arrives
+          _h264Initializing = false;
+          _h264InitGen++;
+          _deferredReinitWidth = null;
+          _deferredReinitHeight = null;
+          _pendingInitH264Frames.clear();
+          _pendingDisposeOldH264OnJpeg = _h264TextureId != null;
+        }
+      } else if (type == 'stream_stats') {
+        final capMs = (map['avgCaptureMs'] is num) ? (map['avgCaptureMs'] as num).toDouble() : 0.0;
+        final qMs = (map['avgQueueMs'] is num) ? (map['avgQueueMs'] as num).toDouble() : 0.0;
+        final sendMs = (map['avgSendMs'] is num) ? (map['avgSendMs'] as num).toDouble() : 0.0;
+        final drop = (map['droppedFrames'] is int) ? map['droppedFrames'] as int : 0;
+        final decPart = _lastDecodeMs != null ? ' · dec ${_lastDecodeMs!.toStringAsFixed(1)}ms' : '';
+        final summary =
+            'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
+            'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
+        debugPrint('[CoreDeck Monitor Perf] $_activeEngineName | $summary');
+        if (mounted) {
+          setState(() => _perfSummary = summary);
+        }
+      } else if (DisplayTouchMapper.shouldAutoShowKeyboard(map)) {
+        // Ignore stale events right after user manually dismissed the keyboard
+        if (DateTime.now().difference(_lastManualKeyboardClose).inMilliseconds > 350) {
+          _openSoftKeyboard();
+        }
+      } else if (type == 'display_paused') {
+        if (mounted) {
+          setState(() {
+            _pausedForGame = true;
+            _transitionMessage = null;
+            _statusMessage = 'Auto-paused saat game fullscreen aktif (hemat GPU/FPS).';
+          });
+        }
+      } else if (type == 'display_resumed') {
+        if (mounted) setState(() => _pausedForGame = false);
+      }
+    } catch (_) {}
+  }
+
+  void _sendStreamJson(Map<String, dynamic> payload) {
+    final encoded = jsonEncode(payload);
+    if (_usingNativeDisplayStream) {
+      unawaited(NativeMediaBridge.sendNativeDisplayStreamText(encoded));
+      return;
+    }
+    final ws = _ws;
+    if (ws == null) return;
+    try {
+      ws.sink.add(encoded);
+    } catch (_) {}
+  }
+
+  bool get _hasActiveStream => _usingNativeDisplayStream || _ws != null;
+
   Future<void> _closeStream() async {
     _pendingInitH264Frames.clear();
+    if (_usingNativeDisplayStream) {
+      _usingNativeDisplayStream = false;
+      await NativeMediaBridge.stopNativeDisplayStream();
+    }
     await _wsSub?.cancel();
     _wsSub = null;
     try {
@@ -1651,7 +1722,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _recomputeAndPushVideoBounds(forceNotify: true);
     });
-    _ws?.sink.add(jsonEncode({'type': 'select_display', 'displayIndex': index}));
+    _sendStreamJson({'type': 'select_display', 'displayIndex': index});
   }
 
   RenderBox? _getVideoRenderBox() {
@@ -1660,9 +1731,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   void _sendTouchGlobal(String action, Offset globalPos, {int dy = 0, int dx = 0}) {
-    final ws = _ws;
     final box = _getVideoRenderBox();
-    if (ws == null || box == null) return;
+    if (!_hasActiveStream || box == null) return;
 
     if (action == 'move') {
       final now = DateTime.now();
@@ -1681,30 +1751,29 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       panOffset: _panOffset,
     );
 
-    ws.sink.add(jsonEncode({
+    _sendStreamJson({
       'type': 'touch',
       'action': action,
       'x': norm.dx,
       'y': norm.dy,
       if (dy != 0) 'dy': dy,
       if (dx != 0) 'dx': dx,
-    }));
+    });
   }
 
   void _sendCursorAction(String action, {int dx = 0, int dy = 0}) {
-    final ws = _ws;
-    if (ws == null) return;
+    if (!_hasActiveStream) return;
     if (action == 'move') {
       final now = DateTime.now();
       if (now.difference(_lastMoveSent).inMilliseconds < 12) return;
       _lastMoveSent = now;
     }
-    ws.sink.add(jsonEncode({
+    _sendStreamJson({
       'type': 'cursor',
       'action': action,
       if (dx != 0) 'dx': dx,
       if (dy != 0) 'dy': dy,
-    }));
+    });
   }
 
   void _flushCursorMoveDelta({bool force = false}) {
@@ -1716,12 +1785,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _accumCursorDx -= dx;
     _accumCursorDy -= dy;
     _lastMoveSent = now;
-    _ws?.sink.add(jsonEncode({
+    _sendStreamJson({
       'type': 'cursor',
       'action': 'move',
       'dx': dx.clamp(-220, 220),
       'dy': dy.clamp(-220, 220),
-    }));
+    });
   }
 
   void _handleDoubleTapZoomAt(Offset globalPos) {

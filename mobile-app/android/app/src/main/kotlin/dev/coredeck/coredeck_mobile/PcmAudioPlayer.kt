@@ -17,8 +17,9 @@ import kotlin.math.abs
 /**
  * Dual-mode PCM16 AudioTrack player:
  * - Music / PC Audio Routing (`speechMode = false`, `allowDrop = true`):
- *   48kHz stereo, bounded drop-oldest queue (48 chunks) + ~40ms low-latency buffer,
- *   plus smooth gain ducking (`setVolume`) so Nara voice never conflicts with laptop audio.
+ *   48kHz stereo, ultra-tight bounded drop-oldest queue (6 chunks, ~60-100ms max) +
+ *   low-latency AudioTrack (`PERFORMANCE_MODE_LOW_LATENCY` with safe fallback) to keep
+ *   A/V sync razor-tight during ADB Turbo 60fps & Wi-Fi Eco, plus smooth gain ducking (`setVolume`).
  * - Nara Voice Speech (`speechMode = true`, `allowDrop = false`):
  *   Strictly 24kHz MONO PCM16, unbounded LinkedBlockingQueue (0 chunk drops),
  *   ~240ms AudioTrack buffer (no low-latency underrun glitches), odd-byte carry alignment
@@ -30,6 +31,9 @@ class PcmAudioPlayer(
     private val useTransientAudioFocus: Boolean = false,
 ) {
     companion object {
+        // Ultra-tight PC audio queue: 6 chunks (~60-100ms max) with drop-oldest prevents
+        // hundreds of ms of audio drift behind video during ADB Turbo 60fps.
+        const val PC_AUDIO_QUEUE_CAPACITY = 6
         private const val SPEECH_SAMPLE_RATE = 24000
         private const val SPEECH_BYTES_PER_SAMPLE = 2
         private const val SPEECH_BUFFER_MS = 240
@@ -60,7 +64,7 @@ class PcmAudioPlayer(
     @Volatile
     private var allowDrop: Boolean = true
     @Volatile
-    private var queue: BlockingQueue<ByteArray> = ArrayBlockingQueue(48)
+    private var queue: BlockingQueue<ByteArray> = ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY)
     @Volatile
     private var audioTrack: AudioTrack? = null
     @Volatile
@@ -301,7 +305,7 @@ class PcmAudioPlayer(
         val activeQueue: BlockingQueue<ByteArray> = if (speechMode) {
             LinkedBlockingQueue()
         } else {
-            ArrayBlockingQueue(48)
+            ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY)
         }
         queue = activeQueue
         audioTrack = track

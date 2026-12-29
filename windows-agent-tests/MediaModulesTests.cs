@@ -123,8 +123,9 @@ public sealed class MediaModulesTests
 
         var lanEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
         Assert.Equal("lan", lanEco30.Transport);
-        Assert.Equal(5500, lanEco30.BufSizeKbps); // ~bitrateKbps
-        Assert.True(usbEco30.BufSizeKbps < lanEco30.BufSizeKbps);
+        Assert.Equal(2750, lanEco30.BufSizeKbps); // thin bitrateKbps / 2 matching USB
+        Assert.Equal(4, lanEco30.ExtraHwFrames);
+        Assert.Equal(15, lanEco30.Gop);
 
         var usbTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
         Assert.Equal("usb", usbTurbo60.Transport);
@@ -163,7 +164,8 @@ public sealed class MediaModulesTests
         Assert.Contains("extra_hw_frames=4", ddaUsb);
         Assert.Contains("extra_hw_frames=4", gdiUsb);
         Assert.Contains($"-b:v {usbEco30.BitrateKbps}k -maxrate {usbEco30.MaxRateKbps}k -bufsize {usbEco30.BufSizeKbps}k", ddaUsb);
-        Assert.Contains("extra_hw_frames=6", ddaLan);
+        Assert.Contains("extra_hw_frames=4", ddaLan);
+        Assert.Contains("-low_delay_brc 1", ddaLan);
         Assert.Contains($"-b:v {lanEco30.BitrateKbps}k -maxrate {lanEco30.MaxRateKbps}k -bufsize {lanEco30.BufSizeKbps}k", ddaLan);
         Assert.Contains("scale=1280:720:in_range=full:out_color_matrix=bt709:out_range=tv,format=nv12", ddaLan);
 
