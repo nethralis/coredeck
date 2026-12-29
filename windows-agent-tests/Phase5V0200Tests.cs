@@ -9,12 +9,12 @@ public sealed class Phase5V0200Tests
     [Fact]
     public void ResolveEncodingProfile_LanAntiFlickerAndUsbTurbo_PreserveTightBounds()
     {
-        // LAN Eco 30fps: CBR-like smooth 1.08x maxrate, 0.75x VBV bufsize, -g 30, 4 hw frames
+        // LAN Eco 30fps (v0.20.2 anti-flicker): looser 1.5x maxrate, 2x VBV bufsize, -g 30, 4 hw frames
         var lanEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
         Assert.Equal("lan", lanEco30.Transport);
         Assert.Equal(30, lanEco30.Fps);
-        Assert.Equal(4125, lanEco30.BufSizeKbps);
-        Assert.Equal(5940, lanEco30.MaxRateKbps);
+        Assert.Equal(11000, lanEco30.BufSizeKbps);
+        Assert.Equal(8250, lanEco30.MaxRateKbps);
         Assert.Equal(4, lanEco30.ExtraHwFrames);
         Assert.Equal(30, lanEco30.Gop);
 
@@ -32,42 +32,54 @@ public sealed class Phase5V0200Tests
         Assert.Equal(30, usbTurbo60.Gop);
 
         var lanTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "lan", turboNvenc: true);
-        Assert.Equal(9000, lanTurbo60.BufSizeKbps); // 0.75x VBV on LAN
-        Assert.Equal(12960, lanTurbo60.MaxRateKbps); // 1.08x on LAN
+        Assert.Equal(24000, lanTurbo60.BufSizeKbps); // 2x VBV on LAN
+        Assert.Equal(18000, lanTurbo60.MaxRateKbps); // 1.5x on LAN
         Assert.Equal(4, lanTurbo60.ExtraHwFrames);
         Assert.Equal(30, lanTurbo60.Gop);
     }
 
     [Fact]
-    public void BuildH264QsvArgs_IncludeLowDelayBrcByDefault_SupportSafeFallback_AndStayD3coldSafe()
+    public void BuildH264QsvArgs_OmitLowDelayBrcOnLanEco_KeepOnUsbWithFallback_AndStayD3coldSafe()
     {
-        var profile = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
+        var lanProfile = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
+        var usbProfile = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: false);
 
-        var ddaLowDelay = IntelQsvStreamRunner.BuildH264DdaArgs(
+        // LAN Eco 30fps omits -low_delay_brc 1 by default to avoid QSV bitrate pumping
+        var ddaLan = IntelQsvStreamRunner.BuildH264DdaArgs(
             0, 0, new Rectangle(0, 0, 1920, 1080), 1600, 900,
-            profile.Fps, profile.BitrateKbps, profile.MaxRateKbps, profile.BufSizeKbps, profile.Gop, profile.QvbrQuality, "lan", lowDelayBrc: true);
-        var gdiLowDelay = IntelQsvStreamRunner.BuildH264GdiArgs(
+            lanProfile.Fps, lanProfile.BitrateKbps, lanProfile.MaxRateKbps, lanProfile.BufSizeKbps, lanProfile.Gop, lanProfile.QvbrQuality, "lan");
+        var gdiLan = IntelQsvStreamRunner.BuildH264GdiArgs(
             0, new Rectangle(0, 0, 1920, 1080), 1600, 900,
-            profile.Fps, profile.BitrateKbps, profile.MaxRateKbps, profile.BufSizeKbps, profile.Gop, profile.QvbrQuality, "lan", lowDelayBrc: true);
+            lanProfile.Fps, lanProfile.BitrateKbps, lanProfile.MaxRateKbps, lanProfile.BufSizeKbps, lanProfile.Gop, lanProfile.QvbrQuality, "lan");
 
-        foreach (var args in new[] { ddaLowDelay, gdiLowDelay })
+        foreach (var args in new[] { ddaLan, gdiLan })
         {
-            Assert.Contains("-low_delay_brc 1", args);
+            Assert.DoesNotContain("-low_delay_brc", args);
             Assert.Contains("extra_hw_frames=4", args);
             Assert.Contains("-g 30", args);
-            Assert.Contains("-bufsize 4125k", args);
+            Assert.Contains("-maxrate 8250k", args);
+            Assert.Contains("-bufsize 11000k", args);
             Assert.Contains("scale=1600:900", args);
             Assert.DoesNotContain("cuda", args);
             Assert.DoesNotContain("nvenc", args);
         }
 
-        // Safe fallback when Intel driver rejects -low_delay_brc 1
+        // USB keeps -low_delay_brc 1 by default, with safe fallback when lowDelayBrc: false
+        var ddaUsb = IntelQsvStreamRunner.BuildH264DdaArgs(
+            0, 0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
+            usbProfile.Fps, usbProfile.BitrateKbps, usbProfile.MaxRateKbps, usbProfile.BufSizeKbps, usbProfile.Gop, usbProfile.QvbrQuality, "usb");
+        var gdiUsb = IntelQsvStreamRunner.BuildH264GdiArgs(
+            0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
+            usbProfile.Fps, usbProfile.BitrateKbps, usbProfile.MaxRateKbps, usbProfile.BufSizeKbps, usbProfile.Gop, usbProfile.QvbrQuality, "usb");
+        Assert.Contains("-low_delay_brc 1", ddaUsb);
+        Assert.Contains("-low_delay_brc 1", gdiUsb);
+
         var ddaFallback = IntelQsvStreamRunner.BuildH264DdaArgs(
-            0, 0, new Rectangle(0, 0, 1920, 1080), 1600, 900,
-            profile.Fps, profile.BitrateKbps, profile.MaxRateKbps, profile.BufSizeKbps, profile.Gop, profile.QvbrQuality, "lan", lowDelayBrc: false);
+            0, 0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
+            usbProfile.Fps, usbProfile.BitrateKbps, usbProfile.MaxRateKbps, usbProfile.BufSizeKbps, usbProfile.Gop, usbProfile.QvbrQuality, "usb", lowDelayBrc: false);
         var gdiFallback = IntelQsvStreamRunner.BuildH264GdiArgs(
-            0, new Rectangle(0, 0, 1920, 1080), 1600, 900,
-            profile.Fps, profile.BitrateKbps, profile.MaxRateKbps, profile.BufSizeKbps, profile.Gop, profile.QvbrQuality, "lan", lowDelayBrc: false);
+            0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
+            usbProfile.Fps, usbProfile.BitrateKbps, usbProfile.MaxRateKbps, usbProfile.BufSizeKbps, usbProfile.Gop, usbProfile.QvbrQuality, "usb", lowDelayBrc: false);
 
         Assert.DoesNotContain("-low_delay_brc", ddaFallback);
         Assert.DoesNotContain("-low_delay_brc", gdiFallback);

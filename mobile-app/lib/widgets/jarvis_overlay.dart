@@ -1514,15 +1514,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                         ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
                                         : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
                                     border: Border.all(
-                                      color: const Color(0xFF5EEAD4).withValues(alpha: 0.56),
-                                      width: 1.1,
+                                      color: const Color(0xFF5EEAD4).withValues(alpha: 0.44),
+                                      width: 1.0,
                                     ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFF2DD4BF).withValues(alpha: 0.28),
-                                        blurRadius: 14,
-                                      ),
-                                    ],
                                   )
                                 : BoxDecoration(
                                     color: Colors.transparent,
@@ -1781,21 +1775,7 @@ class NaraOrbPainter extends CustomPainter {
         ? const Color(0xFFFDE68A)
         : Color.lerp(c2, Colors.white, 0.62)!;
 
-    // 1. Subtle outer ambient halo (restrained when idle, expands smoothly while active/held)
-    final glowOpacity = isIdle ? 0.24 : (0.82 + 0.18 * hold);
-    final glowRadius = (isIdle ? 49.0 : (63.0 + 9.0 * hold)) * s;
-    final glowRect = Rect.fromCircle(center: Offset(cx, cy), radius: glowRadius);
-    final glowPaint = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          c1.withValues(alpha: (0.22 * glowOpacity).clamp(0.0, 0.36)),
-          c2.withValues(alpha: (0.12 * glowOpacity).clamp(0.0, 0.22)),
-          Colors.transparent,
-        ],
-        stops: const [0.0, 0.50, 0.84],
-      ).createShader(glowRect);
-    canvas.drawCircle(Offset(cx, cy), glowRadius, glowPaint);
-
+    // 1. Clean frosted glass core (no wide outer ambient side glow so orb stays crisp & non-distracting)
     // 2. Translucent frosted glass core + soft emerald-cyan internal glow + hold-only rising liquid
     canvas.save();
     final innerR = r - 1.5 * s;
@@ -1931,50 +1911,50 @@ class NaraOrbPainter extends CustomPainter {
         ).createShader(rimRect),
     );
 
-    // 3. Breathing outer liquid halo ring (ONLY while actively holding)
+    // 3. Breathing outer liquid halo ring (ONLY while actively holding, tight blur without wide side bloom)
     if (hold > 0.001) {
       final breath = 0.5 + 0.5 * math.sin(t * 2.4);
       _drawEdgeWaveRing(
         canvas,
         cx: cx,
         cy: cy,
-        baseR: r + (7.5 + 4.5 * breath) * hold * s,
+        baseR: r + (5.5 + 3.2 * breath) * hold * s,
         phase: -t * 1.7,
-        amp: (4.8 + 2.4 * soundLevel) * hold * s,
+        amp: (3.6 + 2.0 * soundLevel) * hold * s,
         lobes: 4,
         color: c2,
-        alpha: (0.44 * hold * (0.72 + 0.28 * breath)).clamp(0.0, 0.55),
-        lineWidth: 1.8 * s,
-        blurSigma: 7.0 * s,
+        alpha: (0.40 * hold * (0.72 + 0.28 * breath)).clamp(0.0, 0.48),
+        lineWidth: 1.6 * s,
+        blurSigma: 2.4 * s,
       );
     }
 
-    // 4. 3 organic perimeter wave rings (whisper-thin translucent shimmer when idle, vivid when active)
+    // 4. Crisp perimeter wave rings (zero wide side glow when idle, tight reactive outline when active)
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
       cy: cy,
-      baseR: r + 1.0 * s,
+      baseR: r + 0.8 * s,
       phase: t * 1.4,
-      amp: (isIdle ? 1.8 : 5.2 * ampScale) * s,
+      amp: (isIdle ? 1.4 : 4.2 * ampScale) * s,
       lobes: 3,
       color: c1,
-      alpha: isIdle ? 0.28 : 0.90,
-      lineWidth: (isIdle ? 1.3 : (2.2 + 0.4 * hold)) * s,
-      blurSigma: (isIdle ? 3.5 : 6.0) * s,
+      alpha: isIdle ? 0.24 : 0.86,
+      lineWidth: (isIdle ? 1.2 : (2.0 + 0.35 * hold)) * s,
+      blurSigma: (isIdle ? 0.0 : 2.2) * s,
     );
     _drawEdgeWaveRing(
       canvas,
       cx: cx,
       cy: cy,
-      baseR: r + 1.8 * s,
+      baseR: r + 1.4 * s,
       phase: -t * 1.1 + 1.6,
-      amp: (isIdle ? 1.4 : 4.4 * ampScale) * s,
+      amp: (isIdle ? 1.1 : 3.6 * ampScale) * s,
       lobes: 4,
       color: c2,
-      alpha: isIdle ? 0.22 : 0.78,
-      lineWidth: (isIdle ? 1.1 : 1.9) * s,
-      blurSigma: (isIdle ? 3.0 : 5.5) * s,
+      alpha: isIdle ? 0.18 : 0.72,
+      lineWidth: (isIdle ? 1.0 : 1.7) * s,
+      blurSigma: (isIdle ? 0.0 : 2.0) * s,
     );
     if (!isIdle) {
       _drawEdgeWaveRing(
@@ -1983,12 +1963,12 @@ class NaraOrbPainter extends CustomPainter {
         cy: cy,
         baseR: r,
         phase: t * 0.9 + 3.1,
-        amp: 3.0 * ampScale * s,
+        amp: 2.6 * ampScale * s,
         lobes: 5,
         color: c3,
-        alpha: 0.60,
-        lineWidth: 1.4 * s,
-        blurSigma: 4.5 * s,
+        alpha: 0.56,
+        lineWidth: 1.3 * s,
+        blurSigma: 1.8 * s,
       );
     }
   }
@@ -2125,12 +2105,14 @@ class NaraOrbPainter extends CustomPainter {
     }
     path.close();
 
-    final glowPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = lineWidth + 1.2
-      ..color = color.withValues(alpha: alpha * 0.55)
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma);
-    canvas.drawPath(path, glowPaint);
+    if (blurSigma > 0.01) {
+      final glowPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = lineWidth + 0.8
+        ..color = color.withValues(alpha: alpha * 0.45)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, blurSigma);
+      canvas.drawPath(path, glowPaint);
+    }
 
     final strokePaint = Paint()
       ..style = PaintingStyle.stroke
