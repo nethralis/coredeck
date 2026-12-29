@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CoreDeck.Agent.Core.Diagnostics;
 using CoreDeck.Agent.Core.Security;
 
 namespace CoreDeck.Agent.Modules.Apps;
@@ -136,6 +138,12 @@ public sealed class BrowserBridgeService
                             {
                                 _extensionVersion = vEl.GetString() ?? _extensionVersion;
                             }
+                            continue;
+                        }
+
+                        if (string.Equals(msgType, "ext_log", StringComparison.OrdinalIgnoreCase))
+                        {
+                            CoreDeckDiagnosticsLogger.AppendExtensionLog(root);
                             continue;
                         }
 
@@ -307,6 +315,7 @@ public sealed class BrowserBridgeService
         var reqId = Guid.NewGuid().ToString("N")[..12];
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingRpcs[reqId] = tcs;
+        var cmdSw = Stopwatch.StartNew();
 
         var wire = JsonSerializer.Serialize(new
         {
@@ -344,6 +353,9 @@ public sealed class BrowserBridgeService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _pendingRpcs.TryRemove(reqId, out _);
+            CoreDeckDiagnosticsLogger.AppendLine(
+                "extension.log",
+                $"AGENT_EXT_TIMEOUT reqId={reqId} cmd={command} ms={cmdSw.ElapsedMilliseconds} timeoutMs={timeoutMs}");
             // Fast media/click commands fail fast (2.5-3s) so Nara can immediately auto-fallback
             // to Vision SCAN_CACHE / center click / Space key in the same turn without stacking retries.
             var isFastMediaCmd = string.Equals(command, "player_control", StringComparison.OrdinalIgnoreCase)

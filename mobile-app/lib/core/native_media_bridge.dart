@@ -150,6 +150,15 @@ class NativeMediaBridge {
     }
   }
 
+  static Future<String> getThermalStatus() async {
+    try {
+      final status = await _channel.invokeMethod<String>('getThermalStatus');
+      return (status != null && status.isNotEmpty) ? status : 'unknown';
+    } catch (_) {
+      return 'unknown';
+    }
+  }
+
   static Future<String> saveJpegToGallery({
     required Uint8List bytes,
     required String fileName,

@@ -987,12 +987,15 @@ public sealed class NaraAssistantService
             var path = AiLogPath;
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            if (File.Exists(path) && new FileInfo(path).Length > 128 * 1024)
+            if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024)
             {
                 File.WriteAllText(path, string.Empty);
             }
+            var reqTag = line.Contains("reqId=", StringComparison.Ordinal)
+                ? string.Empty
+                : $"reqId={Guid.NewGuid().ToString("N")[..8]} ";
             var safe = SanitizeLogText(line);
-            File.AppendAllText(path, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {safe}{Environment.NewLine}");
+            File.AppendAllText(path, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff}] {reqTag}{safe}{Environment.NewLine}");
         }
         catch { }
     }
