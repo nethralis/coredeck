@@ -22,6 +22,12 @@ class PhoneMicController extends ChangeNotifier {
   double _level = 0.0;
   String _deviceName = 'Default / VB-Cable';
   bool _vbCableDetected = false;
+  bool _cableInputDetected = false;
+  bool _cableOutputDetected = false;
+  bool _autoSwitchedDefaultMic = false;
+  String? _activeDefaultCaptureDevice;
+  String? _previousDefaultCaptureDevice;
+  String? _statusMessage;
   bool _loopbackEnabled = false;
   bool _loopbackBusy = false;
   bool _lastOnline = false;
@@ -40,6 +46,12 @@ class PhoneMicController extends ChangeNotifier {
   double get level => _level;
   String get deviceName => _deviceName;
   bool get vbCableDetected => _vbCableDetected;
+  bool get cableInputDetected => _cableInputDetected;
+  bool get cableOutputDetected => _cableOutputDetected;
+  bool get autoSwitchedDefaultMic => _autoSwitchedDefaultMic;
+  String? get activeDefaultCaptureDevice => _activeDefaultCaptureDevice;
+  String? get previousDefaultCaptureDevice => _previousDefaultCaptureDevice;
+  String? get statusMessage => _statusMessage;
   bool get loopbackEnabled => _loopbackEnabled;
   bool get isLoopbackBusy => _loopbackBusy;
   String? get error => _error;
@@ -81,7 +93,49 @@ class PhoneMicController extends ChangeNotifier {
           changed = true;
         }
       }
-      final rawDevice = (json['deviceName'] ?? '').toString().trim();
+      if (json.containsKey('cableInputDetected')) {
+        final next = json['cableInputDetected'] == true;
+        if (next != _cableInputDetected) {
+          _cableInputDetected = next;
+          changed = true;
+        }
+      }
+      if (json.containsKey('cableOutputDetected')) {
+        final next = json['cableOutputDetected'] == true;
+        if (next != _cableOutputDetected) {
+          _cableOutputDetected = next;
+          changed = true;
+        }
+      }
+      if (json.containsKey('autoSwitchedDefaultMic')) {
+        final next = json['autoSwitchedDefaultMic'] == true;
+        if (next != _autoSwitchedDefaultMic) {
+          _autoSwitchedDefaultMic = next;
+          changed = true;
+        }
+      }
+      if (json.containsKey('activeDefaultCaptureDevice')) {
+        final next = json['activeDefaultCaptureDevice']?.toString().trim();
+        if (next != _activeDefaultCaptureDevice) {
+          _activeDefaultCaptureDevice = (next != null && next.isNotEmpty) ? next : null;
+          changed = true;
+        }
+      }
+      if (json.containsKey('previousDefaultCaptureDevice')) {
+        final next = json['previousDefaultCaptureDevice']?.toString().trim();
+        if (next != _previousDefaultCaptureDevice) {
+          _previousDefaultCaptureDevice = (next != null && next.isNotEmpty) ? next : null;
+          changed = true;
+        }
+      }
+      if (json.containsKey('statusMessage')) {
+        final next = json['statusMessage']?.toString().trim();
+        if (next != _statusMessage) {
+          _statusMessage = (next != null && next.isNotEmpty) ? next : null;
+          changed = true;
+        }
+      }
+      final rawDevice = (json['selectedDeviceName'] ?? json['deviceName'] ?? '').toString().trim();
       if (rawDevice.isNotEmpty && rawDevice != _deviceName) {
         _deviceName = rawDevice;
         changed = true;
@@ -200,6 +254,27 @@ class PhoneMicController extends ChangeNotifier {
                   }
                   if (map.containsKey('vbCableDetected')) {
                     _vbCableDetected = map['vbCableDetected'] == true;
+                  }
+                  if (map.containsKey('cableInputDetected')) {
+                    _cableInputDetected = map['cableInputDetected'] == true;
+                  }
+                  if (map.containsKey('cableOutputDetected')) {
+                    _cableOutputDetected = map['cableOutputDetected'] == true;
+                  }
+                  if (map.containsKey('autoSwitchedDefaultMic')) {
+                    _autoSwitchedDefaultMic = map['autoSwitchedDefaultMic'] == true;
+                  }
+                  if (map.containsKey('activeDefaultCaptureDevice')) {
+                    final s = map['activeDefaultCaptureDevice']?.toString().trim();
+                    _activeDefaultCaptureDevice = (s != null && s.isNotEmpty) ? s : null;
+                  }
+                  if (map.containsKey('previousDefaultCaptureDevice')) {
+                    final s = map['previousDefaultCaptureDevice']?.toString().trim();
+                    _previousDefaultCaptureDevice = (s != null && s.isNotEmpty) ? s : null;
+                  }
+                  if (map.containsKey('statusMessage')) {
+                    final s = map['statusMessage']?.toString().trim();
+                    _statusMessage = (s != null && s.isNotEmpty) ? s : null;
                   }
                   if (map.containsKey('loopbackEnabled')) {
                     _loopbackEnabled = map['loopbackEnabled'] == true;

@@ -85,7 +85,7 @@ internal static class Program
 
         var phoneWebcamService = new PhoneWebcamService(port);
         using var audioStreamService = new AudioStreamService();
-        using var phoneMicService = new PhoneMicService();
+        using var phoneMicService = new PhoneMicService(audioSwitcher);
         using var laptopCameraService = new LaptopCameraService();
         var mediaRouter = new MediaModuleRouter(
             phoneWebcamService, touchInputService, audioStreamService, phoneMicService, laptopCameraService);
@@ -103,7 +103,9 @@ internal static class Program
             () => deckRouter.GetPersistedScrollStep(),
             dbStore,
             deckRouter.Nara,
-            touchInputService);
+            touchInputService,
+            audioStreamService,
+            phoneMicService);
         naraLiveProxy.AttachCoreDeckBridge(
             getStatus: () =>
             {
@@ -225,6 +227,13 @@ internal static class Program
         var apiHost = new LocalApiHost(
             secretStore, pairingService, hmacVerifier, dbStore, port,
             deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter);
+
+        naraLiveProxy.AttachCoreDeckBridge(
+            broadcastControl: payload =>
+            {
+                apiHost.BroadcastState(System.Text.Json.JsonSerializer.Serialize(payload));
+                return Task.CompletedTask;
+            });
 
         try
         {

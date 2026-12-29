@@ -1,5 +1,5 @@
 const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
-const EXTENSION_VERSION = '0.18.0';
+const EXTENSION_VERSION = '0.18.1';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
@@ -379,35 +379,83 @@ async function handleCommand(command, payload) {
       const results = await execAllFramesSafe(tab.id, injectedGetPageSnapshot, []);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const top = valid.find((r) => r.isTopFrame) || valid[0] || {};
-      const videoCandidates = valid
-        .filter((r) => r.activeVideo && r.activeVideo.found)
+
+      // Prefer a real playing/visible <video> from any frame (including cross-origin player iframes)
+      const videoPlayers = valid
+        .filter((r) => r.player && r.player.found && r.player.kind === 'video')
         .sort((a, b) => {
-          const ap = a.activeVideo.playing ? 1 : 0;
-          const bp = b.activeVideo.playing ? 1 : 0;
+          const ap = a.player.playing ? 1 : 0;
+          const bp = b.player.playing ? 1 : 0;
           if (ap !== bp) return bp - ap;
-          return (b.activeVideo.area || 0) - (a.activeVideo.area || 0);
+          return (b.player.area || 0) - (a.player.area || 0);
         });
-      const bestVid = videoCandidates[0]?.activeVideo || {
+      const fallbackPlayers = valid
+        .filter((r) => r.player && r.player.found)
+        .sort((a, b) => (b.player.priority || 0) - (a.player.priority || 0));
+      const bestPlayer = videoPlayers[0]?.player || fallbackPlayers[0]?.player || {
         found: false,
+        kind: 'none',
         playing: false,
         muted: false,
         volume: 1,
         currentTime: 0,
-        duration: 0
+        duration: 0,
+        iframeSrc: null,
+        hasPlayOverlay: false,
+        playOverlayRef: null,
+        rect: null
       };
+
+      const topIframeSrc = top.player?.iframeSrc || bestPlayer.iframeSrc || null;
+      const topOverlay = top.player?.hasPlayOverlay ? top.player : null;
+      const mergedPlayer = {
+        found: !!bestPlayer.found,
+        kind: bestPlayer.kind || (bestPlayer.found ? 'video' : 'none'),
+        playing: !!bestPlayer.playing,
+        muted: !!bestPlayer.muted,
+        volume: Number(bestPlayer.volume ?? 1),
+        currentTime: Number(bestPlayer.currentTime ?? 0),
+        duration: Number(bestPlayer.duration ?? 0),
+        iframeSrc: topIframeSrc,
+        hasPlayOverlay: !!(bestPlayer.hasPlayOverlay || topOverlay?.hasPlayOverlay),
+        playOverlayRef: bestPlayer.playOverlayRef || topOverlay?.playOverlayRef || null,
+        rect: bestPlayer.rect || top.player?.rect || null
+      };
+
+      const containers = Array.isArray(top.containers) ? top.containers.slice(0, 8) : [];
+      const videos = Array.isArray(top.videos) ? top.videos.slice(0, 12) : [];
+      const controls = Array.isArray(top.controls) ? top.controls.slice(0, 12) : [];
+
       return {
         url: top.url || tab.url || '',
         title: top.title || tab.title || '',
+        domVersion: Number(top.domVersion ?? 0),
+        wasStale: !!top.wasStale,
+        player: mergedPlayer,
+        containers,
+        videos,
+        controls,
+        // Backward-compatible aliases
         activeVideo: {
-          found: !!bestVid.found,
-          playing: !!bestVid.playing,
-          muted: !!bestVid.muted,
-          volume: Number(bestVid.volume ?? 1),
-          currentTime: Number(bestVid.currentTime ?? 0),
-          duration: Number(bestVid.duration ?? 0)
+          found: mergedPlayer.found,
+          playing: mergedPlayer.playing,
+          muted: mergedPlayer.muted,
+          volume: mergedPlayer.volume,
+          currentTime: mergedPlayer.currentTime,
+          duration: mergedPlayer.duration
         },
-        actions: Array.isArray(top.actions) ? top.actions.slice(0, 10) : []
+        actions: controls
       };
+    }
+
+    case 'scroll_container': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'scroll container');
+      const results = await execAllFramesSafe(tab.id, injectedScrollContainer, [payload || {}]);
+      const valid = (results || []).map((r) => r?.result).filter(Boolean);
+      const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
+      if (acted) return acted;
+      return valid[0] || { acted: false, message: 'Container yang bisa di-scroll tidak ditemukan.' };
     }
 
     case 'list_videos': {
@@ -529,6 +577,7 @@ async function handleCommand(command, payload) {
       if (action === 'read_video_info') return await handleCommand('read_video_info', payload);
       if (action === 'read_page_text') return await handleCommand('read_page_text', payload);
       if (action === 'search_on_page') return await handleCommand('search_on_page', payload);
+      if (action === 'scroll_container') return await handleCommand('scroll_container', payload);
       if (action === 'click_element') return await handleCommand('click_element', payload);
       if (action === 'player_control') return await handleCommand('player_control', payload);
 
@@ -685,8 +734,248 @@ function injectedAutoScroll(payload) {
   };
 }
 
+function injectedScrollContainer(payload) {
+  const isTopFrame = window === window.top;
+  const rawQuery = String(payload?.query || payload?.target || '').trim().toLowerCase();
+  const dir = String(payload?.direction || 'down').trim().toLowerCase();
+  const explicitAmount = Number(payload?.amount);
+
+  const flashHighlight = (el) => {
+    if (!el || !el.getBoundingClientRect) return;
+    try {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      const box = document.createElement('div');
+      box.setAttribute('data-coredeck-flash', '1');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left)}px`,
+        top: `${Math.max(0, r.top)}px`,
+        width: `${Math.min(window.innerWidth, Math.max(8, r.width))}px`,
+        height: `${Math.min(window.innerHeight, Math.max(8, r.height))}px`,
+        border: '2px solid #10B981',
+        borderRadius: '10px',
+        boxShadow: '0 0 0 3px rgba(16, 185, 129, 0.22)',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        opacity: '1',
+        transition: 'opacity 240ms ease-out'
+      });
+      (document.body || document.documentElement).appendChild(box);
+      setTimeout(() => { box.style.opacity = '0'; }, 180);
+      setTimeout(() => { try { box.remove(); } catch (_) {} }, 430);
+    } catch (_) {}
+  };
+
+  const queryAllDeep = (selector) => {
+    const out = [];
+    const visit = (root) => {
+      try { out.push(...root.querySelectorAll(selector)); } catch (_) {}
+      try {
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) visit(el.shadowRoot);
+        }
+      } catch (_) {}
+    };
+    visit(document);
+    return out;
+  };
+
+  const isHorizontal = dir === 'left' || dir === 'right';
+  const isVisible = (el) => {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 80 || r.height < 80) return false;
+    if (r.bottom <= 0 || r.top >= (window.innerHeight || 900) || r.right <= 0 || r.left >= (window.innerWidth || 1600)) {
+      return false;
+    }
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
+  };
+
+  const describeContainer = (el) => {
+    const aria = el.getAttribute('aria-label') || '';
+    const id = el.id || '';
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const heading = el.querySelector('h1, h2, h3, h4, [class*="header"], [class*="title"]')?.innerText || '';
+    const prevHeading = el.previousElementSibling?.innerText || '';
+    const sample = (el.innerText || '').slice(0, 220);
+    const label = (aria || heading || prevHeading || id || cls.split(/\s+/)[0] || el.tagName.toLowerCase())
+      .replace(/\s+/g, ' ').trim().slice(0, 64);
+    const haystack = `${aria} ${id} ${cls} ${heading} ${prevHeading} ${sample}`.toLowerCase();
+    return { label, haystack };
+  };
+
+  const querySynonyms = (q) => {
+    if (!q) return [];
+    const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
+    const extra = [];
+    if (q.includes('episode') || q.includes('ep')) extra.push('episode', 'episodes', 'ep ', 'eps', 'daftar episode', 'season');
+    if (q.includes('komentar') || q.includes('comment')) extra.push('comment', 'comments', 'komentar', 'reply', 'balas');
+    if (q.includes('chat')) extra.push('chat', 'message', 'pesan', 'live chat');
+    if (q.includes('sidebar') || q.includes('samping') || q.includes('playlist')) extra.push('sidebar', 'playlist', 'list', 'queue', 'aside');
+    return Array.from(new Set([...tokens, ...extra]));
+  };
+
+  const terms = querySynonyms(rawQuery);
+  const candidates = [];
+  for (const el of queryAllDeep('div, section, aside, ul, ol, main, nav, [role="list"], [role="listbox"], [role="region"]')) {
+    if (!isVisible(el)) continue;
+    const st = getComputedStyle(el);
+    if (isHorizontal) {
+      if (!['auto', 'scroll', 'overlay'].includes(st.overflowX)) continue;
+      if (el.scrollWidth <= el.clientWidth + 12) continue;
+    } else {
+      if (!['auto', 'scroll', 'overlay'].includes(st.overflowY)) continue;
+      if (el.scrollHeight <= el.clientHeight + 12) continue;
+    }
+    const r = el.getBoundingClientRect();
+    const { label, haystack } = describeContainer(el);
+    let score = 0;
+    if (terms.length > 0) {
+      for (const t of terms) {
+        if (haystack.includes(t)) score += 30;
+      }
+      if (label.toLowerCase().includes(rawQuery)) score += 50;
+    } else {
+      // No explicit query: prefer episode/comment/list inner scroll boxes, then largest inner scroll area
+      if (/episode|comment|komentar|playlist|chat|list/i.test(haystack)) score += 25;
+      score += Math.min(40, (r.width * r.height) / 15000);
+    }
+    // Prefer tighter inner scroll containers over full-viewport wrappers when scores tie
+    const overflowRatio = isHorizontal
+      ? (el.scrollWidth - el.clientWidth)
+      : (el.scrollHeight - el.clientHeight);
+    score += Math.min(15, overflowRatio / 120);
+    candidates.push({ el, label, score, rect: r });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const chosen = (rawQuery && candidates.length > 0 && candidates[0].score > 15)
+    ? candidates[0]
+    : (!rawQuery && candidates.length > 0 ? candidates[0] : null);
+
+  if (chosen) {
+    const el = chosen.el;
+    const step = Number.isFinite(explicitAmount) && explicitAmount > 0
+      ? Math.max(40, Math.min(3000, Math.round(explicitAmount)))
+      : Math.max(180, Math.round((isHorizontal ? el.clientWidth : el.clientHeight) * 0.72));
+
+    if (dir === 'top') {
+      el.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (dir === 'bottom') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else if (dir === 'up') {
+      el.scrollBy({ top: -step, behavior: 'smooth' });
+    } else if (dir === 'left') {
+      el.scrollBy({ left: -step, behavior: 'smooth' });
+    } else if (dir === 'right') {
+      el.scrollBy({ left: step, behavior: 'smooth' });
+    } else {
+      el.scrollBy({ top: step, behavior: 'smooth' });
+    }
+    flashHighlight(el);
+    window.__coredeckSnapshotStale = true;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    return {
+      acted: true,
+      priority: rawQuery ? 18 : 14,
+      containerLabel: chosen.label,
+      scrollTop: Math.round(el.scrollTop),
+      maxScrollTop: Math.round(maxScrollTop),
+      atTop: el.scrollTop <= 2,
+      atBottom: el.scrollTop >= maxScrollTop - 2,
+      message: `Scroll container "${chosen.label}" ke ${dir}.`
+    };
+  }
+
+  // Fallback to top-frame window scroll only when no matching inner container exists
+  if (isTopFrame) {
+    const step = Number.isFinite(explicitAmount) && explicitAmount > 0
+      ? Math.max(40, Math.min(3000, Math.round(explicitAmount)))
+      : Math.round((window.innerHeight || 800) * 0.72);
+    if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
+    else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    else if (dir === 'up') window.scrollBy({ top: -step, behavior: 'smooth' });
+    else if (dir === 'left') window.scrollBy({ left: -step, behavior: 'smooth' });
+    else if (dir === 'right') window.scrollBy({ left: step, behavior: 'smooth' });
+    else window.scrollBy({ top: step, behavior: 'smooth' });
+    window.__coredeckSnapshotStale = true;
+    return {
+      acted: true,
+      priority: 4,
+      containerLabel: 'page',
+      scrollTop: Math.round(window.scrollY || 0),
+      maxScrollTop: Math.max(0, (document.documentElement.scrollHeight || 0) - (window.innerHeight || 0)),
+      atTop: (window.scrollY || 0) <= 2,
+      atBottom: false,
+      message: `Scroll halaman ke ${dir}.`
+    };
+  }
+
+  return { acted: false, priority: 0, message: 'Container tidak ditemukan.' };
+}
+
 function injectedGetPageSnapshot() {
   const isTopFrame = window === window.top;
+
+  // Idempotent MutationObserver auto-invalidate (marks snapshot stale on episode switch / modal / SPA route change)
+  if (!window.__coredeckObserverInstalled) {
+    window.__coredeckObserverInstalled = true;
+    window.__coredeckDomVersion = 1;
+    window.__coredeckSnapshotStale = false;
+    let pendingBump = null;
+    const markStale = () => {
+      window.__coredeckSnapshotStale = true;
+      if (pendingBump) return;
+      pendingBump = setTimeout(() => {
+        pendingBump = null;
+        window.__coredeckDomVersion = (window.__coredeckDomVersion || 1) + 1;
+        window.__coredeckRefsStale = true;
+      }, 150);
+    };
+    try {
+      const target = document.body || document.documentElement;
+      if (target && typeof MutationObserver !== 'undefined') {
+        const obs = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+              // Ignore our own emerald flash box
+              const onlyFlash = Array.from(m.addedNodes).concat(Array.from(m.removedNodes))
+                .every((n) => n?.nodeType === 1 && n.getAttribute?.('data-coredeck-flash') === '1');
+              if (!onlyFlash) {
+                markStale();
+                return;
+              }
+            } else if (m.type === 'attributes') {
+              markStale();
+              return;
+            }
+          }
+        });
+        obs.observe(target, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['src', 'class', 'style', 'hidden', 'aria-hidden', 'open', 'data-episode', 'data-state']
+        });
+        window.__coredeckMutationObserver = obs;
+      }
+      window.addEventListener('popstate', markStale, { passive: true });
+      window.addEventListener('hashchange', markStale, { passive: true });
+    } catch (_) {}
+  }
+
+  const wasStale = !!window.__coredeckSnapshotStale;
+  const domVersion = Number(window.__coredeckDomVersion || 1);
+  if (window.__coredeckRefsStale) {
+    window.__coredeckRefs = Object.create(null);
+    window.__coredeckRefsStale = false;
+  }
+  window.__coredeckSnapshotStale = false;
+  window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
+
   const queryAllDeep = (selector) => {
     const out = [];
     const visit = (root) => {
@@ -708,12 +997,14 @@ function injectedGetPageSnapshot() {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
   };
 
-  // Active video detection
+  const vh = window.innerHeight || 900;
+  const vw = window.innerWidth || 1600;
+
+  // 1. Player detection: <video> + lazy/embed <iframe> + fake poster/overlay Play button
   const vids = queryAllDeep('video').filter((v) => {
     const r = v.getBoundingClientRect();
     return r.width > 40 && r.height > 40;
   });
-  const vh = window.innerHeight || 900;
   vids.sort((a, b) => {
     const ra = a.getBoundingClientRect();
     const rb = b.getBoundingClientRect();
@@ -726,33 +1017,201 @@ function injectedGetPageSnapshot() {
     return (rb.width * rb.height) - (ra.width * ra.height);
   });
   const bestVid = vids[0] || queryAllDeep('video')[0] || null;
-  let activeVideo = { found: false, playing: false, muted: false, volume: 1, currentTime: 0, duration: 0, area: 0 };
+
+  // Detect player / embed <iframe> (Miruro TV, HiAnime, JWPlayer, VidPlay, MegaCloud, etc.)
+  const playerIframes = queryAllDeep('iframe').filter((f) => {
+    if (!isVisible(f)) return false;
+    const r = f.getBoundingClientRect();
+    return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < vh;
+  }).sort((a, b) => {
+    const scoreFrame = (f) => {
+      const src = `${f.src || ''} ${f.id || ''} ${f.className || ''} ${f.title || ''}`.toLowerCase();
+      let s = 0;
+      if (/embed|player|stream|vid|mega|cloud|bunny|kwik|miruro|anime|video|jw|plyr|art|watch/.test(src)) s += 50;
+      if (f.allowFullscreen || (f.getAttribute('allow') || '').includes('fullscreen')) s += 20;
+      const r = f.getBoundingClientRect();
+      return s + (r.width * r.height) / 10000;
+    };
+    return scoreFrame(b) - scoreFrame(a);
+  });
+  const bestIframe = playerIframes[0] || null;
+
+  // Detect center overlay / poster Play button (fake player before click)
+  const overlaySelectors = [
+    '.vjs-big-play-button',
+    '.plyr__control--overlaid',
+    '.art-state',
+    '.jw-display-icon-container',
+    '.jw-icon-display',
+    '.dplayer-play-icon',
+    'button.ytp-large-play-button',
+    '[class*="play-overlay" i]',
+    '[class*="play-btn" i]',
+    '[class*="play_btn" i]',
+    '[class*="player-play" i]',
+    '[data-plyr="play"]',
+    'button[aria-label*="Play" i]',
+    '[role="button"][aria-label*="Play" i]'
+  ];
+  let playOverlayEl = null;
+  for (const sel of overlaySelectors) {
+    const found = queryAllDeep(sel).find((el) => {
+      if (!isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+    });
+    if (found) {
+      playOverlayEl = found;
+      break;
+    }
+  }
+  let playOverlayRef = null;
+  if (playOverlayEl) {
+    playOverlayRef = 'player_play_overlay';
+    window.__coredeckRefs[playOverlayRef] = typeof WeakRef !== 'undefined' ? new WeakRef(playOverlayEl) : playOverlayEl;
+  }
+
+  let player = {
+    found: false,
+    kind: 'none',
+    priority: 0,
+    playing: false,
+    muted: false,
+    volume: 1,
+    currentTime: 0,
+    duration: 0,
+    area: 0,
+    iframeSrc: bestIframe?.src || null,
+    hasPlayOverlay: !!playOverlayEl,
+    playOverlayRef,
+    rect: null
+  };
+
   if (bestVid) {
     const vr = bestVid.getBoundingClientRect();
-    activeVideo = {
+    player = {
       found: true,
+      kind: 'video',
+      priority: 20,
       playing: !bestVid.paused && !bestVid.ended,
       muted: !!bestVid.muted,
       volume: Number((bestVid.volume ?? 1).toFixed(2)),
       currentTime: Number((bestVid.currentTime || 0).toFixed(1)),
       duration: Number.isFinite(bestVid.duration) ? Number(bestVid.duration.toFixed(1)) : 0,
-      area: Math.round(vr.width * vr.height)
+      area: Math.round(vr.width * vr.height),
+      iframeSrc: bestIframe?.src || null,
+      hasPlayOverlay: !!playOverlayEl,
+      playOverlayRef,
+      rect: { x: Math.round(vr.left), y: Math.round(vr.top), w: Math.round(vr.width), h: Math.round(vr.height) }
+    };
+  } else if (bestIframe) {
+    const fr = bestIframe.getBoundingClientRect();
+    player = {
+      found: true,
+      kind: 'iframe',
+      priority: 12,
+      playing: false,
+      muted: false,
+      volume: 1,
+      currentTime: 0,
+      duration: 0,
+      area: Math.round(fr.width * fr.height),
+      iframeSrc: bestIframe.src || '',
+      hasPlayOverlay: !!playOverlayEl,
+      playOverlayRef,
+      rect: { x: Math.round(fr.left), y: Math.round(fr.top), w: Math.round(fr.width), h: Math.round(fr.height) }
+    };
+  } else if (playOverlayEl) {
+    const pr = playOverlayEl.getBoundingClientRect();
+    player = {
+      found: true,
+      kind: 'overlay',
+      priority: 10,
+      playing: false,
+      muted: false,
+      volume: 1,
+      currentTime: 0,
+      duration: 0,
+      area: Math.round(pr.width * pr.height),
+      iframeSrc: null,
+      hasPlayOverlay: true,
+      playOverlayRef,
+      rect: { x: Math.round(pr.left), y: Math.round(pr.top), w: Math.round(pr.width), h: Math.round(pr.height) }
     };
   }
 
-  let actions = [];
+  let containers = [];
+  let videos = [];
+  let controls = [];
+
   if (isTopFrame) {
-    window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
-    const seen = new Set();
+    // 2. Scrollable inner containers (episode lists, comments, sidebars)
+    const scrollEls = queryAllDeep('div, section, aside, ul, ol, main, [role="list"], [role="listbox"]')
+      .filter((el) => {
+        if (!isVisible(el) || el === document.body || el === document.documentElement) return false;
+        const st = getComputedStyle(el);
+        if (!['auto', 'scroll', 'overlay'].includes(st.overflowY)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 100 && r.height >= 100 && el.scrollHeight > el.clientHeight + 16 && r.bottom > 0 && r.top < vh;
+      });
+    for (const el of scrollEls) {
+      if (containers.length >= 8) break;
+      const aria = el.getAttribute('aria-label') || '';
+      const heading = el.querySelector('h1, h2, h3, h4')?.innerText || el.previousElementSibling?.innerText || '';
+      const label = (aria || heading || el.id || (typeof el.className === 'string' ? el.className.split(/\s+/)[0] : '') || 'container')
+        .replace(/\s+/g, ' ').trim().slice(0, 48);
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const refId = `cnt_${containers.length + 1}`;
+      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      containers.push({
+        index: containers.length + 1,
+        label,
+        role: el.getAttribute('role') || el.tagName.toLowerCase(),
+        scrollTop: Math.round(el.scrollTop),
+        maxScrollTop: Math.round(maxScrollTop),
+        canScrollUp: el.scrollTop > 4,
+        canScrollDown: el.scrollTop < maxScrollTop - 4,
+        clickRef: refId
+      });
+    }
+
+    // 3. Compact visible video / episode items
+    const epOrVidLinks = queryAllDeep(
+      'a[href*="/watch"], a[href*="/episode"], a[href*="/ep"], a[href*="/video/"], [class*="episode" i] a, [class*="episode" i] button, ytd-rich-item-renderer a#video-title-link, ytd-compact-video-renderer a#video-title'
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+    });
+    const seenVid = new Set();
+    for (const el of epOrVidLinks) {
+      if (videos.length >= 12) break;
+      const title = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || '')
+        .replace(/\s+/g, ' ').trim().slice(0, 72);
+      if (!title) continue;
+      const key = `${el.href || ''}|${title.toLowerCase()}`;
+      if (seenVid.has(key)) continue;
+      seenVid.add(key);
+      const refId = `vid_${videos.length + 1}`;
+      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      videos.push({
+        index: videos.length + 1,
+        title,
+        clickRef: refId
+      });
+    }
+
+    // 4. Primary interactive controls
+    const seenCtrl = new Set();
     const candidates = queryAllDeep('input[type="search"], [role="searchbox"], input[type="text"], button, [role="button"], a[href]')
       .filter((el) => {
         if (!isVisible(el)) return false;
         const r = el.getBoundingClientRect();
-        return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < (window.innerWidth || 1600);
+        return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
       });
 
     for (const el of candidates) {
-      if (actions.length >= 10) break;
+      if (controls.length >= 12) break;
       const tag = el.tagName.toLowerCase();
       const role = el.getAttribute('role') || (tag === 'input' ? (el.type || 'input') : tag);
       const label = (
@@ -764,13 +1223,13 @@ function injectedGetPageSnapshot() {
       ).replace(/\s+/g, ' ').trim().slice(0, 64);
       if (!label) continue;
       const key = `${role}:${label.toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (seenCtrl.has(key)) continue;
+      seenCtrl.add(key);
 
-      const refId = `act_${actions.length + 1}`;
+      const refId = `act_${controls.length + 1}`;
       window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
-      actions.push({
-        index: actions.length + 1,
+      controls.push({
+        index: controls.length + 1,
         role,
         label,
         tag,
@@ -783,8 +1242,12 @@ function injectedGetPageSnapshot() {
     isTopFrame,
     url: location.href,
     title: document.title || '',
-    activeVideo,
-    actions
+    domVersion,
+    wasStale,
+    player,
+    containers,
+    videos,
+    controls
   };
 }
 
@@ -1394,17 +1857,26 @@ function injectedPlayerControl(payload) {
   if (rawAction === 'play' || rawAction === 'pause' || rawAction === 'toggle_play' || rawAction === 'play_pause') {
     const playerBtn = findBestInViewport([
       'button.ytp-play-button',
+      'button.ytp-large-play-button',
       '.bpx-player-ctrl-play',
       '.bilibili-player-video-btn-start',
       '[data-e2e="video-play-icon"]',
       '.xgplayer-play',
+      '.plyr__control--overlaid',
       '[data-plyr="play"]',
+      '.vjs-big-play-button',
       '.vjs-play-control',
+      '.jw-display-icon-container',
       '.jw-icon-playback',
       '.dplayer-play-icon',
+      '.art-state',
       '.art-control-playAndPause',
+      '[class*="play-overlay" i]',
+      '[class*="play-btn" i]',
+      '[class*="play_btn" i]',
       'button[aria-label*="Play" i]',
-      'button[aria-label*="Pause" i]'
+      'button[aria-label*="Pause" i]',
+      '[role="button"][aria-label*="Play" i]'
     ]);
     if (video) {
       if (rawAction === 'play') {
@@ -1412,14 +1884,14 @@ function injectedPlayerControl(payload) {
           flashClickHighlight(video);
           video.play().catch(() => { if (playerBtn) clickWithFlash(playerBtn); });
         }
-        return { acted: true, priority: 14, playing: true, message: 'Video diputar' };
+        return { acted: true, priority: 15, playing: true, message: 'Video diputar' };
       }
       if (rawAction === 'pause') {
         if (!video.paused) {
           flashClickHighlight(video);
           video.pause();
         }
-        return { acted: true, priority: 14, playing: false, message: 'Video dijeda' };
+        return { acted: true, priority: 15, playing: false, message: 'Video dijeda' };
       }
     }
     if (playerBtn) {
@@ -1430,10 +1902,33 @@ function injectedPlayerControl(payload) {
       flashClickHighlight(video);
       if (video.paused) {
         video.play().catch(() => {});
-        return { acted: true, priority: 12, playing: true, message: 'Video diputar' };
+        return { acted: true, priority: 13, playing: true, message: 'Video diputar' };
       }
       video.pause();
-      return { acted: true, priority: 12, playing: false, message: 'Video dijeda' };
+      return { acted: true, priority: 13, playing: false, message: 'Video dijeda' };
+    }
+    // Fake player / lazy iframe fallback: click centered poster wrapper or player iframe overlay
+    const lazyIframe = queryAllDeep('iframe').find((f) => {
+      if (!isVisible(f)) return false;
+      const r = f.getBoundingClientRect();
+      return r.width >= 260 && r.height >= 150 && r.bottom > 0 && r.top < (window.innerHeight || 900);
+    });
+    if (lazyIframe) {
+      const wrapper = lazyIframe.parentElement;
+      const overlayPlay = wrapper?.querySelector?.('button, [role="button"], [class*="play" i], svg');
+      if (overlayPlay && isVisible(overlayPlay)) {
+        clickWithFlash(overlayPlay);
+        return { acted: true, priority: 11, message: 'Tombol Play overlay anime diklik' };
+      }
+      flashClickHighlight(lazyIframe);
+      try { lazyIframe.focus(); } catch (_) {}
+      if (wrapper) {
+        const r = lazyIframe.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        wrapper.dispatchEvent(new MouseEvent('click', { clientX: cx, clientY: cy, bubbles: true }));
+      }
+      return { acted: true, priority: 7, message: 'Player iframe difokuskan untuk mulai putar' };
     }
     const audio = queryAllDeep('audio')[0];
     if (audio) {

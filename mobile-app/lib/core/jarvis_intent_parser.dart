@@ -9,6 +9,10 @@ enum JarvisIntentType {
   setVolume,
   volumeUp,
   volumeDown,
+  setAudioOutput,
+  reloadExtension,
+  setAiProvider,
+  togglePhoneMic,
   lockPc,
   sleepPc,
   shutdownPc,
@@ -162,7 +166,9 @@ class JarvisIntentParser {
         confirmationPrompt: 'Yakin ingin mematikan laptop sekarang?',
       );
     }
-    if (RegExp(r'\b(restart|reboot|mulai ulang|nyalakan ulang)\b').hasMatch(text)) {
+    if (RegExp(r'\b(restart|reboot|mulai ulang|nyalakan ulang)\b').hasMatch(text) &&
+        !text.contains('extension') &&
+        !text.contains('ekstensi')) {
       return JarvisIntent(
         type: JarvisIntentType.restartPc,
         rawTranscript: original,
@@ -177,6 +183,69 @@ class JarvisIntentParser {
         requiresConfirmation: true,
         confirmationPrompt: 'Yakin ingin menidurkan laptop ke mode Sleep?',
       );
+    }
+
+    // 1b. Deterministic 0-token Fast-Path: reload_extension, set_ai_provider, toggle_phone_mic, set_audio_output
+    if (RegExp(r'\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|coredeck\s+)?(?:extension|ekstensi|ext)\b').hasMatch(text) ||
+        RegExp(r'\b(?:extension|ekstensi)\s+(?:reload|refresh|restart)\b').hasMatch(text)) {
+      return JarvisIntent(type: JarvisIntentType.reloadExtension, rawTranscript: original);
+    }
+
+    String? targetAiProvider;
+    if (RegExp(r'^(?:(?:mode|provider|ai)\s+(?:auto|smart\s+hybrid)|(?:auto|smart\s+hybrid)\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?(?:auto|smart\s+hybrid))$').hasMatch(text)) {
+      targetAiProvider = 'auto';
+    } else if (RegExp(r'^(?:(?:mode|provider|ai)\s+groq|groq\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?groq)$').hasMatch(text)) {
+      targetAiProvider = 'groq';
+    } else if (RegExp(r'^(?:(?:mode|provider|ai)\s+gemini|gemini\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?gemini)$').hasMatch(text)) {
+      targetAiProvider = 'gemini';
+    } else if (RegExp(r'^(?:(?:mode|provider|ai)\s+open\s*router|open\s*router\s+mode|(?:ganti|pindah|ubah|switch|set|pakai|pake|use)\s+(?:ke\s+|to\s+|provider\s+|model\s+|ai\s+)*(?:mode\s+)?open\s*router)$').hasMatch(text)) {
+      targetAiProvider = 'openrouter';
+    }
+    if (targetAiProvider != null) {
+      return JarvisIntent(
+        type: JarvisIntentType.setAiProvider,
+        rawTranscript: original,
+        target: targetAiProvider,
+      );
+    }
+
+    final mentionsPhoneMic =
+        RegExp(r'\b(?:mic|mik|mikrofon|microphone)\s+(?:hp|hape|handphone|ponsel|phone)\b').hasMatch(text) ||
+        RegExp(r'\b(?:phone|hp|hape|handphone)\s+(?:mic|mik|mikrofon|microphone)\b').hasMatch(text);
+    if (mentionsPhoneMic) {
+      final state = RegExp(r'\b(?:off|mati|matikan|matiin|nonaktif|nonaktifkan|disable|stop|tutup)\b').hasMatch(text)
+          ? 'off'
+          : (RegExp(r'\b(?:on|nyala|nyalakan|nyalain|hidup|hidupkan|aktif|aktifkan|enable|start|buka)\b').hasMatch(text)
+              ? 'on'
+              : 'toggle');
+      return JarvisIntent(
+        type: JarvisIntentType.togglePhoneMic,
+        rawTranscript: original,
+        target: state,
+      );
+    }
+
+    if (!RegExp(r'\b(?:mic|mik|mikrofon|microphone)\b').hasMatch(text)) {
+      String? audioMode;
+      if (RegExp(r'^(?:(?:pindah|ganti|ubah|switch|set|pakai|pake|output|audio|suara|speaker)\s+)*(?:ke\s+|to\s+)?(?:speaker\s+|audio\s+|suara\s+|output\s+)?(?:both|keduanya|pc\s*(?:\+|dan|and)\s*(?:hp|phone)|(?:hp|phone)\s*(?:\+|dan|and)\s*pc)$').hasMatch(text) ||
+          RegExp(r'\b(?:audio|speaker|suara|output)\s+(?:ke\s+|to\s+)?(?:both|keduanya|pc\s*(?:\+|dan|and)\s*(?:hp|phone)|(?:hp|phone)\s*(?:\+|dan|and)\s*pc)\b').hasMatch(text)) {
+        audioMode = 'both';
+      } else if (RegExp(r'\b(?:speaker|audio|suara|output)\s+(?:ke\s+|di\s+|to\s+)?(?:hp|hape|phone|handphone|ponsel|mobile)\b').hasMatch(text) ||
+          RegExp(r'\b(?:pindah|ganti|ubah|switch|set|alihkan|routing|route)\s+(?:(?:output|audio|suara|speaker)\s+)?(?:ke\s+|to\s+)(?:speaker\s+)?(?:hp|hape|phone|handphone|ponsel|mobile)\b').hasMatch(text) ||
+          RegExp(r'^(?:phone|hp)\s+(?:speaker|audio|output)$').hasMatch(text)) {
+        audioMode = 'phone';
+      } else if (RegExp(r'\b(?:speaker|audio|suara|output)\s+(?:ke\s+|di\s+|to\s+)?(?:pc|laptop|komputer|desktop)\b').hasMatch(text) ||
+          RegExp(r'\b(?:pindah|ganti|ubah|switch|set|alihkan|routing|route)\s+(?:(?:output|audio|suara|speaker)\s+)?(?:ke\s+|to\s+)(?:speaker\s+)?(?:pc|laptop|komputer|desktop)\b').hasMatch(text) ||
+          RegExp(r'^(?:pc|laptop)\s+(?:speaker|audio|output)$').hasMatch(text)) {
+        audioMode = 'pc';
+      }
+      if (audioMode != null) {
+        return JarvisIntent(
+          type: JarvisIntentType.setAudioOutput,
+          rawTranscript: original,
+          target: audioMode,
+        );
+      }
     }
 
     // 2. Universal Screen Scan ("scan", "scan layar", "pindai layar", "scan screen")
@@ -628,6 +697,10 @@ class JarvisIntentParser {
       'setVolume' => JarvisIntentType.setVolume,
       'volumeUp' => JarvisIntentType.volumeUp,
       'volumeDown' => JarvisIntentType.volumeDown,
+      'setAudioOutput' || 'set_audio_output' => JarvisIntentType.setAudioOutput,
+      'reloadExtension' || 'reload_extension' => JarvisIntentType.reloadExtension,
+      'setAiProvider' || 'set_ai_provider' => JarvisIntentType.setAiProvider,
+      'togglePhoneMic' || 'toggle_phone_mic' => JarvisIntentType.togglePhoneMic,
       'lockPc' => JarvisIntentType.lockPc,
       'sleepPc' => JarvisIntentType.sleepPc,
       'shutdownPc' => JarvisIntentType.shutdownPc,

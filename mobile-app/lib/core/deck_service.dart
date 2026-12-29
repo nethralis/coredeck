@@ -1001,6 +1001,50 @@ class DeckService {
     );
   }
 
+  Future<({bool ok, String message})> reloadBrowserExtension() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/browser/reload-extension',
+      creds: creds,
+      payload: const {},
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? json['error'] ?? 'Extension reloading...').toString(),
+    );
+  }
+
+  Future<({bool ok, String provider, String model, String routingMode})> setNaraProvider(
+    String provider,
+  ) async {
+    final norm = provider.trim().toLowerCase();
+    final routingMode = norm == 'auto' ? 'smart_hybrid' : norm;
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/nara/config',
+      creds: creds,
+      payload: {
+        'provider': norm,
+        'preferredProvider': norm,
+        'routingMode': routingMode,
+      },
+    );
+    final activeModel = switch (norm) {
+      'groq' => (json['groqModel'] ?? 'openai/gpt-oss-120b').toString(),
+      'gemini' => (json['geminiModel'] ?? 'gemini-3.8-flash').toString(),
+      'openrouter' => (json['openRouterModel'] ?? 'openrouter/free').toString(),
+      _ => 'smart_hybrid',
+    };
+    return (
+      ok: json['ok'] != false,
+      provider: norm,
+      model: activeModel,
+      routingMode: (json['routingMode'] ?? routingMode).toString(),
+    );
+  }
+
   Future<Uint8List?> synthesizeNaraTts(String text, {String locale = 'id_ID'}) async {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;

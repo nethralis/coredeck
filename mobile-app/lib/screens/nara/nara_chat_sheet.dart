@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/jarvis_controller.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/jarvis_overlay.dart';
 import '../../widgets/status_badge.dart';
@@ -436,16 +438,18 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
+    final overlayTheme = GlassDialogTokens.darkOverlayTheme(context);
+    final cs = overlayTheme.colorScheme;
+    const isDark = true;
     final mq = MediaQuery.of(context);
     final isLandscape = mq.size.width > mq.size.height;
     final keyboardOpen = mq.viewInsets.bottom > 40;
     final sheetHeight = isLandscape ? mq.size.height * 0.94 : mq.size.height * 0.88;
     final hideOrbForTightKeyboard = isLandscape && keyboardOpen;
 
-    return PopScope(
+    return Theme(
+      data: overlayTheme,
+      child: PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) widget.onClose();
@@ -480,6 +484,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             _ => online ? cs.primary : cs.secondary,
           };
 
+          const sheetRadius = BorderRadius.vertical(top: Radius.circular(26));
+
           return Padding(
             padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
             child: Align(
@@ -489,17 +495,49 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                   maxWidth: 640,
                   maxHeight: sheetHeight,
                 ),
-                // Static frosted dark glass sheet chrome wrapped in RepaintBoundary (locked 60fps)
+                // Unified 100% Dark Frosted Glass Sheet chrome wrapped in RepaintBoundary (120fps)
                 child: RepaintBoundary(
-                  child: GlassSurface(
-                    enableBlur: true,
-                    blurSigma: 20.0,
-                    tintColor: isDark
-                        ? Color.lerp(cs.surface, const Color(0xFF0A0E16), 0.56)!
-                            .withValues(alpha: 0.78)
-                        : Colors.white.withValues(alpha: 0.84),
-                    borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-                    child: SafeArea(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: sheetRadius,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.54),
+                          blurRadius: 34,
+                          spreadRadius: -4,
+                          offset: const Offset(0, -6),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: sheetRadius,
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(
+                          sigmaX: GlassDialogTokens.blurSigma,
+                          sigmaY: GlassDialogTokens.blurSigma,
+                        ),
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: GlassDialogTokens.sheetBase,
+                              gradient: const LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  GlassDialogTokens.surfaceTop,
+                                  GlassDialogTokens.sheetBase,
+                                  GlassDialogTokens.surfaceBottom,
+                                ],
+                                stops: [0.0, 0.42, 1.0],
+                              ),
+                              borderRadius: sheetRadius,
+                              border: Border.all(
+                                color: GlassDialogTokens.hairline,
+                                width: 1.0,
+                              ),
+                            ),
+                            child: SafeArea(
                       top: false,
                       child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
@@ -524,12 +562,10 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                 hasMessages: messages.isNotEmpty,
                               ),
                             ),
-                            Divider(
+                            const Divider(
                               height: 1,
                               thickness: 1,
-                              color: isDark
-                                  ? Colors.white.withValues(alpha: 0.08)
-                                  : theme.dividerColor,
+                              color: GlassDialogTokens.hairline,
                             ),
 
                             // 2. Slim Live Activity Bar right under header (ONLY when activeLiveActivity != null)
@@ -614,12 +650,17 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                         ),
                       ),
                     ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
           );
         },
+      ),
       ),
     );
   }

@@ -1,8 +1,81 @@
+using CoreDeck.Agent.Modules.Deck;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 namespace CoreDeck.Agent.Modules.Media;
 
 public sealed record PhoneMicDeviceInfo(int DeviceNumber, string Name, bool IsVirtualCable);
+
+public sealed record CaptureDeviceEndpoint(string Id, string FriendlyName);
+
+public interface IPhoneMicCaptureSwitch
+{
+    CaptureDeviceEndpoint? GetDefaultCaptureDevice();
+    CaptureDeviceEndpoint? FindCableOutputCaptureDevice();
+    bool SetDefaultCaptureDevice(string deviceId);
+}
+
+public sealed class WindowsCaptureDeviceSwitcher : IPhoneMicCaptureSwitch
+{
+    private readonly AudioOutputSwitcher? _switcher;
+
+    public WindowsCaptureDeviceSwitcher(AudioOutputSwitcher? switcher)
+    {
+        _switcher = switcher;
+    }
+
+    public CaptureDeviceEndpoint? GetDefaultCaptureDevice()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var dev = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            return new CaptureDeviceEndpoint(dev.ID, dev.FriendlyName ?? "Default Mic");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public CaptureDeviceEndpoint? FindCableOutputCaptureDevice()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
+            CaptureDeviceEndpoint? fallbackVb = null;
+            foreach (var dev in devices)
+            {
+                using (dev)
+                {
+                    var name = dev.FriendlyName ?? string.Empty;
+                    if (name.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new CaptureDeviceEndpoint(dev.ID, name);
+                    }
+                    if (fallbackVb is null &&
+                        (name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
+                         name.Contains("Virtual Cable", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        fallbackVb = new CaptureDeviceEndpoint(dev.ID, name);
+                    }
+                }
+            }
+            return fallbackVb;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public bool SetDefaultCaptureDevice(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId) || _switcher is null) return false;
+        return _switcher.TrySetDefaultEndpointSync(deviceId, timeoutMs: 1500);
+    }
+}
 
 public sealed record PhoneMicStatus(
     bool Streaming,
@@ -12,12 +85,19 @@ public sealed record PhoneMicStatus(
     string SelectedDeviceName,
     bool VbCableDetected,
     bool LoopbackEnabled,
-    IReadOnlyList<PhoneMicDeviceInfo> OutputDevices);
+    IReadOnlyList<PhoneMicDeviceInfo> OutputDevices,
+    bool CableInputDetected = false,
+    bool CableOutputDetected = false,
+    bool AutoSwitchedDefaultMic = false,
+    string? ActiveDefaultCaptureDevice = null,
+    string? PreviousDefaultCaptureDevice = null,
+    string? StatusMessage = null);
 
 /// <summary>
 /// Receives low-latency PCM16 16kHz mono microphone audio from Android ("Phone-as-Mic").
-/// Primary routing writes STRICTLY to a detected Virtual Cable (CABLE Input / VB-Audio / Virtual Mic)
-/// and NEVER falls back to PC speakers so there is zero unintended loopback/echo.
+/// Primary routing writes STRICTLY to a detected Virtual Cable (`CABLE Input` / VB-Audio)
+/// and automatically switches Windows' default recording microphone to `CABLE Output` while
+/// streaming (saving the previous default mic, e.g. Realtek, and restoring it cleanly on Stop).
 /// An independent opt-in LoopbackEnabled toggle (default OFF) uses a separate low-latency direct
 /// NAudio WaveOutEvent (DeviceNumber = -1, DesiredLatency = 45ms) for clean mic-check / intercom.
 /// </summary>
@@ -29,6 +109,8 @@ public sealed class PhoneMicService : IDisposable
     public const int PrimaryDesiredLatencyMs = 60;
 
     private readonly object _gate = new();
+    private readonly IPhoneMicCaptureSwitch? _captureSwitch;
+    private readonly Func<IReadOnlyList<PhoneMicDeviceInfo>> _outputDeviceLister;
     private WaveOutEvent? _primaryWaveOut;
     private BufferedWaveProvider? _primaryBuffer;
     private WaveOutEvent? _loopbackWaveOut;
@@ -36,11 +118,20 @@ public sealed class PhoneMicService : IDisposable
     private int _selectedDeviceNumber = -1;
     private bool _streaming;
     private bool _loopbackEnabled;
+    private bool _autoSwitchedDefaultMic;
+    private string? _previousCaptureDeviceId;
+    private string? _previousCaptureDeviceName;
     private bool _disposed;
 
-    public PhoneMicService()
+    public PhoneMicService(
+        AudioOutputSwitcher? audioSwitcher = null,
+        IPhoneMicCaptureSwitch? captureSwitch = null,
+        Func<IReadOnlyList<PhoneMicDeviceInfo>>? outputDeviceLister = null)
     {
-        var devices = ListOutputDevices();
+        _captureSwitch = captureSwitch ?? (audioSwitcher is not null ? new WindowsCaptureDeviceSwitcher(audioSwitcher) : new WindowsCaptureDeviceSwitcher(null));
+        _outputDeviceLister = outputDeviceLister ?? ListOutputDevices;
+
+        var devices = _outputDeviceLister();
         var vb = devices.FirstOrDefault(d => d.IsVirtualCable);
         if (vb is not null)
         {
@@ -54,6 +145,13 @@ public sealed class PhoneMicService : IDisposable
         return name.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("Virtual", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsCableOutputCaptureName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        return name.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase);
     }
 
     public static IReadOnlyList<PhoneMicDeviceInfo> ListOutputDevices()
@@ -83,13 +181,48 @@ public sealed class PhoneMicService : IDisposable
 
     public PhoneMicStatus GetStatus()
     {
-        var devices = ListOutputDevices();
+        var devices = _outputDeviceLister();
+        var activeCap = _captureSwitch?.GetDefaultCaptureDevice();
+        var cableOut = _captureSwitch?.FindCableOutputCaptureDevice();
+
         lock (_gate)
         {
             var sel = devices.FirstOrDefault(d => d.DeviceNumber == _selectedDeviceNumber && d.IsVirtualCable);
-            var vbDetected = devices.Any(d => d.IsVirtualCable);
+            var cableInputDetected = devices.Any(d => d.IsVirtualCable);
+            var cableOutputDetected = cableOut is not null;
+            var vbDetected = cableInputDetected && cableOutputDetected;
             var effectiveDeviceNumber = sel?.DeviceNumber ?? -1;
-            var effectiveName = sel?.Name ?? (vbDetected ? "Virtual Cable Available" : "No Virtual Cable (Silent)");
+            var effectiveName = sel?.Name ?? (cableInputDetected ? "VB-Audio CABLE Input" : "VB-Cable belum terpasang");
+
+            string statusMsg;
+            if (!cableInputDetected && !cableOutputDetected)
+            {
+                statusMsg = "VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).";
+            }
+            else if (!cableInputDetected)
+            {
+                statusMsg = "CABLE Input belum aktif di Sound Output Windows. Aktifkan CABLE Input di Sound Settings.";
+            }
+            else if (!cableOutputDetected)
+            {
+                statusMsg = "CABLE Output belum aktif di Recording Devices Windows. Aktifkan CABLE Output agar auto-switch mic bekerja.";
+            }
+            else if (_streaming && _autoSwitchedDefaultMic)
+            {
+                statusMsg = $"Aktif · Default mic Windows dipindah ke {cableOut!.FriendlyName}" +
+                            (!string.IsNullOrWhiteSpace(_previousCaptureDeviceName)
+                                ? $" (kembali ke {_previousCaptureDeviceName} saat OFF)."
+                                : ".");
+            }
+            else if (_streaming)
+            {
+                statusMsg = $"Aktif di {effectiveName}.";
+            }
+            else
+            {
+                statusMsg = "VB-Cable siap. Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output.";
+            }
+
             return new PhoneMicStatus(
                 Streaming: _streaming,
                 SampleRate: TargetSampleRate,
@@ -98,13 +231,19 @@ public sealed class PhoneMicService : IDisposable
                 SelectedDeviceName: effectiveName,
                 VbCableDetected: vbDetected,
                 LoopbackEnabled: _loopbackEnabled,
-                OutputDevices: devices);
+                OutputDevices: devices,
+                CableInputDetected: cableInputDetected,
+                CableOutputDetected: cableOutputDetected,
+                AutoSwitchedDefaultMic: _autoSwitchedDefaultMic,
+                ActiveDefaultCaptureDevice: activeCap?.FriendlyName,
+                PreviousDefaultCaptureDevice: _previousCaptureDeviceName,
+                StatusMessage: statusMsg);
         }
     }
 
     public PhoneMicStatus SelectDevice(int deviceNumber)
     {
-        var devices = ListOutputDevices();
+        var devices = _outputDeviceLister();
         lock (_gate)
         {
             // Strict no-loopback rule: primary mic sink ONLY accepts a virtual cable device, NEVER PC speakers.
@@ -146,13 +285,17 @@ public sealed class PhoneMicService : IDisposable
 
     public PhoneMicStatus Start()
     {
-        var devices = ListOutputDevices();
+        var devices = _outputDeviceLister();
+        var currentDefaultCap = _captureSwitch?.GetDefaultCaptureDevice();
+        var cableOut = _captureSwitch?.FindCableOutputCaptureDevice();
+        string? switchTargetId = null;
+
         lock (_gate)
         {
             if (_disposed) return GetStatus();
             _streaming = true;
 
-            // Auto-pick virtual cable if one became available since startup
+            // Auto-pick virtual cable (`CABLE Input`) if one became available since startup
             if (_selectedDeviceNumber < 0 || !devices.Any(d => d.DeviceNumber == _selectedDeviceNumber && d.IsVirtualCable))
             {
                 var vb = devices.FirstOrDefault(d => d.IsVirtualCable);
@@ -168,7 +311,34 @@ public sealed class PhoneMicService : IDisposable
             {
                 StopLoopbackLocked();
             }
+
+            // Prepare auto-switch default Windows recording device -> CABLE Output
+            if (cableOut is not null && !string.IsNullOrWhiteSpace(cableOut.Id))
+            {
+                if (_previousCaptureDeviceId is null &&
+                    currentDefaultCap is not null &&
+                    !string.Equals(currentDefaultCap.Id, cableOut.Id, StringComparison.OrdinalIgnoreCase) &&
+                    !IsCableOutputCaptureName(currentDefaultCap.FriendlyName))
+                {
+                    _previousCaptureDeviceId = currentDefaultCap.Id;
+                    _previousCaptureDeviceName = currentDefaultCap.FriendlyName;
+                }
+                switchTargetId = cableOut.Id;
+            }
         }
+
+        if (switchTargetId is not null && _captureSwitch is not null)
+        {
+            var switched = _captureSwitch.SetDefaultCaptureDevice(switchTargetId);
+            lock (_gate)
+            {
+                if (_streaming && switched)
+                {
+                    _autoSwitchedDefaultMic = true;
+                }
+            }
+        }
+
         return GetStatus();
     }
 
@@ -201,11 +371,25 @@ public sealed class PhoneMicService : IDisposable
 
     public void Stop()
     {
+        string? restoreId = null;
         lock (_gate)
         {
             _streaming = false;
             StopPrimaryLocked();
             StopLoopbackLocked();
+
+            if (_autoSwitchedDefaultMic && !string.IsNullOrWhiteSpace(_previousCaptureDeviceId))
+            {
+                restoreId = _previousCaptureDeviceId;
+            }
+            _autoSwitchedDefaultMic = false;
+            _previousCaptureDeviceId = null;
+            _previousCaptureDeviceName = null;
+        }
+
+        if (restoreId is not null && _captureSwitch is not null)
+        {
+            try { _captureSwitch.SetDefaultCaptureDevice(restoreId); } catch { }
         }
     }
 

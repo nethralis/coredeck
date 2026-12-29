@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show lerpDouble;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -41,10 +42,11 @@ class ClipDropScreen extends StatefulWidget {
 class _ClipDropScreenState extends State<ClipDropScreen> {
   late final ClipDropService _service;
   late final DeckService _deckService;
+  late final PageController _subTabPageCtrl;
   final TextEditingController _clipInputCtrl = TextEditingController();
   StreamSubscription<Map<String, dynamic>>? _wsSub;
 
-  int _subTabIndex = 0; // 0 = Drop, 1 = Browse PC, 2 = Downloads
+  int _subTabIndex = 0; // 0 = Drop, 1 = Files, 2 = Downloads
   String? _pcClipboardText;
   List<ClipboardHistoryItem> _clipboardHistory = const [];
   bool _historyExpanded = false;
@@ -68,6 +70,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     super.initState();
     _service = ClipDropService(widget.connectionManager);
     _deckService = DeckService(widget.connectionManager);
+    _subTabPageCtrl = PageController(initialPage: _subTabIndex);
     DownloadManager.instance.init();
     widget.connectionManager.addListener(_onConnectionChanged);
     widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
@@ -87,8 +90,22 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     widget.jarvisController?.latestClipDropScreenshot.removeListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.removeListener(_onSharedHandoffUpdated);
     widget.connectionManager.removeListener(_onConnectionChanged);
+    _subTabPageCtrl.dispose();
     _clipInputCtrl.dispose();
     super.dispose();
+  }
+
+  void _selectSubTab(int idx) {
+    final target = idx.clamp(0, 2);
+    if (target == _subTabIndex) return;
+    setState(() => _subTabIndex = target);
+    if (_subTabPageCtrl.hasClients) {
+      _subTabPageCtrl.animateToPage(
+        target,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _onSharedHandoffUpdated() {
@@ -98,6 +115,13 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         _subTabIndex = 0;
         _incomingHandoffText = shared.trim();
       });
+      if (_subTabPageCtrl.hasClients) {
+        _subTabPageCtrl.animateToPage(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
     }
   }
 
@@ -451,7 +475,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             action: SnackBarAction(
               label: 'Downloads',
               onPressed: () {
-                if (mounted) setState(() => _subTabIndex = 2);
+                if (mounted) _selectSubTab(2);
               },
             ),
           ),
@@ -618,32 +642,28 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                 accent: accent,
                 muted: muted,
                 onSelected: (idx) {
-                  HapticFeedback.selectionClick();
-                  setState(() => _subTabIndex = idx);
+                  _selectSubTab(idx);
                 },
               );
             },
           ),
         ),
         Expanded(
-          child: _subTabIndex == 1
-              ? BrowsePcTab(
-                  connectionManager: widget.connectionManager,
-                  service: _service,
-                  onOpenDownloads: () => setState(() => _subTabIndex = 2),
-                )
-              : _subTabIndex == 2
-                  ? _DownloadsTabView(
-                      accent: accent,
-                      muted: muted,
-                      errorColor: errorColor,
-                      onSnack: _snack,
-                    )
-                  : RefreshIndicator(
-                  onRefresh: () => _refreshAll(clearHidden: true),
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 112),
-                    children: [
+          child: PageView(
+            controller: _subTabPageCtrl,
+            physics: const BouncingScrollPhysics(),
+            onPageChanged: (idx) {
+              if (idx != _subTabIndex) {
+                HapticFeedback.selectionClick();
+                setState(() => _subTabIndex = idx);
+              }
+            },
+            children: [
+              RefreshIndicator(
+                onRefresh: () => _refreshAll(clearHidden: true),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 112),
+                  children: [
                       // Incoming Android Share Intent Handoff Banner
                       if (_incomingHandoffText != null && _incomingHandoffText!.isNotEmpty) ...[
                         Card(
@@ -1387,13 +1407,28 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         ],
       ),
                 ),
+              BrowsePcTab(
+                connectionManager: widget.connectionManager,
+                service: _service,
+                onOpenDownloads: () => _selectSubTab(2),
+              ),
+              _DownloadsTabView(
+                accent: accent,
+                muted: muted,
+                errorColor: errorColor,
+                onSnack: _snack,
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
 }
 
-class _FilesSegmentedBar extends StatelessWidget {
+/// Draggable / swipeable top segmented navbar (`Drop / Files / Downloads`) matching
+/// the buttery horizontal slide physics & haptics of the main bottom pill navbar.
+class _FilesSegmentedBar extends StatefulWidget {
   final int selectedIndex;
   final int activeDownloadCount;
   final Color accent;
@@ -1408,17 +1443,151 @@ class _FilesSegmentedBar extends StatelessWidget {
     required this.onSelected,
   });
 
+  @override
+  State<_FilesSegmentedBar> createState() => _FilesSegmentedBarState();
+}
+
+class _FilesSegmentedBarState extends State<_FilesSegmentedBar>
+    with SingleTickerProviderStateMixin {
+  static const _snapCurve = Curves.easeOutCubic;
   static const _tabs = [
     (label: 'Drop', icon: Icons.bolt_rounded),
-    (label: 'Browse PC', icon: Icons.folder_open_rounded),
+    (label: 'Files', icon: Icons.folder_open_rounded),
     (label: 'Downloads', icon: Icons.download_rounded),
   ];
+
+  late final AnimationController _pillAnimCtrl;
+  double? _dragOffset;
+  int _lastCrossedTab = 0;
+  double _animFrom = 0.0;
+  double _animTo = 0.0;
+
+  double get _maxIndex => (_tabs.length - 1).toDouble();
+
+  double get _animatedOffset {
+    final t = _snapCurve.transform(_pillAnimCtrl.value);
+    return lerpDouble(_animFrom, _animTo, t) ?? _animTo;
+  }
+
+  double get _indicatorOffset => _dragOffset ?? _animatedOffset;
+
+  double _dxToTabOffset(double localDx, double trackWidth) {
+    if (trackWidth <= 1.0) return widget.selectedIndex.toDouble();
+    final pillW = trackWidth / _tabs.length;
+    final travel = trackWidth - pillW;
+    if (travel <= 1.0) return 0.0;
+    final norm = ((localDx - pillW * 0.5) / travel).clamp(0.0, 1.0);
+    return norm * _maxIndex;
+  }
+
+  int _dxToTabIndex(double localDx, double trackWidth) {
+    if (trackWidth <= 1.0) return widget.selectedIndex;
+    final raw = (localDx / (trackWidth / _tabs.length)).floor();
+    return raw.clamp(0, _tabs.length - 1);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _animFrom = widget.selectedIndex.toDouble();
+    _animTo = _animFrom;
+    _lastCrossedTab = widget.selectedIndex;
+    _pillAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      value: 1.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _FilesSegmentedBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_dragOffset != null) return;
+    if (oldWidget.selectedIndex != widget.selectedIndex) {
+      final target = widget.selectedIndex.toDouble();
+      if ((_animTo - target).abs() > 0.001) {
+        _animFrom = _animatedOffset;
+        _animTo = target;
+        _lastCrossedTab = widget.selectedIndex;
+        _pillAnimCtrl.forward(from: 0.0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pillAnimCtrl.dispose();
+    super.dispose();
+  }
+
+  void _commitToTab(int target, {required double fromOffset}) {
+    final clampedTarget = target.clamp(0, _tabs.length - 1);
+    setState(() {
+      _dragOffset = null;
+      _lastCrossedTab = clampedTarget;
+      _animFrom = fromOffset;
+      _animTo = clampedTarget.toDouble();
+    });
+    _pillAnimCtrl.forward(from: 0.0);
+    widget.onSelected(clampedTarget);
+  }
+
+  void _handleTapUp(TapUpDetails details, double trackWidth) {
+    final target = _dxToTabIndex(details.localPosition.dx, trackWidth);
+    HapticFeedback.selectionClick();
+    _commitToTab(target, fromOffset: _indicatorOffset);
+  }
+
+  void _handleDragStart(DragStartDetails details, double trackWidth) {
+    _pillAnimCtrl.stop();
+    final nextOffset = _dxToTabOffset(details.localPosition.dx, trackWidth);
+    final crossed = nextOffset.round().clamp(0, _tabs.length - 1);
+    HapticFeedback.selectionClick();
+    setState(() {
+      _dragOffset = nextOffset;
+      _lastCrossedTab = crossed;
+    });
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details, double trackWidth) {
+    final nextOffset = _dxToTabOffset(details.localPosition.dx, trackWidth);
+    final crossed = nextOffset.round().clamp(0, _tabs.length - 1);
+    if (crossed != _lastCrossedTab) {
+      HapticFeedback.selectionClick();
+    }
+    setState(() {
+      _dragOffset = nextOffset;
+      _lastCrossedTab = crossed;
+    });
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    final start = _dragOffset ?? _animatedOffset;
+    final velocity = details.primaryVelocity ?? 0.0;
+    int target = start.round().clamp(0, _tabs.length - 1);
+    if (velocity > 380 && target < _tabs.length - 1 && (start - target) > -0.25) {
+      target += 1;
+    } else if (velocity < -380 && target > 0 && (start - target) < 0.25) {
+      target -= 1;
+    }
+    if (target != _lastCrossedTab) {
+      HapticFeedback.selectionClick();
+    }
+    _commitToTab(target, fromOffset: start);
+  }
+
+  void _handleDragCancel() {
+    final start = _dragOffset ?? _animatedOffset;
+    _commitToTab(start.round().clamp(0, _tabs.length - 1), fromOffset: start);
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
+    final accent = widget.accent;
+    final muted = widget.muted;
     final hairline = isGlass
         ? (isDark
             ? Colors.white.withValues(alpha: 0.10)
@@ -1426,6 +1595,7 @@ class _FilesSegmentedBar extends StatelessWidget {
         : theme.dividerColor;
 
     return Container(
+      key: const ValueKey('files_swipeable_segmented_bar'),
       height: 40,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -1437,78 +1607,124 @@ class _FilesSegmentedBar extends StatelessWidget {
         borderRadius: BorderRadius.circular(13),
         border: Border.all(color: hairline, width: 0.9),
       ),
-      child: Row(
-        children: [
-          for (int i = 0; i < _tabs.length; i++)
-            Expanded(
-              child: TactilePress(
-                onTap: () => onSelected(i),
-                pressedScale: 0.96,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  decoration: BoxDecoration(
-                    color: selectedIndex == i
-                        ? accent.withValues(alpha: isDark ? 0.22 : 0.14)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: selectedIndex == i
-                          ? accent.withValues(alpha: 0.55)
-                          : Colors.transparent,
-                      width: 0.9,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _tabs[i].icon,
-                        size: 14,
-                        color: selectedIndex == i ? accent : muted,
-                      ),
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          _tabs[i].label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight:
-                                selectedIndex == i ? FontWeight.w600 : FontWeight.w500,
-                            color: selectedIndex == i ? accent : muted,
-                          ),
-                        ),
-                      ),
-                      if (i == 2 && activeDownloadCount > 0) ...[
-                        const SizedBox(width: 4),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: accent,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '$activeDownloadCount',
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.onPrimary,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final trackWidth = constraints.maxWidth;
+          final pillWidth = trackWidth / _tabs.length;
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) => _handleTapUp(d, trackWidth),
+            onHorizontalDragStart: (d) => _handleDragStart(d, trackWidth),
+            onHorizontalDragUpdate: (d) => _handleDragUpdate(d, trackWidth),
+            onHorizontalDragEnd: _handleDragEnd,
+            onHorizontalDragCancel: _handleDragCancel,
+            child: AnimatedBuilder(
+              animation: _pillAnimCtrl,
+              builder: (context, _) {
+                final isDragging = _dragOffset != null;
+                final offset = _indicatorOffset;
+                final activeIdx = offset.round().clamp(0, _tabs.length - 1);
+
+                return Stack(
+                  children: [
+                    // Pure GPU-translated sliding indicator pill
+                    Transform.translate(
+                      offset: Offset(offset * pillWidth, 0),
+                      child: SizedBox(
+                        width: pillWidth,
+                        height: double.infinity,
+                        child: AnimatedScale(
+                          duration: const Duration(milliseconds: 140),
+                          curve: Curves.easeOutCubic,
+                          scale: isDragging ? 1.03 : 1.0,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: accent.withValues(
+                                alpha: isDark
+                                    ? (isDragging ? 0.28 : 0.22)
+                                    : (isDragging ? 0.20 : 0.14),
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: accent.withValues(
+                                  alpha: isDragging ? 0.68 : 0.55,
+                                ),
+                                width: isDragging ? 1.1 : 0.9,
+                              ),
                             ),
                           ),
                         ),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        for (int i = 0; i < _tabs.length; i++)
+                          Expanded(
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _tabs[i].icon,
+                                      size: 14,
+                                      color: activeIdx == i ? accent : muted,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        _tabs[i].label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: activeIdx == i
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                          color: activeIdx == i ? accent : muted,
+                                        ),
+                                      ),
+                                    ),
+                                    if (i == 2 && widget.activeDownloadCount > 0) ...[
+                                      const SizedBox(width: 4),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: accent,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          '${widget.activeDownloadCount}',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: theme.colorScheme.onPrimary,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
-                    ],
-                  ),
-                ),
-              ),
+                    ),
+                  ],
+                );
+              },
             ),
-        ],
+          );
+        },
       ),
     );
   }

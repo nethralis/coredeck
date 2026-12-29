@@ -25,6 +25,25 @@ public sealed class AudioOutputSwitcher : IDisposable
     }
 
     public Task<(bool Success, string Message)> SetDefaultOutputAsync(string deviceId)
+        => SetDefaultEndpointAsync(deviceId, "output audio");
+
+    public Task<(bool Success, string Message)> SetDefaultRecordingDeviceAsync(string deviceId)
+        => SetDefaultEndpointAsync(deviceId, "mikrofon default");
+
+    public bool TrySetDefaultEndpointSync(string deviceId, int timeoutMs = 1500)
+    {
+        try
+        {
+            var task = SetDefaultEndpointAsync(deviceId, "perangkat audio");
+            return task.Wait(timeoutMs) && task.Result.Success;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public Task<(bool Success, string Message)> SetDefaultEndpointAsync(string deviceId, string label = "output audio")
     {
         if (string.IsNullOrWhiteSpace(deviceId))
         {
@@ -45,11 +64,11 @@ public sealed class AudioOutputSwitcher : IDisposable
                 var policyConfig = (IPolicyConfig)new PolicyConfigClient();
                 try
                 {
-                    // Update all 3 roles so games, browsers, and Discord/Meet all follow immediately.
+                    // Update all 3 roles so games, browsers, Antigravity, and Discord/Meet all follow immediately.
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole));
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia));
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications));
-                    tcs.SetResult((true, "Output audio berhasil diganti (Console, Multimedia, Communications)."));
+                    tcs.SetResult((true, $"Perangkat {label} berhasil diganti (Console, Multimedia, Communications)."));
                 }
                 finally
                 {
@@ -58,7 +77,7 @@ public sealed class AudioOutputSwitcher : IDisposable
             }
             catch (Exception ex)
             {
-                tcs.SetResult((false, $"Gagal mengganti output audio: {ex.Message}"));
+                tcs.SetResult((false, $"Gagal mengganti {label}: {ex.Message}"));
             }
         });
 

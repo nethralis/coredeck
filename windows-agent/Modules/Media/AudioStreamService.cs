@@ -85,8 +85,8 @@ public sealed class AudioStreamService : IDisposable
                 if (_subscribers.Count > 0)
                 {
                     EnsureCaptureStartedLocked();
+                    ApplyPcSpeakerMuteLocked(mute: true, forceUnmute: false);
                 }
-                ApplyPcSpeakerMuteLocked(mute: true, forceUnmute: false);
             }
             else // Both
             {

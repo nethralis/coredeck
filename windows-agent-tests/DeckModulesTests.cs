@@ -1293,7 +1293,7 @@ public sealed class DeckModulesTests : IDisposable
     [Fact]
     public async Task NaraToolRegistry_HasCompleteSharedCoreDeckV018Tools_AndBridgeWiringWorks()
     {
-        Assert.Equal("0.18.0", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+        Assert.Equal("0.18.1", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
 
         var names = NaraToolRegistry.AllTools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         var requiredTools = new[]
