@@ -90,10 +90,118 @@ public sealed class SecondScreenService
 
     private static readonly object _projectionGate = new();
     private static string? _lastProjectionMode;
+    private static readonly object _restoreGraceGate = new();
+    private static CancellationTokenSource? _pendingRestoreCts;
+    private static long _pendingRestoreGeneration;
+
+    public static readonly TimeSpan DefaultReconnectGracePeriod = TimeSpan.FromSeconds(15);
 
     public static string? LastProjectionMode
     {
         get { lock (_projectionGate) return _lastProjectionMode; }
+    }
+
+    public static bool HasPendingInternalRestore
+    {
+        get { lock (_restoreGraceGate) return _pendingRestoreCts is not null; }
+    }
+
+    /// <summary>
+    /// Cancels any pending delayed DisplaySwitch /internal restore scheduled after a transient disconnect.
+    /// Call immediately when a Monitor Mode client reconnects or when projection is explicitly changed.
+    /// </summary>
+    public static bool CancelPendingInternalRestore()
+    {
+        CancellationTokenSource? toCancel;
+        lock (_restoreGraceGate)
+        {
+            _pendingRestoreGeneration++;
+            toCancel = _pendingRestoreCts;
+            _pendingRestoreCts = null;
+        }
+
+        if (toCancel is null) return false;
+        try { toCancel.Cancel(); } catch { }
+        try { toCancel.Dispose(); } catch { }
+        return true;
+    }
+
+    /// <summary>
+    /// Schedules RestoreInternalIfExtended after a cancellable grace window (default 15s)
+    /// so transient 4G/5G/Tailscale blips do NOT immediately tear down Monitor 2 if the client reconnects.
+    /// </summary>
+    public static Task<bool> ScheduleRestoreInternalWithGrace(
+        bool autoExtendedByStream,
+        TimeSpan? grace = null,
+        Func<bool, bool>? restoreAction = null)
+    {
+        var delay = grace ?? DefaultReconnectGracePeriod;
+        if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+
+        CancellationTokenSource? previous;
+        var cts = new CancellationTokenSource();
+        long generation;
+
+        lock (_restoreGraceGate)
+        {
+            previous = _pendingRestoreCts;
+            _pendingRestoreCts = cts;
+            generation = ++_pendingRestoreGeneration;
+        }
+
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch { }
+            try { previous.Dispose(); } catch { }
+        }
+
+        var token = cts.Token;
+        return Task.Run(async () =>
+        {
+            try
+            {
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, token);
+                }
+
+                if (token.IsCancellationRequested) return false;
+
+                lock (_restoreGraceGate)
+                {
+                    if (_pendingRestoreGeneration != generation || token.IsCancellationRequested)
+                    {
+                        return false;
+                    }
+                    if (ReferenceEquals(_pendingRestoreCts, cts))
+                    {
+                        _pendingRestoreCts = null;
+                    }
+                }
+
+                var action = restoreAction ?? RestoreInternalIfExtended;
+                return action(autoExtendedByStream);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                lock (_restoreGraceGate)
+                {
+                    if (ReferenceEquals(_pendingRestoreCts, cts))
+                    {
+                        _pendingRestoreCts = null;
+                    }
+                }
+                try { cts.Dispose(); } catch { }
+            }
+        });
     }
 
     public static bool ShouldAutoRestoreInternalOnDisconnect(
@@ -136,6 +244,11 @@ public sealed class SecondScreenService
         if (!TryResolveDisplayProjectionArg(mode, out var normalizedMode, out var switchArg))
         {
             return (false, mode ?? string.Empty, "Mode projection tidak valid. Gunakan: extend, internal, clone, external.");
+        }
+
+        if (!string.Equals(normalizedMode, "internal", StringComparison.OrdinalIgnoreCase))
+        {
+            CancelPendingInternalRestore();
         }
 
         try

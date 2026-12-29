@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using CoreDeck.Agent.Modules.Gamepad;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -13,6 +14,7 @@ public sealed record AudioRoutingRequest(string? Mode);
 public sealed record PhoneMicDeviceRequest(int DeviceNumber);
 public sealed record PhoneMicLoopbackRequest(bool Enabled);
 public sealed record DisplayModeRequest(string? Mode);
+public sealed record GamepadModeRequest(string? Mode);
 
 public sealed class MediaModuleRouter
 {
@@ -21,12 +23,15 @@ public sealed class MediaModuleRouter
     private readonly AudioStreamService _audioStream;
     private readonly PhoneMicService _phoneMic;
     private readonly LaptopCameraService _laptopCamera;
+    private readonly GamepadHostService _gamepad;
     private readonly bool _ownsLaptopCamera;
+    private readonly bool _ownsGamepad;
     private readonly object _displayAutoExtendGate = new();
     private int _activeDisplayStreamCount;
     private bool _autoExtendedByActiveStream;
 
     public LaptopCameraService LaptopCamera => _laptopCamera;
+    public GamepadHostService Gamepad => _gamepad;
 
     /// <summary>
     /// Parses `autoHideCursor` query param on `/ws/display/stream` (defaults to true unless explicitly false/0).
@@ -43,7 +48,8 @@ public sealed class MediaModuleRouter
         TouchInputService touch,
         AudioStreamService? audioStream = null,
         PhoneMicService? phoneMic = null,
-        LaptopCameraService? laptopCamera = null)
+        LaptopCameraService? laptopCamera = null,
+        GamepadHostService? gamepad = null)
     {
         _webcam = webcam;
         _touch = touch;
@@ -59,6 +65,16 @@ public sealed class MediaModuleRouter
             _laptopCamera = laptopCamera;
             _ownsLaptopCamera = false;
         }
+        if (gamepad is null)
+        {
+            _gamepad = new GamepadHostService();
+            _ownsGamepad = true;
+        }
+        else
+        {
+            _gamepad = gamepad;
+            _ownsGamepad = false;
+        }
     }
 
     public void MapEndpoints(WebApplication app)
@@ -66,6 +82,10 @@ public sealed class MediaModuleRouter
         if (_ownsLaptopCamera)
         {
             app.Lifetime.ApplicationStopping.Register(() => _laptopCamera.Dispose());
+        }
+        if (_ownsGamepad)
+        {
+            app.Lifetime.ApplicationStopping.Register(() => _gamepad.Dispose());
         }
         // --- Phone Webcam (Authenticated API + WS Ingest) ---
         app.MapGet("/api/v1/media/webcam/status", () => Results.Ok(_webcam.GetStatus()));
@@ -121,6 +141,13 @@ public sealed class MediaModuleRouter
         });
 
         app.Map("/ws/display/stream", HandleDisplayStreamWsAsync);
+
+        // --- Dual-Mode Gamepad Host (ViGEm XInput + Zero-Driver Scancode WASD/120Hz Mouse) ---
+        app.MapGet("/api/v1/gamepad/status", () => Results.Ok(_gamepad.GetStatus()));
+        app.MapPost("/api/v1/gamepad/mode", (GamepadModeRequest req) => Results.Ok(_gamepad.SetMode(req.Mode)));
+
+        // --- Gaming Companion Status (0% idle CPU, borderless/fullscreen game detection) ---
+        app.MapGet("/api/v1/media/gaming-status", () => Results.Ok(GamingCompanionService.GetStatus()));
 
         // --- Live Laptop Camera Viewer + Photo / Record (0% idle CPU, camera OFF when idle) ---
         app.MapGet("/api/v1/media/pc-camera/status", () => Results.Ok(_laptopCamera.GetStatus()));
@@ -394,12 +421,14 @@ public sealed class MediaModuleRouter
 
         var modeParam = ctx.Request.Query["mode"].FirstOrDefault();
         var requestedMode = AudioStreamService.ParseMode(string.IsNullOrWhiteSpace(modeParam) ? "phone" : modeParam);
+        var codecParam = ctx.Request.Query["codec"].FirstOrDefault();
+        var bitrateParam = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var brKbps) ? brKbps : 96;
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         var wsSendLock = new SemaphoreSlim(1, 1);
 
-        var (subId, reader, status) = _audioStream.Subscribe(requestedMode);
+        var (subId, reader, status) = _audioStream.Subscribe(requestedMode, codecParam, bitrateParam);
 
         await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
         {
@@ -407,7 +436,9 @@ public sealed class MediaModuleRouter
             mode = status.Mode,
             sampleRate = status.SampleRate,
             channels = status.Channels,
-            encoding = "pcm16",
+            encoding = status.Encoding,
+            frameMs = status.FrameMs,
+            bitrateKbps = status.BitrateKbps,
             streaming = status.Streaming
         }), linkedCts.Token);
 
@@ -626,6 +657,8 @@ public sealed class MediaModuleRouter
 
         bool autoExtend = !string.Equals(ctx.Request.Query["autoExtend"].FirstOrDefault(), "false", StringComparison.OrdinalIgnoreCase);
         bool triggeredExtend = false;
+        // Cancel any pending 15s reconnect grace timer so 4G/5G/Tailscale blips keep Monitor 2 alive!
+        SecondScreenService.CancelPendingInternalRestore();
         var initialDisplays = SecondScreenService.ListDisplays();
 
         lock (_displayAutoExtendGate)
@@ -683,9 +716,54 @@ public sealed class MediaModuleRouter
             SingleWriter = false
         });
 
-        var stateGate = new object();
-        var displaySwitchCts = new CancellationTokenSource();
-        ulong lastHash = 0;
+            var stateGate = new object();
+            var displaySwitchCts = new CancellationTokenSource();
+            ulong lastHash = 0;
+            int baseMaxWidth = maxWidth;
+            int baseFps = fps;
+            int baseBitrateKbps = bitrateKbps;
+            int activeMaxWidth = maxWidth;
+            int activeFps = fps;
+            int activeBitrateKbps = bitrateKbps;
+            string currentRttTier = "normal";
+            long lastRttSwitchTicks = 0;
+
+            // Dedicated 4-byte dual-motor rumble feedback channel (non-blocking from ViGEm callback)
+            var rumbleChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(2)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false
+            });
+            void OnRumblePacket(byte[] packet)
+            {
+                if (packet.Length == GamepadState.RumblePacketLength)
+                {
+                    rumbleChannel.Writer.TryWrite(packet);
+                }
+            }
+            _gamepad.RumblePacketReady += OnRumblePacket;
+
+            var sendRumbleTask = Task.Run(async () =>
+            {
+                try
+                {
+                    await foreach (var rumble in rumbleChannel.Reader.ReadAllAsync(linkedCts.Token))
+                    {
+                        await wsSendLock.WaitAsync(linkedCts.Token);
+                        try
+                        {
+                            if (socket.State != WebSocketState.Open) break;
+                            await socket.SendAsync(rumble, WebSocketMessageType.Binary, true, linkedCts.Token);
+                        }
+                        finally
+                        {
+                            wsSendLock.Release();
+                        }
+                    }
+                }
+                catch { }
+            }, linkedCts.Token);
 
         // Capture loop:
         //   - codec=h264 -> Intel UHD QuickSync h264_qsv (BT.709 Limited/TV Range, ddagrab -> gdigrab fallback)
@@ -723,12 +801,16 @@ public sealed class MediaModuleRouter
 
                 int currentDisplay;
                 int currentWidth;
+                int currentFps;
+                int currentBitrate;
                 long currentQuality;
                 CancellationToken switchToken;
                 lock (stateGate)
                 {
                     currentDisplay = displayIndex;
-                    currentWidth = maxWidth;
+                    currentWidth = activeMaxWidth;
+                    currentFps = activeFps;
+                    currentBitrate = activeBitrateKbps;
                     currentQuality = quality;
                     switchToken = displaySwitchCts.Token;
                 }
@@ -762,7 +844,7 @@ public sealed class MediaModuleRouter
                         : (hasDdaOut ? "ddagrab_h264_qsv" : "gdigrab_h264_qsv");
                     perfTracker.SetEngine(engineName);
 
-                    var profile = IntelQsvStreamRunner.ResolveEncodingProfile(fps, bitrateKbps, transportMode, wantTurboNvenc);
+                    var profile = IntelQsvStreamRunner.ResolveEncodingProfile(currentFps, currentBitrate, transportMode, wantTurboNvenc);
                     h264Queue.ResetForStreamTransition();
 
                     await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
@@ -789,14 +871,15 @@ public sealed class MediaModuleRouter
                     var (ok, _) = await IntelQsvStreamRunner.RunIntelQsvH264StreamAsync(
                         bounds,
                         currentWidth,
-                        fps,
-                        bitrateKbps,
+                        currentFps,
+                        currentBitrate,
                         intelDiscovery,
                         h264Queue,
                         perfTracker,
                         runCts.Token,
                         turboNvenc: wantTurboNvenc,
-                        transport: transportMode);
+                        transport: transportMode,
+                        gamingActive: GamingCompanionService.IsGameActive());
 
                     runCts.Cancel();
                     if (gameWatcher is not null) { try { await gameWatcher; } catch { } }
@@ -970,8 +1053,8 @@ public sealed class MediaModuleRouter
             }
         }, linkedCts.Token);
 
-        // Lightweight auto-hide cursor task (strictly D3cold-safe pure Win32 GetCursorPos/SetCursorPos,
-        // runs ONLY while Monitor Mode stream is connected, parks cursor cleanly after 3s idle).
+        // Lightweight auto-hide cursor + gamepad watchdog task (strictly D3cold-safe,
+        // automatically pauses cursor polling during Gaming Companion Mode!).
         var autoHideTask = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
@@ -979,7 +1062,9 @@ public sealed class MediaModuleRouter
             {
                 while (await timer.WaitForNextTickAsync(linkedCts.Token))
                 {
+                    _gamepad.CheckWatchdog();
                     if (!autoHideCursor.Enabled) continue;
+                    if (GamingCompanionService.ShouldSuppressBackgroundPolling()) continue;
                     int curIdx;
                     lock (stateGate) curIdx = displayIndex;
                     var curDisplays = SecondScreenService.ListDisplays();
@@ -1014,6 +1099,12 @@ public sealed class MediaModuleRouter
                         msgMs.Write(buf, 0, res.Count);
                     }
                     while (!res.EndOfMessage);
+
+                    if (res.MessageType == WebSocketMessageType.Binary && msgMs.Length > 0)
+                    {
+                        DispatchDisplayBinaryPacket(msgMs.GetBuffer(), (int)msgMs.Length);
+                        continue;
+                    }
 
                     if (res.MessageType != WebSocketMessageType.Text || msgMs.Length == 0) continue;
 
@@ -1127,6 +1218,54 @@ public sealed class MediaModuleRouter
                             enabled
                         }), linkedCts.Token);
                     }
+                    else if (type == "set_gamepad_mode" && root.TryGetProperty("mode", out var gpModeEl))
+                    {
+                        var gpStatus = _gamepad.SetMode(gpModeEl.GetString());
+                        await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "gamepad_status",
+                            vigemInstalled = gpStatus.VigemInstalled,
+                            activeMode = gpStatus.ActiveMode,
+                            effectiveMode = gpStatus.EffectiveMode,
+                            isElevated = gpStatus.IsElevated,
+                            connected = gpStatus.Connected,
+                            rumbleSupported = gpStatus.RumbleSupported
+                        }), linkedCts.Token);
+                    }
+                    else if (type == "client_rtt" && root.TryGetProperty("rttMs", out var rttEl) && rttEl.TryGetInt32(out var rttMs))
+                    {
+                        var dyn = IntelQsvStreamRunner.ResolveDynamicRttProfile(
+                            rttMs,
+                            baseFps,
+                            baseBitrateKbps,
+                            transportMode,
+                            wantTurboNvenc,
+                            baseMaxWidth);
+                        CancellationTokenSource? oldCts = null;
+                        var nowTicks = Stopwatch.GetTimestamp();
+                        lock (stateGate)
+                        {
+                            var elapsedSinceSwitchSec = lastRttSwitchTicks == 0
+                                ? 999.0
+                                : Stopwatch.GetElapsedTime(lastRttSwitchTicks, nowTicks).TotalSeconds;
+                            if (!string.Equals(dyn.Tier, currentRttTier, StringComparison.Ordinal) &&
+                                elapsedSinceSwitchSec >= 5.0)
+                            {
+                                currentRttTier = dyn.Tier;
+                                activeMaxWidth = dyn.TargetMaxWidth;
+                                activeFps = dyn.TargetFps;
+                                activeBitrateKbps = dyn.TargetBitrateKbps;
+                                lastRttSwitchTicks = nowTicks;
+                                oldCts = displaySwitchCts;
+                                displaySwitchCts = new CancellationTokenSource();
+                            }
+                        }
+                        if (oldCts is not null)
+                        {
+                            h264Queue.ResetForStreamTransition();
+                            try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
+                        }
+                    }
                     else if (type == "request_idr")
                     {
                         // On-demand IDR / keyframe recovery requested by Android after a hard frame-drop:
@@ -1155,9 +1294,12 @@ public sealed class MediaModuleRouter
 
             await Task.WhenAny(sendH264Task, sendMjpegTask, recvTask);
             linkedCts.Cancel();
+            _gamepad.RumblePacketReady -= OnRumblePacket;
+            _gamepad.OnClientDisconnected();
+            rumbleChannel.Writer.TryComplete();
             h264Queue.Complete();
             mjpegChannel.Writer.TryComplete();
-            try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, recvTask, autoHideTask); } catch { }
+            try { await Task.WhenAll(captureTask, sendH264Task, sendMjpegTask, sendRumbleTask, recvTask, autoHideTask); } catch { }
             try { displaySwitchCts.Dispose(); } catch { }
             wsSendLock.Dispose();
         }
@@ -1177,7 +1319,24 @@ public sealed class MediaModuleRouter
             }
             if (lastStreamEnded)
             {
-                SecondScreenService.RestoreInternalIfExtended(wasAutoExtended);
+                // 15s reconnect grace timer so 4G/5G/Tailscale signal blips don't close Monitor 2 immediately
+                _ = SecondScreenService.ScheduleRestoreInternalWithGrace(wasAutoExtended);
+            }
+        }
+    }
+
+    private void DispatchDisplayBinaryPacket(byte[] buffer, int length)
+    {
+        var binSpan = buffer.AsSpan(0, length);
+        if (binSpan.Length == GamepadState.PacketLength && binSpan[0] == GamepadState.PacketMagic)
+        {
+            _gamepad.HandleBinaryPacket(binSpan);
+        }
+        else if (binSpan.Length == GamepadState.GyroMousePacketLength && binSpan[0] == GamepadState.GyroMousePacketMagic)
+        {
+            if (GamepadState.TryParseGyroMousePacket(binSpan, out var gdx, out var gdy))
+            {
+                _touch.InjectRelativeCursor("move", gdx, gdy);
             }
         }
     }

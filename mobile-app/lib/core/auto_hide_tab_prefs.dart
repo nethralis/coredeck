@@ -25,6 +25,14 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefShowLatencyBadgeKey = 'coredeck_show_latency_badge_v1';
   static const _prefAutoHideCursorKey = 'coredeck_monitor_auto_hide_cursor_v1';
 
+  // CoreDeck v0.21.0 Gaming & Remote Play preferences
+  static const _prefGamepadModeKey = 'coredeck_gaming_gamepad_mode_v1';
+  static const _prefRumbleEnabledKey = 'coredeck_gaming_rumble_enabled_v1';
+  static const _prefGyroAimModeKey = 'coredeck_gaming_gyro_mode_v1';
+  static const _prefGyroSensitivityKey = 'coredeck_gaming_gyro_sens_v1';
+  static const _prefShowMiniLiveHudKey = 'coredeck_gaming_mini_live_hud_v1';
+  static const _prefAutoPauseOnGameKey = 'coredeck_gaming_auto_pause_game_v1';
+
   static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
   static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
   static const _prefToolbarScaleKey = 'coredeck_toolbar_scale_v1';
@@ -108,6 +116,15 @@ class AutoHideTabController extends ChangeNotifier {
   static const bool defaultShowLatencyBadge = true;
   static const bool defaultAutoHideCursor = true;
 
+  static const String defaultGamepadMode = 'auto';
+  static const bool defaultRumbleEnabled = true;
+  static const String defaultGyroAimMode = 'off';
+  static const double minGyroSensitivity = 0.25;
+  static const double maxGyroSensitivity = 3.0;
+  static const double defaultGyroSensitivity = 1.0;
+  static const bool defaultShowMiniLiveHud = false; // Strictly D3cold-safe when OFF!
+  static const bool defaultAutoPauseOnGame = false;
+
   static const Offset defaultToolbarNormPos = Offset(0.02, 0.03);
   // Top-right black bar, safe from Xiaomi 15T curved corner.
   static const Offset defaultExitNormPos = Offset(0.975, 0.0);
@@ -130,6 +147,13 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle _toolbarIconStyle = defaultToolbarIconStyle;
   bool _showLatencyBadge = defaultShowLatencyBadge;
   bool _autoHideCursor = defaultAutoHideCursor;
+
+  String _gamepadMode = defaultGamepadMode;
+  bool _rumbleEnabled = defaultRumbleEnabled;
+  String _gyroAimMode = defaultGyroAimMode;
+  double _gyroSensitivity = defaultGyroSensitivity;
+  bool _showMiniLiveHud = defaultShowMiniLiveHud;
+  bool _autoPauseOnGame = defaultAutoPauseOnGame;
 
   double _rightBarNormY = defaultRightBarNormY;
   double _rightBarScale = defaultRightBarScale;
@@ -161,6 +185,13 @@ class AutoHideTabController extends ChangeNotifier {
   bool get showLatencyBadge => _showLatencyBadge;
   bool get autoHideCursor => _autoHideCursor;
 
+  String get gamepadMode => _gamepadMode;
+  bool get rumbleEnabled => _rumbleEnabled;
+  String get gyroAimMode => _gyroAimMode;
+  double get gyroSensitivity => _gyroSensitivity;
+  bool get showMiniLiveHud => _showMiniLiveHud;
+  bool get autoPauseOnGame => _autoPauseOnGame;
+
   double get rightBarNormY => _rightBarNormY;
   double get rightBarScale => _rightBarScale;
   double get rightBarOpacity => _rightBarOpacity;
@@ -187,6 +218,22 @@ class AutoHideTabController extends ChangeNotifier {
       if (style.name == raw) return style;
     }
     return fallback;
+  }
+
+  static String _normalizeGamepadMode(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    return switch (cleaned) {
+      'auto' || 'xinput' || 'wasd' || 'off' => cleaned,
+      _ => defaultGamepadMode,
+    };
+  }
+
+  static String _normalizeGyroAimMode(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    return switch (cleaned) {
+      'off' || 'hold_lt' || 'always' => cleaned,
+      _ => defaultGyroAimMode,
+    };
   }
 
   Future<void> load() async {
@@ -219,6 +266,18 @@ class AutoHideTabController extends ChangeNotifier {
         prefs.getBool(_prefShowLatencyBadgeKey) ?? defaultShowLatencyBadge;
     _autoHideCursor =
         prefs.getBool(_prefAutoHideCursorKey) ?? defaultAutoHideCursor;
+
+    _gamepadMode = _normalizeGamepadMode(prefs.getString(_prefGamepadModeKey));
+    _rumbleEnabled =
+        prefs.getBool(_prefRumbleEnabledKey) ?? defaultRumbleEnabled;
+    _gyroAimMode = _normalizeGyroAimMode(prefs.getString(_prefGyroAimModeKey));
+    _gyroSensitivity =
+        (prefs.getDouble(_prefGyroSensitivityKey) ?? defaultGyroSensitivity)
+            .clamp(minGyroSensitivity, maxGyroSensitivity);
+    _showMiniLiveHud =
+        prefs.getBool(_prefShowMiniLiveHudKey) ?? defaultShowMiniLiveHud;
+    _autoPauseOnGame =
+        prefs.getBool(_prefAutoPauseOnGameKey) ?? defaultAutoPauseOnGame;
 
     _rightBarNormY =
         (prefs.getDouble(_prefRightBarNormYKey) ?? defaultRightBarNormY)
@@ -370,6 +429,57 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setBool(_prefAutoHideCursorKey, value);
   }
 
+  Future<void> setGamepadMode(String mode) async {
+    final next = _normalizeGamepadMode(mode);
+    if (_gamepadMode == next) return;
+    _gamepadMode = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefGamepadModeKey, next);
+  }
+
+  Future<void> setRumbleEnabled(bool value) async {
+    if (_rumbleEnabled == value) return;
+    _rumbleEnabled = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefRumbleEnabledKey, value);
+  }
+
+  Future<void> setGyroAimMode(String mode) async {
+    final next = _normalizeGyroAimMode(mode);
+    if (_gyroAimMode == next) return;
+    _gyroAimMode = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefGyroAimModeKey, next);
+  }
+
+  Future<void> setGyroSensitivity(double value) async {
+    final next = value.clamp(minGyroSensitivity, maxGyroSensitivity);
+    if ((next - _gyroSensitivity).abs() < 0.005) return;
+    _gyroSensitivity = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefGyroSensitivityKey, next);
+  }
+
+  Future<void> setShowMiniLiveHud(bool value) async {
+    if (_showMiniLiveHud == value) return;
+    _showMiniLiveHud = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefShowMiniLiveHudKey, value);
+  }
+
+  Future<void> setAutoPauseOnGame(bool value) async {
+    if (_autoPauseOnGame == value) return;
+    _autoPauseOnGame = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefAutoPauseOnGameKey, value);
+  }
+
   Future<void> setRightBarNormY(double value) async {
     final next = value.clamp(minRightBarNormY, maxRightBarNormY);
     if ((next - _rightBarNormY).abs() < 0.001) return;
@@ -516,6 +626,12 @@ class AutoHideTabController extends ChangeNotifier {
     _toolbarIconStyle = defaultToolbarIconStyle;
     _showLatencyBadge = defaultShowLatencyBadge;
     _autoHideCursor = defaultAutoHideCursor;
+    _gamepadMode = defaultGamepadMode;
+    _rumbleEnabled = defaultRumbleEnabled;
+    _gyroAimMode = defaultGyroAimMode;
+    _gyroSensitivity = defaultGyroSensitivity;
+    _showMiniLiveHud = defaultShowMiniLiveHud;
+    _autoPauseOnGame = defaultAutoPauseOnGame;
     _rightBarNormY = defaultRightBarNormY;
     _rightBarScale = defaultRightBarScale;
     _rightBarOpacity = defaultRightBarOpacity;
@@ -543,6 +659,12 @@ class AutoHideTabController extends ChangeNotifier {
     );
     await prefs.setBool(_prefShowLatencyBadgeKey, defaultShowLatencyBadge);
     await prefs.setBool(_prefAutoHideCursorKey, defaultAutoHideCursor);
+    await prefs.setString(_prefGamepadModeKey, defaultGamepadMode);
+    await prefs.setBool(_prefRumbleEnabledKey, defaultRumbleEnabled);
+    await prefs.setString(_prefGyroAimModeKey, defaultGyroAimMode);
+    await prefs.setDouble(_prefGyroSensitivityKey, defaultGyroSensitivity);
+    await prefs.setBool(_prefShowMiniLiveHudKey, defaultShowMiniLiveHud);
+    await prefs.setBool(_prefAutoPauseOnGameKey, defaultAutoPauseOnGame);
     await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);
     await prefs.setDouble(_prefRightBarScaleKey, defaultRightBarScale);
     await prefs.setDouble(_prefRightBarOpacityKey, defaultRightBarOpacity);

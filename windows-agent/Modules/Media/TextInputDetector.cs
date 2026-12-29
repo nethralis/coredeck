@@ -498,9 +498,15 @@ public static class TextInputDetector
     /// <summary>
     /// Appends a single-line diagnostic entry to %LOCALAPPDATA%\CoreDeck\logs\keyboard_auto.log
     /// with size capping so logs stay bounded and never disrupt touch/streaming.
+    /// Automatically suppressed (zero disk I/O) while a game is active in Gaming Companion Mode.
     /// </summary>
     public static void AppendDetectionLog(TextInputDetectionResult result, string? logPathOverride = null)
     {
+        if (GamingCompanionService.ShouldSuppressBackgroundPolling())
+        {
+            return;
+        }
+
         try
         {
             var logPath = string.IsNullOrWhiteSpace(logPathOverride) ? GetDefaultLogPath() : logPathOverride;

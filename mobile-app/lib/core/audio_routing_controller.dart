@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../models/deck_models.dart';
 import 'connection_manager.dart';
 import 'native_media_bridge.dart';
 
@@ -55,6 +56,8 @@ class AudioRoutingController extends ChangeNotifier {
   bool _audioTrackActive = false;
   int? _activeSampleRate;
   int? _activeChannels;
+  String _activeEncoding = 'pcm16';
+  bool _opusFallbackRetried = false;
 
   AudioRoutingController(this.connectionManager) {
     connectionManager.addListener(_onConnectionChanged);
@@ -64,6 +67,7 @@ class AudioRoutingController extends ChangeNotifier {
   bool get isStreaming => _isStreaming;
   bool get isBusy => _busy;
   String? get lastError => _lastError;
+  String get activeEncoding => _activeEncoding;
 
   void _onConnectionChanged() {
     if (!connectionManager.status.isOnline && (_mode != AudioRoutingMode.pc || _ws != null || _audioTrackActive)) {
@@ -137,65 +141,13 @@ class AudioRoutingController extends ChangeNotifier {
       }
 
       await _stopLocalStream(resetModeToPc: false);
-
-      final ws = await connectionManager.apiClient.connectSignedSocket(
+      _opusFallbackRetried = false;
+      final opusSupported = await NativeMediaBridge.isOpusAudioSupported();
+      await _openAudioSocket(
         baseUrl: baseUrl,
-        pathAndQuery: '/ws/audio?mode=${nextMode.wireValue}',
         creds: creds,
-      );
-      _ws = ws;
-      _mode = nextMode;
-      _isStreaming = true;
-
-      _wsSub = ws.stream.listen(
-        (event) async {
-          if (event is Uint8List || event is List<int>) {
-            final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
-            if (bytes.isEmpty) return;
-            if (!_audioTrackActive) {
-              _activeSampleRate = 48000;
-              _activeChannels = 2;
-              _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: 48000, channels: 2);
-            }
-            if (_audioTrackActive) {
-              NativeMediaBridge.enqueueAudioPcm(bytes);
-            }
-          } else {
-            try {
-              final map = jsonDecode(event.toString());
-              if (map is Map<String, dynamic>) {
-                final type = map['type']?.toString();
-                if (type == 'audio_config') {
-                  final sr = (map['sampleRate'] is int) ? map['sampleRate'] as int : 48000;
-                  final ch = (map['channels'] is int) ? map['channels'] as int : 2;
-                  if (!_audioTrackActive || _activeSampleRate != sr || _activeChannels != ch) {
-                    _activeSampleRate = sr;
-                    _activeChannels = ch;
-                    _audioTrackActive = await NativeMediaBridge.startAudioPlayback(sampleRate: sr, channels: ch);
-                  }
-                  _mode = AudioRoutingModeExt.parse(map['mode']?.toString());
-                  _isStreaming = true;
-                  notifyListeners();
-                } else if (type == 'audio_mode') {
-                  final parsed = AudioRoutingModeExt.parse(map['mode']?.toString());
-                  _mode = parsed;
-                  if (parsed == AudioRoutingMode.pc) {
-                    await _stopLocalStream(resetModeToPc: true);
-                  } else {
-                    notifyListeners();
-                  }
-                }
-              }
-            } catch (_) {}
-          }
-        },
-        onError: (err) {
-          _lastError = 'Stream audio terputus';
-          _stopLocalStream(resetModeToPc: true);
-        },
-        onDone: () {
-          _stopLocalStream(resetModeToPc: true);
-        },
+        nextMode: nextMode,
+        requestOpus: opusSupported,
       );
     } catch (e) {
       _lastError = 'Gagal mulai audio stream: $e';
@@ -204,6 +156,107 @@ class AudioRoutingController extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _openAudioSocket({
+    required String baseUrl,
+    required PairedHostCredentials creds,
+    required AudioRoutingMode nextMode,
+    required bool requestOpus,
+  }) async {
+    final pathAndQuery = requestOpus
+        ? '/ws/audio?mode=${nextMode.wireValue}&codec=opus&bitrate=96'
+        : '/ws/audio?mode=${nextMode.wireValue}';
+
+    final ws = await connectionManager.apiClient.connectSignedSocket(
+      baseUrl: baseUrl,
+      pathAndQuery: pathAndQuery,
+      creds: creds,
+    );
+    _ws = ws;
+    _mode = nextMode;
+    _isStreaming = true;
+    _activeEncoding = 'pcm16';
+
+    _wsSub = ws.stream.listen(
+      (event) async {
+        if (event is Uint8List || event is List<int>) {
+          final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
+          if (bytes.isEmpty) return;
+          if (!_audioTrackActive) {
+            _activeSampleRate = 48000;
+            _activeChannels = 2;
+            _activeEncoding = 'pcm16';
+            _audioTrackActive = await NativeMediaBridge.startAudioPlayback(
+              sampleRate: 48000,
+              channels: 2,
+              encoding: 'pcm16',
+            );
+          }
+          if (_audioTrackActive) {
+            NativeMediaBridge.enqueueAudioPcm(bytes);
+          }
+        } else {
+          try {
+            final map = jsonDecode(event.toString());
+            if (map is Map<String, dynamic>) {
+              final type = map['type']?.toString();
+              if (type == 'audio_config') {
+                final sr = (map['sampleRate'] is int) ? map['sampleRate'] as int : 48000;
+                final ch = (map['channels'] is int) ? map['channels'] as int : 2;
+                final encRaw = (map['encoding'] ?? 'pcm16').toString().trim().toLowerCase();
+                final enc = encRaw == 'opus' ? 'opus' : 'pcm16';
+
+                if (!_audioTrackActive ||
+                    _activeSampleRate != sr ||
+                    _activeChannels != ch ||
+                    _activeEncoding != enc) {
+                  _activeSampleRate = sr;
+                  _activeChannels = ch;
+                  _activeEncoding = enc;
+                  final started = await NativeMediaBridge.startAudioPlayback(
+                    sampleRate: sr,
+                    channels: ch,
+                    encoding: enc,
+                  );
+                  if (!started && enc == 'opus' && !_opusFallbackRetried) {
+                    // Safe automatic fallback to PCM16 if Android Opus MediaCodec rejects config
+                    _opusFallbackRetried = true;
+                    await _stopLocalStream(resetModeToPc: false);
+                    await _openAudioSocket(
+                      baseUrl: baseUrl,
+                      creds: creds,
+                      nextMode: nextMode,
+                      requestOpus: false,
+                    );
+                    return;
+                  }
+                  _audioTrackActive = started;
+                }
+                _mode = AudioRoutingModeExt.parse(map['mode']?.toString());
+                _isStreaming = true;
+                notifyListeners();
+              } else if (type == 'audio_mode') {
+                final parsed = AudioRoutingModeExt.parse(map['mode']?.toString());
+                _mode = parsed;
+                if (parsed == AudioRoutingMode.pc) {
+                  await _stopLocalStream(resetModeToPc: true);
+                } else {
+                  notifyListeners();
+                }
+              }
+            }
+          } catch (_) {}
+        }
+      },
+      onError: (err) {
+        _lastError = 'Stream audio terputus';
+        _stopLocalStream(resetModeToPc: true);
+      },
+      onDone: () {
+        _stopLocalStream(resetModeToPc: true);
+      },
+    );
   }
 
   Future<void> cycleMode() {
@@ -232,6 +285,7 @@ class AudioRoutingController extends ChangeNotifier {
       _audioTrackActive = false;
       _activeSampleRate = null;
       _activeChannels = null;
+      _activeEncoding = 'pcm16';
       await NativeMediaBridge.stopAudioPlayback();
     }
 

@@ -14,6 +14,8 @@ import java.net.URI
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -34,6 +36,7 @@ class NativeDisplayWsClient(
     private val onJpegFrame: (ByteArray) -> Unit,
     private val onTextFrame: (String) -> Unit,
     private val onClosed: (String) -> Unit,
+    private val onRumble: ((largeMotor: Int, smallMotor: Int, flags: Int) -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "CoreDeckNativeWS"
@@ -49,6 +52,11 @@ class NativeDisplayWsClient(
     private val sendExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "CoreDeck-NativeWsTx").apply { isDaemon = true }
     }
+    private val pendingGamepadPacket = AtomicReference<ByteArray?>(null)
+    private val gamepadFlushScheduled = AtomicBoolean(false)
+    private val pendingGyroDx = AtomicInteger(0)
+    private val pendingGyroDy = AtomicInteger(0)
+    private val gyroFlushScheduled = AtomicBoolean(false)
 
     @Volatile
     private var socket: Socket? = null
@@ -153,6 +161,82 @@ class NativeDisplayWsClient(
             true
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    /**
+     * Sends a 13-byte binary gamepad state packet `[0x47, ...]` with latest-state coalescing
+     * on the background `sendExecutor` (0% Dart hop, zero analog backlog during Wi-Fi jitter).
+     */
+    fun sendGamepadState(payload: ByteArray): Boolean {
+        if (!running.get() || payload.size != GamepadInputHandler.PACKET_SIZE) return false
+        pendingGamepadPacket.set(payload)
+        scheduleGamepadDrain()
+        return true
+    }
+
+    private fun scheduleGamepadDrain() {
+        if (!gamepadFlushScheduled.compareAndSet(false, true)) return
+        try {
+            sendExecutor.execute {
+                try {
+                    while (running.get()) {
+                        val latest = pendingGamepadPacket.getAndSet(null) ?: break
+                        sendFrameLocked(opcode = 0x2, payload = latest)
+                    }
+                } finally {
+                    gamepadFlushScheduled.set(false)
+                    if (running.get() && pendingGamepadPacket.get() != null) {
+                        scheduleGamepadDrain()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            gamepadFlushScheduled.set(false)
+        }
+    }
+
+    /**
+     * Sends a 5-byte binary gyro mouse delta packet `[0x4D, dx_lo, dx_hi, dy_lo, dy_hi]`
+     * on the background `sendExecutor` (0% Dart hop), accumulating deltas if congested.
+     */
+    fun sendGyroDelta(dx: Int, dy: Int): Boolean {
+        if (!running.get() || (dx == 0 && dy == 0)) return false
+        pendingGyroDx.addAndGet(dx)
+        pendingGyroDy.addAndGet(dy)
+        scheduleGyroDrain()
+        return true
+    }
+
+    private fun scheduleGyroDrain() {
+        if (!gyroFlushScheduled.compareAndSet(false, true)) return
+        try {
+            sendExecutor.execute {
+                try {
+                    while (running.get()) {
+                        val dx = pendingGyroDx.getAndSet(0)
+                        val dy = pendingGyroDy.getAndSet(0)
+                        if (dx == 0 && dy == 0) break
+                        val cdx = dx.coerceIn(-32768, 32767)
+                        val cdy = dy.coerceIn(-32768, 32767)
+                        val payload = byteArrayOf(
+                            0x4D.toByte(),
+                            (cdx and 0xFF).toByte(),
+                            ((cdx ushr 8) and 0xFF).toByte(),
+                            (cdy and 0xFF).toByte(),
+                            ((cdy ushr 8) and 0xFF).toByte(),
+                        )
+                        sendFrameLocked(opcode = 0x2, payload = payload)
+                    }
+                } finally {
+                    gyroFlushScheduled.set(false)
+                    if (running.get() && (pendingGyroDx.get() != 0 || pendingGyroDy.get() != 0)) {
+                        scheduleGyroDrain()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            gyroFlushScheduled.set(false)
         }
     }
 
@@ -267,6 +351,14 @@ class NativeDisplayWsClient(
 
     private fun dispatchMessage(opcode: Int, payload: ByteArray) {
         if (opcode == 0x2) {
+            // Intercept 4-byte binary Rumble feedback `[0x52, large, small, flags]` BEFORE H.264/JPEG!
+            if (payload.size == 4 && payload[0] == 0x52.toByte()) {
+                val large = payload[1].toInt() and 0xFF
+                val small = payload[2].toInt() and 0xFF
+                val flags = payload[3].toInt() and 0xFF
+                onRumble?.invoke(large, small, flags)
+                return
+            }
             if (payload.size < 4) return
             val isJpeg = (payload[0].toInt() and 0xFF) == 0xFF && (payload[1].toInt() and 0xFF) == 0xD8
             if (isJpeg) {

@@ -15,6 +15,7 @@ import '../../core/deck_service.dart';
 import '../../core/hmac_signer.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/media_service.dart';
+import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
 import '../../core/phone_mic_controller.dart';
 import '../../models/deck_feature_models.dart';
@@ -359,6 +360,32 @@ class DisplayTouchMapper {
     return (pingText: ping, videoText: video, combinedText: combined);
   }
 
+  /// Formats compact monospace Mini Live HUD lines for the Monitor Mode black bar.
+  /// Returns stacked compact lines for narrow bars and a single inline string for wide bars.
+  static ({String inlineText, List<String> compactLines}) formatMiniHudMetrics({
+    required TelemetrySnapshot? snapshot,
+    required double? fps,
+  }) {
+    final cpuTemp = snapshot?.cpuTempC != null ? '${snapshot!.cpuTempC!.round()}°C' : '--';
+    final cpuLoad = snapshot != null ? '${snapshot.cpuLoadPercent.round()}%' : '--';
+    final gpuTemp = (snapshot != null && snapshot.gpuPolled && snapshot.gpuTempC != null)
+        ? '${snapshot.gpuTempC!.round()}°C'
+        : '--';
+    final vramGb = (snapshot != null && snapshot.gpuPolled && snapshot.vramUsedMb != null)
+        ? '${(snapshot.vramUsedMb! / 1024.0).toStringAsFixed(1)}G'
+        : '--';
+    final fpsText = fps != null ? '${fps.round()} FPS' : '-- FPS';
+
+    final inlineText = 'CPU $cpuTemp $cpuLoad · GPU $gpuTemp · VRAM $vramGb · $fpsText';
+    final compactLines = <String>[
+      'CPU $cpuTemp $cpuLoad',
+      'GPU $gpuTemp',
+      'VRAM $vramGb',
+      fpsText,
+    ];
+    return (inlineText: inlineText, compactLines: compactLines);
+  }
+
   /// Combines [MediaQueryData.padding] and [MediaQueryData.viewPadding] component-wise
   /// so physical camera punch-hole cutouts remain respected in both `landscapeLeft` and
   /// `landscapeRight` even under `SystemUiMode.immersiveSticky`.
@@ -488,6 +515,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   late final MediaService _mediaService;
   late final DeckService _deckService;
+  late final MonitorService _monitorService;
   AudioRoutingController? _fallbackAudioRouting;
   PhoneMicController? _fallbackPhoneMic;
   final GlobalKey _videoViewportKey = GlobalKey();
@@ -555,7 +583,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   String _activeEngineName = '';
   String _perfSummary = '';
   double? _lastDecodeMs;
+  double? _lastDecodedFps;
   int _lastDecodeDrop = 0;
+  TelemetrySnapshot? _miniHudSnapshot;
+  Timer? _miniHudPollTimer;
+  bool _miniHudFetching = false;
+  Timer? _rttReportTimer;
+  bool _appIsResumed = true;
   double? _emaPingMs;
   int? _lastRawPingSample;
   bool _wifiLockHeld = false;
@@ -611,15 +645,23 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     super.initState();
     _mediaService = MediaService(widget.connectionManager);
     _deckService = DeckService(widget.connectionManager);
+    _monitorService = MonitorService(widget.connectionManager);
     _lastTransportMode = widget.connectionManager.status.mode;
     widget.connectionManager.addListener(_onConnectionStateChanged);
+    AutoHideTabController.instance.addListener(_onGamingPrefsChanged);
     _controlWsEventsSub = widget.connectionManager.wsEvents.listen(_onControlWsEvent);
     _smartContextTimer = Timer.periodic(
       const Duration(milliseconds: 4500),
       (_) => unawaited(_refreshSmartContext()),
     );
+    _rttReportTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _sendClientRttIfOnline(),
+    );
     unawaited(_refreshSmartContext());
     unawaited(_refreshSleepTimerStatus());
+    _syncNativeGamingCapture();
+    _reconcileMiniHudPolling();
 
     unawaited(NativeMediaBridge.setKeepScreenOn(true));
     unawaited(
@@ -647,6 +689,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             (decMs != null || (fps != null && fps > 0) || nativeRx > 0);
         setState(() {
           _lastDecodeMs = decMs;
+          _lastDecodedFps = fps;
           _lastDecodeDrop = drop;
           if (hasActiveVideoStats &&
               (_statusMessage != null ||
@@ -722,11 +765,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
+      _appIsResumed = true;
       _enforceSensorLandscape();
       unawaited(NativeMediaBridge.setKeepScreenOn(true));
+      _syncNativeGamingCapture();
+      _reconcileMiniHudPolling();
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _appIsResumed = false;
       _endMonitorAltTab();
       unawaited(NativeMediaBridge.setKeepScreenOn(false));
+      _syncNativeGamingCapture(forceOff: true);
+      _stopMiniHudPolling();
     }
   }
 
@@ -889,6 +938,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   void dispose() {
     unawaited(_flushClientLatencyBatch());
     _endMonitorAltTab();
+    _stopMiniHudPolling();
+    _rttReportTimer?.cancel();
+    _rttReportTimer = null;
+    AutoHideTabController.instance.removeListener(_onGamingPrefsChanged);
+    unawaited(NativeMediaBridge.setGamepadCaptureEnabled(false));
+    unawaited(NativeMediaBridge.setGyroAimConfig(
+      mode: 'off',
+      sensitivity: AutoHideTabController.instance.gyroSensitivity,
+    ));
     unawaited(NativeMediaBridge.setKeepScreenOn(false));
     _controlWsEventsSub?.cancel();
     _sleepTimerTicker?.cancel();
@@ -1096,6 +1154,125 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     HapticFeedback.selectionClick();
     await AutoHideTabController.instance.setAutoHideCursor(enabled);
     _sendStreamJson({'type': 'set_auto_hide_cursor', 'enabled': enabled});
+  }
+
+  void _onGamingPrefsChanged() {
+    if (!mounted) return;
+    _syncNativeGamingCapture();
+    _reconcileMiniHudPolling();
+  }
+
+  void _syncNativeGamingCapture({bool forceOff = false}) {
+    final prefs = AutoHideTabController.instance;
+    final enableCapture = !forceOff && _appIsResumed && prefs.gamepadMode != 'off';
+    unawaited(NativeMediaBridge.setGamepadCaptureEnabled(enableCapture));
+    unawaited(NativeMediaBridge.setRumbleEnabled(prefs.rumbleEnabled));
+    unawaited(NativeMediaBridge.setGyroAimConfig(
+      mode: (forceOff || !_appIsResumed) ? 'off' : prefs.gyroAimMode,
+      sensitivity: prefs.gyroSensitivity,
+    ));
+  }
+
+  void _reconcileMiniHudPolling() {
+    // Strictly D3cold-safe: ZERO HTTP telemetry requests when showMiniLiveHud == false!
+    final shouldPoll =
+        mounted && _appIsResumed && AutoHideTabController.instance.showMiniLiveHud;
+    if (!shouldPoll) {
+      _stopMiniHudPolling();
+      return;
+    }
+    if (_miniHudPollTimer != null) return;
+    unawaited(_pollMiniHudTelemetry());
+    _miniHudPollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_pollMiniHudTelemetry()),
+    );
+  }
+
+  void _stopMiniHudPolling() {
+    _miniHudPollTimer?.cancel();
+    _miniHudPollTimer = null;
+  }
+
+  Future<void> _pollMiniHudTelemetry() async {
+    if (!mounted ||
+        !_appIsResumed ||
+        !AutoHideTabController.instance.showMiniLiveHud ||
+        _miniHudFetching ||
+        !widget.connectionManager.status.isOnline) {
+      return;
+    }
+    _miniHudFetching = true;
+    try {
+      final snap = await _monitorService.getSnapshot(includeGpu: true);
+      if (mounted && AutoHideTabController.instance.showMiniLiveHud) {
+        setState(() => _miniHudSnapshot = snap);
+      }
+    } catch (_) {
+      // Best-effort HUD polling; never disrupt Monitor streaming.
+    } finally {
+      _miniHudFetching = false;
+    }
+  }
+
+  void _sendClientRttIfOnline() {
+    if (!mounted || !_hasActiveStream) return;
+    final rtt = widget.connectionManager.status.latencyMs;
+    if (rtt == null || rtt <= 0) return;
+    _sendStreamJson({'type': 'client_rtt', 'rttMs': rtt});
+  }
+
+  Future<void> _cycleGamepadMode() async {
+    HapticFeedback.selectionClick();
+    final cur = AutoHideTabController.instance.gamepadMode;
+    final next = switch (cur) {
+      'auto' || 'xinput' => 'wasd',
+      'wasd' => 'off',
+      _ => 'auto',
+    };
+    await AutoHideTabController.instance.setGamepadMode(next);
+    _sendStreamJson({'type': 'set_gamepad_mode', 'mode': next});
+    final baseUrl = widget.connectionManager.status.activeBaseUrl;
+    final creds = widget.connectionManager.credentials;
+    if (baseUrl != null && creds != null && widget.connectionManager.status.isOnline) {
+      unawaited(
+        widget.connectionManager.apiClient
+            .signedPost(
+              baseUrl: baseUrl,
+              pathAndQuery: '/api/v1/gamepad/mode',
+              creds: creds,
+              payload: {'mode': next},
+              timeout: const Duration(seconds: 2),
+            )
+            .catchError((_) => <String, dynamic>{}),
+      );
+    }
+  }
+
+  Future<void> _cycleGyroAimMode() async {
+    HapticFeedback.selectionClick();
+    final cur = AutoHideTabController.instance.gyroAimMode;
+    final next = switch (cur) {
+      'off' => 'hold_lt',
+      'hold_lt' => 'always',
+      _ => 'off',
+    };
+    await AutoHideTabController.instance.setGyroAimMode(next);
+  }
+
+  Future<void> _toggleRumbleEnabled() async {
+    HapticFeedback.selectionClick();
+    await AutoHideTabController.instance
+        .setRumbleEnabled(!AutoHideTabController.instance.rumbleEnabled);
+  }
+
+  Future<void> _toggleMiniLiveHud() async {
+    HapticFeedback.selectionClick();
+    final next = !AutoHideTabController.instance.showMiniLiveHud;
+    await AutoHideTabController.instance.setShowMiniLiveHud(next);
+    if (!next && mounted) {
+      setState(() => _miniHudSnapshot = null);
+    }
   }
 
   Future<void> _loadAudioQuickState({bool showLoading = false}) async {
@@ -1481,13 +1658,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
         throw Exception('PC sedang offline.');
       }
-      final resolvedTransport =
-          widget.connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan';
+      final resolvedTransport = widget.connectionManager.status.mode == TransportMode.usb
+          ? 'usb'
+          : (widget.connectionManager.isUsingTailscale ? 'tailscale' : 'lan');
       final codecParam = _preferH264 ? 'h264' : 'mjpeg';
       final engineParam = profile.fps >= 45 ? 'qsv' : 'auto';
       final autoHideCursor = AutoHideTabController.instance.autoHideCursor;
+      final autoPauseGame = AutoHideTabController.instance.autoPauseOnGame;
       final streamPath =
-          '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=true&autoExtend=true&autoHideCursor=$autoHideCursor&transport=$resolvedTransport';
+          '/ws/display/stream?display=$displayIndex&maxWidth=${profile.maxWidth}&quality=${profile.quality}&fps=${profile.fps}&bitrate=${profile.bitrateKbps}&codec=$codecParam&engine=$engineParam&gpuMode=${_gpuMode.name}&autoPauseGame=$autoPauseGame&autoExtend=true&autoHideCursor=$autoHideCursor&transport=$resolvedTransport';
 
       // Preferred v0.20.0 zero-latency path: Native Kotlin TCP_NODELAY WebSocket feeding
       // H264SurfaceDecoder directly on an URGENT_DISPLAY thread (0 Dart/Main UI hops!).
@@ -1505,6 +1684,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         );
         if (nativeStarted) {
           _usingNativeDisplayStream = true;
+          _syncNativeGamingCapture();
+          _sendStreamJson({
+            'type': 'set_gamepad_mode',
+            'mode': AutoHideTabController.instance.gamepadMode,
+          });
+          _sendClientRttIfOnline();
           return;
         }
       }
@@ -3721,64 +3906,313 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                       const SizedBox(height: 8),
 
-                      // Subtle optional Auto-Hide Cursor toggle (default ON)
+                      // Subtle optional Auto-Hide Cursor & Gaming Companion Quick Controls
                       AnimatedBuilder(
                         animation: AutoHideTabController.instance,
                         builder: (_, __) {
-                          final autoHideOn = AutoHideTabController.instance.autoHideCursor;
-                          return TactilePress(
-                            pressedScale: 0.97,
-                            haptic: TactileHaptic.selection,
-                            onTap: () => _toggleAutoHideCursor(!autoHideOn),
-                            child: AnimatedContainer(
-                              key: const ValueKey('quick_controls_auto_hide_cursor_toggle'),
-                              duration: const Duration(milliseconds: 150),
-                              curve: _emilEaseOut,
-                              height: 30,
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              decoration: BoxDecoration(
-                                color: autoHideOn
-                                    ? accent.withValues(alpha: 0.12)
-                                    : Colors.white.withValues(alpha: 0.04),
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(
-                                  color: autoHideOn
-                                      ? accent.withValues(alpha: 0.40)
-                                      : Colors.white.withValues(alpha: 0.10),
-                                  width: 1,
+                          final prefs = AutoHideTabController.instance;
+                          final autoHideOn = prefs.autoHideCursor;
+                          final gpLabel = switch (prefs.gamepadMode) {
+                            'wasd' => 'WASD+Mouse',
+                            'off' => 'Off',
+                            _ => 'Auto XInput',
+                          };
+                          final gpOn = prefs.gamepadMode != 'off';
+                          final gyroLabel = switch (prefs.gyroAimMode) {
+                            'hold_lt' => 'Hold LT',
+                            'always' => 'Always',
+                            _ => 'Off',
+                          };
+                          final gyroOn = prefs.gyroAimMode != 'off';
+                          final rumbleOn = prefs.rumbleEnabled;
+                          final hudOn = prefs.showMiniLiveHud;
+
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              TactilePress(
+                                pressedScale: 0.97,
+                                haptic: TactileHaptic.selection,
+                                onTap: () => _toggleAutoHideCursor(!autoHideOn),
+                                child: AnimatedContainer(
+                                  key: const ValueKey('quick_controls_auto_hide_cursor_toggle'),
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: _emilEaseOut,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: autoHideOn
+                                        ? accent.withValues(alpha: 0.12)
+                                        : Colors.white.withValues(alpha: 0.04),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: autoHideOn
+                                          ? accent.withValues(alpha: 0.40)
+                                          : Colors.white.withValues(alpha: 0.10),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.near_me_outlined,
+                                        size: 13.5,
+                                        color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      const Expanded(
+                                        child: Text(
+                                          'Auto-Hide Cursor',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Color(0xFFE2E8F0),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        autoHideOn ? 'On' : 'Off',
+                                        style: TextStyle(
+                                          color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.near_me_outlined,
-                                    size: 13.5,
-                                    color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                              const SizedBox(height: 6),
+                              TactilePress(
+                                pressedScale: 0.97,
+                                haptic: TactileHaptic.selection,
+                                onTap: _cycleGamepadMode,
+                                child: AnimatedContainer(
+                                  key: const ValueKey('quick_controls_gamepad_mode_toggle'),
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: _emilEaseOut,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: gpOn
+                                        ? accent.withValues(alpha: 0.12)
+                                        : Colors.white.withValues(alpha: 0.04),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: gpOn
+                                          ? accent.withValues(alpha: 0.40)
+                                          : Colors.white.withValues(alpha: 0.10),
+                                      width: 1,
+                                    ),
                                   ),
-                                  const SizedBox(width: 6),
-                                  const Expanded(
-                                    child: Text(
-                                      'Auto-Hide Cursor',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: Color(0xFFE2E8F0),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.sports_esports_rounded,
+                                        size: 13.5,
+                                        color: gpOn ? accent : const Color(0xFF94A3B8),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      const Expanded(
+                                        child: Text(
+                                          'Gamepad',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Color(0xFFE2E8F0),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        gpLabel,
+                                        style: TextStyle(
+                                          color: gpOn ? accent : const Color(0xFF94A3B8),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              TactilePress(
+                                pressedScale: 0.97,
+                                haptic: TactileHaptic.selection,
+                                onTap: _cycleGyroAimMode,
+                                child: AnimatedContainer(
+                                  key: const ValueKey('quick_controls_gyro_mode_toggle'),
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: _emilEaseOut,
+                                  height: 30,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: gyroOn
+                                        ? accent.withValues(alpha: 0.12)
+                                        : Colors.white.withValues(alpha: 0.04),
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: gyroOn
+                                          ? accent.withValues(alpha: 0.40)
+                                          : Colors.white.withValues(alpha: 0.10),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.screen_rotation_alt_rounded,
+                                        size: 13.5,
+                                        color: gyroOn ? accent : const Color(0xFF94A3B8),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      const Expanded(
+                                        child: Text(
+                                          'Gyro Aim',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Color(0xFFE2E8F0),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      Text(
+                                        gyroLabel,
+                                        style: TextStyle(
+                                          color: gyroOn ? accent : const Color(0xFF94A3B8),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TactilePress(
+                                      pressedScale: 0.96,
+                                      haptic: TactileHaptic.selection,
+                                      onTap: _toggleRumbleEnabled,
+                                      child: AnimatedContainer(
+                                        key: const ValueKey('quick_controls_rumble_toggle'),
+                                        duration: const Duration(milliseconds: 150),
+                                        curve: _emilEaseOut,
+                                        height: 30,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                                        decoration: BoxDecoration(
+                                          color: rumbleOn
+                                              ? accent.withValues(alpha: 0.12)
+                                              : Colors.white.withValues(alpha: 0.04),
+                                          borderRadius: BorderRadius.circular(9),
+                                          border: Border.all(
+                                            color: rumbleOn
+                                                ? accent.withValues(alpha: 0.40)
+                                                : Colors.white.withValues(alpha: 0.10),
+                                            width: 1,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.vibration_rounded,
+                                              size: 13,
+                                              color: rumbleOn ? accent : const Color(0xFF94A3B8),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            const Expanded(
+                                              child: Text(
+                                                'Rumble',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: Color(0xFFE2E8F0),
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              rumbleOn ? 'On' : 'Off',
+                                              style: TextStyle(
+                                                color: rumbleOn ? accent : const Color(0xFF94A3B8),
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
-                                  Text(
-                                    autoHideOn ? 'On' : 'Off',
-                                    style: TextStyle(
-                                      color: autoHideOn ? accent : const Color(0xFF94A3B8),
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: TactilePress(
+                                      pressedScale: 0.96,
+                                      haptic: TactileHaptic.selection,
+                                      onTap: _toggleMiniLiveHud,
+                                      child: AnimatedContainer(
+                                        key: const ValueKey('quick_controls_mini_hud_toggle'),
+                                        duration: const Duration(milliseconds: 150),
+                                        curve: _emilEaseOut,
+                                        height: 30,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                                        decoration: BoxDecoration(
+                                          color: hudOn
+                                              ? emerald.withValues(alpha: 0.15)
+                                              : Colors.white.withValues(alpha: 0.04),
+                                          borderRadius: BorderRadius.circular(9),
+                                          border: Border.all(
+                                            color: hudOn
+                                                ? emerald.withValues(alpha: 0.45)
+                                                : Colors.white.withValues(alpha: 0.10),
+                                            width: 1,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.monitor_heart_outlined,
+                                              size: 13,
+                                              color: hudOn ? emerald : const Color(0xFF94A3B8),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            const Expanded(
+                                              child: Text(
+                                                'HUD',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: Color(0xFFE2E8F0),
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              hudOn ? 'On' : 'Off',
+                                              style: TextStyle(
+                                                color: hudOn ? emerald : const Color(0xFF94A3B8),
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
+                            ],
                           );
                         },
                       ),
@@ -4382,12 +4816,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                      // Split Latency pill (Ping Wi-Fi RTT vs Video HP decode ms) on opposite black bar
-                      if (tabPrefs.showLatencyBadge)
+                      // Mini Live HUD (opt-in, strictly D3cold-safe when OFF) stacked directly ABOVE
+                      // the Ping/Video latency pill in the opposite black bar.
+                      if (tabPrefs.showLatencyBadge || tabPrefs.showMiniLiveHud)
                         Positioned(
                           key: const ValueKey('monitor_latency_badge'),
                           left: latLeft,
-                          top: latTop,
+                          bottom: (boxSize.height - (latTop + estBadgeH))
+                              .clamp(8.0, math.max(8.0, boxSize.height - 20.0)),
                           child: ValueListenableBuilder<({double scale, Offset pan})>(
                             valueListenable: _viewportZoomNotifier,
                             builder: (_, viewport, __) {
@@ -4402,6 +4838,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                               );
                               final pingLabel = latLabels.pingText;
                               final videoLabel = latLabels.videoText;
+                              final miniHud = tabPrefs.showMiniLiveHud
+                                  ? DisplayTouchMapper.formatMiniHudMetrics(
+                                      snapshot: _miniHudSnapshot,
+                                      fps: _lastDecodedFps,
+                                    )
+                                  : null;
                               return IgnorePointer(
                                 ignoring: !showBadge,
                                 child: AnimatedOpacity(
@@ -4412,63 +4854,142 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     alignment: dockOnLeft
                                         ? Alignment.bottomRight
                                         : Alignment.bottomLeft,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth: compactStackedLat ? 84 : 162,
-                                      ),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xE60B0F14),
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: latColor.withValues(alpha: 0.42),
-                                            width: 1,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment: dockOnLeft
+                                          ? CrossAxisAlignment.end
+                                          : CrossAxisAlignment.start,
+                                      children: [
+                                        if (miniHud != null) ...[
+                                          ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth: compactStackedLat ? 84 : 260,
+                                            ),
+                                            child: Container(
+                                              key: const ValueKey('monitor_mini_live_hud'),
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xE60B0F14),
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: accent.withValues(alpha: 0.36),
+                                                  width: 1,
+                                                ),
+                                              ),
+                                              child: compactStackedLat
+                                                  ? Column(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                                      children: [
+                                                        for (int i = 0;
+                                                            i < miniHud.compactLines.length;
+                                                            i++) ...[
+                                                          if (i > 0) const SizedBox(height: 1.0),
+                                                          Text(
+                                                            miniHud.compactLines[i],
+                                                            maxLines: 1,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: TextStyle(
+                                                              color: i == 0
+                                                                  ? const Color(0xFFE2E8F0)
+                                                                  : (i == 3
+                                                                      ? const Color(0xFF34D399)
+                                                                      : const Color(0xFF94A3B8)),
+                                                              fontSize: 8.2,
+                                                              fontFamily: 'monospace',
+                                                              fontWeight: FontWeight.w600,
+                                                              letterSpacing: -0.25,
+                                                              fontFeatures: const [
+                                                                FontFeature.tabularFigures(),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    )
+                                                  : Text(
+                                                      miniHud.inlineText,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        color: Color(0xFFE2E8F0),
+                                                        fontSize: 8.6,
+                                                        fontFamily: 'monospace',
+                                                        fontWeight: FontWeight.w600,
+                                                        letterSpacing: -0.2,
+                                                        fontFeatures: [
+                                                          FontFeature.tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                            ),
                                           ),
-                                        ),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              pingLabel,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: latColor,
-                                                fontSize: 9.0,
-                                                fontFamily: 'monospace',
-                                                fontWeight: FontWeight.w600,
-                                                letterSpacing: -0.2,
-                                                fontFeatures: const [
-                                                  FontFeature.tabularFigures(),
+                                          if (tabPrefs.showLatencyBadge)
+                                            const SizedBox(height: 4),
+                                        ],
+                                        if (tabPrefs.showLatencyBadge)
+                                          ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth: compactStackedLat ? 84 : 162,
+                                            ),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 4,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xE60B0F14),
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: latColor.withValues(alpha: 0.42),
+                                                  width: 1,
+                                                ),
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    pingLabel,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: latColor,
+                                                      fontSize: 9.0,
+                                                      fontFamily: 'monospace',
+                                                      fontWeight: FontWeight.w600,
+                                                      letterSpacing: -0.2,
+                                                      fontFeatures: const [
+                                                        FontFeature.tabularFigures(),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                  if (videoLabel != null) ...[
+                                                    const SizedBox(height: 1.5),
+                                                    Text(
+                                                      videoLabel,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        color: Color(0xFF94A3B8),
+                                                        fontSize: 8.6,
+                                                        fontFamily: 'monospace',
+                                                        fontWeight: FontWeight.w600,
+                                                        letterSpacing: -0.2,
+                                                        fontFeatures: [
+                                                          FontFeature.tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ],
                                                 ],
                                               ),
                                             ),
-                                            if (videoLabel != null) ...[
-                                              const SizedBox(height: 1.5),
-                                              Text(
-                                                videoLabel,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Color(0xFF94A3B8),
-                                                  fontSize: 8.6,
-                                                  fontFamily: 'monospace',
-                                                  fontWeight: FontWeight.w600,
-                                                  letterSpacing: -0.2,
-                                                  fontFeatures: [
-                                                    FontFeature.tabularFigures(),
-                                                  ],
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ),

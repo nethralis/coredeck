@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/auto_hide_tab_prefs.dart';
+import '../../core/connection_manager.dart';
 import '../../core/ui_style_prefs.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
@@ -47,7 +50,9 @@ class MonitorUiSettingsScreen extends StatelessWidget {
 ///   5. Top toolbar / auto-hide edge tab
 /// - Element selector chips + focused Size/Scale, Opacity, Style, and Reset controls.
 class MonitorUiSettingsView extends StatefulWidget {
-  const MonitorUiSettingsView({super.key});
+  final ConnectionManager? connectionManager;
+
+  const MonitorUiSettingsView({super.key, this.connectionManager});
 
   @override
   State<MonitorUiSettingsView> createState() => _MonitorUiSettingsViewState();
@@ -57,6 +62,96 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
   bool _previewCollapsed = false;
   _HudElement _selected = _HudElement.rightBar;
   _HudElement? _activeDrag;
+
+  // Live ViGEmBus / Gamepad host status (GET /api/v1/gamepad/status)
+  bool _loadingGamepadStatus = false;
+  bool? _vigemInstalled;
+  String? _effectiveGamepadMode;
+  bool _rumbleSupported = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.connectionManager?.addListener(_onConnChanged);
+    unawaited(_refreshGamepadHostStatus());
+  }
+
+  @override
+  void dispose() {
+    widget.connectionManager?.removeListener(_onConnChanged);
+    super.dispose();
+  }
+
+  void _onConnChanged() {
+    if (!mounted) return;
+    if (widget.connectionManager?.status.isOnline == true && _vigemInstalled == null) {
+      unawaited(_refreshGamepadHostStatus());
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _refreshGamepadHostStatus() async {
+    final cm = widget.connectionManager;
+    final baseUrl = cm?.status.activeBaseUrl;
+    final creds = cm?.credentials;
+    if (cm == null || baseUrl == null || creds == null || !cm.status.isOnline) {
+      if (mounted) {
+        setState(() {
+          _loadingGamepadStatus = false;
+          _vigemInstalled = null;
+          _effectiveGamepadMode = null;
+        });
+      }
+      return;
+    }
+    if (mounted) setState(() => _loadingGamepadStatus = true);
+    try {
+      final json = await cm.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/gamepad/status',
+        creds: creds,
+        timeout: const Duration(seconds: 3),
+      );
+      if (!mounted) return;
+      setState(() {
+        _vigemInstalled = json['vigemInstalled'] == true || json['VigemInstalled'] == true;
+        _effectiveGamepadMode =
+            (json['effectiveMode'] ?? json['EffectiveMode'])?.toString();
+        _rumbleSupported = json['rumbleSupported'] == true || json['RumbleSupported'] == true;
+        _loadingGamepadStatus = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingGamepadStatus = false);
+    }
+  }
+
+  Future<void> _selectGamepadMode(String mode) async {
+    HapticFeedback.selectionClick();
+    await AutoHideTabController.instance.setGamepadMode(mode);
+    final cm = widget.connectionManager;
+    final baseUrl = cm?.status.activeBaseUrl;
+    final creds = cm?.credentials;
+    if (cm != null && baseUrl != null && creds != null && cm.status.isOnline) {
+      try {
+        final json = await cm.apiClient.signedPost(
+          baseUrl: baseUrl,
+          pathAndQuery: '/api/v1/gamepad/mode',
+          creds: creds,
+          payload: {'mode': mode},
+          timeout: const Duration(seconds: 3),
+        );
+        if (mounted) {
+          setState(() {
+            _vigemInstalled =
+                json['vigemInstalled'] == true || json['VigemInstalled'] == true || _vigemInstalled == true;
+            _effectiveGamepadMode =
+                (json['effectiveMode'] ?? json['EffectiveMode'])?.toString() ?? _effectiveGamepadMode;
+          });
+        }
+      } catch (_) {}
+    }
+  }
 
   static String _styleLabel(MonitorIconStyle style) => switch (style) {
         MonitorIconStyle.plain => 'Polos',
@@ -240,6 +335,18 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                 accent: accent,
                 muted: muted,
               ),
+            ),
+
+            const SizedBox(height: 14),
+
+            // Gaming & Gamepad Companion Card (v0.21.0)
+            _buildGamingGamepadCard(
+              context,
+              tabPrefs: tabPrefs,
+              accent: accent,
+              muted: muted,
+              isDark: isDark,
+              isGlass: isGlass,
             ),
 
             const SizedBox(height: 14),
@@ -571,6 +678,344 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           ],
         );
     }
+  }
+
+  Widget _buildGamingGamepadCard(
+    BuildContext context, {
+    required AutoHideTabController tabPrefs,
+    required Color accent,
+    required Color muted,
+    required bool isDark,
+    required bool isGlass,
+  }) {
+    final theme = Theme.of(context);
+    final hairline = isGlass
+        ? (isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : theme.dividerColor.withValues(alpha: 0.65))
+        : theme.dividerColor;
+    final online = widget.connectionManager?.status.isOnline == true;
+    const emerald = Color(0xFF10B981);
+    const amber = Color(0xFFF59E0B);
+
+    final String vigemLabel;
+    final Color vigemColor;
+    if (!online) {
+      vigemLabel = 'PC Offline';
+      vigemColor = muted;
+    } else if (_loadingGamepadStatus) {
+      vigemLabel = 'Memeriksa ViGEmBus...';
+      vigemColor = muted;
+    } else if (_vigemInstalled == true) {
+      vigemLabel = _rumbleSupported
+          ? 'ViGEmBus Aktif · XInput + Rumble'
+          : 'ViGEmBus Aktif · XInput';
+      vigemColor = emerald;
+    } else if (_vigemInstalled == false) {
+      vigemLabel = 'ViGEmBus Belum Terpasang · Fallback WASD';
+      vigemColor = amber;
+    } else {
+      vigemLabel = 'Status ViGEmBus belum dimuat';
+      vigemColor = muted;
+    }
+
+    final selectedGp = switch (tabPrefs.gamepadMode) {
+      'wasd' => 'wasd',
+      'off' => 'off',
+      _ => 'auto',
+    };
+
+    return GlassSurface(
+      key: const ValueKey('settings_gaming_gamepad_card'),
+      enableBlur: false,
+      borderRadius: BorderRadius.circular(20),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _CardHeader(
+                  icon: Icons.sports_esports_rounded,
+                  title: 'Gaming & Gamepad',
+                  accent: accent,
+                ),
+              ),
+              if (online)
+                IconButton(
+                  tooltip: 'Segarkan status ViGEmBus',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _loadingGamepadStatus ? null : _refreshGamepadHostStatus,
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: 17,
+                    color: _loadingGamepadStatus ? muted : accent,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          // Live ViGEmBus Status Pill
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: vigemColor.withValues(alpha: isDark ? 0.12 : 0.10),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: vigemColor.withValues(alpha: 0.35),
+                width: 0.9,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  _vigemInstalled == true
+                      ? Icons.verified_rounded
+                      : Icons.info_outline_rounded,
+                  size: 15,
+                  color: vigemColor,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _effectiveGamepadMode != null && online
+                        ? '$vigemLabel (${_effectiveGamepadMode!.toUpperCase()})'
+                        : vigemLabel,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: vigemColor,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Mode Gamepad',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text(
+                switch (selectedGp) {
+                  'wasd' => 'WASD + Mouse',
+                  'off' => 'Off',
+                  _ => 'Auto XInput',
+                },
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: 'auto',
+                  label: Text('Auto XInput', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                ButtonSegment(
+                  value: 'wasd',
+                  label: Text('WASD+Mouse', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                ButtonSegment(
+                  value: 'off',
+                  label: Text('Off', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ],
+              selected: {selectedGp},
+              onSelectionChanged: (set) => _selectGamepadMode(set.first),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 6),
+
+          // Dual-Motor Rumble Toggle
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Getaran Controller (Rumble)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Dual-motor stik (Android 12+) dengan fallback getar HP',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                value: tabPrefs.rumbleEnabled,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  tabPrefs.setRumbleEnabled(v);
+                },
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 8),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 10),
+
+          // Gyro Aiming Selector + Sensitivity Slider
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Gyro Aiming',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text(
+                switch (tabPrefs.gyroAimMode) {
+                  'hold_lt' => 'Hold LT',
+                  'always' => 'Always',
+                  _ => 'Off',
+                },
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: 'off',
+                  label: Text('Off', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                ButtonSegment(
+                  value: 'hold_lt',
+                  label: Text('Hold LT', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                ButtonSegment(
+                  value: 'always',
+                  label: Text('Always', maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              ],
+              selected: {tabPrefs.gyroAimMode},
+              onSelectionChanged: (set) {
+                HapticFeedback.selectionClick();
+                tabPrefs.setGyroAimMode(set.first);
+              },
+            ),
+          ),
+          if (tabPrefs.gyroAimMode != 'off') ...[
+            const SizedBox(height: 8),
+            _MonitorSliderRow(
+              label: 'Sensitivitas Gyro',
+              valueLabel: '${tabPrefs.gyroSensitivity.toStringAsFixed(2)}x',
+              value: tabPrefs.gyroSensitivity,
+              min: AutoHideTabController.minGyroSensitivity,
+              max: AutoHideTabController.maxGyroSensitivity,
+              divisions: 11,
+              accent: accent,
+              muted: muted,
+              onChanged: tabPrefs.setGyroSensitivity,
+            ),
+          ],
+
+          const SizedBox(height: 10),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 6),
+
+          // Mini Live HUD Toggle (strictly D3cold-safe when OFF)
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Mini Live HUD (Black Bar)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'CPU/GPU/VRAM/FPS di atas Ping. Saat OFF: 0% polling, GTX 1650 Ti tetap D3cold.',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                value: tabPrefs.showMiniLiveHud,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  tabPrefs.setShowMiniLiveHud(v);
+                },
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 6),
+          Divider(height: 1, color: hairline),
+          const SizedBox(height: 6),
+
+          // Remote Play: Auto-Pause Saat Game Toggle
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Auto-pause saat game',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Jeda stream otomatis saat game fullscreen (matikan untuk Remote Play di HP)',
+                      style: TextStyle(fontSize: 11.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                value: tabPrefs.autoPauseOnGame,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  tabPrefs.setAutoPauseOnGame(v);
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }
 

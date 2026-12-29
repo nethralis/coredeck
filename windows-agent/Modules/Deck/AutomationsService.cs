@@ -4,6 +4,7 @@ using System.Text.Json;
 using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.ClipDrop;
+using CoreDeck.Agent.Modules.Media;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -45,6 +46,14 @@ public sealed class AutomationsService : IDisposable
     private const string PrefPrefix = "automation.";
     private const string ReadLaterPrefKey = "automation.read_later_json";
 
+    /// <summary>
+    /// 6 consecutive 2.5s ticks = 15 consecutive seconds hung before prompting "Tutup Paksa".
+    /// Eliminates false positives during game shader compilation or brief UI freezes.
+    /// </summary>
+    public const int RequiredConsecutiveHungTicks = 6;
+    public const double HangTickIntervalSeconds = 2.5;
+    public const double HungNotifyCooldownSeconds = 45.0;
+
     private static readonly HashSet<string> VoiceCallProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "discord", "discordptb", "discordcanary", "zoom", "teams", "ms-teams", "webex", "skype"
@@ -65,6 +74,7 @@ public sealed class AutomationsService : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<int, int> _duckedOriginalVolumes = new();
     private readonly Dictionary<int, DateTimeOffset> _reportedHungPids = new();
+    private readonly Dictionary<long, int> _consecutiveHungTicksByHwnd = new();
     private List<ClosedWindowRecord> _lastClosedBatch = new();
     private System.Threading.Timer? _bgTimer;
     private bool _disposed;
@@ -411,37 +421,114 @@ public sealed class AutomationsService : IDisposable
     private void TickHangDetector()
     {
         if (_apiHost is null || _apiHost.ConnectedWebSocketCount == 0) return;
-        var windows = _windows.ListActiveWindows();
-        var now = DateTimeOffset.UtcNow;
+
+        var toNotify = EvaluateHangDetectorTick(
+            _windows.ListActiveWindows(),
+            hwnd => IsHungAppWindow(new IntPtr(hwnd)),
+            DateTimeOffset.UtcNow);
+
+        foreach (var w in toNotify)
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                type = "hung_app_detected",
+                pid = w.Pid,
+                hwnd = w.Hwnd,
+                processName = w.ProcessName,
+                title = w.Title
+            });
+            _apiHost.BroadcastState(payload);
+        }
+    }
+
+    /// <summary>
+    /// Evaluates one 2.5s hang-detector tick:
+    /// - Pauses completely (and clears transient counters) while a game is active.
+    /// - Skips protected processes and known game executables (e.g. WuWa, Genshin, StarRail).
+    /// - Requires at least 6 consecutive hung ticks (15s) before alerting, resetting immediately if the window responds.
+    /// </summary>
+    public IReadOnlyList<WindowItemInfo> EvaluateHangDetectorTick(
+        IEnumerable<WindowItemInfo> activeWindows,
+        Func<long, bool> isHungProbe,
+        DateTimeOffset nowUtc,
+        bool? isGameActiveOverride = null)
+    {
+        bool gameActive = isGameActiveOverride ?? GamingCompanionService.IsGameActive();
+        if (gameActive)
+        {
+            lock (_gate)
+            {
+                _consecutiveHungTicksByHwnd.Clear();
+            }
+            return Array.Empty<WindowItemInfo>();
+        }
+
+        var windows = activeWindows as IList<WindowItemInfo> ?? activeWindows.ToList();
+        var activeHwnds = new HashSet<long>();
+        var alerts = new List<WindowItemInfo>();
 
         foreach (var w in windows)
         {
-            if (w.IsProtected || w.Hwnd == 0) continue;
-            if (!IsHungAppWindow(new IntPtr(w.Hwnd))) continue;
+            if (w.Hwnd == 0) continue;
+            activeHwnds.Add(w.Hwnd);
+
+            if (w.IsProtected || GamingCompanionService.IsKnownGameProcess(w.ProcessName))
+            {
+                lock (_gate) _consecutiveHungTicksByHwnd.Remove(w.Hwnd);
+                continue;
+            }
+
+            bool isHung;
+            try
+            {
+                isHung = isHungProbe(w.Hwnd);
+            }
+            catch
+            {
+                isHung = false;
+            }
+
+            if (!isHung)
+            {
+                lock (_gate) _consecutiveHungTicksByHwnd.Remove(w.Hwnd);
+                continue;
+            }
 
             bool shouldNotify = false;
             lock (_gate)
             {
-                if (!_reportedHungPids.TryGetValue(w.Pid, out var lastAt) || (now - lastAt).TotalSeconds >= 45)
+                var nextCount = _consecutiveHungTicksByHwnd.TryGetValue(w.Hwnd, out var prev) ? prev + 1 : 1;
+                _consecutiveHungTicksByHwnd[w.Hwnd] = nextCount;
+
+                if (nextCount >= RequiredConsecutiveHungTicks &&
+                    (!_reportedHungPids.TryGetValue(w.Pid, out var lastAt) ||
+                     (nowUtc - lastAt).TotalSeconds >= HungNotifyCooldownSeconds))
                 {
-                    _reportedHungPids[w.Pid] = now;
+                    _reportedHungPids[w.Pid] = nowUtc;
                     shouldNotify = true;
                 }
             }
 
             if (shouldNotify)
             {
-                var payload = JsonSerializer.Serialize(new
-                {
-                    type = "hung_app_detected",
-                    pid = w.Pid,
-                    hwnd = w.Hwnd,
-                    processName = w.ProcessName,
-                    title = w.Title
-                });
-                _apiHost.BroadcastState(payload);
+                alerts.Add(w);
             }
         }
+
+        // Prune counters for windows that were closed since the last tick
+        lock (_gate)
+        {
+            if (_consecutiveHungTicksByHwnd.Count > 0)
+            {
+                var staleHwnds = _consecutiveHungTicksByHwnd.Keys.Where(h => !activeHwnds.Contains(h)).ToList();
+                foreach (var h in staleHwnds)
+                {
+                    _consecutiveHungTicksByHwnd.Remove(h);
+                }
+            }
+        }
+
+        return alerts;
     }
 
     private bool GetBool(string key, bool defaultVal)

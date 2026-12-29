@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.hardware.input.InputManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -20,6 +21,9 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -70,11 +74,84 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var wifiLowLatencyLock: WifiManager.WifiLock? = null
     private var mediaChannel: MethodChannel? = null
+    private var inputManager: InputManager? = null
+    private var gamepadRumbleBridge: GamepadRumbleBridge? = null
+    private var gamepadInputHandler: GamepadInputHandler? = null
+    private var gyroAimController: GyroAimController? = null
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {}
+        override fun onInputDeviceChanged(deviceId: Int) {}
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            gamepadInputHandler?.onDeviceRemoved(deviceId)
+            gamepadRumbleBridge?.stop()
+        }
+    }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         naraAudioPlayer.attachAudioManager(getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+
+        val gyro = GyroAimController(
+            context = this,
+            displayRotationProvider = { readDisplayRotation() },
+            onGyroDelta = { dx, dy ->
+                nativeDisplayWs?.sendGyroDelta(dx, dy)
+            },
+        )
+        gyroAimController = gyro
+
+        val gpHandler = GamepadInputHandler(
+            onPacketReady = { packet ->
+                nativeDisplayWs?.sendGamepadState(packet)
+            },
+            onLeftTriggerHeldChanged = { held ->
+                gyro.setLeftTriggerHeld(held)
+            },
+        )
+        gamepadInputHandler = gpHandler
+
+        gamepadRumbleBridge = GamepadRumbleBridge(
+            context = this,
+            activeDeviceIdProvider = { gpHandler.getActiveDeviceId() },
+        )
+
+        inputManager = (getSystemService(Context.INPUT_SERVICE) as? InputManager)?.also { im ->
+            try {
+                im.registerInputDeviceListener(inputDeviceListener, null)
+            } catch (_: Throwable) {}
+        }
+
         captureSharedTextIntent(intent)
+    }
+
+    private fun readDisplayRotation(): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_90
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_90
+            }
+        } catch (_: Throwable) {
+            Surface.ROTATION_90
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val gp = gamepadInputHandler
+        if (gp != null && gp.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val gp = gamepadInputHandler
+        if (gp != null && gp.handleGenericMotionEvent(event)) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -272,9 +349,14 @@ class MainActivity : FlutterActivity() {
                             }
                         },
                         onClosed = { reason ->
+                            gamepadRumbleBridge?.stop()
+                            gyroAimController?.setLeftTriggerHeld(false)
                             runOnUiThread {
                                 channel.invokeMethod("displayStreamClosed", reason)
                             }
+                        },
+                        onRumble = { large, small, flags ->
+                            gamepadRumbleBridge?.handleRumblePacket(large, small, flags)
                         },
                     )
                     Thread({
@@ -296,6 +378,8 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "displayStreamStop" -> {
+                    gamepadRumbleBridge?.stop()
+                    gyroAimController?.setLeftTriggerHeld(false)
                     nativeDisplayWs?.stop(notify = false)
                     nativeDisplayWs = null
                     synchronized(nativePreDecoderLock) {
@@ -303,6 +387,33 @@ class MainActivity : FlutterActivity() {
                     }
                     nativeFirstFrameNotified = false
                     result.success(true)
+                }
+
+                "setGamepadCaptureEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    gamepadInputHandler?.setCaptureEnabled(enabled)
+                    gyroAimController?.setCaptureActive(enabled)
+                    if (!enabled) {
+                        gamepadRumbleBridge?.stop()
+                    }
+                    result.success(true)
+                }
+
+                "setRumbleEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") != false
+                    gamepadRumbleBridge?.setEnabled(enabled)
+                    result.success(true)
+                }
+
+                "setGyroAimConfig" -> {
+                    val mode = call.argument<String>("mode") ?: "off"
+                    val sensitivity = (call.argument<Double>("sensitivity") ?: 1.0).toFloat()
+                    gyroAimController?.setConfig(mode, sensitivity)
+                    result.success(true)
+                }
+
+                "isOpusAudioSupported" -> {
+                    result.success(OpusAudioDecoder.isSupported())
                 }
 
                 "h264Decode" -> {
@@ -413,7 +524,13 @@ class MainActivity : FlutterActivity() {
                 "audioStart" -> {
                     val sampleRate = call.argument<Int>("sampleRate") ?: 48000
                     val channels = call.argument<Int>("channels") ?: 2
-                    val ok = musicAudioPlayer.start(sampleRate, channels, speechMode = false)
+                    val encoding = call.argument<String>("encoding") ?: "pcm16"
+                    val ok = musicAudioPlayer.start(
+                        sampleRate = sampleRate,
+                        channels = channels,
+                        speechMode = false,
+                        encoding = encoding,
+                    )
                     result.success(ok)
                 }
 
@@ -801,7 +918,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
-        // Strictly foreground-only offline wake word: stop mic capture immediately on background
+        // Strictly foreground-only offline wake word & gamepad/gyro: emit neutral & stop immediately
+        if (gamepadInputHandler?.isEnabled() == true) {
+            gamepadInputHandler?.resetAndEmitNeutral(forceEmit = true)
+        }
+        gamepadRumbleBridge?.stop()
+        gyroAimController?.setCaptureActive(false)
         offlineWakeWord?.stop()
         super.onPause()
     }
@@ -859,6 +981,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            inputManager?.unregisterInputDeviceListener(inputDeviceListener)
+        } catch (_: Throwable) {}
+        inputManager = null
+        gamepadInputHandler?.setCaptureEnabled(false)
+        gamepadRumbleBridge?.stop()
+        gyroAimController?.stop()
         nativeDisplayWs?.stop(notify = false)
         nativeDisplayWs = null
         try {

@@ -2,22 +2,27 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/deck_models.dart';
 import 'api_client.dart';
 import 'secure_storage.dart';
 
-/// Manages active transport selection with smart auto-reconnect & seamless USB <-> LAN handoff:
+/// Manages active transport selection with smart auto-reconnect & seamless USB <-> LAN <-> Tailscale handoff:
 /// 1. Priority USB (127.0.0.1:port via adb reverse, 350ms fast probe)
-/// 2. Priority LAN (paired IPv4s, 1.5s fast probe)
-/// 3. Background USB upgrade watcher while on LAN (auto-switches to USB when cable is plugged in)
-/// 4. Automatic reconnect when USB is unplugged (drops back to LAN seamlessly) or while offline.
+/// 2. Priority LAN (paired local IPv4s, 1.5s fast probe)
+/// 3. Fallback Tailscale (100.64.0.0/10 CGNAT host from QR/status/SharedPreferences, 2.2s WAN probe)
+/// 4. Background USB upgrade watcher while on LAN (auto-switches to USB when cable is plugged in)
+/// 5. Automatic reconnect when USB is unplugged (drops back to LAN/Tailscale seamlessly) or while offline.
 class ConnectionManager extends ChangeNotifier {
+  static const String _prefTailscaleHostKey = 'coredeck_tailscale_host_v1';
+
   final SecureCredentialStore credentialStore;
   final CoreDeckApiClient apiClient;
 
   PairedHostCredentials? _credentials;
+  String? _tailscaleHost;
   ConnectionStatusSnapshot _status = const ConnectionStatusSnapshot(
     mode: TransportMode.offline,
     message: 'Belum dipasangkan dengan PC.',
@@ -36,10 +41,67 @@ class ConnectionManager extends ChangeNotifier {
       StreamController<Map<String, dynamic>>.broadcast();
 
   PairedHostCredentials? get credentials => _credentials;
+  String? get tailscaleHost => _tailscaleHost;
+  bool get isUsingTailscale {
+    final base = _status.activeBaseUrl;
+    if (base == null || _status.mode != TransportMode.lan) return false;
+    final host = Uri.tryParse(base)?.host;
+    return host != null && isTailscaleIpv4(host);
+  }
   ConnectionStatusSnapshot get status => _status;
   bool get isPaired => _credentials != null && _credentials!.isValid;
   bool get isConnecting => _isConnecting;
   Stream<Map<String, dynamic>> get wsEvents => _wsEventsController.stream;
+
+  /// Returns true if [ip] is a valid IPv4 address inside Tailscale's CGNAT block `100.64.0.0/10`
+  /// (`100.64.0.0` .. `100.127.255.255`).
+  static bool isTailscaleIpv4(String ip) {
+    final trimmed = ip.trim();
+    final parts = trimmed.split('.');
+    if (parts.length != 4) return false;
+    final octets = <int>[];
+    for (final p in parts) {
+      final v = int.tryParse(p);
+      if (v == null || v < 0 || v > 255) return false;
+      octets.add(v);
+    }
+    return octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127;
+  }
+
+  /// Extracts the first Tailscale `100.64.0.0/10` IPv4 from a candidate IP list (e.g. QR/status `ips`).
+  static String? extractTailscaleIpv4(Iterable<String> ips) {
+    for (final raw in ips) {
+      final clean = raw.trim();
+      if (isTailscaleIpv4(clean)) return clean;
+    }
+    return null;
+  }
+
+  /// Separates LAN hosts (probed first) from Tailscale fallback hosts (probed when LAN is unreachable).
+  static ({List<String> lanHosts, List<String> tailscaleHosts}) partitionHostCandidates(
+    Iterable<String> ips, {
+    String? savedTailscaleHost,
+  }) {
+    final lanHosts = <String>[];
+    final tailscaleHosts = <String>[];
+    final seen = <String>{};
+
+    for (final raw in ips) {
+      final clean = raw.trim();
+      if (clean.isEmpty || !seen.add(clean)) continue;
+      if (isTailscaleIpv4(clean)) {
+        tailscaleHosts.add(clean);
+      } else {
+        lanHosts.add(clean);
+      }
+    }
+
+    final saved = savedTailscaleHost?.trim();
+    if (saved != null && saved.isNotEmpty && isTailscaleIpv4(saved) && seen.add(saved)) {
+      tailscaleHosts.add(saved);
+    }
+    return (lanHosts: lanHosts, tailscaleHosts: tailscaleHosts);
+  }
 
   ConnectionManager({
     SecureCredentialStore? credentialStore,
@@ -49,10 +111,51 @@ class ConnectionManager extends ChangeNotifier {
 
   Future<void> initialize() async {
     _credentials = await credentialStore.loadCredentials();
+    await _loadTailscaleHost();
+    if (_tailscaleHost == null && _credentials != null) {
+      final detected = extractTailscaleIpv4(_credentials!.lanIps);
+      if (detected != null) {
+        await setTailscaleHost(detected);
+      }
+    }
     notifyListeners();
     _startAutoMonitorLoop();
     if (isPaired) {
       await reconnect();
+    }
+  }
+
+  Future<void> _loadTailscaleHost() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_prefTailscaleHostKey)?.trim();
+      if (saved != null && isTailscaleIpv4(saved)) {
+        _tailscaleHost = saved;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setTailscaleHost(String? host) async {
+    final clean = host?.trim();
+    final next = (clean != null && isTailscaleIpv4(clean)) ? clean : null;
+    if (_tailscaleHost == next) return;
+    _tailscaleHost = next;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (next == null) {
+        await prefs.remove(_prefTailscaleHostKey);
+      } else {
+        await prefs.setString(_prefTailscaleHostKey, next);
+      }
+    } catch (_) {}
+  }
+
+  void _captureTailscaleFromIps(dynamic rawIps) {
+    if (rawIps is! List) return;
+    final found = extractTailscaleIpv4(rawIps.map((e) => e.toString()));
+    if (found != null && found != _tailscaleHost) {
+      unawaited(setTailscaleHost(found));
     }
   }
 
@@ -72,6 +175,10 @@ class ConnectionManager extends ChangeNotifier {
       final creds = await apiClient.claimPairing(qr: qr, deviceName: deviceName);
       await credentialStore.saveCredentials(creds);
       _credentials = creds;
+      final detectedTs = extractTailscaleIpv4([...creds.lanIps, ...qr.ips]);
+      if (detectedTs != null) {
+        await setTailscaleHost(detectedTs);
+      }
       _isConnecting = false;
       notifyListeners();
       await reconnect();
@@ -107,6 +214,7 @@ class ConnectionManager extends ChangeNotifier {
       timeout: const Duration(milliseconds: 350),
     );
     if (usbHealth != null) {
+      _captureTailscaleFromIps(usbHealth['ips']);
       await _establishSignedSession(
         baseUrl: usbUrl,
         mode: TransportMode.usb,
@@ -117,14 +225,20 @@ class ConnectionManager extends ChangeNotifier {
       return;
     }
 
+    final partitioned = partitionHostCandidates(
+      creds.lanIps,
+      savedTailscaleHost: _tailscaleHost,
+    );
+
     // 2. Priority Wi-Fi/Ethernet LAN — 1.5s fast probe
-    for (final ip in creds.lanIps) {
+    for (final ip in partitioned.lanHosts) {
       final lanUrl = 'http://$ip:${creds.port}';
       final lanHealth = await apiClient.probeHealth(
         lanUrl,
         timeout: const Duration(milliseconds: 1500),
       );
       if (lanHealth != null) {
+        _captureTailscaleFromIps(lanHealth['ips']);
         await _establishSignedSession(
           baseUrl: lanUrl,
           mode: TransportMode.lan,
@@ -136,12 +250,35 @@ class ConnectionManager extends ChangeNotifier {
       }
     }
 
-    // 3. Offline (auto-monitor will keep probing gently while app is in foreground)
+    // 3. Automatic Tailscale fallback (100.64.0.0/10) when LAN is unreachable — 2.2s WAN probe
+    for (final tsIp in partitioned.tailscaleHosts) {
+      final tsUrl = 'http://$tsIp:${creds.port}';
+      final tsHealth = await apiClient.probeHealth(
+        tsUrl,
+        timeout: const Duration(milliseconds: 2200),
+      );
+      if (tsHealth != null) {
+        _captureTailscaleFromIps(tsHealth['ips']);
+        await setTailscaleHost(tsIp);
+        await _establishSignedSession(
+          baseUrl: tsUrl,
+          mode: TransportMode.lan,
+          creds: creds,
+          hostName: tsHealth['host']?.toString() ?? creds.hostName,
+          agentVersion: tsHealth['version']?.toString(),
+        );
+        return;
+      }
+    }
+
+    // 4. Offline (auto-monitor will keep probing gently while app is in foreground)
     _isConnecting = false;
     _status = ConnectionStatusSnapshot(
       mode: TransportMode.offline,
       hostName: creds.hostName,
-      message: 'Mencari PC via USB / LAN...',
+      message: _tailscaleHost != null
+          ? 'Mencari PC via USB / LAN / Tailscale...'
+          : 'Mencari PC via USB / LAN...',
     );
     notifyListeners();
   }
@@ -219,6 +356,7 @@ class ConnectionManager extends ChangeNotifier {
             final decoded = jsonDecode(raw.toString());
             if (decoded is Map<String, dynamic>) {
               if (decoded['type'] == 'hello') {
+                _captureTailscaleFromIps(decoded['ips']);
                 final helloVer = decoded['version']?.toString();
                 if (helloVer != null && helloVer.isNotEmpty && _status.agentVersion != helloVer) {
                   _status = _status.copyWith(agentVersion: helloVer);
@@ -330,6 +468,7 @@ class ConnectionManager extends ChangeNotifier {
 
     _closeSocket();
     await credentialStore.clearCredentials();
+    await setTailscaleHost(null);
     _credentials = null;
     _authRevoked = false;
     _status = const ConnectionStatusSnapshot(
