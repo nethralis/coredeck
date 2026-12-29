@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocketFactory
+import org.json.JSONObject
 
 /**
  * Zero-dependency, ultra-low-latency native Kotlin RFC 6455 WebSocket client for `/ws/display/stream`.
@@ -64,6 +65,12 @@ class NativeDisplayWsClient(
     private var output: OutputStream? = null
     @Volatile
     private var readThread: Thread? = null
+    @Volatile
+    private var connectedHost: String? = null
+    @Volatile
+    private var udpEligible: Boolean = false
+    @Volatile
+    private var udpReceiver: UdpFecVideoReceiver? = null
 
     /**
      * Synchronously performs the TCP + RFC 6455 HTTP/1.1 Upgrade handshake on a background thread
@@ -78,6 +85,8 @@ class NativeDisplayWsClient(
             val port = if (uri.port > 0) uri.port else (if (isSecure) 443 else 80)
             val rawPath = (uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/") +
                 (uri.rawQuery?.let { "?$it" } ?: "")
+            connectedHost = host
+            udpEligible = isUdpLanEligible(host, uri.rawQuery)
 
             val sock: Socket = if (isSecure) {
                 val base = Socket()
@@ -264,6 +273,7 @@ class NativeDisplayWsClient(
 
     fun stop(notify: Boolean = false) {
         val wasRunning = running.getAndSet(false)
+        stopUdpReceiver()
         val sock = socket
         socket = null
         output = null
@@ -365,6 +375,7 @@ class NativeDisplayWsClient(
             }
         } finally {
             running.set(false)
+            stopUdpReceiver()
             try { socket?.close() } catch (_: Throwable) {}
             socket = null
             output = null
@@ -389,8 +400,91 @@ class NativeDisplayWsClient(
                 onH264Frame(payload)
             }
         } else if (opcode == 0x1) {
-            onTextFrame(String(payload, Charsets.UTF_8))
+            val text = String(payload, Charsets.UTF_8)
+            handleControlTextForUdp(text)
+            onTextFrame(text)
         }
+    }
+
+    private fun isUdpLanEligible(host: String, rawQuery: String?): Boolean {
+        val cleanHost = host.trim().lowercase()
+        if (cleanHost.isEmpty() ||
+            cleanHost == "127.0.0.1" ||
+            cleanHost == "localhost" ||
+            cleanHost == "::1" ||
+            cleanHost == "[::1]"
+        ) {
+            return false
+        }
+        if (!rawQuery.isNullOrEmpty()) {
+            for (pair in rawQuery.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val key = pair.substring(0, eq).trim().lowercase()
+                    val value = pair.substring(eq + 1).trim().lowercase()
+                    if (key == "transport" && value == "usb") {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun handleControlTextForUdp(text: String) {
+        if (!text.contains("display_udp_offer") &&
+            !text.contains("display_paused") &&
+            !text.contains("display_resumed")
+        ) {
+            return
+        }
+        try {
+            val json = JSONObject(text)
+            when (json.optString("type")) {
+                "display_udp_offer" -> {
+                    val host = connectedHost
+                    if (!udpEligible || host.isNullOrEmpty() || !running.get()) return
+                    val udpPort = json.optInt("udpPort", 0)
+                    val sessionToken = json.optLong("sessionToken", -1L)
+                    if (udpPort !in 1..65535 || sessionToken <= 0L) return
+
+                    stopUdpReceiver()
+                    var receiverRef: UdpFecVideoReceiver? = null
+                    val receiver = UdpFecVideoReceiver(
+                        host = host,
+                        udpPort = udpPort,
+                        sessionToken = sessionToken,
+                        onFrame = onH264Frame,
+                        onFallbackTcp = { _ ->
+                            if (udpReceiver === receiverRef) {
+                                udpReceiver = null
+                            }
+                            sendText("""{"type":"udp_fallback_tcp"}""")
+                        },
+                        onRequestIdr = {
+                            sendText("""{"type":"request_idr"}""")
+                        },
+                    )
+                    receiverRef = receiver
+                    udpReceiver = receiver
+                    receiver.start()
+                }
+                "display_paused" -> {
+                    udpReceiver?.setPaused(true)
+                }
+                "display_resumed" -> {
+                    udpReceiver?.setPaused(false)
+                }
+            }
+        } catch (_: Throwable) {
+            // Ignore malformed JSON; WS stream continues cleanly over TCP.
+        }
+    }
+
+    private fun stopUdpReceiver() {
+        val rx = udpReceiver
+        udpReceiver = null
+        try { rx?.stop() } catch (_: Throwable) {}
     }
 
     private fun sendFrameLocked(opcode: Int, payload: ByteArray) {

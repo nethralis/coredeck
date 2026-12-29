@@ -77,6 +77,16 @@ class _VirtualGamepadEditorScreenState
 
   VirtualPadPreset get _preset => _ctrl.activePreset;
 
+  /// High-contrast primary button colors so white/bright themes NEVER produce
+  /// white-on-white or low-contrast unreadable buttons (WCAG AA >= 4.5:1).
+  Color get _primaryBtnBg => widget.accent.computeLuminance() > 0.65
+      ? const Color(0xFF10B981)
+      : widget.accent;
+
+  Color get _primaryBtnFg => _primaryBtnBg.computeLuminance() > 0.18
+      ? const Color(0xFF07110D)
+      : Colors.white;
+
   Future<void> _saveAndExit() async {
     await _ctrl.saveCurrentPreset();
     if (mounted && Navigator.of(context).canPop()) {
@@ -117,7 +127,10 @@ class _VirtualGamepadEditorScreenState
               child: const Text('Cancel'),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: widget.accent),
+              style: FilledButton.styleFrom(
+                backgroundColor: _primaryBtnBg,
+                foregroundColor: _primaryBtnFg,
+              ),
               onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
               child: const Text('Save'),
             ),
@@ -165,7 +178,10 @@ class _VirtualGamepadEditorScreenState
               child: const Text('Cancel'),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: widget.accent),
+              style: FilledButton.styleFrom(
+                backgroundColor: _primaryBtnBg,
+                foregroundColor: _primaryBtnFg,
+              ),
               onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
               child: const Text('Rename'),
             ),
@@ -200,7 +216,10 @@ class _VirtualGamepadEditorScreenState
               child: const Text('Cancel'),
             ),
             FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+              ),
               onPressed: () => Navigator.of(ctx).pop(true),
               child: const Text('Delete'),
             ),
@@ -339,7 +358,10 @@ class _VirtualGamepadEditorScreenState
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  style: FilledButton.styleFrom(backgroundColor: widget.accent),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _primaryBtnBg,
+                    foregroundColor: _primaryBtnFg,
+                  ),
                   onPressed: () {
                     final raw = labelCtrl.text.trim();
                     Navigator.of(ctx).pop((
@@ -526,14 +548,14 @@ class _VirtualGamepadEditorScreenState
 
           const SizedBox(width: 6),
 
-          // Single filled primary button: Save & Exit
+          // Single filled primary button: Save & Exit (strictly high-contrast!)
           SizedBox(
             height: 30,
             child: FilledButton(
               key: const ValueKey('vpad_editor_save_exit'),
               style: FilledButton.styleFrom(
-                backgroundColor: widget.accent,
-                foregroundColor: Colors.white,
+                backgroundColor: _primaryBtnBg,
+                foregroundColor: _primaryBtnFg,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8),
@@ -1166,6 +1188,45 @@ class _VirtualGamepadEditorScreenState
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               children: [
+                Text(
+                  'Mode Shoulder',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.78),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    key: const ValueKey('vpad_editor_shoulder_mode'),
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment<String>(
+                        value: VirtualPadSettings.shoulderModeNormal,
+                        label: Text('Biasa (4)'),
+                      ),
+                      ButtonSegment<String>(
+                        value: VirtualPadSettings.shoulderModeSlide,
+                        label: Text('Slide (2)'),
+                      ),
+                    ],
+                    selected: <String>{settings.shoulderMode},
+                    onSelectionChanged: (set) {
+                      _ctrl.updateSettings(
+                        settings.copyWith(shoulderMode: set.first),
+                      );
+                    },
+                    style: ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: WidgetStateProperty.all(
+                        const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 switchRow(
                   'Floating left stick',
                   settings.floatingLeftStick,

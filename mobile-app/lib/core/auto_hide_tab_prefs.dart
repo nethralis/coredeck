@@ -38,6 +38,10 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefVirtualGamepadEnabledKey = 'coredeck_gaming_virtual_gamepad_v1';
   static const _prefVirtualGamepadPresetKey = 'coredeck_gaming_virtual_gamepad_preset_v1';
 
+  // CoreDeck v0.22.0 Monitor Resolution & Full Default VPad Mode
+  static const _prefMonitorResolutionKey = 'coredeck_monitor_resolution_v1';
+  static const _prefDefaultFullVpadModeKey = 'coredeck_gaming_vpad_default_full_v1';
+
   static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
   static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
   static const _prefToolbarScaleKey = 'coredeck_toolbar_scale_v1';
@@ -136,6 +140,14 @@ class AutoHideTabController extends ChangeNotifier {
   static const bool defaultAutoPauseOnGame = false;
   static const bool defaultVirtualGamepadEnabled = false;
   static const String defaultVirtualGamepadPreset = 'xbox';
+  static const String defaultMonitorResolution = '900p';
+  static const List<String> monitorResolutionOptions = <String>[
+    '480p',
+    '720p',
+    '900p',
+    '1080p',
+  ];
+  static const bool defaultDefaultFullVpadMode = true;
 
   static const Offset defaultToolbarNormPos = Offset(0.02, 0.03);
   // Top-right black bar, safe from Xiaomi 15T curved corner.
@@ -171,6 +183,8 @@ class AutoHideTabController extends ChangeNotifier {
   bool _autoPauseOnGame = defaultAutoPauseOnGame;
   bool _virtualGamepadEnabled = defaultVirtualGamepadEnabled;
   String _virtualGamepadPreset = defaultVirtualGamepadPreset;
+  String _monitorResolution = defaultMonitorResolution;
+  bool _defaultFullVpadMode = defaultDefaultFullVpadMode;
 
   double _rightBarNormY = defaultRightBarNormY;
   double _rightBarScale = defaultRightBarScale;
@@ -213,6 +227,8 @@ class AutoHideTabController extends ChangeNotifier {
   bool get autoPauseOnGame => _autoPauseOnGame;
   bool get virtualGamepadEnabled => _virtualGamepadEnabled;
   String get virtualGamepadPreset => _virtualGamepadPreset;
+  String get monitorResolution => _monitorResolution;
+  bool get defaultFullVpadMode => _defaultFullVpadMode;
 
   double get rightBarNormY => _rightBarNormY;
   double get rightBarScale => _rightBarScale;
@@ -261,6 +277,14 @@ class AutoHideTabController extends ChangeNotifier {
   static String _normalizeVirtualGamepadPreset(String? raw) {
     final cleaned = (raw ?? '').trim().toLowerCase();
     return cleaned == 'wuwa' ? 'wuwa' : defaultVirtualGamepadPreset;
+  }
+
+  static String normalizeMonitorResolution(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    return switch (cleaned) {
+      '480p' || '720p' || '900p' || '1080p' => cleaned,
+      _ => defaultMonitorResolution,
+    };
   }
 
   Future<void> load() async {
@@ -315,6 +339,11 @@ class AutoHideTabController extends ChangeNotifier {
     _virtualGamepadPreset = _normalizeVirtualGamepadPreset(
       prefs.getString(_prefVirtualGamepadPresetKey),
     );
+    _monitorResolution = normalizeMonitorResolution(
+      prefs.getString(_prefMonitorResolutionKey),
+    );
+    _defaultFullVpadMode =
+        prefs.getBool(_prefDefaultFullVpadModeKey) ?? defaultDefaultFullVpadMode;
 
     _rightBarNormY =
         (prefs.getDouble(_prefRightBarNormYKey) ?? defaultRightBarNormY)
@@ -559,6 +588,23 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setString(_prefVirtualGamepadPresetKey, next);
   }
 
+  Future<void> setMonitorResolution(String value) async {
+    final next = normalizeMonitorResolution(value);
+    if (_monitorResolution == next) return;
+    _monitorResolution = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefMonitorResolutionKey, next);
+  }
+
+  Future<void> setDefaultFullVpadMode(bool value) async {
+    if (_defaultFullVpadMode == value) return;
+    _defaultFullVpadMode = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefDefaultFullVpadModeKey, value);
+  }
+
   Future<void> setRightBarNormY(double value) async {
     final next = value.clamp(minRightBarNormY, maxRightBarNormY);
     if ((next - _rightBarNormY).abs() < 0.001) return;
@@ -714,6 +760,8 @@ class AutoHideTabController extends ChangeNotifier {
     _gyroDeadzone = defaultGyroDeadzone;
     _showMiniLiveHud = defaultShowMiniLiveHud;
     _autoPauseOnGame = defaultAutoPauseOnGame;
+    _monitorResolution = defaultMonitorResolution;
+    _defaultFullVpadMode = defaultDefaultFullVpadMode;
     _rightBarNormY = defaultRightBarNormY;
     _rightBarScale = defaultRightBarScale;
     _rightBarOpacity = defaultRightBarOpacity;
@@ -750,6 +798,8 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setDouble(_prefGyroDeadzoneKey, defaultGyroDeadzone);
     await prefs.setBool(_prefShowMiniLiveHudKey, defaultShowMiniLiveHud);
     await prefs.setBool(_prefAutoPauseOnGameKey, defaultAutoPauseOnGame);
+    await prefs.setString(_prefMonitorResolutionKey, defaultMonitorResolution);
+    await prefs.setBool(_prefDefaultFullVpadModeKey, defaultDefaultFullVpadMode);
     await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);
     await prefs.setDouble(_prefRightBarScaleKey, defaultRightBarScale);
     await prefs.setDouble(_prefRightBarOpacityKey, defaultRightBarOpacity);

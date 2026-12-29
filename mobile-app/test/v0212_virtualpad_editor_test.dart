@@ -11,18 +11,28 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('CoreDeck v0.21.2 — Pro Virtual Pad, Radial D-Pad & Fullscreen Editor', () {
-    test('VirtualGamepadLayoutController ships 5 built-in presets, CRUD, persistence & 0x4B packing', () async {
+    test('VirtualGamepadLayoutController ships Default-only built-in preset, CRUD, persistence & 0x4B packing', () async {
       SharedPreferences.setMockInitialValues({});
       final ctrl = VirtualGamepadLayoutController(storageKey: 'test_vpad_crud_v1');
       await ctrl.load();
 
-      // 5 built-in presets
+      // Clean Default-only built-in preset
       final ids = ctrl.presets.map((p) => p.id).toList();
-      expect(ids, containsAll(<String>['xbox', 'wuwa', 'genshin', 'fps', 'desktop']));
-      expect(ctrl.activePresetId, 'xbox');
+      expect(ids, orderedEquals(<String>['default']));
+      expect(ctrl.activePresetId, 'default');
+      expect(ctrl.activePreset.name, 'Default');
 
-      // Desktop preset maps to PC keyboard/mouse (0x4B)
-      await ctrl.selectPreset('desktop');
+      // Manual remap to PC keyboard/mouse (0x4B) works cleanly
+      ctrl.updateControl(
+        ctrl.activePreset.control(VirtualControlId.btnA).copyWith(
+              binding: const VirtualControlBinding.key(0x20, 'Space'),
+            ),
+      );
+      ctrl.updateControl(
+        ctrl.activePreset.control(VirtualControlId.btnRt).copyWith(
+              binding: const VirtualControlBinding.mouse(1, 'LMB'),
+            ),
+      );
       expect(ctrl.activePreset.control(VirtualControlId.btnA).binding.type, 'key');
       expect(ctrl.activePreset.control(VirtualControlId.btnA).binding.code, 0x20); // Space
       expect(ctrl.activePreset.control(VirtualControlId.btnRt).binding.type, 'mouse');
@@ -48,9 +58,9 @@ void main() {
       // Rename custom preset
       expect(await ctrl.renamePreset(custom.id, 'Raid Setup'), isTrue);
       expect(ctrl.activePreset.name, 'Raid Setup');
-      // Cannot rename or delete built-in preset
-      expect(await ctrl.renamePreset('xbox', 'Nope'), isFalse);
-      expect(await ctrl.deletePreset('xbox'), isFalse);
+      // Cannot rename or delete built-in Default preset
+      expect(await ctrl.renamePreset('default', 'Nope'), isFalse);
+      expect(await ctrl.deletePreset('default'), isFalse);
 
       // Reload fresh controller from SharedPreferences -> persists custom preset & active ID
       final reloaded = VirtualGamepadLayoutController(storageKey: 'test_vpad_crud_v1');
@@ -65,9 +75,9 @@ void main() {
       expect(reloaded.activePreset.control(VirtualControlId.btnA).scale, closeTo(1.0, 0.001));
       expect(reloaded.activePreset.control(VirtualControlId.btnA).behavior, VirtualButtonBehavior.hold);
 
-      // Delete custom preset falls back to xbox
+      // Delete custom preset falls back to default
       expect(await reloaded.deletePreset(custom.id), isTrue);
-      expect(reloaded.activePresetId, 'xbox');
+      expect(reloaded.activePresetId, 'default');
       expect(reloaded.presetById(custom.id), isNull);
     });
 
@@ -119,15 +129,25 @@ void main() {
       final afterRelease = ByteData.sublistView(sent.last);
       expect(afterRelease.getUint16(1, Endian.little) & VirtualGamepadPacketBuilder.btnDpadRight, 0);
 
-      // 2. WuWa preset: hold center dot & drag UP -> holds 0x4B key '1' (0x31) until release!
+      // 2. Remapped PC key radial: hold center dot & drag UP -> holds 0x4B key '1' (0x31) until release!
       sent.clear();
-      await ctrl.selectPreset('wuwa');
+      ctrl.updateControl(
+        ctrl.activePreset.control(VirtualControlId.centerRadialDpad).copyWith(
+              binding: const VirtualControlBinding.key(0x31, '1-4'),
+              radialBindings: const [
+                VirtualControlBinding.key(0x31, '1'),
+                VirtualControlBinding.key(0x32, '2'),
+                VirtualControlBinding.key(0x33, '3'),
+                VirtualControlBinding.key(0x34, '4'),
+              ],
+            ),
+      );
       await tester.pump();
 
-      final wuwaCenter = tester.getCenter(radialFinder);
-      final g2 = await tester.startGesture(wuwaCenter);
+      final keyRadialCenter = tester.getCenter(radialFinder);
+      final g2 = await tester.startGesture(keyRadialCenter);
       await tester.pump();
-      await g2.moveTo(wuwaCenter + const Offset(0, -36));
+      await g2.moveTo(keyRadialCenter + const Offset(0, -36));
       await tester.pump(const Duration(milliseconds: 150));
 
       expect(sent, anyElement(orderedEquals(<int>[0x4B, 0, 0x31, 1])));

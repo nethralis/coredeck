@@ -137,11 +137,12 @@ public sealed class Phase6V0210StreamTests
         Assert.DoesNotContain("nvenc", zeroCopyLan, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("-low_delay_brc", zeroCopyLan, StringComparison.OrdinalIgnoreCase);
 
-        // USB Turbo 60fps stays completely untouched (1080p, bufsize / 2)
-        var usbTurbo = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
+        // USB Turbo 60fps uses smooth zero-flicker 1.0x VBV + 1.0s GOP (60 at 60fps)
+        var usbTurbo = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true, targetWidth: 1920);
         Assert.Equal(60, usbTurbo.Fps);
-        Assert.Equal(6000, usbTurbo.BufSizeKbps);
-        Assert.Equal(30, usbTurbo.Gop);
+        Assert.Equal(12000, usbTurbo.BufSizeKbps);
+        Assert.Equal(15000, usbTurbo.MaxRateKbps);
+        Assert.Equal(60, usbTurbo.Gop);
 
         var zeroCopyUsb = IntelQsvStreamRunner.BuildH264DdaZeroCopyQsvArgs(
             0, 0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
@@ -165,13 +166,14 @@ public sealed class Phase6V0210StreamTests
         Assert.Equal(30, lanLow.TargetFps);
         Assert.Equal(5500, lanLow.TargetBitrateKbps);
 
-        // USB Turbo 60fps stays locked (bufsize / 2 preserved)
+        // USB Turbo 60fps stays locked (1.0x non-choking VBV + 1.0s GOP)
         var usbBoundary = IntelQsvStreamRunner.ResolveDynamicRttProfile(
             rttMs: 35, requestedFps: 60, requestedBitrateKbps: 12000, transport: "usb", turboNvenc: true, requestedMaxWidth: 1920);
         Assert.False(usbBoundary.IsSteppedDown);
         Assert.Equal(1920, usbBoundary.TargetMaxWidth);
         Assert.Equal(60, usbBoundary.TargetFps);
-        Assert.Equal(6000, usbBoundary.EncodingProfile.BufSizeKbps);
+        Assert.Equal(12000, usbBoundary.EncodingProfile.BufSizeKbps);
+        Assert.Equal(60, usbBoundary.EncodingProfile.Gop);
 
         // High RTT spikes (55ms / 110ms / 180ms) MUST NEVER auto step-down 900p -> 720p or alter bitrate/FPS!
         foreach (var spikeRtt in new[] { 55, 110, 180 })
@@ -447,9 +449,10 @@ public sealed class Phase6V0210StreamTests
     [Fact]
     public void BuildH264DdaVppQsvArgs_UsesHardwareVppWithOutRangeTv_Gop60_NoLowDelayBrc_AndStaysD3ColdSafe()
     {
-        var usbQsv60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: false);
+        var usbQsv60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: false, targetWidth: 1920);
         Assert.Equal(60, usbQsv60.Gop);
-        Assert.Equal(12000, usbQsv60.BufSizeKbps);
+        Assert.Equal(15000, usbQsv60.BufSizeKbps);
+        Assert.Equal(16200, usbQsv60.MaxRateKbps);
 
         var args = IntelQsvStreamRunner.BuildH264DdaVppQsvArgs(
             intelAdapterIndex: 0,
