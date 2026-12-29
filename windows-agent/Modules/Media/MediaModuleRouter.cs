@@ -339,9 +339,13 @@ public sealed class MediaModuleRouter
             return;
         }
 
+        var requestedSampleRate = int.TryParse(ctx.Request.Query["sampleRate"].FirstOrDefault(), out var sr)
+            ? sr
+            : PhoneMicService.TargetSampleRate;
+
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         var wsSendLock = new SemaphoreSlim(1, 1);
-        var status = _phoneMic.Start();
+        var status = _phoneMic.Start(requestedSampleRate);
         await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
         {
             type = "mic_ready",
@@ -423,12 +427,13 @@ public sealed class MediaModuleRouter
         var requestedMode = AudioStreamService.ParseMode(string.IsNullOrWhiteSpace(modeParam) ? "phone" : modeParam);
         var codecParam = ctx.Request.Query["codec"].FirstOrDefault();
         var bitrateParam = int.TryParse(ctx.Request.Query["bitrate"].FirstOrDefault(), out var brKbps) ? brKbps : 96;
+        var transportParam = ctx.Request.Query["transport"].FirstOrDefault();
 
         using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         var wsSendLock = new SemaphoreSlim(1, 1);
 
-        var (subId, reader, status) = _audioStream.Subscribe(requestedMode, codecParam, bitrateParam);
+        var (subId, reader, status) = _audioStream.Subscribe(requestedMode, codecParam, bitrateParam, transportParam);
 
         await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
         {
@@ -718,16 +723,48 @@ public sealed class MediaModuleRouter
                 {
                     udpTransport = new UdpVideoTransport();
                     var activeUdp = udpTransport;
+                    perfTracker.SetVideoTransport(UdpVideoTransport.TransportWsTcp, null, "udp_handshake_pending");
+
                     activeUdp.ClientActivated += ep =>
                     {
                         _ = ep;
+                        perfTracker.SetVideoTransport(UdpVideoTransport.TransportUdpFec, activeUdp.LocalPort, null);
+                        IntelQsvStreamRunner.StreamPerfTracker.AppendTransportEventLog(
+                            UdpVideoTransport.TransportUdpFec, activeUdp.LocalPort, null);
                         _ = SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                         {
                             type = "display_udp_active",
+                            videoTransport = UdpVideoTransport.TransportUdpFec,
                             udpPort = activeUdp.LocalPort
                         }), linkedCts.Token);
                     };
+
+                    activeUdp.FallbackTriggered += reason =>
+                    {
+                        perfTracker.SetVideoTransport(UdpVideoTransport.TransportWsTcp, null, reason);
+                        IntelQsvStreamRunner.StreamPerfTracker.AppendTransportEventLog(
+                            UdpVideoTransport.TransportWsTcp, null, reason);
+                        _ = SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                        {
+                            type = "display_udp_fallback",
+                            videoTransport = UdpVideoTransport.TransportWsTcp,
+                            reason
+                        }), linkedCts.Token);
+                    };
+
                     activeUdp.StartListening(linkedCts.Token);
+
+                    // Atomically latch explicit udp_timeout fallback if client never completes UDPH punch within 2.5s.
+                    // FallbackTriggered handles perfTracker update, transport log, and display_udp_fallback notification once.
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(2500, linkedCts.Token);
+                            activeUdp.TryFallbackToTcpIfInactive(UdpVideoTransport.ReasonUdpTimeout);
+                        }
+                        catch { }
+                    }, linkedCts.Token);
 
                     await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
                     {
@@ -742,7 +779,25 @@ public sealed class MediaModuleRouter
                 {
                     try { udpTransport?.Dispose(); } catch { }
                     udpTransport = null;
+                    perfTracker.SetVideoTransport(
+                        UdpVideoTransport.TransportWsTcp, null, UdpVideoTransport.ReasonUdpBindFailed);
+                    IntelQsvStreamRunner.StreamPerfTracker.AppendTransportEventLog(
+                        UdpVideoTransport.TransportWsTcp, null, UdpVideoTransport.ReasonUdpBindFailed);
+                    await SendTextSafeAsync(socket, wsSendLock, JsonSerializer.Serialize(new
+                    {
+                        type = "display_udp_fallback",
+                        videoTransport = UdpVideoTransport.TransportWsTcp,
+                        reason = UdpVideoTransport.ReasonUdpBindFailed
+                    }), linkedCts.Token);
                 }
+            }
+            else
+            {
+                var notOfferedReason = UdpVideoTransport.ResolveUdpNotOfferedReason(
+                    wantH264, isUsbTransport, ctx.Connection.RemoteIpAddress);
+                perfTracker.SetVideoTransport(UdpVideoTransport.TransportWsTcp, null, notOfferedReason);
+                IntelQsvStreamRunner.StreamPerfTracker.AppendTransportEventLog(
+                    UdpVideoTransport.TransportWsTcp, null, notOfferedReason);
             }
 
         var mjpegChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1)
@@ -1052,6 +1107,9 @@ public sealed class MediaModuleRouter
                         {
                             type = "stream_stats",
                             engine = perfSnap.Engine,
+                            videoTransport = perfSnap.VideoTransport,
+                            udpPort = perfSnap.UdpPort,
+                            transportReason = perfSnap.TransportReason,
                             avgCaptureMs = perfSnap.AvgCaptureIntervalMs,
                             avgQueueMs = perfSnap.AvgQueueWaitMs,
                             avgSendMs = perfSnap.AvgSendMs,
@@ -1280,7 +1338,12 @@ public sealed class MediaModuleRouter
                     }
                     else if (type == "udp_fallback_tcp")
                     {
-                        udpTransport?.FallbackToTcp();
+                        var reason = root.TryGetProperty("reason", out var reasonEl) && reasonEl.ValueKind == JsonValueKind.String
+                            ? reasonEl.GetString()
+                            : null;
+                        udpTransport?.FallbackToTcp(string.IsNullOrWhiteSpace(reason)
+                            ? UdpVideoTransport.ReasonUdpFallbackTcp
+                            : reason);
                     }
                     else if (type == "request_idr")
                     {

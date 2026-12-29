@@ -37,7 +37,9 @@ public sealed class AudioStreamService : IDisposable
 {
     public const int TargetSampleRate = 48000;
     public const int TargetChannels = 2;
-    public const int SubscriberQueueCapacity = 4;
+    public const int UsbSubscriberQueueCapacity = 6;
+    public const int LanSubscriberQueueCapacity = 18;
+    public const int SubscriberQueueCapacity = UsbSubscriberQueueCapacity;
 
     public const string CodecPcm16 = "pcm16";
     public const string CodecOpus = "opus";
@@ -173,15 +175,19 @@ public sealed class AudioStreamService : IDisposable
 
     private readonly object _gate = new();
     private readonly Func<int, OpusStreamEncoder> _opusEncoderFactory;
+    private readonly bool _enableHardwareAudio;
     private readonly ConcurrentDictionary<string, AudioSubscriber> _subscribers = new();
     private WasapiLoopbackCapture? _capture;
     private AudioRoutingMode _mode = AudioRoutingMode.PcOnly;
     private bool _pcMutedByRouting;
     private bool _disposed;
 
-    public AudioStreamService(Func<int, OpusStreamEncoder>? opusEncoderFactory = null)
+    public AudioStreamService(
+        Func<int, OpusStreamEncoder>? opusEncoderFactory = null,
+        bool enableHardwareAudio = true)
     {
         _opusEncoderFactory = opusEncoderFactory ?? OpusStreamEncoder.Create;
+        _enableHardwareAudio = enableHardwareAudio;
     }
 
     public static AudioRoutingMode ParseMode(string? raw)
@@ -209,6 +215,17 @@ public sealed class AudioStreamService : IDisposable
         AudioRoutingMode.Both => "both",
         _ => "pc"
     };
+
+    /// <summary>
+    /// Resolves adaptive per-subscriber bounded queue capacity by transport:
+    /// - "usb": 6 chunks (~40ms ultra-low latency)
+    /// - "lan" / Wi-Fi / default: 18 chunks (~140ms cushion against Wi-Fi jitter)
+    /// </summary>
+    public static int ResolveSubscriberQueueCapacity(string? transport)
+    {
+        var normalized = (transport ?? string.Empty).Trim().ToLowerInvariant();
+        return normalized == "usb" ? UsbSubscriberQueueCapacity : LanSubscriberQueueCapacity;
+    }
 
     public AudioRoutingStatus GetStatus()
     {
@@ -251,16 +268,18 @@ public sealed class AudioStreamService : IDisposable
     }
 
     public (string SubscriberId, ChannelReader<byte[]> Reader, AudioRoutingStatus Status) Subscribe(AudioRoutingMode requestedMode)
-        => Subscribe(requestedMode, codec: CodecPcm16, bitrateKbps: DefaultOpusBitrateKbps);
+        => Subscribe(requestedMode, codec: CodecPcm16, bitrateKbps: DefaultOpusBitrateKbps, transport: null);
 
     public (string SubscriberId, ChannelReader<byte[]> Reader, AudioRoutingStatus Status) Subscribe(
         AudioRoutingMode requestedMode,
         string? codec,
-        int bitrateKbps = DefaultOpusBitrateKbps)
+        int bitrateKbps = DefaultOpusBitrateKbps,
+        string? transport = null)
     {
         var effectiveMode = requestedMode == AudioRoutingMode.PcOnly ? AudioRoutingMode.PhoneOnly : requestedMode;
         var requestedCodec = ParseCodec(codec);
         int clampedBitrate = Math.Clamp(bitrateKbps, MinOpusBitrateKbps, MaxOpusBitrateKbps);
+        int queueCapacity = ResolveSubscriberQueueCapacity(transport);
 
         OpusStreamEncoder? opusEncoder = null;
         string negotiatedEncoding = CodecPcm16;
@@ -280,7 +299,7 @@ public sealed class AudioStreamService : IDisposable
         }
 
         var id = Guid.NewGuid().ToString("N");
-        var ch = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(SubscriberQueueCapacity)
+        var ch = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(queueCapacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -390,7 +409,7 @@ public sealed class AudioStreamService : IDisposable
 
     private void EnsureCaptureStartedLocked()
     {
-        if (_disposed || _capture is not null) return;
+        if (!_enableHardwareAudio || _disposed || _capture is not null) return;
 
         try
         {
@@ -449,6 +468,19 @@ public sealed class AudioStreamService : IDisposable
 
     private void ApplyPcSpeakerMuteLocked(bool mute, bool forceUnmute)
     {
+        if (!_enableHardwareAudio)
+        {
+            if (mute)
+            {
+                _pcMutedByRouting = true;
+            }
+            else if (forceUnmute || _pcMutedByRouting)
+            {
+                _pcMutedByRouting = false;
+            }
+            return;
+        }
+
         try
         {
             using var enumerator = new MMDeviceEnumerator();

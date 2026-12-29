@@ -41,6 +41,31 @@ if ($running -and -not $isAdmin) {
     }
 }
 
+# Idempotently ensure Windows Firewall Inbound Allow rule for LAN UDP+FEC video port 51821 when running elevated
+if ($isAdmin) {
+    $prevFwEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $fwRuleName = "CoreDeck Agent (UDP 51821)"
+        $null = & netsh.exe advfirewall firewall show rule name="$fwRuleName" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Menambahkan Windows Firewall Inbound Allow rule '$fwRuleName' (UDP 51821)..."
+            $null = & netsh.exe advfirewall firewall add rule name="$fwRuleName" dir=in action=allow protocol=UDP localport=51821 profile=any 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "Firewall rule '$fwRuleName' berhasil dibuat."
+            } else {
+                Write-Host "Peringatan: netsh mengembalikan exit=$LASTEXITCODE saat membuat '$fwRuleName'."
+            }
+        } else {
+            Write-Host "Firewall rule '$fwRuleName' sudah aktif."
+        }
+    } catch {
+        Write-Host "Peringatan: gagal memeriksa/membuat firewall rule UDP 51821: $_"
+    } finally {
+        $ErrorActionPreference = $prevFwEap
+    }
+}
+
 # Stop existing CoreDeck.Agent gracefully, then force if still alive
 $procs = Get-Process -Name "CoreDeck.Agent" -ErrorAction SilentlyContinue
 if ($procs) {

@@ -152,6 +152,9 @@ class NativeDisplayWsClient(
             reader.start()
 
             Log.i(TAG, "Connected native TCP_NODELAY H.264 stream to $host:$port")
+            if (!udpEligible) {
+                Log.i(TAG, "videoTransport=ws_tcp reason=usb_or_loopback host=$host:$port")
+            }
             true
         } catch (t: Throwable) {
             Log.w(TAG, "Native display WS connect failed: ${t.message}")
@@ -433,6 +436,8 @@ class NativeDisplayWsClient(
 
     private fun handleControlTextForUdp(text: String) {
         if (!text.contains("display_udp_offer") &&
+            !text.contains("display_udp_active") &&
+            !text.contains("display_udp_fallback") &&
             !text.contains("display_paused") &&
             !text.contains("display_resumed")
         ) {
@@ -443,10 +448,16 @@ class NativeDisplayWsClient(
             when (json.optString("type")) {
                 "display_udp_offer" -> {
                     val host = connectedHost
-                    if (!udpEligible || host.isNullOrEmpty() || !running.get()) return
+                    if (!udpEligible || host.isNullOrEmpty() || !running.get()) {
+                        Log.i(TAG, "videoTransport=ws_tcp reason=usb_or_loopback")
+                        return
+                    }
                     val udpPort = json.optInt("udpPort", 0)
                     val sessionToken = json.optLong("sessionToken", -1L)
-                    if (udpPort !in 1..65535 || sessionToken <= 0L) return
+                    if (udpPort !in 1..65535 || sessionToken <= 0L) {
+                        Log.i(TAG, "videoTransport=ws_tcp reason=udp_offer_disabled")
+                        return
+                    }
 
                     stopUdpReceiver()
                     var receiverRef: UdpFecVideoReceiver? = null
@@ -455,11 +466,17 @@ class NativeDisplayWsClient(
                         udpPort = udpPort,
                         sessionToken = sessionToken,
                         onFrame = onH264Frame,
-                        onFallbackTcp = { _ ->
+                        onFallbackTcp = { rawReason ->
                             if (udpReceiver === receiverRef) {
                                 udpReceiver = null
                             }
-                            sendText("""{"type":"udp_fallback_tcp"}""")
+                            val mappedReason = if (rawReason.startsWith("hello_timeout") || rawReason.startsWith("udp_silence")) {
+                                "udp_timeout"
+                            } else {
+                                "udp_fallback_tcp"
+                            }
+                            Log.i(TAG, "videoTransport=ws_tcp reason=$mappedReason detail=$rawReason")
+                            sendText("""{"type":"udp_fallback_tcp","reason":"$mappedReason"}""")
                         },
                         onRequestIdr = {
                             sendText("""{"type":"request_idr"}""")
@@ -468,6 +485,14 @@ class NativeDisplayWsClient(
                     receiverRef = receiver
                     udpReceiver = receiver
                     receiver.start()
+                }
+                "display_udp_active" -> {
+                    val port = json.optInt("udpPort", 0)
+                    Log.i(TAG, "videoTransport=udp_fec port=$port")
+                }
+                "display_udp_fallback" -> {
+                    val reason = json.optString("reason", "udp_fallback_tcp")
+                    Log.i(TAG, "videoTransport=ws_tcp reason=$reason")
                 }
                 "display_paused" -> {
                     udpReceiver?.setPaused(true)

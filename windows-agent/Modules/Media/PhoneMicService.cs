@@ -65,13 +65,15 @@ public sealed class WindowsCaptureDeviceSwitcher : IPhoneMicCaptureSwitch
                 using (dev)
                 {
                     var name = dev.FriendlyName ?? string.Empty;
+                    if (!PhoneMicService.IsVirtualCableDeviceName(name)) continue;
                     if (name.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase))
                     {
                         return new CaptureDeviceEndpoint(dev.ID, name);
                     }
                     if (fallbackVb is null &&
                         (name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
-                         name.Contains("Virtual Cable", StringComparison.OrdinalIgnoreCase)))
+                         name.Contains("Virtual Cable", StringComparison.OrdinalIgnoreCase) ||
+                         name.Contains("Virtual Audio Cable", StringComparison.OrdinalIgnoreCase)))
                     {
                         fallbackVb = new CaptureDeviceEndpoint(dev.ID, name);
                     }
@@ -123,19 +125,23 @@ public sealed record PhoneMicStatus(
     string? StatusMessage = null);
 
 /// <summary>
-/// Receives low-latency PCM16 16kHz mono microphone audio from Android ("Phone-as-Mic").
-/// Primary routing writes STRICTLY to a detected Virtual Cable (`CABLE Input` / VB-Audio)
-/// and automatically switches Windows' default recording microphone to `CABLE Output` while
-/// streaming (saving the previous default mic, e.g. Realtek, and restoring it cleanly on Stop).
-/// An independent opt-in LoopbackEnabled toggle (default OFF) uses a separate low-latency direct
-/// NAudio WaveOutEvent (DeviceNumber = -1, DesiredLatency = 45ms) for clean mic-check / intercom.
+/// Receives low-latency PCM16 mono microphone audio (default 48kHz native Windows mixer rate,
+/// backward-compatible with legacy 16kHz clients) from Android ("Phone-as-Mic").
+/// Primary routing writes STRICTLY to a detected virtual cable sink and automatically switches
+/// Windows' default recording microphone while streaming (restoring the previous mic cleanly on Stop).
+/// An independent opt-in LoopbackEnabled toggle (default OFF) uses a separate NAudio WaveOutEvent
+/// (DeviceNumber = -1, DesiredLatency = 100ms) with smooth ring-buffer trimming (zero abrupt ClearBuffer pops).
 /// </summary>
 public sealed class PhoneMicService : IDisposable
 {
-    public const int TargetSampleRate = 16000;
+    public const int TargetSampleRate = 48000;
     public const int TargetChannels = 1;
-    public const int LoopbackDesiredLatencyMs = 45;
-    public const int PrimaryDesiredLatencyMs = 60;
+    public const int LoopbackDesiredLatencyMs = 100;
+    public const int PrimaryDesiredLatencyMs = 120;
+    public const int PrimaryMaxBufferedMs = 260;
+    public const int PrimaryTargetBufferedMs = 140;
+    public const int LoopbackMaxBufferedMs = 220;
+    public const int LoopbackTargetBufferedMs = 110;
 
     private readonly object _gate = new();
     private readonly IPhoneMicCaptureSwitch? _captureSwitch;
@@ -145,6 +151,7 @@ public sealed class PhoneMicService : IDisposable
     private WaveOutEvent? _loopbackWaveOut;
     private BufferedWaveProvider? _loopbackBuffer;
     private int _selectedDeviceNumber = -1;
+    private int _activeSampleRate = TargetSampleRate;
     private bool _streaming;
     private bool _loopbackEnabled;
     private bool _autoSwitchedDefaultMic;
@@ -170,19 +177,80 @@ public sealed class PhoneMicService : IDisposable
         }
     }
 
+    public static int NormalizeSampleRate(int sampleRate)
+    {
+        if (sampleRate <= 0) return TargetSampleRate;
+        return Math.Clamp(sampleRate, 8000, 48000);
+    }
+
     public static bool IsVirtualCableDeviceName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
+
+        // Strictly reject GPU/VR/game-streaming/mixer virtual audio devices that are not a virtual mic cable.
+        if (name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("Steam", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("Oculus", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("Meta", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("Voicemeeter", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         return name.Contains("CABLE Input", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) ||
-               name.Contains("Virtual", StringComparison.OrdinalIgnoreCase);
+               name.Contains("Virtual Audio Cable", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("Virtual Cable", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsCableOutputCaptureName(string? name)
     {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        return name.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase) ||
+        if (!IsVirtualCableDeviceName(name)) return false;
+        return name!.Contains("CABLE Output", StringComparison.OrdinalIgnoreCase) ||
                name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Smoothly trims only the excess oldest PCM16 frames from [buf] when buffered bytes exceed
+    /// [maxBufferedBytes], keeping ~[targetBufferedBytes] intact and strictly 2-byte PCM16 aligned.
+    /// Never wipes the buffer to 0, preventing sudden silence drops and static pops.
+    /// </summary>
+    public static int TrimBufferSmoothly(
+        BufferedWaveProvider buf,
+        int maxBufferedBytes,
+        int targetBufferedBytes)
+    {
+        if (buf is null || maxBufferedBytes <= 0) return 0;
+
+        int buffered = buf.BufferedBytes;
+        if (buffered <= maxBufferedBytes) return 0;
+
+        int blockAlign = Math.Max(2, buf.WaveFormat.BlockAlign);
+        int maxTarget = Math.Max(blockAlign, maxBufferedBytes - blockAlign);
+        int clampedTarget = Math.Clamp(targetBufferedBytes, blockAlign, maxTarget);
+        clampedTarget -= clampedTarget % blockAlign;
+        if (clampedTarget < blockAlign) clampedTarget = blockAlign;
+
+        int excess = buffered - clampedTarget;
+        excess -= excess % blockAlign;
+        if (excess <= 0) return 0;
+
+        var discard = new byte[Math.Min(excess, 4096)];
+        int totalDiscarded = 0;
+        while (totalDiscarded < excess)
+        {
+            int remaining = excess - totalDiscarded;
+            int toRead = Math.Min(discard.Length, remaining);
+            toRead -= toRead % blockAlign;
+            if (toRead <= 0) break;
+
+            int read = buf.Read(discard, 0, toRead);
+            if (read <= 0) break;
+            totalDiscarded += read;
+        }
+
+        return totalDiscarded;
     }
 
     public static IReadOnlyList<PhoneMicDeviceInfo> ListOutputDevices()
@@ -256,7 +324,7 @@ public sealed class PhoneMicService : IDisposable
 
             return new PhoneMicStatus(
                 Streaming: _streaming,
-                SampleRate: TargetSampleRate,
+                SampleRate: _streaming ? _activeSampleRate : TargetSampleRate,
                 Channels: TargetChannels,
                 SelectedDeviceNumber: effectiveDeviceNumber,
                 SelectedDeviceName: effectiveName,
@@ -314,16 +382,19 @@ public sealed class PhoneMicService : IDisposable
         return GetStatus();
     }
 
-    public PhoneMicStatus Start()
+    public PhoneMicStatus Start(int sampleRate = TargetSampleRate)
     {
         var devices = _outputDeviceLister();
         var currentDefaultCap = _captureSwitch?.GetDefaultCaptureDevice();
         var cableOut = _captureSwitch?.FindCableOutputCaptureDevice();
         string? switchTargetId = null;
+        int effectiveSampleRate = NormalizeSampleRate(sampleRate);
 
         lock (_gate)
         {
             if (_disposed) return GetStatus();
+            bool rateChanged = _activeSampleRate != effectiveSampleRate;
+            _activeSampleRate = effectiveSampleRate;
             _streaming = true;
 
             // Auto-pick virtual cable (`CABLE Input`) if one became available since startup
@@ -331,6 +402,12 @@ public sealed class PhoneMicService : IDisposable
             {
                 var vb = devices.FirstOrDefault(d => d.IsVirtualCable);
                 _selectedDeviceNumber = vb?.DeviceNumber ?? -1;
+            }
+
+            if (rateChanged)
+            {
+                StopPrimaryLocked();
+                StopLoopbackLocked();
             }
 
             StartPrimaryLocked(devices);
@@ -419,15 +496,16 @@ public sealed class PhoneMicService : IDisposable
 
     public void FeedPcm16(byte[] pcmBytes, int count)
     {
-        if (count <= 0) return;
+        int alignedCount = count - (count % 2);
+        if (alignedCount <= 0) return;
 
         // Compute normalized RMS/peak level from incoming PCM16 mono samples for Live Mic Diagnostic
         double peak = 0.0;
-        int samples = count / 2;
+        int samples = alignedCount / 2;
         if (samples > 0)
         {
             double sumSq = 0.0;
-            for (int i = 0; i + 1 < count; i += 2)
+            for (int i = 0; i + 1 < alignedCount; i += 2)
             {
                 short s = (short)(pcmBytes[i] | (pcmBytes[i + 1] << 8));
                 double norm = s / 32768.0;
@@ -442,22 +520,24 @@ public sealed class PhoneMicService : IDisposable
             _lastInputPeakLevel = peak;
             _lastInputPeakAtUtc = DateTimeOffset.UtcNow;
 
+            int bytesPerMs = Math.Max(2, (_activeSampleRate * TargetChannels * 2) / 1000);
+
             if (_primaryBuffer is not null)
             {
-                if (_primaryBuffer.BufferedDuration.TotalMilliseconds > 180)
-                {
-                    _primaryBuffer.ClearBuffer();
-                }
-                _primaryBuffer.AddSamples(pcmBytes, 0, count);
+                TrimBufferSmoothly(
+                    _primaryBuffer,
+                    maxBufferedBytes: PrimaryMaxBufferedMs * bytesPerMs,
+                    targetBufferedBytes: PrimaryTargetBufferedMs * bytesPerMs);
+                _primaryBuffer.AddSamples(pcmBytes, 0, alignedCount);
             }
 
             if (_loopbackEnabled && _loopbackBuffer is not null)
             {
-                if (_loopbackBuffer.BufferedDuration.TotalMilliseconds > 120)
-                {
-                    _loopbackBuffer.ClearBuffer();
-                }
-                _loopbackBuffer.AddSamples(pcmBytes, 0, count);
+                TrimBufferSmoothly(
+                    _loopbackBuffer,
+                    maxBufferedBytes: LoopbackMaxBufferedMs * bytesPerMs,
+                    targetBufferedBytes: LoopbackTargetBufferedMs * bytesPerMs);
+                _loopbackBuffer.AddSamples(pcmBytes, 0, alignedCount);
             }
         }
     }
@@ -468,6 +548,7 @@ public sealed class PhoneMicService : IDisposable
         lock (_gate)
         {
             _streaming = false;
+            _activeSampleRate = TargetSampleRate;
             StopPrimaryLocked();
             StopLoopbackLocked();
 
@@ -498,11 +579,11 @@ public sealed class PhoneMicService : IDisposable
 
         try
         {
-            var format = new WaveFormat(TargetSampleRate, 16, TargetChannels);
+            var format = new WaveFormat(_activeSampleRate, 16, TargetChannels);
             _primaryBuffer = new BufferedWaveProvider(format)
             {
                 DiscardOnBufferOverflow = true,
-                BufferDuration = TimeSpan.FromMilliseconds(400)
+                BufferDuration = TimeSpan.FromMilliseconds(500)
             };
             _primaryWaveOut = new WaveOutEvent
             {
@@ -523,11 +604,11 @@ public sealed class PhoneMicService : IDisposable
         if (_loopbackWaveOut is not null) return;
         try
         {
-            var format = new WaveFormat(TargetSampleRate, 16, TargetChannels);
+            var format = new WaveFormat(_activeSampleRate, 16, TargetChannels);
             _loopbackBuffer = new BufferedWaveProvider(format)
             {
                 DiscardOnBufferOverflow = true,
-                BufferDuration = TimeSpan.FromMilliseconds(300)
+                BufferDuration = TimeSpan.FromMilliseconds(450)
             };
             _loopbackWaveOut = new WaveOutEvent
             {

@@ -71,6 +71,20 @@ class AudioRoutingController extends ChangeNotifier {
   bool get isBusy => _busy;
   String? get lastError => _lastError;
   String get activeEncoding => _activeEncoding;
+  String get activeTransport =>
+      connectionManager.status.mode == TransportMode.usb ? 'usb' : 'lan';
+
+  static String buildAudioWsPath({
+    required AudioRoutingMode mode,
+    required bool requestOpus,
+    required String transport,
+  }) {
+    final normalizedTransport =
+        transport.trim().toLowerCase() == 'usb' ? 'usb' : 'lan';
+    return requestOpus
+        ? '/ws/audio?mode=${mode.wireValue}&codec=opus&bitrate=96&transport=$normalizedTransport'
+        : '/ws/audio?mode=${mode.wireValue}&transport=$normalizedTransport';
+  }
 
   void _onConnectionChanged() {
     if (!connectionManager.status.isOnline && (_mode != AudioRoutingMode.pc || _ws != null || _audioTrackActive)) {
@@ -167,9 +181,12 @@ class AudioRoutingController extends ChangeNotifier {
     required AudioRoutingMode nextMode,
     required bool requestOpus,
   }) async {
-    final pathAndQuery = requestOpus
-        ? '/ws/audio?mode=${nextMode.wireValue}&codec=opus&bitrate=96'
-        : '/ws/audio?mode=${nextMode.wireValue}';
+    final transport = activeTransport;
+    final pathAndQuery = buildAudioWsPath(
+      mode: nextMode,
+      requestOpus: requestOpus,
+      transport: transport,
+    );
 
     final ws = await connectionManager.apiClient.connectSignedSocket(
       baseUrl: baseUrl,
@@ -183,6 +200,7 @@ class AudioRoutingController extends ChangeNotifier {
       creds: creds,
       nextMode: nextMode,
       requestOpus: requestOpus,
+      transport: transport,
     );
   }
 
@@ -197,8 +215,10 @@ class AudioRoutingController extends ChangeNotifier {
     required PairedHostCredentials? creds,
     required AudioRoutingMode nextMode,
     required bool requestOpus,
+    String? transport,
   }) {
     final myGen = ++_socketGen;
+    final effectiveTransport = transport ?? activeTransport;
     _ws = ws;
     _mode = nextMode;
     _isStreaming = true;
@@ -247,6 +267,7 @@ class AudioRoutingController extends ChangeNotifier {
                       sampleRate: sr,
                       channels: ch,
                       encoding: enc,
+                      transport: effectiveTransport,
                     );
                   } finally {
                     if (myGen == _socketGen) {
@@ -310,6 +331,7 @@ class AudioRoutingController extends ChangeNotifier {
     Stream<dynamic> stream, {
     AudioRoutingMode mode = AudioRoutingMode.phone,
     bool requestOpus = true,
+    String? transportOverride,
   }) {
     _attachAudioStream(
       stream: stream,
@@ -318,6 +340,7 @@ class AudioRoutingController extends ChangeNotifier {
       creds: null,
       nextMode: mode,
       requestOpus: requestOpus,
+      transport: transportOverride,
     );
   }
 

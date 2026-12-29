@@ -31,9 +31,18 @@ class PcmAudioPlayer(
     private val useTransientAudioFocus: Boolean = false,
 ) {
     companion object {
-        // Ultra-tight PC audio queue: 6 chunks (~60-100ms max) with drop-oldest prevents
-        // hundreds of ms of audio drift behind video during ADB Turbo 60fps.
+        // Ultra-tight PC audio queue for USB: 6 chunks (~40-60ms max) with drop-oldest prevents
+        // audio drift behind video during ADB Turbo 60fps.
         const val PC_AUDIO_QUEUE_CAPACITY = 6
+        const val PC_AUDIO_QUEUE_CAPACITY_USB = 6
+        // Wi-Fi / LAN adaptive jitter cushion: 18 chunks (~140ms+ cushion) eliminates choppy drop-outs.
+        const val PC_AUDIO_QUEUE_CAPACITY_LAN = 18
+        private const val PC_AUDIO_USB_BUFFER_MS = 40
+        private const val PC_AUDIO_LAN_BUFFER_MS = 140
+        private const val PC_AUDIO_LAN_PREBUFFER_CHUNKS = 3
+        private const val PC_AUDIO_LAN_PREBUFFER_WAIT_MS = 25L
+        private const val PC_AUDIO_LAN_PREBUFFER_MAX_NS = 65_000_000L
+        private const val PC_AUDIO_LAN_UNDERRUN_IDLE_MS = 140L
         private const val SPEECH_SAMPLE_RATE = 24000
         private const val SPEECH_BYTES_PER_SAMPLE = 2
         private const val SPEECH_BUFFER_MS = 240
@@ -61,6 +70,8 @@ class PcmAudioPlayer(
     private var currentVolume: Float = 1.0f
     @Volatile
     private var isSpeechMode: Boolean = false
+    @Volatile
+    private var isLanTransport: Boolean = true
     @Volatile
     private var allowDrop: Boolean = true
     @Volatile
@@ -227,6 +238,7 @@ class PcmAudioPlayer(
         channels: Int = 2,
         speechMode: Boolean = false,
         encoding: String = "pcm16",
+        transport: String = "lan",
     ): Boolean {
         stop()
 
@@ -236,10 +248,12 @@ class PcmAudioPlayer(
             sampleRate.coerceIn(8000, 96000)
         }
         val effectiveChannels = if (speechMode) 1 else (if (channels <= 1) 1 else 2)
+        val isUsb = transport.trim().equals("usb", ignoreCase = true)
         val wantOpus = !speechMode && encoding.trim().equals("opus", ignoreCase = true)
         if (wantOpus) {
             val dec = OpusAudioDecoder()
             if (!dec.start(effectiveRate, effectiveChannels)) {
+                dec.stop()
                 return false
             }
             opusDecoder = dec
@@ -258,7 +272,10 @@ class PcmAudioPlayer(
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        if (minBuf <= 0) return false
+        if (minBuf <= 0) {
+            stop()
+            return false
+        }
 
         val bytesPerFrame = effectiveChannels * SPEECH_BYTES_PER_SAMPLE
         frameBytes = bytesPerFrame
@@ -267,9 +284,14 @@ class PcmAudioPlayer(
             val raw = maxOf(minBuf * 2, target240ms)
             // Ensure buffer size is a multiple of frame size (even for mono PCM16)
             ((raw + bytesPerFrame - 1) / bytesPerFrame) * bytesPerFrame
+        } else if (isUsb) {
+            val target40ms = (effectiveRate * bytesPerFrame * PC_AUDIO_USB_BUFFER_MS) / 1000
+            val raw = maxOf(minBuf, target40ms)
+            ((raw + bytesPerFrame - 1) / bytesPerFrame) * bytesPerFrame
         } else {
-            val target40ms = (effectiveRate * bytesPerFrame * 40) / 1000
-            maxOf(minBuf, target40ms)
+            val target140ms = (effectiveRate * bytesPerFrame * PC_AUDIO_LAN_BUFFER_MS) / 1000
+            val raw = maxOf(minBuf * 2, target140ms)
+            ((raw + bytesPerFrame - 1) / bytesPerFrame) * bytesPerFrame
         }
 
         val attrs = if (speechMode) {
@@ -293,7 +315,7 @@ class PcmAudioPlayer(
             .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
 
-        if (!speechMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (!speechMode && isUsb && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         }
 
@@ -308,12 +330,14 @@ class PcmAudioPlayer(
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
             } catch (_: Exception) {
+                stop()
                 return false
             }
         }
 
         if (track.state != AudioTrack.STATE_INITIALIZED) {
             try { track.release() } catch (_: Exception) {}
+            stop()
             return false
         }
 
@@ -324,18 +348,21 @@ class PcmAudioPlayer(
             currentVolume = 1.0f
         }
         isSpeechMode = speechMode
+        isLanTransport = !isUsb
         allowDrop = !speechMode
         val activeQueue: BlockingQueue<ByteArray> = if (speechMode) {
             LinkedBlockingQueue()
+        } else if (isUsb) {
+            ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY_USB)
         } else {
-            ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY)
+            ArrayBlockingQueue(PC_AUDIO_QUEUE_CAPACITY_LAN)
         }
         queue = activeQueue
         audioTrack = track
         applyTrackVolume(track, currentVolume)
         running.set(true)
 
-        if (!speechMode) {
+        if (!speechMode && isUsb) {
             try {
                 track.play()
             } catch (_: Exception) {
@@ -344,12 +371,13 @@ class PcmAudioPlayer(
             }
         }
 
+        val useLanPrebuffer = !speechMode && !isUsb
         val thread = Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
             if (speechMode) {
                 runSpeechPlaybackLoop(activeQueue)
             } else {
-                runMusicPlaybackLoop(activeQueue)
+                runMusicPlaybackLoop(activeQueue, useLanPrebuffer)
             }
         }, if (speechMode) "CoreDeck-NaraSpeechTrack" else "CoreDeck-AudioTrack")
         thread.isDaemon = true
@@ -358,17 +386,125 @@ class PcmAudioPlayer(
         return true
     }
 
-    private fun runMusicPlaybackLoop(activeQueue: BlockingQueue<ByteArray>) {
-        while (running.get()) {
-            val chunk = try {
-                activeQueue.take()
-            } catch (_: InterruptedException) {
-                break
+    private fun runMusicPlaybackLoop(
+        activeQueue: BlockingQueue<ByteArray>,
+        useLanPrebuffer: Boolean,
+    ) {
+        if (!useLanPrebuffer) {
+            while (running.get()) {
+                val chunk = try {
+                    activeQueue.take()
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running.get() || chunk.isEmpty()) break
+                val t = audioTrack ?: break
+                val gen = flushGeneration.get()
+                if (!writeFully(t, chunk, gen)) {
+                    if (flushGeneration.get() != gen) continue
+                    break
+                }
             }
-            if (!running.get() || chunk.isEmpty()) break
-            val t = audioTrack ?: break
-            val gen = flushGeneration.get()
-            if (!writeFully(t, chunk, gen)) break
+            return
+        }
+
+        // LAN / Wi-Fi adaptive jitter-cushion playback loop:
+        // gently pre-buffers 3 chunks (~60ms) on startup & after any underrun stall
+        // so Wi-Fi jitter bursts never cause choppy audio drop-outs.
+        var needsPrebuffer = true
+        while (running.get()) {
+            if (needsPrebuffer) {
+                val first = try {
+                    activeQueue.take()
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running.get()) break
+                if (first.isEmpty()) continue
+
+                val gen = flushGeneration.get()
+                val pending = ArrayList<ByteArray>(PC_AUDIO_LAN_PREBUFFER_CHUNKS + 1)
+                pending.add(first)
+                val deadlineNs = System.nanoTime() + PC_AUDIO_LAN_PREBUFFER_MAX_NS
+
+                while (running.get() &&
+                    flushGeneration.get() == gen &&
+                    pending.size < PC_AUDIO_LAN_PREBUFFER_CHUNKS
+                ) {
+                    val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+                    if (remainingMs <= 0L) break
+                    val next = try {
+                        activeQueue.poll(
+                            minOf(PC_AUDIO_LAN_PREBUFFER_WAIT_MS, remainingMs),
+                            TimeUnit.MILLISECONDS,
+                        )
+                    } catch (_: InterruptedException) {
+                        return
+                    } ?: break
+                    if (next.isNotEmpty()) {
+                        pending.add(next)
+                    }
+                }
+
+                if (!running.get()) break
+                if (flushGeneration.get() != gen) continue
+
+                val t = audioTrack ?: break
+                try {
+                    if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        t.play()
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+
+                var writeOk = true
+                for (buf in pending) {
+                    if (!running.get() || flushGeneration.get() != gen) {
+                        writeOk = false
+                        break
+                    }
+                    if (!writeFully(t, buf, gen)) {
+                        if (flushGeneration.get() != gen) {
+                            writeOk = false
+                            break
+                        }
+                        return
+                    }
+                }
+                if (writeOk && flushGeneration.get() == gen) {
+                    needsPrebuffer = false
+                }
+            } else {
+                val gen = flushGeneration.get()
+                val chunk = try {
+                    activeQueue.poll(PC_AUDIO_LAN_UNDERRUN_IDLE_MS, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running.get()) break
+                if (flushGeneration.get() != gen) {
+                    needsPrebuffer = true
+                    continue
+                }
+                if (chunk == null) {
+                    // Wi-Fi hiccup / silence gap: re-arm gentle pre-buffer cushion for clean recovery
+                    needsPrebuffer = true
+                    continue
+                }
+                if (chunk.isEmpty()) continue
+                val t = audioTrack ?: break
+                if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    try { t.play() } catch (_: Exception) { break }
+                }
+                if (!writeFully(t, chunk, gen)) {
+                    if (flushGeneration.get() != gen) {
+                        needsPrebuffer = true
+                        continue
+                    }
+                    break
+                }
+            }
         }
     }
 
@@ -589,7 +725,7 @@ class PcmAudioPlayer(
             try {
                 track.pause()
                 track.flush()
-                if (running.get() && !isSpeechMode) {
+                if (running.get() && !isSpeechMode && !isLanTransport) {
                     track.play()
                 }
             } catch (_: Exception) {}

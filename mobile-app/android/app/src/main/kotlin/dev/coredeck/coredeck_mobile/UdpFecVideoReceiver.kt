@@ -51,7 +51,7 @@ class UdpFecVideoReceiver(
         private const val HELLO_PUNCH_INTERVAL_MS = 40L
         private const val HELLO_TIMEOUT_MS = 1500L
         private const val SILENCE_TIMEOUT_MS = 3500L
-        private const val REORDER_GRACE_MS = 35L
+        private const val REORDER_GRACE_MS = 16L
         private const val IDR_REQUEST_COOLDOWN_MS = 500L
         private const val FRAME_WINDOW_SIZE = 6
     }
@@ -129,7 +129,7 @@ class UdpFecVideoReceiver(
         running.set(false)
         closeSocketQuietly()
         if (fallbackNotified.compareAndSet(false, true)) {
-            Log.w(TAG, "UDP video falling back to TCP ($reason)")
+            Log.w(TAG, "videoTransport=ws_tcp reason=$reason (UDP video falling back to TCP)")
             try {
                 onFallbackTcp(reason)
             } catch (_: Throwable) {}
@@ -187,7 +187,7 @@ class UdpFecVideoReceiver(
                     if (handleDatagram(rxBuf, len, currentMs)) {
                         if (!receivedAnyPacket) {
                             receivedAnyPacket = true
-                            Log.i(TAG, "UDP+XOR FEC video stream active from $host:$udpPort")
+                            Log.i(TAG, "videoTransport=udp_fec port=$udpPort host=$host (UDP+XOR FEC active)")
                         }
                         lastPacketMs = currentMs
                     }

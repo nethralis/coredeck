@@ -8,10 +8,19 @@ import 'connection_manager.dart';
 import 'hmac_signer.dart';
 import 'native_media_bridge.dart';
 
-/// Streams Android microphone audio (16 kHz mono PCM16) over an authenticated
-/// WebSocket (`/ws/mic/ingest`) to the Windows Agent ("Phone-as-Mic"), with
-/// live PC speaker loopback toggle synced across WS and REST.
+/// Streams Android microphone audio (48 kHz mono PCM16) over an authenticated
+/// WebSocket (`/ws/mic/ingest?sampleRate=48000`) to the Windows Agent ("Phone-as-Mic"),
+/// with live PC speaker loopback toggle synced across WS and REST.
 class PhoneMicController extends ChangeNotifier {
+  static const int phoneMicSampleRate = 48000;
+  static const String loopbackFeedbackWarning =
+      'Jauhkan mic HP dari speaker laptop agar tidak feedback/gema.';
+
+  static String buildMicIngestPath(int sampleRate) {
+    final safeRate = sampleRate >= 8000 ? sampleRate : phoneMicSampleRate;
+    return '/ws/mic/ingest?sampleRate=$safeRate';
+  }
+
   final ConnectionManager connectionManager;
   final ValueChanged<bool>? onActiveChanged;
 
@@ -59,6 +68,13 @@ class PhoneMicController extends ChangeNotifier {
   bool get loopbackEnabled => _loopbackEnabled;
   bool get isLoopbackBusy => _loopbackBusy;
   String? get error => _error;
+
+  @visibleForTesting
+  void setLoopbackStateForTesting(bool enabled) {
+    if (_loopbackEnabled == enabled) return;
+    _loopbackEnabled = enabled;
+    notifyListeners();
+  }
 
   void _onConnectionChanged() {
     final online = connectionManager.status.isOnline;
@@ -271,7 +287,38 @@ class PhoneMicController extends ChangeNotifier {
     onActiveChanged?.call(true);
 
     try {
-      const path = '/ws/mic/ingest';
+      NativeMediaBridge.setMicCallbacks(
+        onPcmChunk: (bytes) {
+          final s = _socket;
+          if (_active && s != null && s.readyState == WebSocket.open) {
+            try {
+              s.add(bytes);
+            } catch (_) {}
+          }
+        },
+        onLevel: (lvl) {
+          if ((lvl - _level).abs() > 0.04) {
+            _level = lvl;
+            notifyListeners();
+          }
+        },
+      );
+
+      final started = await NativeMediaBridge.startPhoneMicCapture(
+        sampleRate: phoneMicSampleRate,
+      );
+      if (!started) {
+        _error = 'Izin mikrofon diperlukan. Beri izin lalu tap lagi.';
+        await stop(clearError: false);
+        return false;
+      }
+
+      // Query the actual AudioRecord rate (48kHz or safe 16kHz hardware fallback)
+      // BEFORE opening /ws/mic/ingest so Windows PhoneMicService matches it 1:1.
+      final actualRate = await NativeMediaBridge.getPhoneMicSampleRate(
+        fallback: phoneMicSampleRate,
+      );
+      final path = buildMicIngestPath(actualRate);
       final wsUri = Uri.parse(baseUrl.replaceFirst('http://', 'ws://') + path);
       final headers = HmacSigner.buildAuthHeaders(
         clientId: creds.clientId,
@@ -339,30 +386,6 @@ class PhoneMicController extends ChangeNotifier {
           if (_active || _connecting) stop();
         },
       );
-
-      NativeMediaBridge.setMicCallbacks(
-        onPcmChunk: (bytes) {
-          final s = _socket;
-          if (_active && s != null && s.readyState == WebSocket.open) {
-            try {
-              s.add(bytes);
-            } catch (_) {}
-          }
-        },
-        onLevel: (lvl) {
-          if ((lvl - _level).abs() > 0.04) {
-            _level = lvl;
-            notifyListeners();
-          }
-        },
-      );
-
-      final started = await NativeMediaBridge.startPhoneMicCapture();
-      if (!started) {
-        _error = 'Izin mikrofon diperlukan. Beri izin lalu tap lagi.';
-        await stop(clearError: false);
-        return false;
-      }
 
       _active = true;
       _connecting = false;

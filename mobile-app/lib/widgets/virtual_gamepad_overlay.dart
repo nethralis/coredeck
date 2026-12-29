@@ -175,6 +175,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
   static const Duration _centerHoldDuration = Duration(milliseconds: 350);
   static const Duration _doubleTapWindow = Duration(milliseconds: 300);
   static const double _slideShoulderThresholdPx = 18.0;
+  static const double _slideShoulderReturnThresholdPx = 10.0;
   static const Color _rsAccentColor = Color(0xFF06B6D4);
 
   // Isolated ValueNotifiers (ZERO setState on 120Hz touch input!)
@@ -1019,15 +1020,16 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
   void _onSlideShoulderMove({
     required PointerMoveEvent event,
     required bool isLeft,
+    required VirtualControlConfig primaryCfg,
     required VirtualControlConfig secondaryCfg,
   }) {
     if (_disposed || !mounted) return;
     if (isLeft) {
-      if (event.pointer != _leftSlidePointerId || _leftSlideSwitched) return;
+      if (event.pointer != _leftSlidePointerId) return;
       final delta = event.position - _leftSlideOriginGlobal;
-      // Slide slightly downward or inward (rightward for top-left button)
-      if (delta.dy >= _slideShoulderThresholdPx ||
-          delta.dx >= _slideShoulderThresholdPx) {
+      // Continuous & bidirectional: downward (+dy) or inward (+dx for top-left button)
+      final slideExtent = math.max(delta.dy, delta.dx);
+      if (!_leftSlideSwitched && slideExtent >= _slideShoulderThresholdPx) {
         _leftSlideSwitched = true;
         if (_leftSlideActiveBinding != null) {
           _releaseBinding(_leftSlideActiveBinding!);
@@ -1038,13 +1040,25 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
         if (_settings.hapticEnabled) {
           HapticFeedback.lightImpact();
         }
+      } else if (_leftSlideSwitched &&
+          slideExtent <= _slideShoulderReturnThresholdPx) {
+        _leftSlideSwitched = false;
+        if (_leftSlideActiveBinding != null) {
+          _releaseBinding(_leftSlideActiveBinding!);
+        }
+        _leftSlideActiveBinding = primaryCfg.binding;
+        _pressBinding(primaryCfg.binding);
+        _leftSlideShoulderState.value = 1;
+        if (_settings.hapticEnabled) {
+          HapticFeedback.selectionClick();
+        }
       }
     } else {
-      if (event.pointer != _rightSlidePointerId || _rightSlideSwitched) return;
+      if (event.pointer != _rightSlidePointerId) return;
       final delta = event.position - _rightSlideOriginGlobal;
-      // Slide slightly downward or inward (leftward for top-right button)
-      if (delta.dy >= _slideShoulderThresholdPx ||
-          delta.dx <= -_slideShoulderThresholdPx) {
+      // Continuous & bidirectional: downward (+dy) or inward (-dx for top-right button)
+      final slideExtent = math.max(delta.dy, -delta.dx);
+      if (!_rightSlideSwitched && slideExtent >= _slideShoulderThresholdPx) {
         _rightSlideSwitched = true;
         if (_rightSlideActiveBinding != null) {
           _releaseBinding(_rightSlideActiveBinding!);
@@ -1054,6 +1068,18 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
         _rightSlideShoulderState.value = 2;
         if (_settings.hapticEnabled) {
           HapticFeedback.lightImpact();
+        }
+      } else if (_rightSlideSwitched &&
+          slideExtent <= _slideShoulderReturnThresholdPx) {
+        _rightSlideSwitched = false;
+        if (_rightSlideActiveBinding != null) {
+          _releaseBinding(_rightSlideActiveBinding!);
+        }
+        _rightSlideActiveBinding = primaryCfg.binding;
+        _pressBinding(primaryCfg.binding);
+        _rightSlideShoulderState.value = 1;
+        if (_settings.hapticEnabled) {
+          HapticFeedback.selectionClick();
         }
       }
     }
@@ -2159,6 +2185,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
             onPointerMove: (e) => _onSlideShoulderMove(
               event: e,
               isLeft: isLeft,
+              primaryCfg: primaryCfg,
               secondaryCfg: secondaryCfg,
             ),
             onPointerUp: (e) =>
@@ -2175,7 +2202,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
                     ? secondaryLabel
                     : (isPrimary
                         ? primaryLabel
-                        : '$primaryLabel / $secondaryLabel');
+                        : '$primaryLabel ⇄ $secondaryLabel');
 
                 return DecoratedBox(
                   decoration: BoxDecoration(

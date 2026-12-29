@@ -373,4 +373,199 @@ public sealed class Phase7V0220UdpBitrateTests
         var oversized480p30 = IntelQsvStreamRunner.ResolveEncodingProfile(30, 50000, "lan", false, targetWidth: 854);
         Assert.True(oversized480p30.BitrateKbps <= 4500);
     }
+
+    [Fact]
+    public void UdpVideoTransport_DefaultPort51821_ConcurrentFallbackTo51822_AndExplicitEphemeralBindZero()
+    {
+        Assert.Equal(51821, UdpVideoTransport.DefaultUdpPort);
+
+        using var primary = new UdpVideoTransport();
+        Assert.Equal(UdpVideoTransport.DefaultUdpPort, primary.LocalPort);
+        Assert.Equal(UdpVideoTransport.DefaultUdpPort, primary.RequestedPort);
+        Assert.False(primary.UsedPortFallback);
+
+        // Second concurrent instance must NOT throw SocketException — falls back cleanly to 51822!
+        using var secondary = new UdpVideoTransport();
+        Assert.Equal(UdpVideoTransport.DefaultUdpPort + 1, secondary.LocalPort);
+        Assert.True(secondary.UsedPortFallback);
+
+        // Explicit bindPort: 0 continues to bind an OS ephemeral port cleanly.
+        using var ephemeral = new UdpVideoTransport(bindPort: 0);
+        Assert.Equal(0, ephemeral.RequestedPort);
+        Assert.True(ephemeral.LocalPort > 0);
+        Assert.NotEqual(primary.LocalPort, ephemeral.LocalPort);
+        Assert.NotEqual(secondary.LocalPort, ephemeral.LocalPort);
+    }
+
+    [Fact]
+    public async Task UdpVideoTransport_BurstPacing_TriggersOnlyAbove8Shards_AndPreservesAllShardsInOrder()
+    {
+        Assert.Equal(8, UdpVideoTransport.BurstPacingThresholdShards);
+        Assert.Equal(6, UdpVideoTransport.BurstGroupSize);
+
+        // Small frames (<= 8 shards): unpaced single group, 0 pauses
+        foreach (var smallCount in new[] { 1, 4, 8 })
+        {
+            Assert.False(UdpVideoTransport.ShouldPaceBurst(smallCount));
+            var groups = UdpVideoTransport.PlanBurstGroups(smallCount);
+            Assert.Single(groups);
+            Assert.Equal((0, smallCount), groups[0]);
+        }
+
+        // Large multi-shard frames (> 8 shards): grouped into chunks of 6 preserving 100% contiguous order
+        foreach (var largeCount in new[] { 9, 12, 35, 61 })
+        {
+            Assert.True(UdpVideoTransport.ShouldPaceBurst(largeCount));
+            var groups = UdpVideoTransport.PlanBurstGroups(largeCount);
+            Assert.True(groups.Count >= 2);
+
+            int cursor = 0;
+            foreach (var (start, count) in groups)
+            {
+                Assert.Equal(cursor, start);
+                Assert.InRange(count, 1, UdpVideoTransport.BurstGroupSize);
+                cursor += count;
+            }
+            Assert.Equal(largeCount, cursor);
+        }
+
+        // End-to-end live loopback send of a large 47KB IDR (~35 data shards + 1 parity = 36 shards > 8)
+        const uint token = 0x51821001u;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var transport = new UdpVideoTransport(sessionTokenOverride: token, bindPort: 0, enableBurstPacing: true);
+        Assert.True(transport.EnableBurstPacing);
+
+        var activatedTcs = new TaskCompletionSource<IPEndPoint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        transport.ClientActivated += ep => activatedTcs.TrySetResult(ep);
+        transport.StartListening(cts.Token);
+
+        using var fakePhone = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        fakePhone.Client.ReceiveBufferSize = 512 * 1024;
+        var serverEp = new IPEndPoint(IPAddress.Loopback, transport.LocalPort);
+
+        await fakePhone.SendAsync(UdpVideoTransport.BuildHelloPacket(token), serverEp, cts.Token);
+        await activatedTcs.Task.WaitAsync(TimeSpan.FromSeconds(2), cts.Token);
+
+        var largeIdr = MakeDeterministicFrame(47_000, seed: 221);
+        int expectedDataShards = (largeIdr.Length + UdpVideoTransport.MaxShardPayload - 1) / UdpVideoTransport.MaxShardPayload;
+        int expectedTotalShards = expectedDataShards + 1;
+        Assert.True(expectedTotalShards > UdpVideoTransport.BurstPacingThresholdShards);
+
+        var receiveTask = Task.Run(async () =>
+        {
+            var rx = new List<byte[]>(expectedTotalShards);
+            for (int i = 0; i < expectedTotalShards; i++)
+            {
+                var pkt = await fakePhone.ReceiveAsync(cts.Token);
+                rx.Add(pkt.Buffer);
+            }
+            return rx;
+        }, cts.Token);
+
+        Assert.True(await transport.TrySendFrameAsync(largeIdr, isKeyFrame: true, cts.Token));
+        var receivedDgrams = await receiveTask.WaitAsync(TimeSpan.FromSeconds(3), cts.Token);
+        Assert.Equal(expectedTotalShards, receivedDgrams.Count);
+
+        // Verify 100% of shards arrived in exact order and reassemble byte-for-byte
+        var reassembler = new UdpVideoTransport.UdpFecReassembler(token);
+        byte[]? assembled = null;
+        for (int i = 0; i < receivedDgrams.Count; i++)
+        {
+            Assert.True(UdpVideoTransport.TryParseDatagramHeader(receivedDgrams[i], out var hdr));
+            Assert.Equal((byte)i, hdr.ShardIndex);
+            var maybeFrame = reassembler.FeedDatagram(receivedDgrams[i], out _);
+            if (maybeFrame is not null) assembled = maybeFrame;
+        }
+        Assert.NotNull(assembled);
+        Assert.Equal(largeIdr, assembled);
+    }
+
+    [Fact]
+    public void UdpVideoTransport_ExplicitTransportLogFormatting_AndFallbackEventReasons()
+    {
+        Assert.Equal(
+            "videoTransport=udp_fec port=51821",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportUdpFec, udpPort: 51821));
+
+        Assert.Equal(
+            "videoTransport=ws_tcp reason=usb_or_loopback",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportWsTcp, reason: UdpVideoTransport.ReasonUsbOrLoopback));
+
+        Assert.Equal(
+            "videoTransport=ws_tcp reason=udp_offer_disabled",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportWsTcp, reason: UdpVideoTransport.ReasonUdpOfferDisabled));
+
+        Assert.Equal(
+            "videoTransport=ws_tcp reason=udp_bind_failed",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportWsTcp, reason: UdpVideoTransport.ReasonUdpBindFailed));
+
+        Assert.Equal(
+            "videoTransport=ws_tcp reason=udp_timeout",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportWsTcp, reason: UdpVideoTransport.ReasonUdpTimeout));
+
+        Assert.Equal(
+            "videoTransport=ws_tcp reason=udp_fallback_tcp",
+            UdpVideoTransport.FormatTransportLogEntry(UdpVideoTransport.TransportWsTcp, reason: UdpVideoTransport.ReasonUdpFallbackTcp));
+
+        // Verify ResolveUdpNotOfferedReason helper
+        Assert.Equal(UdpVideoTransport.ReasonUsbOrLoopback,
+            UdpVideoTransport.ResolveUdpNotOfferedReason(wantH264: true, isUsbTransport: true, IPAddress.Parse("192.168.1.50")));
+        Assert.Equal(UdpVideoTransport.ReasonUsbOrLoopback,
+            UdpVideoTransport.ResolveUdpNotOfferedReason(wantH264: true, isUsbTransport: false, IPAddress.Loopback));
+        Assert.Equal(UdpVideoTransport.ReasonUsbOrLoopback,
+            UdpVideoTransport.ResolveUdpNotOfferedReason(wantH264: true, isUsbTransport: false, IPAddress.IPv6Loopback));
+        Assert.Equal(UdpVideoTransport.ReasonNonH264Codec,
+            UdpVideoTransport.ResolveUdpNotOfferedReason(wantH264: false, isUsbTransport: false, IPAddress.Parse("192.168.1.50")));
+
+        // Verify FallbackTriggered fires once with explicit reason and updates ActiveVideoTransport
+        using var transport = new UdpVideoTransport(bindPort: 0);
+        var reasons = new List<string>();
+        transport.FallbackTriggered += r => reasons.Add(r);
+
+        Assert.Equal(UdpVideoTransport.TransportWsTcp, transport.ActiveVideoTransport);
+        transport.FallbackToTcp(UdpVideoTransport.ReasonUdpTimeout);
+        transport.FallbackToTcp(UdpVideoTransport.ReasonUdpFallbackTcp); // Idempotent: second call ignored
+
+        Assert.Single(reasons);
+        Assert.Equal(UdpVideoTransport.ReasonUdpTimeout, reasons[0]);
+        Assert.Equal(UdpVideoTransport.ReasonUdpTimeout, transport.FallbackReason);
+    }
+
+    [Fact]
+    public async Task UdpVideoTransport_UdpTimeoutFallback_LatchesOnce_AndIgnoresLateUdphPackets()
+    {
+        const uint token = 0x51821999u;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var transport = new UdpVideoTransport(sessionTokenOverride: token, bindPort: 0);
+
+        var fallbackReasons = new List<string>();
+        int activatedCount = 0;
+        transport.FallbackTriggered += r => fallbackReasons.Add(r);
+        transport.ClientActivated += _ => Interlocked.Increment(ref activatedCount);
+        transport.StartListening(cts.Token);
+
+        // Simulate server-side 2.5s udp_timeout watchdog latching fallback before any UDPH arrives
+        Assert.True(transport.TryFallbackToTcpIfInactive(UdpVideoTransport.ReasonUdpTimeout));
+        // Second watchdog/client call must be idempotent (no duplicate event or notification)
+        Assert.False(transport.TryFallbackToTcpIfInactive(UdpVideoTransport.ReasonUdpTimeout));
+        transport.FallbackToTcp(UdpVideoTransport.ReasonUdpFallbackTcp);
+
+        Assert.Single(fallbackReasons);
+        Assert.Equal(UdpVideoTransport.ReasonUdpTimeout, fallbackReasons[0]);
+        Assert.True(transport.IsFallbackToTcp);
+        Assert.False(transport.IsActive);
+        Assert.Equal(UdpVideoTransport.TransportWsTcp, transport.ActiveVideoTransport);
+        Assert.Equal(UdpVideoTransport.ReasonUdpTimeout, transport.FallbackReason);
+
+        // Send a late/stray valid UDPH hello punch after timeout fallback latched -> MUST be ignored!
+        using var lateClient = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var serverEp = new IPEndPoint(IPAddress.Loopback, transport.LocalPort);
+        await lateClient.SendAsync(UdpVideoTransport.BuildHelloPacket(token), serverEp, cts.Token);
+        await Task.Delay(80, cts.Token);
+
+        Assert.False(transport.IsActive);
+        Assert.Equal(0, Volatile.Read(ref activatedCount));
+        Assert.Null(transport.RemoteEndPoint);
+        Assert.False(await transport.TrySendFrameAsync(MakeDeterministicFrame(1500, 1), isKeyFrame: true, cts.Token));
+    }
 }

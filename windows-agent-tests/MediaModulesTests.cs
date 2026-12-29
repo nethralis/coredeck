@@ -453,10 +453,12 @@ public sealed class MediaModulesTests
     [Fact]
     public void PhoneMicService_DefaultNoLoopback_AndIndependentLoopbackToggle()
     {
-        // Virtual cable detection strictly identifies virtual cables and rejects regular speakers
+        // Virtual cable detection strictly identifies virtual cables and rejects regular/GPU/Steam virtual devices
         Assert.True(PhoneMicService.IsVirtualCableDeviceName("CABLE Input (VB-Audio Virtual Cable)"));
         Assert.True(PhoneMicService.IsVirtualCableDeviceName("VB-Audio Hi-Fi Cable"));
-        Assert.True(PhoneMicService.IsVirtualCableDeviceName("Virtual Audio Device"));
+        Assert.True(PhoneMicService.IsVirtualCableDeviceName("Virtual Audio Cable"));
+        Assert.False(PhoneMicService.IsVirtualCableDeviceName("NVIDIA Virtual Audio Device (Wave Extensible) (WDM)"));
+        Assert.False(PhoneMicService.IsVirtualCableDeviceName("Steam Streaming Speakers"));
         Assert.False(PhoneMicService.IsVirtualCableDeviceName("Realtek(R) Audio Speakers"));
         Assert.False(PhoneMicService.IsVirtualCableDeviceName("Headphones (Bluetooth)"));
         Assert.False(PhoneMicService.IsVirtualCableDeviceName(null));

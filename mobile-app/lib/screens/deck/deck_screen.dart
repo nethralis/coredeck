@@ -513,6 +513,45 @@ class _DeckScreenState extends State<DeckScreen> {
                             await mic.setLoopback(enabled);
                           },
                   ),
+                  if (mic.loopbackEnabled) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const ValueKey('phone_mic_loopback_warning'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color.fromRGBO(18, 22, 32, 0.55),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.32),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(
+                              Icons.info_outline_rounded,
+                              size: 14,
+                              color: Color(0xFFF59E0B),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              PhoneMicController.loopbackFeedbackWarning,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                height: 1.35,
+                                color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -3632,7 +3671,11 @@ class _CustomizableBentoGrid extends StatelessWidget {
                     enabled: interactive && online,
                     onTap: () async {
                       HapticFeedback.selectionClick();
-                      await mic.setLoopback(!loopback);
+                      final next = !loopback;
+                      final ok = await mic.setLoopback(next);
+                      if (ok && next) {
+                        onShowSnack(PhoneMicController.loopbackFeedbackWarning);
+                      }
                     },
                     pressedScale: 0.95,
                     child: Container(
@@ -3737,7 +3780,11 @@ class _CustomizableBentoGrid extends StatelessWidget {
                   enabled: interactive && online,
                   onTap: () async {
                     HapticFeedback.selectionClick();
-                    await mic.setLoopback(!loopback);
+                    final next = !loopback;
+                    final ok = await mic.setLoopback(next);
+                    if (ok && next) {
+                      onShowSnack(PhoneMicController.loopbackFeedbackWarning);
+                    }
                   },
                   pressedScale: 0.94,
                   child: Container(

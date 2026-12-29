@@ -390,6 +390,7 @@ class NativeMediaBridge {
     int channels = 2,
     bool speechMode = false,
     String encoding = 'pcm16',
+    String transport = 'lan',
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('audioStart', {
@@ -397,6 +398,7 @@ class NativeMediaBridge {
         'channels': channels,
         'speechMode': speechMode,
         'encoding': encoding,
+        'transport': transport,
       });
       return ok == true;
     } catch (_) {
@@ -493,10 +495,12 @@ class NativeMediaBridge {
     _onMicVoiceMetrics = onVoiceMetrics;
   }
 
-  static Future<bool> startPhoneMicCapture() async {
+  static Future<bool> startPhoneMicCapture({int sampleRate = 16000}) async {
     _ensureHandler();
     try {
-      final ok = await _channel.invokeMethod<bool>('micStreamStart');
+      final ok = await _channel.invokeMethod<bool>('micStreamStart', {
+        'sampleRate': sampleRate,
+      });
       return ok == true;
     } catch (_) {
       return false;
@@ -507,6 +511,19 @@ class NativeMediaBridge {
     try {
       await _channel.invokeMethod<bool>('micStreamStop');
     } catch (_) {}
+  }
+
+  /// Queries the actual active capture sample rate negotiated by [PhoneMicStreamer]
+  /// (e.g. 48000 Hz or automatic 16000 Hz hardware fallback) so `/ws/mic/ingest?sampleRate=...`
+  /// always matches the real AudioRecord rate with zero pitch distortion.
+  static Future<int> getPhoneMicSampleRate({int fallback = 16000}) async {
+    try {
+      final rate = await _channel.invokeMethod<int>('micGetSampleRate');
+      if (rate != null && rate > 0) return rate;
+      return fallback;
+    } catch (_) {
+      return fallback;
+    }
   }
 
   /// Drains up to 400ms of recent 16kHz mono PCM16 audio buffered by [PhoneMicStreamer]
