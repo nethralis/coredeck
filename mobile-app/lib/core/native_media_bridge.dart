@@ -26,6 +26,7 @@ class NativeMediaBridge {
   static void Function(String sharedText)? _onSharedTextReceived;
   static void Function(Uint8List pcmBytes)? _onMicPcmChunk;
   static void Function(double level)? _onMicLevel;
+  static void Function(double rms, double zcr)? _onMicVoiceMetrics;
   static VoidCallback? _onOfflineWakeWordDetected;
   static bool _handlerRegistered = false;
 
@@ -56,6 +57,11 @@ class NativeMediaBridge {
         _onMicPcmChunk?.call(call.arguments as Uint8List);
       } else if (call.method == 'micLevel' && call.arguments is num) {
         _onMicLevel?.call((call.arguments as num).toDouble());
+      } else if (call.method == 'micVoiceMetrics' && call.arguments is Map) {
+        final m = call.arguments as Map;
+        final rms = (m['rms'] is num) ? (m['rms'] as num).toDouble() : 0.0;
+        final zcr = (m['zcr'] is num) ? (m['zcr'] as num).toDouble() : 0.08;
+        _onMicVoiceMetrics?.call(rms, zcr);
       } else if (call.method == 'offlineWakeWordDetected') {
         _onOfflineWakeWordDetected?.call();
       }
@@ -367,10 +373,12 @@ class NativeMediaBridge {
   static void setMicCallbacks({
     void Function(Uint8List pcmBytes)? onPcmChunk,
     void Function(double level)? onLevel,
+    void Function(double rms, double zcr)? onVoiceMetrics,
   }) {
     _ensureHandler();
     _onMicPcmChunk = onPcmChunk;
     _onMicLevel = onLevel;
+    _onMicVoiceMetrics = onVoiceMetrics;
   }
 
   static Future<bool> startPhoneMicCapture() async {

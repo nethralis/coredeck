@@ -338,6 +338,14 @@ class DisplayTouchMapper {
     return (scale: nextScale, pan: clampedPan);
   }
 
+  /// Smooths volatile Wi-Fi Ping RTT readings for display in the Monitor badge
+  /// using light Exponential Moving Average (raw Ping values still go to client_latency.log).
+  static double? smoothPingEma(double? prevEma, int? rawPingMs, {double alpha = 0.28}) {
+    if (rawPingMs == null || rawPingMs < 0) return prevEma;
+    if (prevEma == null) return rawPingMs.toDouble();
+    return prevEma * (1.0 - alpha) + rawPingMs * alpha;
+  }
+
   /// Formats Monitor Mode latency pill strings (`Ping Xms` & `Video Yms`) with ZERO bullet dot.
   static ({String pingText, String? videoText, String combinedText}) formatLatencyLabels({
     required int? pingMs,
@@ -548,6 +556,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   String _perfSummary = '';
   double? _lastDecodeMs;
   int _lastDecodeDrop = 0;
+  double? _emaPingMs;
+  int? _lastRawPingSample;
   bool _wifiLockHeld = false;
   int _rxBytesWindow = 0;
   DateTime _rxWindowStart = DateTime.now();
@@ -1266,9 +1276,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto' : '60',
       );
     }
+    // Wi-Fi/LAN Eco 30fps uses crisp lightweight 900p (1600x900) to minimize Wi-Fi jitter
+    // while keeping USB Turbo 60fps untouched at full 1080p!
     return (
       fps: 30,
-      maxWidth: 1280,
+      maxWidth: isUsb ? 1280 : 1600,
       quality: 74,
       bitrateKbps: isUsb ? 7500 : 5500,
       label: _fpsOverride == DisplayFpsOverride.auto ? 'Auto' : '30',
@@ -3999,7 +4011,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final accent = theme.colorScheme.primary;
     final profile = _resolveStreamProfile();
     final connStatus = widget.connectionManager.status;
-    final ms = connStatus.latencyMs;
+    final rawMs = connStatus.latencyMs;
+    if (rawMs != _lastRawPingSample) {
+      _lastRawPingSample = rawMs;
+      if (rawMs == null) {
+        _emaPingMs = null;
+      } else {
+        _emaPingMs = DisplayTouchMapper.smoothPingEma(_emaPingMs, rawMs);
+      }
+    }
+    final ms = _emaPingMs?.round() ?? rawMs;
     final latColor = ms != null ? StatusBadge.latencyColorFor(ms) : accent;
 
     return PopScope(
@@ -4364,105 +4385,57 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         maxWidth: compactStackedLat ? 84 : 162,
                                       ),
                                       child: Container(
-                                        padding: EdgeInsets.symmetric(
-                                          horizontal: compactStackedLat ? 6 : 8,
-                                          vertical: compactStackedLat ? 3.5 : 4,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 4,
                                         ),
                                         decoration: BoxDecoration(
                                           color: const Color(0xE60B0F14),
-                                          borderRadius: BorderRadius.circular(
-                                            compactStackedLat ? 10 : 999,
-                                          ),
+                                          borderRadius: BorderRadius.circular(10),
                                           border: Border.all(
                                             color: latColor.withValues(alpha: 0.42),
                                             width: 1,
                                           ),
                                         ),
-                                        child: compactStackedLat && videoLabel != null
-                                            ? Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Row(
-                                                    mainAxisSize: MainAxisSize.min,
-                                                    children: [
-                                                      Container(
-                                                        width: 5,
-                                                        height: 5,
-                                                        decoration: BoxDecoration(
-                                                          color: latColor,
-                                                          shape: BoxShape.circle,
-                                                        ),
-                                                      ),
-                                                      const SizedBox(width: 4),
-                                                      Flexible(
-                                                        child: Text(
-                                                          pingLabel,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: TextStyle(
-                                                            color: latColor,
-                                                            fontSize: 8.8,
-                                                            fontFamily: 'monospace',
-                                                            fontWeight: FontWeight.w600,
-                                                            letterSpacing: -0.25,
-                                                            fontFeatures: const [
-                                                              FontFeature.tabularFigures(),
-                                                            ],
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                  const SizedBox(height: 1.5),
-                                                  Text(
-                                                    videoLabel,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      color: Color(0xFF94A3B8),
-                                                      fontSize: 8.5,
-                                                      fontFamily: 'monospace',
-                                                      fontWeight: FontWeight.w600,
-                                                      letterSpacing: -0.25,
-                                                      fontFeatures: [
-                                                        FontFeature.tabularFigures(),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ],
-                                              )
-                                            : Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Container(
-                                                    width: 5.5,
-                                                    height: 5.5,
-                                                    decoration: BoxDecoration(
-                                                      color: latColor,
-                                                      shape: BoxShape.circle,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 4),
-                                                  Flexible(
-                                                    child: Text(
-                                                      latLabels.combinedText,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        color: latColor,
-                                                        fontSize: 9.2,
-                                                        fontFamily: 'monospace',
-                                                        fontWeight: FontWeight.w600,
-                                                        letterSpacing: -0.2,
-                                                        fontFeatures: const [
-                                                          FontFeature.tabularFigures(),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              pingLabel,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: latColor,
+                                                fontSize: 9.0,
+                                                fontFamily: 'monospace',
+                                                fontWeight: FontWeight.w600,
+                                                letterSpacing: -0.2,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
                                                 ],
                                               ),
+                                            ),
+                                            if (videoLabel != null) ...[
+                                              const SizedBox(height: 1.5),
+                                              Text(
+                                                videoLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Color(0xFF94A3B8),
+                                                  fontSize: 8.6,
+                                                  fontFamily: 'monospace',
+                                                  fontWeight: FontWeight.w600,
+                                                  letterSpacing: -0.2,
+                                                  fontFeatures: [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),

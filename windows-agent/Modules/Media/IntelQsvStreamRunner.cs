@@ -22,9 +22,52 @@ public static class IntelQsvStreamRunner
     private const int MaxRuntimeLogFileBytes = 256 * 1024;
     private const int MaxStderrBytesPerSession = 64 * 1024;
     private static readonly object RuntimeLogGate = new();
+    private static int _activeStreamPriorityRefs;
 
     public const string TransportLan = "lan";
     public const string TransportUsb = "usb";
+
+    internal static void AcquireStreamingPriority(Process? ffmpegProc)
+    {
+        try
+        {
+            if (ffmpegProc is not null && !ffmpegProc.HasExited)
+            {
+                ffmpegProc.PriorityClass = ProcessPriorityClass.AboveNormal;
+            }
+        }
+        catch { }
+
+        if (Interlocked.Increment(ref _activeStreamPriorityRefs) == 1)
+        {
+            try
+            {
+                using var self = Process.GetCurrentProcess();
+                if (self.PriorityClass == ProcessPriorityClass.Normal)
+                {
+                    self.PriorityClass = ProcessPriorityClass.AboveNormal;
+                }
+            }
+            catch { }
+        }
+    }
+
+    internal static void ReleaseStreamingPriority()
+    {
+        if (Interlocked.Decrement(ref _activeStreamPriorityRefs) <= 0)
+        {
+            Interlocked.Exchange(ref _activeStreamPriorityRefs, 0);
+            try
+            {
+                using var self = Process.GetCurrentProcess();
+                if (self.PriorityClass == ProcessPriorityClass.AboveNormal)
+                {
+                    self.PriorityClass = ProcessPriorityClass.Normal;
+                }
+            }
+            catch { }
+        }
+    }
 
     public static string NormalizeTransport(string? transport) =>
         string.Equals(transport?.Trim(), TransportUsb, StringComparison.OrdinalIgnoreCase)
@@ -51,12 +94,10 @@ public static class IntelQsvStreamRunner
     {
         var normTransport = NormalizeTransport(transport);
         var clampedFps = Math.Clamp(fps, 15, 60);
-        // Fast 0.5s IDR cadence (-g 15 @ 30fps, -g 30 @ 60fps) so packet drops recover in <=500ms
-        // instead of stalling 1-2 seconds waiting for the next keyframe.
-        var gop = clampedFps <= 35 ? 15 : 30;
 
         if (normTransport == TransportUsb)
         {
+            var gop = clampedFps <= 35 ? 15 : 30;
             var clampedBitrate = Math.Clamp(bitrateKbps, 2000, 20000);
             var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.15));
             // Ultra-thin VBV buffer (bitrateKbps / 2) for instant zero-queue flush over ADB/USB loopback.
@@ -75,18 +116,19 @@ public static class IntelQsvStreamRunner
         }
         else
         {
-            // LAN/Wi-Fi: thin VBV (bitrateKbps / 2, matching USB) + 4 hw frames for crisp low-latency Eco streaming.
+            // LAN/Wi-Fi Eco anti-flicker low-latency tuning:
+            // CBR-like smooth maxrate (1.08x), 0.75x VBV bufsize, -g 30 (no 0.5s IDR QP pulse), 4 hw frames.
             var maxLanBitrate = turboNvenc || clampedFps >= 45 ? 16000 : 12000;
             var clampedBitrate = Math.Clamp(bitrateKbps, 1500, maxLanBitrate);
-            var maxRate = Math.Max(clampedBitrate + 2000, (int)Math.Round(clampedBitrate * 1.25));
-            var bufSize = Math.Max(1000, clampedBitrate / 2);
+            var maxRate = Math.Max(clampedBitrate + 300, (int)Math.Round(clampedBitrate * 1.08));
+            var bufSize = Math.Max(1000, (int)Math.Round(clampedBitrate * 0.75));
             return new StreamEncodingProfile(
                 Transport: TransportLan,
                 Fps: clampedFps,
                 BitrateKbps: clampedBitrate,
                 MaxRateKbps: maxRate,
                 BufSizeKbps: bufSize,
-                Gop: gop,
+                Gop: 30,
                 QvbrQuality: ResolveQvbrQuality(clampedBitrate),
                 ExtraHwFrames: 4,
                 QsvPreset: "veryfast",
@@ -686,6 +728,7 @@ public static class IntelQsvStreamRunner
 
         int pid = 0;
         try { pid = proc.Id; } catch { }
+        AcquireStreamingPriority(proc);
 
         AppendFfmpegRuntimeLog(
             $"=== {DateTime.Now:yyyy-MM-dd HH:mm:ss} [START] pid={pid} ==={Environment.NewLine}" +
@@ -759,6 +802,7 @@ public static class IntelQsvStreamRunner
         }
         finally
         {
+            ReleaseStreamingPriority();
             try
             {
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);
@@ -859,6 +903,7 @@ public static class IntelQsvStreamRunner
         }
         finally
         {
+            ReleaseStreamingPriority();
             try
             {
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);

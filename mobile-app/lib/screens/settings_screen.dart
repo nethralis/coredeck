@@ -54,8 +54,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.20.0';
-  static const String _appBuildLabel = 'v0.20.0 (build 39)';
+  static const String _appVersion = '0.20.1';
+  static const String _appBuildLabel = 'v0.20.1 (build 40)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
   bool _exportingDebugLogs = false;
@@ -1109,6 +1109,43 @@ class _SettingsScreenState extends State<SettingsScreen>
                               accent: accent,
                               muted: muted,
                               onChanged: (v) => jarvis.setHandsFreeThresholdDb(v),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Auto Barge-In',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        'Potong suara Nara saat lo bicara (+14 dB, ≥400ms). Matikan di tempat ramai.',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          height: 1.32,
+                                          color: muted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Switch(
+                                  key: const ValueKey('settings_auto_barge_in_switch'),
+                                  value: jarvis.handsFreeAutoBargeInEnabled,
+                                  onChanged: (v) {
+                                    HapticFeedback.selectionClick();
+                                    jarvis.setHandsFreeAutoBargeInEnabled(v);
+                                  },
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 4),
                             Text(

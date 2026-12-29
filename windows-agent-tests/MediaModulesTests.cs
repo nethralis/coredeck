@@ -123,9 +123,10 @@ public sealed class MediaModulesTests
 
         var lanEco30 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 30, bitrateKbps: 5500, transport: "lan", turboNvenc: false);
         Assert.Equal("lan", lanEco30.Transport);
-        Assert.Equal(2750, lanEco30.BufSizeKbps); // thin bitrateKbps / 2 matching USB
+        Assert.Equal(4125, lanEco30.BufSizeKbps); // 0.75x anti-flicker VBV on LAN
+        Assert.Equal(5940, lanEco30.MaxRateKbps); // 1.08x CBR-like smooth maxrate
         Assert.Equal(4, lanEco30.ExtraHwFrames);
-        Assert.Equal(15, lanEco30.Gop);
+        Assert.Equal(30, lanEco30.Gop); // -g 30 anti-flicker on LAN Eco
 
         var usbTurbo60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: true);
         Assert.Equal("usb", usbTurbo60.Transport);

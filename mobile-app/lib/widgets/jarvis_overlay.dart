@@ -4,6 +4,7 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../core/auto_hide_tab_prefs.dart';
@@ -42,6 +43,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   static const double _edgeMargin = 0.0;
   static const double _navClearance = 82.0;
   static const double _holdScaleTarget = 1.22;
+  static const int _trailCount = 4;
+  static const Duration _morphDuration = Duration(milliseconds: 320);
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
   static const SpringDescription _orbHoldSpring = SpringDescription(
     mass: 1.0,
@@ -53,11 +56,18 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   late final AnimationController _auraCtrl;
   late final AnimationController _holdFillCtrl;
   late final AnimationController _holdScaleCtrl;
+  late final Ticker _trailTicker;
   final ValueNotifier<Offset?> _liveDragPos = ValueNotifier<Offset?>(null);
+  final ValueNotifier<int> _trailTickNotifier = ValueNotifier<int>(0);
+  final List<Offset> _trailCenters = List<Offset>.filled(_trailCount, Offset.zero);
+  Offset _trailLeadCenter = Offset.zero;
+  double _trailAlpha = 0.0;
+  bool _trailInitialized = false;
   Animation<Offset>? _snapAnim;
   bool _isDragging = false;
   bool _idleDimmed = false;
   int? _dragInBlackBarSide; // -1 = left black bar, +1 = right black bar, null = inside videoRect
+  Offset? _lastExpandedNormPos;
   bool _inlineChatOpen = false;
   bool _lastHoldVisual = false;
   Timer? _idleDimTimer;
@@ -127,10 +137,55 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       upperBound: 1.35,
     );
 
+    // Zero-idle-CPU ticker for soft 4-layer delay trail ghosts strictly during/after orb drag
+    _trailTicker = createTicker(_onTrailTick);
+
     widget.controller.addListener(_onControllerUpdated);
     widget.controller.activeVideoBounds.addListener(_onBoundsChanged);
     _syncAuraAnimation();
     _armIdleDimTimer();
+  }
+
+  void _startTrailAt(Offset center) {
+    _trailLeadCenter = center;
+    if (!_trailInitialized) {
+      for (int i = 0; i < _trailCount; i++) {
+        _trailCenters[i] = center;
+      }
+      _trailInitialized = true;
+    }
+    if (!_trailTicker.isActive) {
+      _trailTicker.start();
+    }
+  }
+
+  void _onTrailTick(Duration _) {
+    final targetAlpha = _isDragging ? 0.95 : 0.0;
+    _trailAlpha += (targetAlpha - _trailAlpha) * (_isDragging ? 0.26 : 0.12);
+
+    var lead = _trailLeadCenter;
+    double maxLagDist = 0.0;
+    for (int i = 0; i < _trailCount; i++) {
+      final k = (0.24 - i * 0.038).clamp(0.06, 0.30);
+      final cur = _trailCenters[i];
+      final next = Offset(
+        cur.dx + (lead.dx - cur.dx) * k,
+        cur.dy + (lead.dy - cur.dy) * k,
+      );
+      _trailCenters[i] = next;
+      final d = (lead - next).distance;
+      if (d > maxLagDist) maxLagDist = d;
+      lead = next;
+    }
+
+    _trailTickNotifier.value++;
+
+    if (!_isDragging && _trailAlpha < 0.015 && maxLagDist < 0.8) {
+      _trailAlpha = 0.0;
+      _trailInitialized = false;
+      _trailTicker.stop();
+      _trailTickNotifier.value++;
+    }
   }
 
   @override
@@ -147,6 +202,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     _orbHoldTimer?.cancel();
     widget.controller.removeListener(_onControllerUpdated);
     widget.controller.activeVideoBounds.removeListener(_onBoundsChanged);
+    _trailTicker.dispose();
+    _trailTickNotifier.dispose();
     _snapCtrl.dispose();
     _auraCtrl.dispose();
     _holdFillCtrl.dispose();
@@ -242,7 +299,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
       if (_auraCtrl.isAnimating) {
         _auraCtrl.stop();
       }
-      if (!ctrl.isChatSheetOpen) {
+      // Never un-collapse an already collapsed ("ciut") edge pill on background controller updates!
+      if (!ctrl.isChatSheetOpen && !_idleDimmed && !_isDragging) {
         _armIdleDimTimer();
       }
     }
@@ -589,7 +647,11 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
             ? math.min(videoRect.bottom - 6.0, viewport.height - safePad.bottom - 6.0)
             : viewport.height - safePad.bottom - (isLandscape ? 14.0 : 80.0);
         final double activeMaxTop = math.max(activeMinTop, activeBottomLimit - activeSize);
-        final double activeTop = _safeClamp(activeBottomLimit - activeSize, activeMinTop, activeMaxTop);
+        final double savedNormY = (tabPrefs.customOrbNormPos?.dy ?? ctrl.normY).clamp(0.0, 1.0);
+        final double defaultActiveTop = videoRect != null
+            ? activeMinTop + savedNormY * (activeMaxTop - activeMinTop)
+            : (activeBottomLimit - activeSize);
+        final double activeTop = _safeClamp(defaultActiveTop, activeMinTop, activeMaxTop);
 
         final double hiddenTabW = tabPrefs.width;
         final double hiddenTabH = tabPrefs.height;
@@ -604,21 +666,30 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               valueListenable: _liveDragPos,
               builder: (_, dragPos, __) {
                 final idlePos = dragPos ?? _savedIdleOffset(bounds, tabPrefs);
-                final bool draggingIdleInMonitor =
-                    _isDragging && !_orbWasActiveOnDown && videoRect != null;
-                final double dragMinX = draggingIdleInMonitor
+                final bool draggingInMonitor = _isDragging && videoRect != null;
+                final double monitorDragMinX = videoRect != null
                     ? math.min(bounds.left, safePad.left)
                     : bounds.left;
-                final double dragMaxX = draggingIdleInMonitor
+                final double monitorDragMaxX = videoRect != null
                     ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
                     : bounds.right;
+                final double monitorActiveDragMinX = videoRect != null
+                    ? math.min(activeMinLeft, safePad.left)
+                    : activeMinLeft;
+                final double monitorActiveDragMaxX = videoRect != null
+                    ? math.max(activeMaxLeft, viewport.width - safePad.right - activeSize)
+                    : activeMaxLeft;
+                final double dragMinX = draggingInMonitor ? monitorDragMinX : bounds.left;
+                final double dragMaxX = draggingInMonitor ? monitorDragMaxX : bounds.right;
+                final double activeDragMinX = draggingInMonitor ? monitorActiveDragMinX : activeMinLeft;
+                final double activeDragMaxX = draggingInMonitor ? monitorActiveDragMaxX : activeMaxLeft;
                 final clampedIdle = Offset(
                   _safeClamp(idlePos.dx, dragMinX, dragMaxX),
                   _safeClamp(idlePos.dy, bounds.top, bounds.bottom),
                 );
                 final clampedActiveDrag = dragPos != null
                     ? Offset(
-                        _safeClamp(dragPos.dx, activeMinLeft, activeMaxLeft),
+                        _safeClamp(dragPos.dx, activeDragMinX, activeDragMaxX),
                         _safeClamp(dragPos.dy, activeMinTop, activeMaxTop),
                       )
                     : Offset(activeLeft, activeTop);
@@ -659,7 +730,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 // Final hard invariant: in Monitor mode, clamp expanded/collapsed orb strictly inside
                 // 16:9 videoRect, EXCEPT while actively dragging into left/right black bars to "ciut".
                 final double targetLeft = videoRect != null
-                    ? (draggingIdleInMonitor
+                    ? (draggingInMonitor
                         ? _safeClamp(
                             rawTargetLeft,
                             math.min(videoRect.left, safePad.left),
@@ -681,6 +752,14 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         math.max(videoRect.top, videoRect.bottom - targetHeight),
                       )
                     : rawTargetTop;
+
+                // Keep trail lead synced whenever dragging
+                if (_isDragging) {
+                  _trailLeadCenter = Offset(
+                    targetLeft + targetWidth / 2.0,
+                    targetTop + targetHeight / 2.0,
+                  );
+                }
 
                 // Origin-aware scale anchor so 1.22x hold bloom / 1.12x drag scale stays strictly
                 // inside the 16:9 display edge rather than overflowing into the right/left black bar.
@@ -1080,12 +1159,83 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                         ),
                       ),
 
-                    // Nara Floating Orb (strictly inside 16:9 video bounds; customizable size, opacity & edge tab)
+                    // Subtle edge collapse snap-zone highlight + 4-layer Delay Trail Ghosts while dragging
+                    if (videoRect != null && _isDragging && _dragInBlackBarSide != null)
+                      Positioned(
+                        left: _dragInBlackBarSide == -1 ? videoRect.left : (videoRect.right - 34.0),
+                        top: videoRect.top,
+                        width: 34.0,
+                        height: videoRect.height,
+                        child: IgnorePointer(
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 140),
+                            opacity: 1.0,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: _dragInBlackBarSide == -1
+                                      ? Alignment.centerLeft
+                                      : Alignment.centerRight,
+                                  end: _dragInBlackBarSide == -1
+                                      ? Alignment.centerRight
+                                      : Alignment.centerLeft,
+                                  colors: [
+                                    const Color(0xFF2DD4BF).withValues(alpha: 0.28),
+                                    Colors.transparent,
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    ValueListenableBuilder<int>(
+                      valueListenable: _trailTickNotifier,
+                      builder: (_, __, ___) {
+                        if (!_trailInitialized || _trailAlpha <= 0.01) {
+                          return const SizedBox.shrink();
+                        }
+                        final baseTrailSize = (isActive ? activeSize : orbSize) * 0.80;
+                        return IgnorePointer(
+                          child: Stack(
+                            key: const ValueKey('nara_orb_delay_trail'),
+                            children: [
+                              for (int i = _trailCount - 1; i >= 0; i--)
+                                Positioned(
+                                  left: _trailCenters[i].dx - (baseTrailSize * (0.90 - i * 0.14)) / 2.0,
+                                  top: _trailCenters[i].dy - (baseTrailSize * (0.90 - i * 0.14)) / 2.0,
+                                  width: baseTrailSize * (0.90 - i * 0.14),
+                                  height: baseTrailSize * (0.90 - i * 0.14),
+                                  child: Opacity(
+                                    opacity: (_trailAlpha * (0.44 - i * 0.09)).clamp(0.0, 0.55),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        gradient: RadialGradient(
+                                          colors: [
+                                            const Color(0xFF2DD4BF).withValues(alpha: 0.55),
+                                            const Color(0xFF38BDF8).withValues(alpha: 0.18),
+                                            Colors.transparent,
+                                          ],
+                                          stops: const [0.0, 0.55, 1.0],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+
+                    // Nara Floating Orb (smooth 320ms easeOutCubic morph ciut + strict 16:9 resting bounds)
                     AnimatedPositioned(
                       duration: (_isDragging || _forceImmediateBoundsClamp)
                           ? Duration.zero
-                          : const Duration(milliseconds: 220),
-                      curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                          : _morphDuration,
+                      curve: Curves.easeOutCubic,
                       left: targetLeft,
                       top: targetTop,
                       width: targetWidth,
@@ -1108,9 +1258,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                             if (isActive) {
                               if (ctrl.isHoldToTalk && state != JarvisVisualState.confirming) {
-                                // Short 145ms delay so horizontal dragging the active orb in Monitor Mode
-                                // cleanly moves orb + text pill without accidentally starting Hold-to-Talk!
-                                _orbHoldTimer = Timer(const Duration(milliseconds: 145), () {
+                                _orbHoldTimer = Timer(const Duration(milliseconds: 200), () {
                                   if (!mounted || _orbPointerId != e.pointer || _isDragging) return;
                                   _orbHoldStarted = true;
                                   ctrl.startHoldToTalk();
@@ -1120,7 +1268,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             }
 
                             if (ctrl.isHoldToTalk) {
-                              _orbHoldTimer = Timer(const Duration(milliseconds: 145), () {
+                              _orbHoldTimer = Timer(const Duration(milliseconds: 200), () {
                                 if (!mounted || _orbPointerId != e.pointer || _isDragging) return;
                                 _orbHoldStarted = true;
                                 _idleDimTimer?.cancel();
@@ -1144,7 +1292,32 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               return;
                             }
 
-                            if (!_isDragging && (e.position - _orbDownGlobal).distance > 12.0) {
+                            final currentOrbW = _orbWasActiveOnDown ? activeSize : orbSize;
+                            final minDragX = _orbWasActiveOnDown ? monitorActiveDragMinX : monitorDragMinX;
+                            final maxDragX = _orbWasActiveOnDown ? monitorActiveDragMaxX : monitorDragMaxX;
+                            final minDragY = _orbWasActiveOnDown ? activeMinTop : bounds.top;
+                            final maxDragY = _orbWasActiveOnDown ? activeMaxTop : bounds.bottom;
+
+                            void updateBlackBarHint(Offset pos) {
+                              if (videoRect == null) return;
+                              final hasLeftBar = videoRect.left >= 14.0;
+                              final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
+                              final inLeft = hasLeftBar &&
+                                  (pos.dx + currentOrbW * 0.45 <= videoRect.left ||
+                                      pos.dx <= videoRect.left - 8.0);
+                              final inRight = hasRightBar &&
+                                  (pos.dx + currentOrbW * 0.55 >= videoRect.right ||
+                                      pos.dx + currentOrbW >= videoRect.right + 8.0);
+                              final nextBarSide = inLeft ? -1 : (inRight ? 1 : null);
+                              if (nextBarSide != _dragInBlackBarSide) {
+                                if (nextBarSide != null) {
+                                  HapticFeedback.selectionClick();
+                                }
+                                setState(() => _dragInBlackBarSide = nextBarSide);
+                              }
+                            }
+
+                            if (!_isDragging && (e.position - _orbDownGlobal).distance > 10.0) {
                               _orbHoldTimer?.cancel();
                               _snapCtrl.stop();
                               _idleDimTimer?.cancel();
@@ -1153,87 +1326,35 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   ? Offset(targetLeft, targetTop)
                                   : clampedIdle;
                               final totalDelta = e.position - _orbDownGlobal;
+                              final next = Offset(
+                                _safeClamp(startBase.dx + totalDelta.dx, minDragX, maxDragX),
+                                _safeClamp(startBase.dy + totalDelta.dy, minDragY, maxDragY),
+                              );
+                              _startTrailAt(
+                                Offset(next.dx + currentOrbW / 2.0, next.dy + currentOrbW / 2.0),
+                              );
                               setState(() {
                                 _isDragging = true;
                                 _idleDimmed = false;
                               });
-                              if (_orbWasActiveOnDown) {
-                                _liveDragPos.value = Offset(
-                                  _safeClamp(startBase.dx + totalDelta.dx, activeMinLeft, activeMaxLeft),
-                                  _safeClamp(startBase.dy + totalDelta.dy, activeMinTop, activeMaxTop),
-                                );
-                              } else {
-                                final allowLeftX = videoRect != null
-                                    ? math.min(bounds.left, safePad.left)
-                                    : bounds.left;
-                                final allowRightX = videoRect != null
-                                    ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
-                                    : bounds.right;
-                                final next = Offset(
-                                  _safeClamp(startBase.dx + totalDelta.dx, allowLeftX, allowRightX),
-                                  _safeClamp(startBase.dy + totalDelta.dy, bounds.top, bounds.bottom),
-                                );
-                                _liveDragPos.value = next;
-                                if (videoRect != null) {
-                                  final hasLeftBar = videoRect.left >= 14.0;
-                                  final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
-                                  final inLeft = hasLeftBar &&
-                                      (next.dx + orbSize * 0.5 < videoRect.left ||
-                                          next.dx <= videoRect.left - 12.0);
-                                  final inRight = hasRightBar &&
-                                      (next.dx + orbSize * 0.5 > videoRect.right ||
-                                          next.dx + orbSize >= videoRect.right + 12.0);
-                                  final nextBarSide = inLeft ? -1 : (inRight ? 1 : null);
-                                  if (nextBarSide != _dragInBlackBarSide) {
-                                    if (nextBarSide != null) {
-                                      HapticFeedback.selectionClick();
-                                    }
-                                    setState(() => _dragInBlackBarSide = nextBarSide);
-                                  }
-                                }
-                              }
+                              _liveDragPos.value = next;
+                              updateBlackBarHint(next);
                               return;
                             }
 
                             if (_isDragging) {
-                              if (_orbWasActiveOnDown) {
-                                final prev = _liveDragPos.value ?? Offset(targetLeft, targetTop);
-                                final next = Offset(
-                                  _safeClamp(prev.dx + delta.dx, activeMinLeft, activeMaxLeft),
-                                  _safeClamp(prev.dy + delta.dy, activeMinTop, activeMaxTop),
-                                );
-                                _liveDragPos.value = next;
-                              } else {
-                                final prev = _liveDragPos.value ?? clampedIdle;
-                                final allowLeftX = videoRect != null
-                                    ? math.min(bounds.left, safePad.left)
-                                    : bounds.left;
-                                final allowRightX = videoRect != null
-                                    ? math.max(bounds.right, viewport.width - safePad.right - orbSize)
-                                    : bounds.right;
-                                final next = Offset(
-                                  _safeClamp(prev.dx + delta.dx, allowLeftX, allowRightX),
-                                  _safeClamp(prev.dy + delta.dy, bounds.top, bounds.bottom),
-                                );
-                                _liveDragPos.value = next;
-                                if (videoRect != null) {
-                                  final hasLeftBar = videoRect.left >= 14.0;
-                                  final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
-                                  final inLeft = hasLeftBar &&
-                                      (next.dx + orbSize * 0.5 < videoRect.left ||
-                                          next.dx <= videoRect.left - 12.0);
-                                  final inRight = hasRightBar &&
-                                      (next.dx + orbSize * 0.5 > videoRect.right ||
-                                          next.dx + orbSize >= videoRect.right + 12.0);
-                                  final nextBarSide = inLeft ? -1 : (inRight ? 1 : null);
-                                  if (nextBarSide != _dragInBlackBarSide) {
-                                    if (nextBarSide != null) {
-                                      HapticFeedback.selectionClick();
-                                    }
-                                    setState(() => _dragInBlackBarSide = nextBarSide);
-                                  }
-                                }
-                              }
+                              final prev = _liveDragPos.value ??
+                                  (_orbWasActiveOnDown ? Offset(targetLeft, targetTop) : clampedIdle);
+                              final next = Offset(
+                                _safeClamp(prev.dx + delta.dx, minDragX, maxDragX),
+                                _safeClamp(prev.dy + delta.dy, minDragY, maxDragY),
+                              );
+                              _trailLeadCenter = Offset(
+                                next.dx + currentOrbW / 2.0,
+                                next.dy + currentOrbW / 2.0,
+                              );
+                              _liveDragPos.value = next;
+                              updateBlackBarHint(next);
                             }
                           },
                           onPointerUp: (e) {
@@ -1251,46 +1372,33 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                               return;
                             }
                             if (_isDragging) {
-                              if (_orbWasActiveOnDown) {
-                                final cur = _liveDragPos.value ?? Offset(targetLeft, targetTop);
-                                final activeBoundsW = activeMaxLeft - activeMinLeft;
-                                final normX = activeBoundsW > 0
-                                    ? ((cur.dx - activeMinLeft) / activeBoundsW).clamp(0.0, 1.0)
-                                    : 0.5;
-                                final normY = bounds.height > 0
-                                    ? ((cur.dy - bounds.top) / bounds.height).clamp(0.0, 1.0)
-                                    : 0.84;
-                                setState(() {
-                                  _isDragging = false;
-                                  _dragInBlackBarSide = null;
-                                });
-                                _liveDragPos.value = null;
-                                widget.controller.savePosition(normX, normY);
-                                AutoHideTabController.instance
-                                    .setCustomOrbNormPos(Offset(normX, normY));
-                                return;
-                              }
-                              final cur = _liveDragPos.value ?? clampedIdle;
+                              final currentOrbW = _orbWasActiveOnDown ? activeSize : orbSize;
+                              final cur = _liveDragPos.value ??
+                                  (_orbWasActiveOnDown ? Offset(targetLeft, targetTop) : clampedIdle);
+
+                              // Dragged into left or right black bar -> smooth morph "ciut" into slim edge pill!
                               if (videoRect != null) {
                                 final hasLeftBar = videoRect.left >= 14.0;
                                 final hasRightBar = (viewport.width - videoRect.right) >= 14.0;
                                 final releasedInLeftBar = hasLeftBar &&
-                                    (cur.dx + orbSize * 0.5 < videoRect.left ||
-                                        cur.dx <= videoRect.left - 12.0);
+                                    (cur.dx + currentOrbW * 0.45 <= videoRect.left ||
+                                        cur.dx <= videoRect.left - 8.0);
                                 final releasedInRightBar = hasRightBar &&
-                                    (cur.dx + orbSize * 0.5 > videoRect.right ||
-                                        cur.dx + orbSize >= videoRect.right + 12.0);
+                                    (cur.dx + currentOrbW * 0.55 >= videoRect.right ||
+                                        cur.dx + currentOrbW >= videoRect.right + 8.0);
                                 if (releasedInLeftBar || releasedInRightBar) {
-                                  // Auto-collapse ("ciut") into slim edge pill anchored to that side!
                                   HapticFeedback.lightImpact();
                                   _idleDimTimer?.cancel();
-                                  final normX = releasedInLeftBar ? 0.0 : 1.0;
+                                  if (_orbWasActiveOnDown && ctrl.isActive) {
+                                    ctrl.cancel();
+                                  }
+                                  final collapseNormX = releasedInLeftBar ? 0.0 : 1.0;
                                   final normY = bounds.height > 0
                                       ? ((cur.dy - bounds.top) / bounds.height).clamp(0.0, 1.0)
-                                      : 0.84;
-                                  widget.controller.savePosition(normX, normY);
+                                      : 0.72;
+                                  widget.controller.savePosition(collapseNormX, normY);
                                   AutoHideTabController.instance
-                                      .setCustomOrbNormPos(Offset(normX, normY));
+                                      .setCustomOrbNormPos(Offset(collapseNormX, normY));
                                   _liveDragPos.value = null;
                                   setState(() {
                                     _isDragging = false;
@@ -1300,11 +1408,42 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   return;
                                 }
                               }
+
+                              // Released inside 16:9 area -> stay strictly at last dropped position (NEVER snap back!)
+                              final dropMinX = _orbWasActiveOnDown ? activeMinLeft : bounds.left;
+                              final dropMaxX = _orbWasActiveOnDown ? activeMaxLeft : bounds.right;
+                              final dropMinY = _orbWasActiveOnDown ? activeMinTop : bounds.top;
+                              final dropMaxY = _orbWasActiveOnDown ? activeMaxTop : bounds.bottom;
+                              final clampedDrop = Offset(
+                                _safeClamp(cur.dx, dropMinX, dropMaxX),
+                                _safeClamp(cur.dy, dropMinY, dropMaxY),
+                              );
+                              final spanX = dropMaxX - dropMinX;
+                              final spanY = dropMaxY - dropMinY;
+                              final normX = spanX > 0
+                                  ? ((clampedDrop.dx - dropMinX) / spanX).clamp(0.0, 1.0)
+                                  : 0.5;
+                              final normY = spanY > 0
+                                  ? ((clampedDrop.dy - dropMinY) / spanY).clamp(0.0, 1.0)
+                                  : 0.72;
+                              _lastExpandedNormPos = Offset(
+                                normX.clamp(0.08, 0.92),
+                                normY.clamp(0.06, 0.94),
+                              );
+                              // Persist BEFORE clearing _liveDragPos so rebuild reads exact dropped coordinates!
+                              widget.controller.savePosition(normX, normY);
+                              AutoHideTabController.instance
+                                  .setCustomOrbNormPos(Offset(normX, normY));
                               setState(() {
                                 _isDragging = false;
                                 _dragInBlackBarSide = null;
                               });
-                              _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
+                              if (videoRect != null) {
+                                _liveDragPos.value = null;
+                                _armIdleDimTimer();
+                              } else {
+                                _snapToEdge(clampedDrop, bounds, orbSize, freeHorizontal: false);
+                              }
                               return;
                             }
 
@@ -1312,6 +1451,17 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             if (!_orbWasActiveOnDown) {
                               if (_orbWasHiddenOnDown) {
                                 HapticFeedback.selectionClick();
+                                // Expanding from collapsed edge pill: nudge cleanly inside 16:9 area!
+                                if (videoRect != null) {
+                                  final saved = _lastExpandedNormPos;
+                                  final curNormY = (tabPrefs.customOrbNormPos?.dy ?? ctrl.normY).clamp(0.06, 0.94);
+                                  final expandNormX = saved != null
+                                      ? saved.dx.clamp(0.08, 0.92)
+                                      : (snappedLeft ? 0.14 : 0.86);
+                                  widget.controller.savePosition(expandNormX, curNormY);
+                                  AutoHideTabController.instance
+                                      .setCustomOrbNormPos(Offset(expandNormX, curNormY));
+                                }
                                 if (_idleDimmed && mounted) setState(() => _idleDimmed = false);
                               } else if (ctrl.isHoldToTalk) {
                                 ctrl.openReadyPanel();
@@ -1344,124 +1494,118 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 _isDragging = false;
                                 _dragInBlackBarSide = null;
                               });
-                              _snapToEdge(cur, bounds, orbSize, freeHorizontal: videoRect != null);
+                              if (videoRect != null) {
+                                _liveDragPos.value = null;
+                              } else {
+                                _snapToEdge(cur, bounds, orbSize, freeHorizontal: false);
+                              }
                             }
                           },
-                          child: hiddenToEdgeStrip
-                              ? AnimatedOpacity(
-                                  key: const ValueKey('nara_orb_collapsed_edge_pill'),
-                                  duration: const Duration(milliseconds: 220),
-                                  opacity: hiddenTabOpacity,
-                                  child: Align(
-                                    alignment: snappedLeft ? Alignment.centerLeft : Alignment.centerRight,
-                                    child: RepaintBoundary(
-                                      child: ClipRRect(
-                                        borderRadius: snappedLeft
-                                            ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
-                                            : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
-                                        child: BackdropFilter(
-                                          filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
-                                          child: Container(
-                                            width: hiddenTabW,
-                                            height: hiddenTabH,
-                                            decoration: BoxDecoration(
-                                              color: Colors.white.withValues(alpha: 0.10),
-                                              borderRadius: snappedLeft
-                                                  ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
-                                                  : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
-                                              border: Border(
-                                                top: const BorderSide(
-                                                  color: Color.fromRGBO(255, 255, 255, 0.34),
-                                                  width: 0.9,
-                                                ),
-                                                bottom: const BorderSide(
-                                                  color: Color.fromRGBO(255, 255, 255, 0.34),
-                                                  width: 0.9,
-                                                ),
-                                                right: snappedLeft
-                                                    ? const BorderSide(
-                                                        color: Color.fromRGBO(255, 255, 255, 0.34),
-                                                        width: 0.9,
-                                                      )
-                                                    : BorderSide.none,
-                                                left: snappedLeft
-                                                    ? BorderSide.none
-                                                    : const BorderSide(
-                                                        color: Color.fromRGBO(255, 255, 255, 0.34),
-                                                        width: 0.9,
-                                                      ),
-                                              ),
-                                            ),
-                                            child: Center(
-                                              child: Container(
-                                                width: (hiddenTabW * 0.24).clamp(2.2, 4.0),
-                                                height: (hiddenTabH * 0.44).clamp(14.0, 32.0),
-                                                decoration: BoxDecoration(
-                                                  gradient: LinearGradient(
-                                                    begin: Alignment.topCenter,
-                                                    end: Alignment.bottomCenter,
-                                                    colors: [
-                                                      const Color(0xFF22D3EE).withValues(alpha: 0.90),
-                                                      themePrimary.withValues(alpha: 0.92),
-                                                    ],
-                                                  ),
-                                                  borderRadius: BorderRadius.circular(999),
-                                                ),
-                                              ),
-                                            ),
+                          child: AnimatedContainer(
+                            key: hiddenToEdgeStrip
+                                ? const ValueKey('nara_orb_collapsed_edge_pill')
+                                : const ValueKey('nara_orb_expanded_body'),
+                            duration: _morphDuration,
+                            curve: Curves.easeOutCubic,
+                            decoration: hiddenToEdgeStrip
+                                ? BoxDecoration(
+                                    color: const Color(0xC70F1726),
+                                    borderRadius: snappedLeft
+                                        ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
+                                        : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
+                                    border: Border.all(
+                                      color: const Color(0xFF5EEAD4).withValues(alpha: 0.56),
+                                      width: 1.1,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFF2DD4BF).withValues(alpha: 0.28),
+                                        blurRadius: 14,
+                                      ),
+                                    ],
+                                  )
+                                : BoxDecoration(
+                                    color: Colors.transparent,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                // Slim edge pill indicator bar (fades in smoothly during morph ciut)
+                                IgnorePointer(
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 240),
+                                    curve: Curves.easeOutCubic,
+                                    opacity: hiddenToEdgeStrip ? hiddenTabOpacity : 0.0,
+                                    child: Center(
+                                      child: Container(
+                                        width: (hiddenTabW * 0.26).clamp(2.4, 4.0),
+                                        height: (hiddenTabH * 0.44).clamp(14.0, 32.0),
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            begin: Alignment.topCenter,
+                                            end: Alignment.bottomCenter,
+                                            colors: [
+                                              const Color(0xFF22D3EE).withValues(alpha: 0.92),
+                                              themePrimary.withValues(alpha: 0.94),
+                                            ],
                                           ),
+                                          borderRadius: BorderRadius.circular(999),
                                         ),
                                       ),
                                     ),
                                   ),
-                                )
-                              : AnimatedOpacity(
-                                  duration: const Duration(milliseconds: 180),
-                                  opacity: isActive || _isDragging ? 1.0 : orbOpacity,
-                                  child: AnimatedBuilder(
-                                    animation: _holdScaleCtrl,
-                                    builder: (_, child) {
-                                      final scale = _isDragging
-                                          ? (_dragInBlackBarSide != null ? 0.84 : 1.12)
-                                          : _holdScaleCtrl.value;
-                                      return Transform.scale(
-                                        scale: scale,
-                                        alignment: orbScaleAlignment,
-                                        child: child,
-                                      );
-                                    },
-                                    child: Stack(
-                                      alignment: Alignment.center,
-                                      children: [
-                                        Positioned.fill(
-                                          child: (isActive || _holdFillCtrl.value > 0.001)
-                                              ? AnimatedBuilder(
-                                                  animation: Listenable.merge([
-                                                    _auraCtrl,
-                                                    _holdFillCtrl,
-                                                  ]),
-                                                  builder: (_, __) => _buildOrbCanvas(
-                                                    t: _phaseT,
-                                                    state: state,
-                                                    soundLevel: ctrl.soundLevel,
-                                                    holdProgress: _holdFillCtrl.value,
-                                                    isAmber: isAmber,
-                                                    primaryColor: themePrimary,
-                                                  ),
-                                                )
-                                              : _buildOrbCanvas(
-                                                  t: 0.4,
-                                                  state: JarvisVisualState.idle,
-                                                  soundLevel: 0.0,
-                                                  holdProgress: 0.0,
-                                                  isAmber: false,
-                                                  primaryColor: themePrimary,
-                                                ),
-                                        ),
-                                      ],
+                                ),
+                                // Full Glass Nara Orb (fades out cleanly during morph ciut, no hard swap!)
+                                IgnorePointer(
+                                  ignoring: hiddenToEdgeStrip,
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 220),
+                                    curve: Curves.easeOutCubic,
+                                    opacity: hiddenToEdgeStrip
+                                        ? 0.0
+                                        : (isActive || _isDragging ? 1.0 : orbOpacity),
+                                    child: AnimatedBuilder(
+                                      animation: _holdScaleCtrl,
+                                      builder: (_, child) {
+                                        final scale = _isDragging
+                                            ? (_dragInBlackBarSide != null ? 0.80 : 1.08)
+                                            : _holdScaleCtrl.value;
+                                        return Transform.scale(
+                                          scale: scale,
+                                          alignment: orbScaleAlignment,
+                                          child: child,
+                                        );
+                                      },
+                                      child: (isActive || _holdFillCtrl.value > 0.001)
+                                          ? AnimatedBuilder(
+                                              animation: Listenable.merge([
+                                                _auraCtrl,
+                                                _holdFillCtrl,
+                                              ]),
+                                              builder: (_, __) => _buildOrbCanvas(
+                                                t: _phaseT,
+                                                state: state,
+                                                soundLevel: ctrl.soundLevel,
+                                                holdProgress: _holdFillCtrl.value,
+                                                isAmber: isAmber,
+                                                primaryColor: themePrimary,
+                                              ),
+                                            )
+                                          : _buildOrbCanvas(
+                                              t: 0.4,
+                                              state: JarvisVisualState.idle,
+                                              soundLevel: 0.0,
+                                              holdProgress: 0.0,
+                                              isAmber: false,
+                                              primaryColor: themePrimary,
+                                            ),
                                     ),
                                   ),
                                 ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),

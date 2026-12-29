@@ -6,20 +6,24 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
  * Low-latency Phone-as-Mic & Nara Hands-Free PCM16 16kHz mono capture using Android AudioRecord.
  * Uses VOICE_COMMUNICATION + hardware AcousticEchoCanceler & NoiseSuppressor, emits true unboosted
- * normalized RMS (0.0..1.0 -> accurate dBFS), and maintains a 400ms circular pre-roll PCM16 buffer
- * so Hands-Free onset never clips the first syllable. Zero work when stopped.
+ * normalized RMS (0.0..1.0 -> accurate dBFS) and per-frame Zero-Crossing Rate (ZCR) for vocal
+ * discrimination, and maintains a 400ms circular pre-roll PCM16 buffer so Hands-Free onset never
+ * clips the first syllable. Zero work when stopped.
  */
 class PhoneMicStreamer(
     private val onPcmChunk: (ByteArray) -> Unit,
     private val onLevel: ((Float) -> Unit)? = null,
+    private val onVoiceMetrics: ((Float, Float) -> Unit)? = null,
 ) {
     companion object {
+        private const val TAG = "CoreDeckPhoneMic"
         const val SAMPLE_RATE = 16000
         private const val CHUNK_SAMPLES = 640 // 40 ms @ 16 kHz = 1280 bytes
         private const val PRE_ROLL_BYTES = SAMPLE_RATE * 2 * 400 / 1000 // 400 ms = 12,800 bytes
@@ -109,6 +113,7 @@ class PhoneMicStreamer(
             MediaRecorder.AudioSource.MIC,
         )
         var rec: AudioRecord? = null
+        var selectedSource = -1
         for (src in preferredSources) {
             val candidate = try {
                 AudioRecord(
@@ -123,6 +128,7 @@ class PhoneMicStreamer(
             }
             if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
                 rec = candidate
+                selectedSource = src
                 break
             }
             try { candidate?.release() } catch (_: Exception) {}
@@ -133,16 +139,30 @@ class PhoneMicStreamer(
             return false
         }
 
+        var aecActive = false
+        var nsActive = false
         try {
             if (AcousticEchoCanceler.isAvailable()) {
-                echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)
-                echoCanceler?.enabled = true
+                echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply {
+                    enabled = true
+                }
+                aecActive = echoCanceler?.enabled == true
             }
             if (NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)
-                noiseSuppressor?.enabled = true
+                noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)?.apply {
+                    enabled = true
+                }
+                nsActive = noiseSuppressor?.enabled == true
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioEffect setup warning: ${e.message}")
+        }
+        Log.i(
+            TAG,
+            "Started PhoneMicStreamer source=$selectedSource (VOICE_COMM=${MediaRecorder.AudioSource.VOICE_COMMUNICATION}) " +
+                "session=${rec.audioSessionId} aecAvail=${AcousticEchoCanceler.isAvailable()} aecEnabled=$aecActive " +
+                "nsAvail=${NoiseSuppressor.isAvailable()} nsEnabled=$nsActive",
+        )
 
         synchronized(preRollLock) {
             preRollWritePos = 0
@@ -174,18 +194,27 @@ class PhoneMicStreamer(
                     secondaryPcmTap?.invoke(out)
                     onPcmChunk(out)
 
-                    if (onLevel != null) {
+                    if (onLevel != null || onVoiceMetrics != null) {
                         var sumSq = 0.0
+                        var zeroCrossings = 0
+                        var prevSample = 0
                         val count = read / 2
                         var i = 0
                         while (i + 1 < read) {
-                            val sample = ((out[i + 1].toInt() shl 8) or (out[i].toInt() and 0xFF)).toShort().toDouble()
-                            sumSq += sample * sample
+                            val sample = ((out[i + 1].toInt() shl 8) or (out[i].toInt() and 0xFF)).toShort().toInt()
+                            val d = sample.toDouble()
+                            sumSq += d * d
+                            if (i > 0 && ((sample >= 0 && prevSample < 0) || (sample < 0 && prevSample >= 0))) {
+                                zeroCrossings++
+                            }
+                            prevSample = sample
                             i += 2
                         }
                         // True unboosted normalized RMS (0.0..1.0) -> accurate dBFS without artificial +16.3 dB gain
-                        val rms = if (count > 0) sqrt(sumSq / count) / 32768.0 else 0.0
-                        onLevel.invoke(rms.toFloat().coerceIn(0f, 1f))
+                        val rms = (if (count > 0) sqrt(sumSq / count) / 32768.0 else 0.0).toFloat().coerceIn(0f, 1f)
+                        val zcr = (if (count > 1) zeroCrossings.toFloat() / (count - 1).toFloat() else 0f).coerceIn(0f, 1f)
+                        onLevel?.invoke(rms)
+                        onVoiceMetrics?.invoke(rms, zcr)
                     }
                 } else if (read < 0) {
                     break
