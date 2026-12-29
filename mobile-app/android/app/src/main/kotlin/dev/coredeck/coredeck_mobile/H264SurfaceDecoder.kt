@@ -34,6 +34,7 @@ class H264SurfaceDecoder(
     private val surfaceProducer: TextureRegistry.SurfaceProducer,
     private val width: Int,
     private val height: Int,
+    private val initialTargetFps: Int = 60,
     private val onError: (() -> Unit)? = null,
     private val onStats: ((Map<String, Any>) -> Unit)? = null,
     private val onRequestIdr: (() -> Unit)? = null,
@@ -59,8 +60,10 @@ class H264SurfaceDecoder(
 
     private val disposed = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
-    private val frameCounter = AtomicLong(0)
     private val reconfiguring = AtomicBoolean(false)
+    @Volatile
+    private var targetFps: Int = initialTargetFps.coerceIn(15, 120)
+    private var lastPtsUs: Long = 0L
 
     private val queueLock = Any()
     private val pendingFrames = ArrayDeque<PendingFrame>(8)
@@ -95,6 +98,7 @@ class H264SurfaceDecoder(
             surfaceProducer.setSize(width, height)
             val s = surfaceProducer.getSurface()
             activeSurface = s
+            applySurfaceFrameRate(s, targetFps.toFloat())
 
             val thread = HandlerThread("CoreDeckH264Codec", Process.THREAD_PRIORITY_URGENT_DISPLAY)
             thread.start()
@@ -106,7 +110,7 @@ class H264SurfaceDecoder(
             codec = mc
             Log.i(
                 TAG,
-                "Started H264SurfaceDecoder ${width}x${height} producer=${surfaceProducer.javaClass.simpleName} " +
+                "Started H264SurfaceDecoder ${width}x${height}@${targetFps}fps producer=${surfaceProducer.javaClass.simpleName} " +
                     "handlesCrop=${surfaceProducer.handlesCropAndRotation()}",
             )
             true
@@ -115,6 +119,39 @@ class H264SurfaceDecoder(
             failed.set(true)
             releaseSync()
             false
+        }
+    }
+
+    /**
+     * Updates the Surface preferred frame rate cadence (API 30+) when the stream switches
+     * between 30 FPS and 60 FPS so Xiaomi HyperOS / LTPO panels lock cleanly without judder.
+     */
+    fun updateTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(15, 120)
+        if (clamped == targetFps) return
+        targetFps = clamped
+        val s = activeSurface
+        if (s != null && !disposed.get()) {
+            applySurfaceFrameRate(s, clamped.toFloat())
+        }
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface, fps: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            if (!surface.isValid) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    fps,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            } else {
+                surface.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+            Log.i(TAG, "Applied Surface.setFrameRate(${fps}f)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Surface.setFrameRate(${fps}f) skipped: ${t.message}")
         }
     }
 
@@ -282,6 +319,7 @@ class H264SurfaceDecoder(
         includeMtkVendorKeys: Boolean = false,
     ): MediaFormat {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Strictly match Windows IntelQsvStreamRunner BT.709 Limited Range (tv, video_full_range_flag=0)
             // so Android MediaCodec + Impeller Vulkan SurfaceProducer render crisp true blacks with zero fog.
@@ -445,8 +483,12 @@ class H264SurfaceDecoder(
                     inputBuf.clear()
                     inputBuf.put(frame.data)
 
-                    val ptsUs = frameCounter.incrementAndGet() * 16_666L
+                    // Use real monotonic arrival timestamp (microseconds) instead of fixed 16_666us
+                    // fake PTS so MediaTek c2.mtk never mispredicts cadence at 30fps or 60fps.
                     val nowNs = System.nanoTime()
+                    val rawPtsUs = frame.enqueuedNs / 1_000L
+                    val ptsUs = if (rawPtsUs > lastPtsUs) rawPtsUs else (lastPtsUs + 1L)
+                    lastPtsUs = ptsUs
                     submitTimesNs[ptsUs] = nowNs
                     queueWaitTimesNs[ptsUs] = (nowNs - frame.enqueuedNs).coerceAtLeast(0L)
 
@@ -538,7 +580,11 @@ class H264SurfaceDecoder(
         try { codec?.stop() } catch (_: Throwable) {}
         try { codec?.release() } catch (_: Throwable) {}
         codec = null
+        val surfaceToClear = activeSurface
         activeSurface = null
+        if (surfaceToClear != null) {
+            applySurfaceFrameRate(surfaceToClear, 0f)
+        }
 
         // SurfaceProducer owns its Surface (ImageReader or SurfaceTexture) and must be
         // released on the main thread for FlutterJNI texture unregistration safety.

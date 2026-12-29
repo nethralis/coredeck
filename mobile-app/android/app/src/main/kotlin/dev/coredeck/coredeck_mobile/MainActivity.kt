@@ -251,6 +251,7 @@ class MainActivity : FlutterActivity() {
                 "h264Create" -> {
                     val width = (call.argument<Int>("width") ?: 1280).coerceIn(320, 3840)
                     val height = (call.argument<Int>("height") ?: 720).coerceIn(240, 2160)
+                    val targetFps = (call.argument<Int>("fps") ?: 60).coerceIn(15, 120)
 
                     activeDecoder?.dispose()
                     activeDecoder = null
@@ -262,6 +263,7 @@ class MainActivity : FlutterActivity() {
                         surfaceProducer = producer,
                         width = width,
                         height = height,
+                        initialTargetFps = targetFps,
                         onError = {
                             runOnUiThread {
                                 channel.invokeMethod("h264Error", "decode_failed")
@@ -375,6 +377,19 @@ class MainActivity : FlutterActivity() {
                     val wsClient = nativeDisplayWs
                     val ok = wsClient != null && text.isNotEmpty() && wsClient.sendText(text)
                     result.success(ok)
+                }
+
+                "displayStreamSendGamepad" -> {
+                    val packet = call.argument<ByteArray>("packet")
+                    val wsClient = nativeDisplayWs
+                    val ok = wsClient != null && packet != null && packet.size == 13 && wsClient.sendGamepadState(packet)
+                    result.success(ok)
+                }
+
+                "h264SetTargetFps" -> {
+                    val fps = (call.argument<Int>("fps") ?: 60).coerceIn(15, 120)
+                    activeDecoder?.updateTargetFps(fps)
+                    result.success(true)
                 }
 
                 "displayStreamStop" -> {

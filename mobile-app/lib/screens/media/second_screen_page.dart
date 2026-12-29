@@ -24,6 +24,7 @@ import '../../widgets/glass_dialog.dart';
 import '../../widgets/liquid_hold_button.dart';
 import '../../widgets/status_badge.dart';
 import '../../widgets/tactile_press.dart';
+import '../../widgets/virtual_gamepad_overlay.dart';
 
 enum DisplayFitMode {
   fit,
@@ -1171,6 +1172,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       mode: (forceOff || !_appIsResumed) ? 'off' : prefs.gyroAimMode,
       sensitivity: prefs.gyroSensitivity,
     ));
+    if (forceOff || !_appIsResumed) {
+      unawaited(NativeMediaBridge.sendVirtualGamepadPacket(VirtualGamepadPacketBuilder.neutral()));
+    }
   }
 
   void _reconcileMiniHudPolling() {
@@ -1220,6 +1224,28 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final rtt = widget.connectionManager.status.latencyMs;
     if (rtt == null || rtt <= 0) return;
     _sendStreamJson({'type': 'client_rtt', 'rttMs': rtt});
+  }
+
+  Future<void> _toggleVirtualGamepad() async {
+    HapticFeedback.selectionClick();
+    final prefs = AutoHideTabController.instance;
+    final next = !prefs.virtualGamepadEnabled;
+    await prefs.setVirtualGamepadEnabled(next);
+    if (next && prefs.gamepadMode == 'off') {
+      await prefs.setGamepadMode('auto');
+      _sendStreamJson({'type': 'set_gamepad_mode', 'mode': 'auto'});
+    } else if (!next) {
+      unawaited(NativeMediaBridge.sendVirtualGamepadPacket(VirtualGamepadPacketBuilder.neutral()));
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _cycleVirtualGamepadPreset() async {
+    HapticFeedback.selectionClick();
+    final prefs = AutoHideTabController.instance;
+    final next = prefs.virtualGamepadPreset == 'wuwa' ? 'xbox' : 'wuwa';
+    await prefs.setVirtualGamepadPreset(next);
+    if (mounted) setState(() {});
   }
 
   Future<void> _cycleGamepadMode() async {
@@ -1564,13 +1590,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Future<void> _ensureH264Decoder(
     int width,
     int height, {
+    int? targetFps,
     bool deferUntilKeyframe = false,
   }) async {
     if (!_preferH264) return;
+    final desiredFps = (targetFps ?? _resolveStreamProfile().fps).clamp(15, 120);
     if (_h264TextureId != null && _h264TexWidth == width && _h264TexHeight == height) {
       _deferredReinitWidth = null;
       _deferredReinitHeight = null;
       _pendingDisposeOldH264OnJpeg = false;
+      unawaited(NativeMediaBridge.setH264TargetFps(desiredFps));
       if (_pendingInitH264Frames.isNotEmpty) {
         final buffered = List<Uint8List>.from(_pendingInitH264Frames);
         _pendingInitH264Frames.clear();
@@ -1598,7 +1627,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _deferredReinitWidth = null;
     _deferredReinitHeight = null;
 
-    final texId = await NativeMediaBridge.createH264Decoder(width: width, height: height);
+    final texId = await NativeMediaBridge.createH264Decoder(
+      width: width,
+      height: height,
+      fps: desiredFps,
+    );
     if (!mounted || gen != _h264InitGen) return;
     _h264Initializing = false;
     if (texId != null) {
@@ -1828,12 +1861,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           });
         }
         if (codec == 'h264') {
+          final reportedFps = (map['fps'] is num) ? (map['fps'] as num).round() : _resolveStreamProfile().fps;
           final sizeChanged = _h264TextureId != null &&
               (_h264TexWidth != sw || _h264TexHeight != sh);
           // In native stream mode, H.264 frames are buffered/fed directly in Kotlin without Dart visibility
           _ensureH264Decoder(
             sw,
             sh,
+            targetFps: reportedFps,
             deferUntilKeyframe: sizeChanged && !_usingNativeDisplayStream,
           );
         } else {
@@ -2565,18 +2600,23 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       );
     }
 
-    final Widget mediaChild = _h264TextureId != null
-        ? Texture(
-            key: ValueKey<int>(_h264TextureId!),
-            textureId: _h264TextureId!,
-            filterQuality: FilterQuality.medium,
-          )
-        : Image.memory(
-            _currentJpegFrame!,
-            fit: BoxFit.fill,
-            gaplessPlayback: true,
-            filterQuality: FilterQuality.medium,
-          );
+    // Strictly isolate the live hardware video Texture in its own RepaintBoundary so HUD,
+    // Virtual Gamepad, latency badges, and BackdropFilter overlays NEVER trigger texture rebuilds.
+    final Widget mediaChild = RepaintBoundary(
+      key: const ValueKey('monitor_video_repaint_boundary'),
+      child: _h264TextureId != null
+          ? Texture(
+              key: ValueKey<int>(_h264TextureId!),
+              textureId: _h264TextureId!,
+              filterQuality: FilterQuality.medium,
+            )
+          : Image.memory(
+              _currentJpegFrame!,
+              fit: BoxFit.fill,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.medium,
+            ),
+    );
 
     final baseFitFrame = _fitMode == DisplayFitMode.fit
         ? DisplayTouchMapper.computeRenderRect(
@@ -3926,6 +3966,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           final gyroOn = prefs.gyroAimMode != 'off';
                           final rumbleOn = prefs.rumbleEnabled;
                           final hudOn = prefs.showMiniLiveHud;
+                          final vpadOn = prefs.virtualGamepadEnabled;
+                          final vpadPreset = prefs.virtualGamepadPreset;
 
                           return Column(
                             mainAxisSize: MainAxisSize.min,
@@ -4038,6 +4080,97 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     ],
                                   ),
                                 ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TactilePress(
+                                      pressedScale: 0.97,
+                                      haptic: TactileHaptic.selection,
+                                      onTap: _toggleVirtualGamepad,
+                                      child: AnimatedContainer(
+                                        key: const ValueKey('quick_controls_virtual_gamepad_toggle'),
+                                        duration: const Duration(milliseconds: 150),
+                                        curve: _emilEaseOut,
+                                        height: 30,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                                        decoration: BoxDecoration(
+                                          color: vpadOn
+                                              ? accent.withValues(alpha: 0.14)
+                                              : Colors.white.withValues(alpha: 0.04),
+                                          borderRadius: BorderRadius.circular(9),
+                                          border: Border.all(
+                                            color: vpadOn
+                                                ? accent.withValues(alpha: 0.45)
+                                                : Colors.white.withValues(alpha: 0.10),
+                                            width: 1,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.gamepad_rounded,
+                                              size: 13.5,
+                                              color: vpadOn ? accent : const Color(0xFF94A3B8),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            const Expanded(
+                                              child: Text(
+                                                'Virtual Stick',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: Color(0xFFE2E8F0),
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w500,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              vpadOn ? 'On' : 'Off',
+                                              style: TextStyle(
+                                                color: vpadOn ? accent : const Color(0xFF94A3B8),
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (vpadOn) ...[
+                                    const SizedBox(width: 6),
+                                    TactilePress(
+                                      pressedScale: 0.96,
+                                      haptic: TactileHaptic.selection,
+                                      onTap: _cycleVirtualGamepadPreset,
+                                      child: Container(
+                                        key: const ValueKey('quick_controls_virtual_gamepad_preset'),
+                                        height: 30,
+                                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withValues(alpha: 0.06),
+                                          borderRadius: BorderRadius.circular(9),
+                                          border: Border.all(
+                                            color: accent.withValues(alpha: 0.35),
+                                            width: 1,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          vpadPreset == 'wuwa' ? 'WuWa' : 'Xbox',
+                                          style: TextStyle(
+                                            color: accent,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               const SizedBox(height: 6),
                               TactilePress(
@@ -5024,6 +5157,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           },
                         ),
                       ),
+
+                      // On-Screen Virtual Touch Gamepad Overlay (multi-touch independent, isolated RepaintBoundary)
+                      if (tabPrefs.virtualGamepadEnabled && !_showKeyboard && !_pausedForGame)
+                        Positioned.fill(
+                          child: VirtualGamepadOverlay(
+                            safeVideoRect: safeVideo,
+                            accent: accent,
+                            preset: tabPrefs.virtualGamepadPreset,
+                            onSendPacket: (packet) {
+                              unawaited(NativeMediaBridge.sendVirtualGamepadPacket(packet));
+                            },
+                          ),
+                        ),
 
                       // Subtle dark frosted corner pill during display switch / reconnect / FPS / Eco↔Turbo
                       // while holding the last valid rendered frame (Anti White-Screen!)

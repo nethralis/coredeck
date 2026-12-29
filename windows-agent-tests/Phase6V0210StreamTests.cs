@@ -443,4 +443,34 @@ public sealed class Phase6V0210StreamTests
         using var adCountdown = System.Text.Json.JsonDocument.Parse("""{"acted":false,"adCountdown":"5s"}""");
         Assert.False(NaraLiveProxyService.ShouldEscalatePlayerControlToVision("play", adCountdown.RootElement));
     }
+
+    [Fact]
+    public void BuildH264DdaVppQsvArgs_UsesHardwareVppWithOutRangeTv_Gop60_NoLowDelayBrc_AndStaysD3ColdSafe()
+    {
+        var usbQsv60 = IntelQsvStreamRunner.ResolveEncodingProfile(fps: 60, bitrateKbps: 12000, transport: "usb", turboNvenc: false);
+        Assert.Equal(60, usbQsv60.Gop);
+        Assert.Equal(12000, usbQsv60.BufSizeKbps);
+
+        var args = IntelQsvStreamRunner.BuildH264DdaVppQsvArgs(
+            intelAdapterIndex: 0,
+            ddaOutputIndex: 0,
+            monitorBounds: new Rectangle(0, 0, 1920, 1080),
+            targetWidth: 1920,
+            targetHeight: 1080,
+            fps: usbQsv60.Fps,
+            bitrateKbps: usbQsv60.BitrateKbps,
+            maxRateKbps: usbQsv60.MaxRateKbps,
+            bufSizeKbps: usbQsv60.BufSizeKbps,
+            gop: usbQsv60.Gop,
+            qvbrQuality: usbQsv60.QvbrQuality,
+            transport: "usb");
+
+        Assert.Contains("hwupload=extra_hw_frames=8,vpp_qsv=w=1920:h=1080:format=nv12:out_range=tv:out_color_matrix=bt709", args);
+        Assert.Contains("-c:v h264_qsv", args);
+        Assert.Contains("-g 60", args);
+        Assert.DoesNotContain("-low_delay_brc", args, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("scale=", args, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("cuda", args, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("nvenc", args, StringComparison.OrdinalIgnoreCase);
+    }
 }
