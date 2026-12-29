@@ -126,7 +126,7 @@ public sealed class Phase6V0210StreamTests
             qvbrQuality: lanProfile.QvbrQuality,
             transport: "lan");
 
-        Assert.Contains("ddagrab=output_idx=1:framerate=30:draw_mouse=1,hwmap=mode=direct:derive_device=qsv,format=qsv,vpp_qsv=w=1600:h=900:format=nv12:color_range=tv:out_color_matrix=bt709", zeroCopyLan);
+        Assert.Contains("ddagrab=output_idx=1:framerate=30:draw_mouse=1,hwmap=mode=direct:derive_device=qsv,format=qsv,vpp_qsv=w=1600:h=900:format=nv12:out_range=tv:out_color_matrix=bt709", zeroCopyLan);
         Assert.Contains("-c:v h264_qsv", zeroCopyLan);
         Assert.Contains("-g 30", zeroCopyLan);
         Assert.Contains("-maxrate 8250k -bufsize 11000k", zeroCopyLan);
@@ -146,8 +146,8 @@ public sealed class Phase6V0210StreamTests
         var zeroCopyUsb = IntelQsvStreamRunner.BuildH264DdaZeroCopyQsvArgs(
             0, 0, new Rectangle(0, 0, 1920, 1080), 1920, 1080,
             usbTurbo.Fps, usbTurbo.BitrateKbps, usbTurbo.MaxRateKbps, usbTurbo.BufSizeKbps, usbTurbo.Gop, usbTurbo.QvbrQuality, "usb");
-        Assert.Contains("-low_delay_brc 1", zeroCopyUsb);
-        Assert.Contains("vpp_qsv=w=1920:h=1080:format=nv12:color_range=tv:out_color_matrix=bt709", zeroCopyUsb);
+        Assert.DoesNotContain("-low_delay_brc", zeroCopyUsb, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("vpp_qsv=w=1920:h=1080:format=nv12:out_range=tv:out_color_matrix=bt709", zeroCopyUsb);
 
         // Gaming CPU priority guard: Normal during gaming, AboveNormal when not gaming
         Assert.Equal(ProcessPriorityClass.Normal, IntelQsvStreamRunner.ResolveFfmpegProcessPriority(gamingActive: true));

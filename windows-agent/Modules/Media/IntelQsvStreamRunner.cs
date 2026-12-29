@@ -110,39 +110,62 @@ public static class IntelQsvStreamRunner
 
         if (normTransport == TransportUsb)
         {
-            var gop = clampedFps <= 35 ? 15 : 30;
             var clampedBitrate = Math.Clamp(bitrateKbps, 2000, 20000);
-            var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.15));
-            // Ultra-thin VBV buffer (bitrateKbps / 2) for instant zero-queue flush over ADB/USB loopback.
-            var bufSize = Math.Max(1000, clampedBitrate / 2);
-            return new StreamEncodingProfile(
-                Transport: TransportUsb,
-                Fps: clampedFps,
-                BitrateKbps: clampedBitrate,
-                MaxRateKbps: maxRate,
-                BufSizeKbps: bufSize,
-                Gop: gop,
-                QvbrQuality: ResolveQvbrQuality(clampedBitrate),
-                ExtraHwFrames: 4,
-                QsvPreset: "veryfast",
-                NvencPreset: "p1");
+            if (turboNvenc)
+            {
+                // USB Turbo NVENC: ultra-thin VBV buffer (bitrateKbps / 2) for instant zero-queue flush over ADB/USB.
+                var gop = clampedFps <= 35 ? 15 : 30;
+                var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.15));
+                var bufSize = Math.Max(1000, clampedBitrate / 2);
+                return new StreamEncodingProfile(
+                    Transport: TransportUsb,
+                    Fps: clampedFps,
+                    BitrateKbps: clampedBitrate,
+                    MaxRateKbps: maxRate,
+                    BufSizeKbps: bufSize,
+                    Gop: gop,
+                    QvbrQuality: ResolveQvbrQuality(clampedBitrate),
+                    ExtraHwFrames: 4,
+                    QsvPreset: "veryfast",
+                    NvencPreset: "p1");
+            }
+            else
+            {
+                // USB Intel QSV anti-flicker tuning: 1.0s GOP (60 at 60fps, 30 at 30fps) & 1.0x VBV bufsize
+                // prevents Intel UHD 630 2Hz IDR/QP pulsing while keeping sub-10ms USB decode latency.
+                var gop = clampedFps >= 45 ? 60 : 30;
+                var maxRate = Math.Max(clampedBitrate + 1500, (int)Math.Round(clampedBitrate * 1.25));
+                var bufSize = Math.Max(2000, clampedBitrate);
+                return new StreamEncodingProfile(
+                    Transport: TransportUsb,
+                    Fps: clampedFps,
+                    BitrateKbps: clampedBitrate,
+                    MaxRateKbps: maxRate,
+                    BufSizeKbps: bufSize,
+                    Gop: gop,
+                    QvbrQuality: ResolveQvbrQuality(clampedBitrate),
+                    ExtraHwFrames: 4,
+                    QsvPreset: "veryfast",
+                    NvencPreset: "p1");
+            }
         }
         else
         {
-            // LAN/Wi-Fi Eco anti-flicker tuning (v0.20.2):
-            // Looser VBV headroom (1.5x maxrate, 2x bufsize) + -g 30 prevents Intel QSV BRC bitrate pumping
-            // (1.6 <-> 3.8 Mbps flicker) while staying D3cold-safe on Intel UHD with 4 hw frames.
+            // LAN/Wi-Fi Eco anti-flicker tuning:
+            // Looser VBV headroom (1.5x maxrate, 2x bufsize) + 1.0s GOP (60 at 60fps, 30 at 30fps) prevents
+            // Intel QSV BRC bitrate pumping while staying D3cold-safe on Intel UHD with 4 hw frames.
             var maxLanBitrate = turboNvenc || clampedFps >= 45 ? 16000 : 12000;
             var clampedBitrate = Math.Clamp(bitrateKbps, 1500, maxLanBitrate);
             var maxRate = Math.Max(clampedBitrate + 1000, (int)Math.Round(clampedBitrate * 1.5));
             var bufSize = Math.Max(2000, clampedBitrate * 2);
+            var gop = clampedFps >= 45 ? 60 : 30;
             return new StreamEncodingProfile(
                 Transport: TransportLan,
                 Fps: clampedFps,
                 BitrateKbps: clampedBitrate,
                 MaxRateKbps: maxRate,
                 BufSizeKbps: bufSize,
-                Gop: 30,
+                Gop: gop,
                 QvbrQuality: ResolveQvbrQuality(clampedBitrate),
                 ExtraHwFrames: 4,
                 QsvPreset: "veryfast",
@@ -483,8 +506,8 @@ public static class IntelQsvStreamRunner
         //    1a) True GPU Zero-Copy Intel UHD pipeline (ddagrab -> hwmap=direct:derive_device=qsv -> vpp_qsv -> h264_qsv)
         //        with ZERO hwdownload, ZERO CPU libswscale, ZERO dGPU wake (strictly D3cold-safe!).
         //    1b) Automatic fallback to existing swscale BT.709 BuildH264DdaArgs if Intel driver/filter rejects vpp_qsv.
-        // Only enable -low_delay_brc 1 on USB; LAN Eco 30fps omits it to avoid QSV bitrate pumping/flickering.
-        var useLowDelayBrc = profile.Transport == TransportUsb;
+        // Omit -low_delay_brc 1 on Intel UHD QSV (both LAN & USB) to eliminate 2Hz IDR/QP pulsing flicker.
+        const bool useLowDelayBrc = false;
         if (intel.IntelAdapterIndex.HasValue && ddaOutputIdx.HasValue && (intel.IntelDdaOutputIndex.HasValue || ffmpegPowerSavingReady))
         {
             perfTracker?.SetEngine("ddagrab_vpp_qsv");
@@ -531,30 +554,6 @@ public static class IntelQsvStreamRunner
             {
                 return (produced, "ddagrab_h264_qsv");
             }
-
-            // Safe fallback if Intel QSV driver rejects -low_delay_brc 1
-            if (useLowDelayBrc)
-            {
-                var ddaFallbackArgs = BuildH264DdaArgs(
-                    ddaAdapterIdx,
-                    ddaOutputIdx.Value,
-                    monitorBounds,
-                    targetW,
-                    targetH,
-                    profile.Fps,
-                    profile.BitrateKbps,
-                    profile.MaxRateKbps,
-                    profile.BufSizeKbps,
-                    profile.Gop,
-                    profile.QvbrQuality,
-                    profile.Transport,
-                    lowDelayBrc: false);
-                var fallbackProduced = await RunFfmpegH264PipeAsync(ddaFallbackArgs, frameQueue, perfTracker, ct, boostPriority);
-                if (fallbackProduced || ct.IsCancellationRequested)
-                {
-                    return (fallbackProduced, "ddagrab_h264_qsv");
-                }
-            }
         }
 
         if (!intel.IntelAdapterIndex.HasValue)
@@ -580,26 +579,7 @@ public static class IntelQsvStreamRunner
             lowDelayBrc: useLowDelayBrc);
 
         var gdiProduced = await RunFfmpegH264PipeAsync(gdiArgs, frameQueue, perfTracker, ct, boostPriority);
-        if (gdiProduced || ct.IsCancellationRequested || !useLowDelayBrc)
-        {
-            return (gdiProduced, "gdigrab_h264_qsv");
-        }
-
-        var gdiFallbackArgs = BuildH264GdiArgs(
-            gdiAdapterIdx,
-            monitorBounds,
-            targetW,
-            targetH,
-            profile.Fps,
-            profile.BitrateKbps,
-            profile.MaxRateKbps,
-            profile.BufSizeKbps,
-            profile.Gop,
-            profile.QvbrQuality,
-            profile.Transport,
-            lowDelayBrc: false);
-        var gdiFallbackProduced = await RunFfmpegH264PipeAsync(gdiFallbackArgs, frameQueue, perfTracker, ct, boostPriority);
-        return (gdiFallbackProduced, "gdigrab_h264_qsv");
+        return (gdiProduced, "gdigrab_h264_qsv");
     }
 
     /// <summary>
@@ -622,9 +602,9 @@ public static class IntelQsvStreamRunner
         string transport = TransportLan,
         bool? lowDelayBrc = null)
     {
-        var normTransport = NormalizeTransport(transport);
+        _ = NormalizeTransport(transport);
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
-        var enableLowDelayBrc = lowDelayBrc ?? (normTransport == TransportUsb);
+        var enableLowDelayBrc = lowDelayBrc ?? false;
         var lowDelayFlag = enableLowDelayBrc ? "-low_delay_brc 1 " : string.Empty;
         var outW = targetWidth > 0 ? targetWidth : monitorBounds.Width;
         var outH = targetHeight > 0 ? targetHeight : monitorBounds.Height;
@@ -634,7 +614,7 @@ public static class IntelQsvStreamRunner
         return
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
             $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
-            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwmap=mode=direct:derive_device=qsv,format=qsv,vpp_qsv=w={outW}:h={outH}:format=nv12:color_range=tv:out_color_matrix=bt709\" " +
+            $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwmap=mode=direct:derive_device=qsv,format=qsv,vpp_qsv=w={outW}:h={outH}:format=nv12:out_range=tv:out_color_matrix=bt709\" " +
             $"-fps_mode passthrough " +
             $"-c:v h264_qsv -preset veryfast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
             $"-async_depth 1 -look_ahead 0 {lowDelayFlag}" +
@@ -685,10 +665,10 @@ public static class IntelQsvStreamRunner
         string transport = TransportLan,
         bool? lowDelayBrc = null)
     {
-        var normTransport = NormalizeTransport(transport);
+        _ = NormalizeTransport(transport);
         const int extraHwFrames = 4;
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
-        var enableLowDelayBrc = lowDelayBrc ?? (normTransport == TransportUsb);
+        var enableLowDelayBrc = lowDelayBrc ?? false;
         var lowDelayFlag = enableLowDelayBrc ? "-low_delay_brc 1 " : string.Empty;
         // Convert full-range sRGB BGRA desktop capture cleanly to standard HD BT.709 Limited Range (tv / yuv420p).
         // Android MediaCodec + Impeller Vulkan SurfaceProducer handles BT.709 TV range (video_full_range_flag=0)
@@ -774,10 +754,10 @@ public static class IntelQsvStreamRunner
         string transport = TransportLan,
         bool? lowDelayBrc = null)
     {
-        var normTransport = NormalizeTransport(transport);
+        _ = NormalizeTransport(transport);
         const int extraHwFrames = 4;
         var quality = Math.Clamp(qvbrQuality ?? ResolveQvbrQuality(bitrateKbps), 14, 30);
-        var enableLowDelayBrc = lowDelayBrc ?? (normTransport == TransportUsb);
+        var enableLowDelayBrc = lowDelayBrc ?? false;
         var lowDelayFlag = enableLowDelayBrc ? "-low_delay_brc 1 " : string.Empty;
         // Use accurate libswscale full-range BGRA -> BT.709 Limited Range (tv / yuv420p) conversion
         // (avoids Intel UHD 630 vpp_qsv BT.601 color crush AND avoids Android MediaCodec/Impeller full-range fog).
