@@ -278,6 +278,27 @@ class CoreDeckApiClient {
     throw CoreDeckApiException(resp.statusCode, resp.body);
   }
 
+  /// Creates a low-latency HttpClient whose underlying TCP sockets enable TCP_NODELAY
+  /// immediately upon connect so H.264 / touch / audio WebSocket frames never suffer Nagle delay.
+  static HttpClient _createNoDelayWsHttpClient() {
+    final client = HttpClient();
+    client.connectionFactory = (Uri uri, String? proxyHost, int? proxyPort) async {
+      final host = proxyHost ?? uri.host;
+      final port = proxyPort ?? (uri.hasPort ? uri.port : (uri.scheme == 'https' || uri.scheme == 'wss' ? 443 : 80));
+      final task = await Socket.startConnect(host, port);
+      return ConnectionTask.fromSocket(
+        task.socket.then((sock) {
+          try {
+            sock.setOption(SocketOption.tcpNoDelay, true);
+          } catch (_) {}
+          return sock;
+        }),
+        task.cancel,
+      );
+    };
+    return client;
+  }
+
   Future<WebSocketChannel> connectSignedSocket({
     required String baseUrl,
     required String pathAndQuery,
@@ -291,12 +312,18 @@ class CoreDeckApiClient {
       pathAndQuery: pathAndQuery,
     );
 
-    final socket = await WebSocket.connect(
-      '$wsBase$pathAndQuery',
-      headers: headers,
-    ).timeout(const Duration(seconds: 5));
+    final wsClient = _createNoDelayWsHttpClient();
+    try {
+      final socket = await WebSocket.connect(
+        '$wsBase$pathAndQuery',
+        headers: headers,
+        customClient: wsClient,
+      ).timeout(const Duration(seconds: 5));
 
-    return IOWebSocketChannel(socket);
+      return IOWebSocketChannel(socket);
+    } finally {
+      wsClient.close();
+    }
   }
 
   Future<WebSocketChannel> connectControlSocket({

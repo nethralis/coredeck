@@ -1077,6 +1077,20 @@ public sealed class MediaModuleRouter
                         h264Queue.ResetForStreamTransition();
                         try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
                     }
+                    else if (type == "request_idr")
+                    {
+                        // On-demand IDR / keyframe recovery requested by Android after a hard frame-drop:
+                        // immediately purge stale P-frames so the very next IDR streams with zero queue delay.
+                        var dropped = h264Queue.DropToNextKeyFrame();
+                        if (dropped > 0)
+                        {
+                            perfTracker.RecordSent(0, 0, dropped);
+                        }
+                        lock (stateGate)
+                        {
+                            lastHash = 0; // Also force immediate MJPEG frame if in fallback mode
+                        }
+                    }
                 }
             }
             catch

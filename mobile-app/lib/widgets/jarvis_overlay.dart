@@ -62,6 +62,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   Timer? _idleDimTimer;
   Size _lastViewport = Size.zero;
   EdgeInsets _lastSafePadding = EdgeInsets.zero;
+  Rect? _lastAppliedVideoRect;
+  bool _forceImmediateBoundsClamp = false;
 
   // Unified pointer state machine for Hold-to-Talk vs Drag vs Tap (zero gesture conflict)
   int? _orbPointerId;
@@ -131,6 +133,14 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   }
 
   @override
+  void didUpdateWidget(covariant JarvisOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.displayBounds != oldWidget.displayBounds) {
+      _onBoundsChanged();
+    }
+  }
+
+  @override
   void dispose() {
     _idleDimTimer?.cancel();
     _orbHoldTimer?.cancel();
@@ -157,7 +167,17 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     if (!_isDragging) {
       _liveDragPos.value = null;
     }
+    _forceImmediateBoundsClamp = true;
     setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_isDragging) {
+        _liveDragPos.value = null;
+      }
+      if (_forceImmediateBoundsClamp) {
+        setState(() => _forceImmediateBoundsClamp = false);
+      }
+    });
   }
 
   void _armIdleDimTimer() {
@@ -507,6 +527,23 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
         );
 
         final videoRect = _effectiveVideoRect(viewport, safePad, orbSize + 4.0);
+        if (videoRect != _lastAppliedVideoRect) {
+          _lastAppliedVideoRect = videoRect;
+          if (!_isDragging) {
+            if (_snapCtrl.isAnimating) _snapCtrl.stop();
+            _liveDragPos.value = null;
+          }
+          _forceImmediateBoundsClamp = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (!_isDragging) {
+              _liveDragPos.value = null;
+            }
+            if (_forceImmediateBoundsClamp) {
+              setState(() => _forceImmediateBoundsClamp = false);
+            }
+          });
+        }
         final bounds = _dragBounds(viewport, safePad, orbSize, videoRect);
         final isLandscape = viewport.width > viewport.height;
         final isActive = ctrl.isActive;
@@ -739,7 +776,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     if (isActive)
                       AnimatedPositioned(
                         key: const ValueKey('nara_adaptive_text_pill'),
-                        duration: _isDragging
+                        duration: (_isDragging || _forceImmediateBoundsClamp)
                             ? Duration.zero
                             : const Duration(milliseconds: 220),
                         curve: const Cubic(0.23, 1.0, 0.32, 1.0),
@@ -1022,7 +1059,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
                     // Nara Floating Orb (strictly inside 16:9 video bounds; customizable size, opacity & edge tab)
                     AnimatedPositioned(
-                      duration: _isDragging
+                      duration: (_isDragging || _forceImmediateBoundsClamp)
                           ? Duration.zero
                           : const Duration(milliseconds: 220),
                       curve: const Cubic(0.23, 1.0, 0.32, 1.0),
