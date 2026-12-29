@@ -123,7 +123,22 @@ public sealed class TouchInputService
                 SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftUp);
                 break;
 
+            case "double_click":
+            case "double_tap":
+                SendMouseAbsolute(absX, absY, MouseEventfMove);
+                SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftDown);
+                SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftUp);
+                Thread.Sleep(55);
+                SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftDown);
+                SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfLeftUp);
+                break;
+
+            case "hover":
+                SendMouseAbsolute(absX, absY, MouseEventfMove);
+                break;
+
             case "right_click":
+                SendMouseAbsolute(absX, absY, MouseEventfMove);
                 SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfRightDown);
                 SendMouseAbsolute(absX, absY, MouseEventfMove | MouseEventfRightUp);
                 break;
@@ -167,6 +182,55 @@ public sealed class TouchInputService
                 }
                 break;
         }
+    }
+
+    /// <summary>
+    /// Smoothly performs an interpolated Win32 SendInput click-and-drag between two normalized
+    /// [0..1] screen coordinates (used for IDLIX / Netflix transform carousels & desktop drag).
+    /// </summary>
+    public async Task DragNormalizedAsync(
+        int displayIndex,
+        double startX,
+        double startY,
+        double endX,
+        double endY,
+        int durationMs = 260,
+        CancellationToken ct = default)
+    {
+        var screens = Screen.AllScreens;
+        if (screens.Length == 0) return;
+
+        var idx = Math.Clamp(displayIndex, 0, screens.Length - 1);
+        var target = screens[idx].Bounds;
+        var virtualBounds = SystemInformation.VirtualScreen;
+
+        var sx = Math.Clamp(startX, 0.0, 1.0);
+        var sy = Math.Clamp(startY, 0.0, 1.0);
+        var ex = Math.Clamp(endX, 0.0, 1.0);
+        var ey = Math.Clamp(endY, 0.0, 1.0);
+
+        var (absSx, absSy) = MapNormalizedToVirtualDesktop(sx, sy, target, virtualBounds);
+        SendMouseAbsolute(absSx, absSy, MouseEventfMove);
+        await Task.Delay(20, ct);
+        SendMouseAbsolute(absSx, absSy, MouseEventfMove | MouseEventfLeftDown);
+
+        const int steps = 12;
+        var stepDelay = Math.Max(8, Math.Clamp(durationMs, 100, 900) / steps);
+        for (int i = 1; i <= steps; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Ease-out cubic for natural carousel momentum
+            var rawT = (double)i / steps;
+            var easedT = 1.0 - Math.Pow(1.0 - rawT, 3.0);
+            var nx = sx + (ex - sx) * easedT;
+            var ny = sy + (ey - sy) * easedT;
+            var (ax, ay) = MapNormalizedToVirtualDesktop(nx, ny, target, virtualBounds);
+            SendMouseAbsolute(ax, ay, MouseEventfMove);
+            await Task.Delay(stepDelay, ct);
+        }
+
+        var (absEx, absEy) = MapNormalizedToVirtualDesktop(ex, ey, target, virtualBounds);
+        SendMouseAbsolute(absEx, absEy, MouseEventfMove | MouseEventfLeftUp);
     }
 
     public void InjectRelativeCursor(string action, int dx = 0, int dy = 0)

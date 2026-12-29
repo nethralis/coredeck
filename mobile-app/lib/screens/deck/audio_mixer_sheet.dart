@@ -39,15 +39,24 @@ class _AudioMixerSheetBody extends StatefulWidget {
 class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   AudioMixerSnapshot? _snapshot;
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
   Timer? _masterDebounce;
   final Map<int, Timer> _appDebounces = {};
+  bool _draggingMaster = false;
+  final Set<int> _draggingAppPids = {};
+  DateTime _lastLocalMutationAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
+    final cached = widget.deckService.getCachedAudioSnapshot();
+    if (cached != null) {
+      _snapshot = cached;
+      _loading = false;
+    }
     widget.audioRoutingController?.syncFromServer();
-    _load();
+    _load(silent: cached != null);
   }
 
   @override
@@ -59,23 +68,62 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      if (_snapshot == null) _loading = true;
-      _error = null;
-    });
+  /// Anti-snapback merge: preserves local slider values while dragging or within 900ms of mutation.
+  AudioMixerSnapshot _mergeServerSnapshot(AudioMixerSnapshot incoming) {
+    final cur = _snapshot;
+    if (cur == null) return incoming;
+    final recentMutation =
+        DateTime.now().difference(_lastLocalMutationAt) < const Duration(milliseconds: 900);
+    final keepMaster = _draggingMaster || recentMutation;
+    final mergedSessions = incoming.sessions.map((s) {
+      if (_draggingAppPids.contains(s.pid) || recentMutation) {
+        for (final local in cur.sessions) {
+          if (local.pid == s.pid) {
+            return s.copyWith(volumePercent: local.volumePercent, muted: local.muted);
+          }
+        }
+      }
+      return s;
+    }).toList();
+    return AudioMixerSnapshot(
+      masterVolumePercent: keepMaster ? cur.masterVolumePercent : incoming.masterVolumePercent,
+      masterMuted: keepMaster ? cur.masterMuted : incoming.masterMuted,
+      hasMicrophone: incoming.hasMicrophone,
+      micMuted: recentMutation ? cur.micMuted : incoming.micMuted,
+      defaultOutputId: incoming.defaultOutputId,
+      outputDevices: incoming.outputDevices,
+      sessions: mergedSessions,
+    );
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        if (_snapshot == null) _loading = true;
+        _error = null;
+      });
+    } else if (mounted) {
+      setState(() => _refreshing = true);
+    }
     try {
       final snap = await widget.deckService.getAudioSnapshot();
       if (!mounted) return;
+      final merged = _mergeServerSnapshot(snap);
+      widget.deckService.updateCachedAudioSnapshot(merged);
       setState(() {
-        _snapshot = snap;
+        _snapshot = merged;
         _loading = false;
+        _refreshing = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        if (_snapshot == null) {
+          _error = e.toString();
+        }
         _loading = false;
+        _refreshing = false;
       });
     }
   }
@@ -83,17 +131,18 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   void _updateMasterVolume(int percent) {
     final snap = _snapshot;
     if (snap == null) return;
-    setState(() {
-      _snapshot = AudioMixerSnapshot(
-        masterVolumePercent: percent,
-        masterMuted: snap.masterMuted,
-        hasMicrophone: snap.hasMicrophone,
-        micMuted: snap.micMuted,
-        defaultOutputId: snap.defaultOutputId,
-        outputDevices: snap.outputDevices,
-        sessions: snap.sessions,
-      );
-    });
+    _lastLocalMutationAt = DateTime.now();
+    final nextSnap = AudioMixerSnapshot(
+      masterVolumePercent: percent,
+      masterMuted: snap.masterMuted,
+      hasMicrophone: snap.hasMicrophone,
+      micMuted: snap.micMuted,
+      defaultOutputId: snap.defaultOutputId,
+      outputDevices: snap.outputDevices,
+      sessions: snap.sessions,
+    );
+    widget.deckService.updateCachedAudioSnapshot(nextSnap);
+    setState(() => _snapshot = nextSnap);
     _masterDebounce?.cancel();
     _masterDebounce = Timer(const Duration(milliseconds: 90), () {
       widget.deckService.setMasterAudio(volumePercent: percent).catchError((_) {});
@@ -103,45 +152,47 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   Future<void> _toggleMasterMute() async {
     final snap = _snapshot;
     if (snap == null) return;
+    _lastLocalMutationAt = DateTime.now();
     final next = !snap.masterMuted;
-    setState(() {
-      _snapshot = AudioMixerSnapshot(
-        masterVolumePercent: snap.masterVolumePercent,
-        masterMuted: next,
-        hasMicrophone: snap.hasMicrophone,
-        micMuted: snap.micMuted,
-        defaultOutputId: snap.defaultOutputId,
-        outputDevices: snap.outputDevices,
-        sessions: snap.sessions,
-      );
-    });
+    final nextSnap = AudioMixerSnapshot(
+      masterVolumePercent: snap.masterVolumePercent,
+      masterMuted: next,
+      hasMicrophone: snap.hasMicrophone,
+      micMuted: snap.micMuted,
+      defaultOutputId: snap.defaultOutputId,
+      outputDevices: snap.outputDevices,
+      sessions: snap.sessions,
+    );
+    widget.deckService.updateCachedAudioSnapshot(nextSnap);
+    setState(() => _snapshot = nextSnap);
     await widget.deckService.setMasterAudio(mute: next).catchError((_) {});
   }
 
   Future<void> _toggleMicMute() async {
     final snap = _snapshot;
     if (snap == null || !snap.hasMicrophone) return;
+    _lastLocalMutationAt = DateTime.now();
     try {
       final muted = await widget.deckService.toggleMicMute(toggle: true);
       if (!mounted) return;
-      setState(() {
-        _snapshot = AudioMixerSnapshot(
-          masterVolumePercent: snap.masterVolumePercent,
-          masterMuted: snap.masterMuted,
-          hasMicrophone: snap.hasMicrophone,
-          micMuted: muted,
-          defaultOutputId: snap.defaultOutputId,
-          outputDevices: snap.outputDevices,
-          sessions: snap.sessions,
-        );
-      });
+      final nextSnap = AudioMixerSnapshot(
+        masterVolumePercent: snap.masterVolumePercent,
+        masterMuted: snap.masterMuted,
+        hasMicrophone: snap.hasMicrophone,
+        micMuted: muted,
+        defaultOutputId: snap.defaultOutputId,
+        outputDevices: snap.outputDevices,
+        sessions: snap.sessions,
+      );
+      widget.deckService.updateCachedAudioSnapshot(nextSnap);
+      setState(() => _snapshot = nextSnap);
     } catch (_) {}
   }
 
   Future<void> _switchOutput(String deviceId) async {
     try {
       await widget.deckService.switchAudioOutput(deviceId);
-      await _load();
+      await _load(silent: true);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -153,20 +204,21 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   void _updateAppVolume(int pid, int percent) {
     final snap = _snapshot;
     if (snap == null) return;
+    _lastLocalMutationAt = DateTime.now();
     final updated = snap.sessions
         .map((s) => s.pid == pid ? s.copyWith(volumePercent: percent) : s)
         .toList();
-    setState(() {
-      _snapshot = AudioMixerSnapshot(
-        masterVolumePercent: snap.masterVolumePercent,
-        masterMuted: snap.masterMuted,
-        hasMicrophone: snap.hasMicrophone,
-        micMuted: snap.micMuted,
-        defaultOutputId: snap.defaultOutputId,
-        outputDevices: snap.outputDevices,
-        sessions: updated,
-      );
-    });
+    final nextSnap = AudioMixerSnapshot(
+      masterVolumePercent: snap.masterVolumePercent,
+      masterMuted: snap.masterMuted,
+      hasMicrophone: snap.hasMicrophone,
+      micMuted: snap.micMuted,
+      defaultOutputId: snap.defaultOutputId,
+      outputDevices: snap.outputDevices,
+      sessions: updated,
+    );
+    widget.deckService.updateCachedAudioSnapshot(nextSnap);
+    setState(() => _snapshot = nextSnap);
     _appDebounces[pid]?.cancel();
     _appDebounces[pid] = Timer(const Duration(milliseconds: 90), () {
       widget.deckService.setAppAudio(pid: pid, volumePercent: percent).catchError((_) {});
@@ -176,21 +228,22 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   Future<void> _toggleAppMute(AudioAppSession session) async {
     final snap = _snapshot;
     if (snap == null) return;
+    _lastLocalMutationAt = DateTime.now();
     final next = !session.muted;
     final updated = snap.sessions
         .map((s) => s.pid == session.pid ? s.copyWith(muted: next) : s)
         .toList();
-    setState(() {
-      _snapshot = AudioMixerSnapshot(
-        masterVolumePercent: snap.masterVolumePercent,
-        masterMuted: snap.masterMuted,
-        hasMicrophone: snap.hasMicrophone,
-        micMuted: snap.micMuted,
-        defaultOutputId: snap.defaultOutputId,
-        outputDevices: snap.outputDevices,
-        sessions: updated,
-      );
-    });
+    final nextSnap = AudioMixerSnapshot(
+      masterVolumePercent: snap.masterVolumePercent,
+      masterMuted: snap.masterMuted,
+      hasMicrophone: snap.hasMicrophone,
+      micMuted: snap.micMuted,
+      defaultOutputId: snap.defaultOutputId,
+      outputDevices: snap.outputDevices,
+      sessions: updated,
+    );
+    widget.deckService.updateCachedAudioSnapshot(nextSnap);
+    setState(() => _snapshot = nextSnap);
     await widget.deckService.setAppAudio(pid: session.pid, mute: next).catchError((_) {});
   }
 
@@ -214,8 +267,14 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
               ),
               IconButton(
                 tooltip: 'Refresh',
-                onPressed: _load,
-                icon: const Icon(Icons.refresh_rounded, size: 20),
+                onPressed: _refreshing ? null : () => _load(silent: _snapshot != null),
+                icon: _refreshing
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 20),
               ),
               IconButton(
                 tooltip: 'Tutup',
@@ -329,10 +388,12 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                                   decoration: BoxDecoration(
                                                     color: current == mode
                                                         ? accent.withValues(alpha: 0.16)
-                                                        : theme.scaffoldBackgroundColor,
+                                                        : GlassDialogTokens.cardFill,
                                                     borderRadius: BorderRadius.circular(9),
                                                     border: Border.all(
-                                                      color: current == mode ? accent : theme.dividerColor,
+                                                      color: current == mode
+                                                          ? accent
+                                                          : GlassDialogTokens.hairline,
                                                       width: current == mode ? 1.3 : 1,
                                                     ),
                                                   ),
@@ -429,7 +490,9 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                   value: snap.masterVolumePercent.toDouble(),
                                   min: 0,
                                   max: 100,
+                                  onChangeStart: (_) => _draggingMaster = true,
                                   onChanged: (v) => _updateMasterVolume(v.round()),
+                                  onChangeEnd: (_) => _draggingMaster = false,
                                 ),
                               ],
                             ),
@@ -545,7 +608,9 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                       value: app.volumePercent.toDouble(),
                                       min: 0,
                                       max: 100,
+                                      onChangeStart: (_) => _draggingAppPids.add(app.pid),
                                       onChanged: (v) => _updateAppVolume(app.pid, v.round()),
+                                      onChangeEnd: (_) => _draggingAppPids.remove(app.pid),
                                     ),
                                   ],
                                 ),

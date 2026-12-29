@@ -443,12 +443,13 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "micGetPreRoll" -> {
+                    val bytes = phoneMicStreamer?.drainPreRoll() ?: ByteArray(0)
+                    result.success(bytes)
+                }
+
                 "wakeWordStart" -> {
                     if (!hasRecordAudioPermission()) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
-                    if (phoneMicStreamer?.isRunning() == true) {
                         result.success(false)
                         return@setMethodCallHandler
                     }
@@ -460,7 +461,15 @@ class MainActivity : FlutterActivity() {
                             }
                         },
                     )
-                    val ok = detector.start()
+                    val activeMic = phoneMicStreamer
+                    val ok = if (activeMic != null && activeMic.isRunning()) {
+                        // Share the EXACT same 16kHz PCM stream (zero AudioRecord conflict!)
+                        detector.startSharedStream().also { started ->
+                            if (started) activeMic.setSecondaryPcmTap { chunk -> detector.feedPcm16(chunk) }
+                        }
+                    } else {
+                        detector.start()
+                    }
                     if (ok) {
                         offlineWakeWord = detector
                     }
@@ -468,6 +477,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "wakeWordStop" -> {
+                    phoneMicStreamer?.setSecondaryPcmTap(null)
                     offlineWakeWord?.stop()
                     offlineWakeWord = null
                     result.success(true)

@@ -626,9 +626,12 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     final allSelected =
         visibleFiles.isNotEmpty && _selectedFileNames.length == visibleFiles.length;
     final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
+    final topPad = MediaQuery.paddingOf(context).top;
 
-    return Column(
-      children: [
+    return Padding(
+      padding: EdgeInsets.only(top: topPad),
+      child: Column(
+        children: [
         // Sub-tab Segmented Switcher: Drop | Browse PC | Downloads
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -1422,6 +1425,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           ),
         ),
       ],
+    ),
     );
   }
 }

@@ -100,54 +100,58 @@ void main() {
           cm.dispose();
         });
 
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Stack(
-                fit: StackFit.expand,
-                children: [
-                  NaraChatSheet(
-                    controller: jarvis,
-                    onClose: () {},
-                  ),
-                  JarvisOverlay(controller: jarvis),
-                ],
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    NaraChatSheet(
+                      controller: jarvis,
+                      onClose: () {},
+                    ),
+                    JarvisOverlay(controller: jarvis),
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(ErrorWidget), findsNothing);
-        expect(errors, isEmpty);
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(ErrorWidget), findsNothing);
+          expect(errors, isEmpty, reason: errors.map((e) => e.exceptionAsString()).join('\n'));
 
-        // JarvisOverlay MUST hide floating overlay orb while NaraChatSheet is open (ZERO duplicate orb!)
-        expect(jarvis.isChatSheetOpen, isTrue);
-        expect(find.byKey(const ValueKey('nara_orb_pointer_listener')), findsNothing);
+          // JarvisOverlay MUST hide floating overlay orb while NaraChatSheet is open (ZERO duplicate orb!)
+          expect(jarvis.isChatSheetOpen, isTrue);
+          expect(find.byKey(const ValueKey('nara_orb_pointer_listener')), findsNothing);
 
-        // Centered floating orb exists in NaraChatSheet (and NO mic icon in bottom text input)
-        final orbFinder = find.byKey(const ValueKey('nara_chat_centered_orb'));
-        expect(orbFinder, findsOneWidget);
-        expect(find.byIcon(Icons.mic_rounded), findsNothing);
+          // Centered floating orb exists in NaraChatSheet (and NO mic icon in bottom text input)
+          final orbFinder = find.byKey(const ValueKey('nara_chat_centered_orb'));
+          expect(orbFinder, findsOneWidget);
+          expect(find.byIcon(Icons.mic_rounded), findsNothing);
 
-        // Hold centered orb -> shows ↑ Kunci and ↓ Buang cues cleanly with zero errors
-        final center = tester.getCenter(orbFinder);
-        final gesture = await tester.startGesture(center);
-        await tester.pump(const Duration(milliseconds: 180));
+          // Hold centered orb -> shows ↑ Kunci and ↓ Buang cues cleanly with zero errors
+          final center = tester.getCenter(orbFinder);
+          final gesture = await tester.startGesture(center);
+          await tester.pump(const Duration(milliseconds: 180));
 
-        expect(find.byType(ErrorWidget), findsNothing);
-        expect(errors, isEmpty, reason: 'Zero ErrorWidget / grey box during Hold-to-Talk recording');
-        expect(find.text('↑ Kunci'), findsOneWidget);
-        expect(find.text('↓ Buang'), findsOneWidget);
+          expect(find.byType(ErrorWidget), findsNothing);
+          expect(errors, isEmpty, reason: errors.map((e) => e.exceptionAsString()).join('\n'));
+          expect(find.text('↑ Kunci'), findsOneWidget);
+          expect(find.text('↓ Buang'), findsOneWidget);
 
-        // Release gesture cleanly
-        await gesture.up();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(find.byType(ErrorWidget), findsNothing);
-        expect(errors, isEmpty);
+          // Release gesture cleanly
+          await gesture.up();
+          await tester.pump(const Duration(milliseconds: 350));
+          expect(find.byType(ErrorWidget), findsNothing);
+          expect(errors, isEmpty, reason: errors.map((e) => e.exceptionAsString()).join('\n'));
 
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump(const Duration(seconds: 2));
-        expect(jarvis.isChatSheetOpen, isFalse);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(const Duration(seconds: 2));
+          expect(jarvis.isChatSheetOpen, isFalse);
+        } finally {
+          FlutterError.onError = prevOnError;
+        }
       },
     );
   });

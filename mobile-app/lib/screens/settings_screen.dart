@@ -52,8 +52,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.18.2';
-  static const String _appBuildLabel = 'v0.18.2 (build 35)';
+  static const String _appVersion = '0.19.0';
+  static const String _appBuildLabel = 'v0.19.0 (build 36)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
 
@@ -1120,6 +1120,36 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    Text(
+                      'Gaya bahasa Nara',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: muted,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                            value: 'casual',
+                            label: Text('Santai (gue/lo)'),
+                          ),
+                          ButtonSegment(
+                            value: 'neutral',
+                            label: Text('Netral'),
+                          ),
+                        ],
+                        selected: {jarvis.personaTone},
+                        onSelectionChanged: (set) {
+                          HapticFeedback.selectionClick();
+                          jarvis.setPersonaTone(set.first);
+                        },
+                      ),
+                    ),
                     const SizedBox(height: 12),
                     Text(
                       'Bahasa pengenalan suara',

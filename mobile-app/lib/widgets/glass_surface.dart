@@ -190,12 +190,19 @@ class _AmbientDepthPainter extends CustomPainter {
 }
 
 /// Static frosted AppBar backdrop wrapped in [RepaintBoundary] for locked 120 FPS scrolling.
+/// When [feathered] is true (default for main Deck header), renders a seamless vertical
+/// [ShaderMask] (`BlendMode.dstIn`) blur curtain (zero hard bottom cut line / zero box)
+/// mirroring the bottom floating pill navigation bar.
 class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   final double blurSigma;
+  final bool feathered;
+  final double curtainHeight;
 
   const CoreDeckFrostedAppBarBackground({
     super.key,
     this.blurSigma = 16.0,
+    this.feathered = false,
+    this.curtainHeight = 112.0,
   });
 
   @override
@@ -203,6 +210,67 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
+
+    if (feathered) {
+      return IgnorePointer(
+        child: RepaintBoundary(
+          child: OverflowBox(
+            alignment: Alignment.topCenter,
+            minHeight: curtainHeight,
+            maxHeight: curtainHeight,
+            child: SizedBox(
+              height: curtainHeight,
+              width: double.infinity,
+              child: ShaderMask(
+                key: const ValueKey('coredeck_top_feathered_blur_curtain'),
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (Rect bounds) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.white,
+                    Color(0xEBFFFFFF),
+                    Color(0x6BFFFFFF),
+                    Colors.transparent,
+                  ],
+                  stops: [0.0, 0.48, 0.78, 1.0],
+                ).createShader(bounds),
+                child: ClipRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: isDark
+                              ? [
+                                  const Color(0xFF080B12).withValues(
+                                    alpha: hasWallpaper ? 0.76 : 0.86,
+                                  ),
+                                  const Color(0xFF080B12).withValues(
+                                    alpha: hasWallpaper ? 0.48 : 0.56,
+                                  ),
+                                  const Color(0xFF080B12).withValues(alpha: 0.0),
+                                ]
+                              : [
+                                  Colors.white.withValues(alpha: hasWallpaper ? 0.80 : 0.90),
+                                  Colors.white.withValues(alpha: hasWallpaper ? 0.52 : 0.62),
+                                  Colors.white.withValues(alpha: 0.0),
+                                ],
+                          stops: const [0.0, 0.54, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return RepaintBoundary(
       child: ClipRect(
         child: BackdropFilter(

@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Windows.Forms;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -171,6 +172,84 @@ public sealed class WindowManagerService
     {
         var hWnd = new IntPtr(hwndValue);
         return IsWindow(hWnd) && ShowWindow(hWnd, SwRestore);
+    }
+
+    /// <summary>
+    /// Moves the foreground window (or first active window matching [appQuery]) onto the target
+    /// monitor [displayIndex] (0-based, e.g. 0 = Monitor 1, 1 = Monitor 2) using Win32 MoveWindow.
+    /// Restores maximized windows before moving and re-maximizes cleanly on the destination monitor.
+    /// </summary>
+    public (bool Ok, string Message) MoveWindowToMonitor(string? appQuery, int displayIndex)
+    {
+        var screens = Screen.AllScreens;
+        if (screens.Length == 0)
+        {
+            return (false, "Monitor tidak terdeteksi.");
+        }
+        var targetIdx = Math.Clamp(displayIndex, 0, screens.Length - 1);
+        if (displayIndex >= screens.Length)
+        {
+            return (false, $"Monitor {displayIndex + 1} belum aktif (saat ini ada {screens.Length} monitor).");
+        }
+
+        long targetHwnd = 0;
+        string targetLabel = "window aktif";
+        if (!string.IsNullOrWhiteSpace(appQuery))
+        {
+            var q = appQuery.Trim();
+            var match = ListActiveWindows().FirstOrDefault(w =>
+                w.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                w.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+            {
+                return (false, $"Window '{q}' tidak ditemukan.");
+            }
+            targetHwnd = match.Hwnd;
+            targetLabel = match.ProcessName;
+        }
+        else
+        {
+            var fg = GetForegroundWindowMeta();
+            if (fg.Hwnd == 0) return (false, "Tidak ada window aktif.");
+            targetHwnd = fg.Hwnd;
+            targetLabel = fg.AppName;
+        }
+
+        var hWnd = new IntPtr(targetHwnd);
+        if (!IsWindow(hWnd)) return (false, $"Window '{targetLabel}' sudah tertutup.");
+
+        var wasMaximized = IsZoomed(hWnd);
+        if (wasMaximized || IsIconic(hWnd))
+        {
+            ShowWindow(hWnd, SwRestore);
+        }
+
+        var workArea = screens[targetIdx].WorkingArea;
+        int w = Math.Max(640, (int)(workArea.Width * 0.82));
+        int h = Math.Max(420, (int)(workArea.Height * 0.82));
+        if (GetWindowRect(hWnd, out var curRect))
+        {
+            var curW = curRect.Right - curRect.Left;
+            var curH = curRect.Bottom - curRect.Top;
+            if (curW > 200 && curH > 150)
+            {
+                w = Math.Min(curW, workArea.Width);
+                h = Math.Min(curH, workArea.Height);
+            }
+        }
+        int x = workArea.Left + Math.Max(0, (workArea.Width - w) / 2);
+        int y = workArea.Top + Math.Max(0, (workArea.Height - h) / 2);
+
+        var moved = MoveWindow(hWnd, x, y, w, h, true);
+        if (moved && wasMaximized)
+        {
+            ShowWindow(hWnd, SwMaximize);
+        }
+        BringWindowToTop(hWnd);
+        SetForegroundWindow(hWnd);
+        return (moved, moved
+            ? $"{targetLabel} udah dipindah ke Monitor {targetIdx + 1}."
+            : $"Gagal mindahin {targetLabel} ke Monitor {targetIdx + 1}.");
     }
 
     /// <summary>
@@ -399,6 +478,17 @@ public sealed class WindowManagerService
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);

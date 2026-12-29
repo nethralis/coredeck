@@ -290,6 +290,17 @@ class NativeMediaBridge {
     } catch (_) {}
   }
 
+  /// Drains up to 400ms of recent 16kHz mono PCM16 audio buffered by [PhoneMicStreamer]
+  /// so Hands-Free 2.0 / wake-word activation never clips the user's opening syllable.
+  static Future<Uint8List> getPhoneMicPreRoll() async {
+    try {
+      final res = await _channel.invokeMethod<Uint8List>('micGetPreRoll');
+      return res ?? Uint8List(0);
+    } catch (_) {
+      return Uint8List(0);
+    }
+  }
+
   static void setOfflineWakeWordCallback(VoidCallback? onDetected) {
     _ensureHandler();
     _onOfflineWakeWordDetected = onDetected;

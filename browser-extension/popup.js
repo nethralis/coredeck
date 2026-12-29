@@ -6,6 +6,7 @@ const statusEl = document.getElementById('status');
 const saveBtn = document.getElementById('saveBtn');
 const reconnectBtn = document.getElementById('reconnectBtn');
 const toggleTokenBtn = document.getElementById('toggleTokenBtn');
+const mediaGuardianToggle = document.getElementById('mediaGuardianToggle');
 
 function setStatus(text, tone = '') {
   statusEl.textContent = text;
@@ -25,9 +26,10 @@ function setConnectedState(connected, detail) {
 }
 
 async function refresh() {
-  const saved = await chrome.storage.local.get(['token', 'browserName']);
+  const saved = await chrome.storage.local.get(['token', 'browserName', 'mediaGuardianEnabled']);
   if (saved.token) tokenEl.value = saved.token;
   browserEl.value = saved.browserName || 'Helium';
+  if (mediaGuardianToggle) mediaGuardianToggle.checked = !!saved.mediaGuardianEnabled;
 
   chrome.runtime.sendMessage({ type: 'get_status' }, (res) => {
     if (chrome.runtime.lastError || !res) {
@@ -65,5 +67,14 @@ reconnectBtn.addEventListener('click', () => {
     setTimeout(refresh, 650);
   });
 });
+
+if (mediaGuardianToggle) {
+  mediaGuardianToggle.addEventListener('change', () => {
+    const enabled = !!mediaGuardianToggle.checked;
+    chrome.runtime.sendMessage({ type: 'set_media_guardian', enabled }, () => {
+      setStatus(enabled ? 'Media Guardian aktif (0-token auto skip).' : 'Media Guardian dimatikan.', enabled ? 'ok' : '');
+    });
+  });
+}
 
 refresh();

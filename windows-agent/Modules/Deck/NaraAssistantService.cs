@@ -266,7 +266,8 @@ public sealed record NaraPublicConfig(
     string GeminiLiveModel = NaraAssistantService.GeminiLivePrimaryModel,
     string GroqModel = NaraAssistantService.GroqDefaultModel,
     string OpenRouterModel = NaraAssistantService.OpenRouterPrimaryModel,
-    NaraAvailableModels? AvailableModels = null)
+    NaraAvailableModels? AvailableModels = null,
+    string PersonaTone = "casual")
 {
     public bool HasGeminiKey => GeminiConfigured;
     public bool HasGroqKey => GroqConfigured;
@@ -492,6 +493,44 @@ public static class NaraToolRegistry
                 new("text", "string", "Target label for click_text."),
                 new("index", "integer", "1-based index for click_video.")
             }),
+        new("click_element", "browser_extension", "Click a visible button, link, tab, or control on the active browser page by label text or clickRef from snapshot.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Visible label or button text to click."),
+                new("clickRef", "string", "Optional clickRef ID from get_page_snapshot.")
+            }),
+        new("show_screen_numbers", "browser_extension", "Display temporary Set-of-Mark number badges [1..24] over visible clickable items on the browser page ('kasih nomor').",
+            new NaraToolParamSpec[]
+            {
+                new("durationMs", "integer", "Display duration in ms (default 7000).")
+            }),
+        new("click_numbered_element", "browser_extension", "Click a Set-of-Mark numbered item previously shown by show_screen_numbers ('buka nomor 9').",
+            new NaraToolParamSpec[]
+            {
+                new("number", "integer", "1-based badge number to click.", Required: true)
+            }),
+        new("set_media_guardian", "browser_extension", "Toggle Auto-Pilot Media Guardian (0-token automatic Skip Ad / Skip Intro & ad overlay closer).",
+            new NaraToolParamSpec[]
+            {
+                new("enabled", "boolean", "true to enable, false to disable.", Required: true)
+            }),
+        new("move_window_to_monitor", "windows_apps", "Move active or named PC window onto target monitor (displayIndex 0=Monitor 1, 1=Monitor 2) via Win32 MoveWindow.",
+            new NaraToolParamSpec[]
+            {
+                new("app", "string", "Optional app/window name (defaults to foreground window)."),
+                new("displayIndex", "integer", "Target 0-based monitor index (0 or 1).", Required: true)
+            }),
+        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = mode nonton; 'sleep' = mode tidur with minutes sleep timer).",
+            new NaraToolParamSpec[]
+            {
+                new("routine", "string", "watch or sleep", Required: true),
+                new("minutes", "integer", "Optional sleep timer minutes (default 30 for sleep routine).")
+            }),
+        new("resume_last_watched", "browser_extension", "Reopen the most recently watched anime/movie/video URL from CoreDeck's local 15-item resume history.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Optional title keyword to match in local resume history.")
+            }),
 
         // Desktop 2-Layer UI Automation (Layer 1: ~10ms UIA, 0 Vision tokens; Layer 2: Vision fallback)
         new("desktop_ui_inspect", "desktop_ui", "Inspect clickable/editable controls in the active desktop app via Windows UI Automation (~10ms, 0 Vision tokens).",
@@ -545,10 +584,44 @@ public static class NaraToolRegistry
                 new("text", "string", "Text to type.", Required: true),
                 new("pressEnter", "boolean", "Press Enter after typing.")
             }),
-        new("press_key", "input_scroll", "Press single keyboard key or shortcut combo (e.g. F11, CTRL+SHIFT+T, ALT+TAB, ESC).",
+        new("press_key", "input_scroll", "Press single keyboard key or shortcut combo (e.g. F11, CTRL+SHIFT+T, ALT+TAB, ESC, /).",
             new NaraToolParamSpec[]
             {
                 new("keys", "string", "Key or '+'-separated combo.", Required: true)
+            }),
+        new("drag_mouse", "input_scroll", "Click-and-drag smoothly between normalized [0..1] screen coordinates (ideal for IDLIX/Netflix carousels or dragging UI).",
+            new NaraToolParamSpec[]
+            {
+                new("startX", "number", "Start X 0..1."),
+                new("startY", "number", "Start Y 0..1."),
+                new("endX", "number", "End X 0..1."),
+                new("endY", "number", "End Y 0..1."),
+                new("direction", "string", "Optional shortcut direction: left, right, up, down."),
+                new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+        new("hover_on_screen", "input_scroll", "Move cursor to hover over a visual element or normalized coordinate (reveals hidden player/menu controls).",
+            new NaraToolParamSpec[]
+            {
+                new("target", "string", "Optional visual target label."),
+                new("x", "number", "Optional normalized X 0..1."),
+                new("y", "number", "Optional normalized Y 0..1."),
+                new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+        new("double_click", "input_scroll", "Double-click a visual element or normalized screen coordinate.",
+            new NaraToolParamSpec[]
+            {
+                new("target", "string", "Optional visual target label."),
+                new("x", "number", "Optional normalized X 0..1."),
+                new("y", "number", "Optional normalized Y 0..1."),
+                new("displayIndex", "integer", "Monitor index 0..3.")
+            }),
+        new("right_click", "input_scroll", "Right-click a visual element or normalized screen coordinate to open context menu.",
+            new NaraToolParamSpec[]
+            {
+                new("target", "string", "Optional visual target label."),
+                new("x", "number", "Optional normalized X 0..1."),
+                new("y", "number", "Optional normalized Y 0..1."),
+                new("displayIndex", "integer", "Monitor index 0..3.")
             }),
 
         // Media & Discord
@@ -761,6 +834,7 @@ public sealed class NaraAssistantService
     public const string GeminiModelSecretKey = "nara.gemini_model";
     public const string GroqModelSecretKey = "nara.groq_model";
     public const string OpenRouterModelSecretKey = "nara.openrouter_model";
+    public const string PersonaToneSecretKey = "nara.persona_tone";
     public const int MaxAdaptiveSteps = 3;
 
     /// <summary>
@@ -1329,7 +1403,7 @@ public sealed class NaraAssistantService
         {
             if (t is "the" or "please" or "open" or "close" or "turn" or "set" or "volume" or "explain" or "summarize" or "translate" or "what" or "why" or "how" or "slower" or "faster" or "scroll" or "click" or "screen" or "switch" or "mute" or "unmute" or "stop" or "start" or "can" or "you" or "this" or "that" or "with" or "from" or "about" or "my" or "display" or "gaming" or "mode" or "shortcut" or "shortcuts" or "audio" or "output" or "phone" or "mic")
                 enHits++;
-            if (t is "buka" or "tutup" or "tolong" or "jelaskan" or "jelasin" or "ringkas" or "terjemahkan" or "apa" or "kenapa" or "gimana" or "bagaimana" or "pelan" or "pelanin" or "cepat" or "cepetin" or "klik" or "layar" or "pindah" or "matikan" or "matiin" or "nyalakan" or "nyalain" or "kecilkan" or "besarkan" or "turunkan" or "naikkan" or "suara" or "bisukan" or "berhenti" or "mulai" or "yang" or "itu" or "ini" or "dong" or "coba" or "pakai" or "ke" or "di" or "dari" or "tentang")
+            if (t is "buka" or "tutup" or "tolong" or "jelaskan" or "jelasin" or "ringkas" or "terjemahkan" or "apa" or "kenapa" or "gimana" or "bagaimana" or "pelan" or "pelanin" or "cepat" or "cepetin" or "klik" or "layar" or "pindah" or "matikan" or "matiin" or "nyalakan" or "nyalain" or "kecilkan" or "besarkan" or "turunkan" or "naikkan" or "suara" or "bisukan" or "berhenti" or "mulai" or "yang" or "itu" or "ini" or "dong" or "coba" or "pakai" or "pake" or "ke" or "di" or "dari" or "tentang" or "lu" or "lo" or "gua" or "gue" or "gak" or "ga" or "nggak" or "ngga" or "udah" or "udh" or "aja" or "pencet" or "tekan" or "geser" or "tarik" or "lihat" or "liat" or "kak" or "bro" or "sih" or "nih" or "deh" or "yuk" or "bang" or "banget" or "bgt" or "nonton" or "putar" or "lewati" or "iklan" or "tadi" or "lagi" or "mau" or "bisa" or "kasih" or "biar" or "terus" or "trus" or "abis" or "kiri" or "kanan" or "atas" or "bawah")
                 idHits++;
         }
 
@@ -1451,12 +1525,21 @@ public sealed class NaraAssistantService
         return key.StartsWith("gsk_", StringComparison.Ordinal);
     }
 
+    public static string NormalizePersonaTone(string? raw)
+    {
+        var t = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return t is "neutral" or "netral" or "formal" or "sopan" ? "neutral" : "casual";
+    }
+
+    public string GetPersonaTone() => NormalizePersonaTone(_secretStore.GetSecret(PersonaToneSecretKey));
+
     public NaraPublicConfig GetPublicConfig()
     {
         var preferredProvider = NormalizeProvider(_secretStore.GetSecret(ProviderSecretKey));
         var routingMode = NormalizeRoutingMode(_secretStore.GetSecret(RoutingModeSecretKey), preferredProvider);
         var autoFallbackRaw = _secretStore.GetSecret(AutoFallbackSecretKey);
         var autoFallback = !bool.TryParse(autoFallbackRaw, out var parsedFb) || parsedFb;
+        var personaTone = GetPersonaTone();
 
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
         var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
@@ -1485,7 +1568,8 @@ public sealed class NaraAssistantService
             AvailableModels: new NaraAvailableModels(
                 Gemini: AvailableGeminiModels,
                 Groq: AvailableGroqModels,
-                Openrouter: AvailableOpenRouterModels));
+                Openrouter: AvailableOpenRouterModels),
+            PersonaTone: personaTone);
     }
 
     public (bool Ok, NaraPublicConfig Config, string? Error) UpdateConfig(
@@ -1498,8 +1582,13 @@ public sealed class NaraAssistantService
         bool? autoFallback = null,
         string? geminiModel = null,
         string? groqModel = null,
-        string? openRouterModel = null)
+        string? openRouterModel = null,
+        string? personaTone = null)
     {
+        if (!string.IsNullOrWhiteSpace(personaTone))
+        {
+            _secretStore.SetSecret(PersonaToneSecretKey, NormalizePersonaTone(personaTone));
+        }
         // Validate any newly supplied non-empty keys before persisting anything.
         if (geminiApiKey is not null && geminiApiKey.Length > 0 && !IsValidGeminiApiKey(geminiApiKey))
         {
@@ -2232,6 +2321,49 @@ public sealed class NaraAssistantService
                 Model: "fast-path");
         }
 
+        // 6. Set-of-Mark ("kasih nomor" / "buka nomor 9")
+        if (Regex.IsMatch(clean, @"\b(?:kasih|tampilkan|munculin|tunjukin|show)\s+(?:nomor|angka|numbers?)\b"))
+        {
+            var reply = isEn ? "Showing numbered badges on screen." : "Sip, nomornya udah gue tampilin di layar.";
+            var step = new NaraActionStep("showScreenNumbers", null, null, null);
+            return new NaraResolveResult(true, "showScreenNumbers", null, null, null, reply, "local", new[] { step }, "fast-path");
+        }
+        var somNumMatch = Regex.Match(clean, @"\b(?:buka|klik|pilih|tekan|pencet|open|click|pick)\s+(?:nomor|angka|no|number)\s*(\d{1,2})\b");
+        if (somNumMatch.Success && int.TryParse(somNumMatch.Groups[1].Value, out var somNum) && somNum >= 1)
+        {
+            var reply = isEn ? $"Opening item number {somNum}." : $"Sip, gue buka nomor {somNum}.";
+            var step = new NaraActionStep("clickNumberedElement", null, null, somNum);
+            return new NaraResolveResult(true, "clickNumberedElement", null, null, somNum, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // 7. Voice Routines ("mode nonton", "mode tidur 30 menit")
+        if (Regex.IsMatch(clean, @"\b(?:mode\s+nonton|watch\s+mode|cinema\s+mode|movie\s+mode)\b"))
+        {
+            var reply = isEn ? "Activating Watch Mode." : "Oke, mode nonton aktif.";
+            var step = new NaraActionStep("runVoiceRoutine", "watch", null, null);
+            return new NaraResolveResult(true, "runVoiceRoutine", "watch", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+        var sleepRoutineMatch = Regex.Match(clean, @"\b(?:mode\s+tidur|sleep\s+mode|sleep\s+timer)(?:\s+(\d{1,3})\s*(?:menit|min|minutes?))?\b");
+        if (sleepRoutineMatch.Success)
+        {
+            int mins = 30;
+            if (sleepRoutineMatch.Groups[1].Success && int.TryParse(sleepRoutineMatch.Groups[1].Value, out var parsedMins))
+            {
+                mins = Math.Clamp(parsedMins, 1, 240);
+            }
+            var reply = isEn ? $"Sleep Mode set for {mins} minutes." : $"Oke, mode tidur dipasang {mins} menit lagi.";
+            var step = new NaraActionStep("runVoiceRoutine", "sleep", null, mins);
+            return new NaraResolveResult(true, "runVoiceRoutine", "sleep", null, mins, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // 8. Local Resume History ("lanjutin anime", "lanjut nonton")
+        if (Regex.IsMatch(clean, @"\b(?:lanjutin|lanjut|resume)\s+(?:anime|nonton|film|video|episode|tontonan)\b"))
+        {
+            var reply = isEn ? "Opening your last watched video." : "Oke, gue bukain tontonan lo yang tadi.";
+            var step = new NaraActionStep("resumeLastWatched", null, null, null);
+            return new NaraResolveResult(true, "resumeLastWatched", null, null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
         return null;
     }
 
@@ -2596,11 +2728,13 @@ public sealed class NaraAssistantService
 
             lastResult = attempt.Result;
 
-            // Trip 105s circuit breaker immediately on HTTP 503/500/504 for gemini-3.8-flash
+            // Trip 105s circuit breaker immediately on HTTP 503/500/504 OR timeout (408) for gemini-3.8-flash
+            var timedOut = attempt.StatusCode == 408 ||
+                (attempt.Result.Provider?.EndsWith(":timeout", StringComparison.OrdinalIgnoreCase) == true);
             if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase) &&
-                attempt.StatusCode is 503 or 500 or 504)
+                (attempt.StatusCode is 503 or 500 or 504 || timedOut))
             {
-                TripGeminiPrimaryCircuit(attempt.StatusCode, "intent");
+                TripGeminiPrimaryCircuit(timedOut ? 408 : attempt.StatusCode, "intent");
             }
 
             if (!attempt.ShouldFallbackModel || i + 1 >= ordered.Count)
@@ -3557,9 +3691,13 @@ public sealed class NaraAssistantService
             if (cache is null) return null;
 
             bool expired = DateTimeOffset.UtcNow - cache.ScannedAtUtc > ScanCacheTtl;
+            bool titleChanged = !string.IsNullOrWhiteSpace(cache.WindowTitle) &&
+                                !string.IsNullOrWhiteSpace(currentWindow.Title) &&
+                                !string.Equals(cache.WindowTitle, currentWindow.Title, StringComparison.Ordinal);
             bool windowChanged =
                 (cache.Hwnd != 0 && currentWindow.Hwnd != 0 && cache.Hwnd != currentWindow.Hwnd) ||
-                !string.Equals(cache.ProcessName, currentWindow.ProcessName, StringComparison.OrdinalIgnoreCase);
+                !string.Equals(cache.ProcessName, currentWindow.ProcessName, StringComparison.OrdinalIgnoreCase) ||
+                titleChanged;
 
             if (expired || windowChanged || cache.DisplayIndex != displayIndex)
             {
@@ -3865,6 +4003,10 @@ public sealed class NaraAssistantService
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 AppendAiLog($"SCAN timeout model={model} after={timeoutSec}s");
+                if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    TripGeminiPrimaryCircuit(408, "vision_scan_timeout");
+                }
                 _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                 lastReason = "Timeout menghubungi Gemini Vision.";
             }
@@ -4101,6 +4243,10 @@ public sealed class NaraAssistantService
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 AppendAiLog($"VISION timeout model={model} after={timeoutSec}s");
+                if (model.Equals(GeminiPrimaryModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    TripGeminiPrimaryCircuit(408, "vision_click_timeout");
+                }
                 _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
                 lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, "Timeout menghubungi Gemini Vision.", $"{providerTag}:timeout");
             }
