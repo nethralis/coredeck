@@ -734,6 +734,7 @@ public sealed class MediaModuleRouter
                     rumbleChannel.Writer.TryWrite(packet);
                 }
             }
+            _gamepad.EnsureConnectedIfXInput();
             _gamepad.RumblePacketReady += OnRumblePacket;
 
             var sendRumbleTask = Task.Run(async () =>
@@ -1055,6 +1056,7 @@ public sealed class MediaModuleRouter
                 while (await timer.WaitForNextTickAsync(linkedCts.Token))
                 {
                     _gamepad.CheckWatchdog();
+                    _gamepad.CheckDisconnectGrace();
                     if (!autoHideCursor.Enabled) continue;
                     if (GamingCompanionService.ShouldSuppressBackgroundPolling()) continue;
                     int curIdx;
@@ -1258,7 +1260,7 @@ public sealed class MediaModuleRouter
             await Task.WhenAny(sendH264Task, sendMjpegTask, recvTask);
             linkedCts.Cancel();
             _gamepad.RumblePacketReady -= OnRumblePacket;
-            _gamepad.OnClientDisconnected();
+            _gamepad.ScheduleDisconnectWithGrace();
             rumbleChannel.Writer.TryComplete();
             h264Queue.Complete();
             mjpegChannel.Writer.TryComplete();
@@ -1291,7 +1293,8 @@ public sealed class MediaModuleRouter
     private void DispatchDisplayBinaryPacket(byte[] buffer, int length)
     {
         var binSpan = buffer.AsSpan(0, length);
-        if (binSpan.Length == GamepadState.PacketLength && binSpan[0] == GamepadState.PacketMagic)
+        if ((binSpan.Length == GamepadState.PacketLength && binSpan[0] == GamepadState.PacketMagic) ||
+            (binSpan.Length == GamepadState.DirectInputPacketLength && binSpan[0] == GamepadState.DirectInputPacketMagic))
         {
             _gamepad.HandleBinaryPacket(binSpan);
         }

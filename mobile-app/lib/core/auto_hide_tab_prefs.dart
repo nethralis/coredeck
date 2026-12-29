@@ -30,6 +30,9 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefRumbleEnabledKey = 'coredeck_gaming_rumble_enabled_v1';
   static const _prefGyroAimModeKey = 'coredeck_gaming_gyro_mode_v1';
   static const _prefGyroSensitivityKey = 'coredeck_gaming_gyro_sens_v1';
+  static const _prefGyroInvertXKey = 'coredeck_gaming_gyro_invert_x_v1';
+  static const _prefGyroInvertYKey = 'coredeck_gaming_gyro_invert_y_v1';
+  static const _prefGyroDeadzoneKey = 'coredeck_gaming_gyro_deadzone_v1';
   static const _prefShowMiniLiveHudKey = 'coredeck_gaming_mini_live_hud_v1';
   static const _prefAutoPauseOnGameKey = 'coredeck_gaming_auto_pause_game_v1';
   static const _prefVirtualGamepadEnabledKey = 'coredeck_gaming_virtual_gamepad_v1';
@@ -124,6 +127,11 @@ class AutoHideTabController extends ChangeNotifier {
   static const double minGyroSensitivity = 0.25;
   static const double maxGyroSensitivity = 3.0;
   static const double defaultGyroSensitivity = 1.0;
+  static const bool defaultGyroInvertX = false;
+  static const bool defaultGyroInvertY = false;
+  static const double minGyroDeadzone = 0.0;
+  static const double maxGyroDeadzone = 0.15;
+  static const double defaultGyroDeadzone = 0.02;
   static const bool defaultShowMiniLiveHud = false; // Strictly D3cold-safe when OFF!
   static const bool defaultAutoPauseOnGame = false;
   static const bool defaultVirtualGamepadEnabled = false;
@@ -156,6 +164,9 @@ class AutoHideTabController extends ChangeNotifier {
   bool _rumbleEnabled = defaultRumbleEnabled;
   String _gyroAimMode = defaultGyroAimMode;
   double _gyroSensitivity = defaultGyroSensitivity;
+  bool _gyroInvertX = defaultGyroInvertX;
+  bool _gyroInvertY = defaultGyroInvertY;
+  double _gyroDeadzone = defaultGyroDeadzone;
   bool _showMiniLiveHud = defaultShowMiniLiveHud;
   bool _autoPauseOnGame = defaultAutoPauseOnGame;
   bool _virtualGamepadEnabled = defaultVirtualGamepadEnabled;
@@ -195,6 +206,9 @@ class AutoHideTabController extends ChangeNotifier {
   bool get rumbleEnabled => _rumbleEnabled;
   String get gyroAimMode => _gyroAimMode;
   double get gyroSensitivity => _gyroSensitivity;
+  bool get gyroInvertX => _gyroInvertX;
+  bool get gyroInvertY => _gyroInvertY;
+  double get gyroDeadzone => _gyroDeadzone;
   bool get showMiniLiveHud => _showMiniLiveHud;
   bool get autoPauseOnGame => _autoPauseOnGame;
   bool get virtualGamepadEnabled => _virtualGamepadEnabled;
@@ -287,6 +301,11 @@ class AutoHideTabController extends ChangeNotifier {
     _gyroSensitivity =
         (prefs.getDouble(_prefGyroSensitivityKey) ?? defaultGyroSensitivity)
             .clamp(minGyroSensitivity, maxGyroSensitivity);
+    _gyroInvertX = prefs.getBool(_prefGyroInvertXKey) ?? defaultGyroInvertX;
+    _gyroInvertY = prefs.getBool(_prefGyroInvertYKey) ?? defaultGyroInvertY;
+    _gyroDeadzone =
+        (prefs.getDouble(_prefGyroDeadzoneKey) ?? defaultGyroDeadzone)
+            .clamp(minGyroDeadzone, maxGyroDeadzone);
     _showMiniLiveHud =
         prefs.getBool(_prefShowMiniLiveHudKey) ?? defaultShowMiniLiveHud;
     _autoPauseOnGame =
@@ -482,6 +501,31 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setDouble(_prefGyroSensitivityKey, next);
   }
 
+  Future<void> setGyroInvertX(bool value) async {
+    if (_gyroInvertX == value) return;
+    _gyroInvertX = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefGyroInvertXKey, value);
+  }
+
+  Future<void> setGyroInvertY(bool value) async {
+    if (_gyroInvertY == value) return;
+    _gyroInvertY = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefGyroInvertYKey, value);
+  }
+
+  Future<void> setGyroDeadzone(double value) async {
+    final next = value.clamp(minGyroDeadzone, maxGyroDeadzone);
+    if ((next - _gyroDeadzone).abs() < 0.0005) return;
+    _gyroDeadzone = next;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_prefGyroDeadzoneKey, next);
+  }
+
   Future<void> setShowMiniLiveHud(bool value) async {
     if (_showMiniLiveHud == value) return;
     _showMiniLiveHud = value;
@@ -665,6 +709,9 @@ class AutoHideTabController extends ChangeNotifier {
     _rumbleEnabled = defaultRumbleEnabled;
     _gyroAimMode = defaultGyroAimMode;
     _gyroSensitivity = defaultGyroSensitivity;
+    _gyroInvertX = defaultGyroInvertX;
+    _gyroInvertY = defaultGyroInvertY;
+    _gyroDeadzone = defaultGyroDeadzone;
     _showMiniLiveHud = defaultShowMiniLiveHud;
     _autoPauseOnGame = defaultAutoPauseOnGame;
     _rightBarNormY = defaultRightBarNormY;
@@ -698,6 +745,9 @@ class AutoHideTabController extends ChangeNotifier {
     await prefs.setBool(_prefRumbleEnabledKey, defaultRumbleEnabled);
     await prefs.setString(_prefGyroAimModeKey, defaultGyroAimMode);
     await prefs.setDouble(_prefGyroSensitivityKey, defaultGyroSensitivity);
+    await prefs.setBool(_prefGyroInvertXKey, defaultGyroInvertX);
+    await prefs.setBool(_prefGyroInvertYKey, defaultGyroInvertY);
+    await prefs.setDouble(_prefGyroDeadzoneKey, defaultGyroDeadzone);
     await prefs.setBool(_prefShowMiniLiveHudKey, defaultShowMiniLiveHud);
     await prefs.setBool(_prefAutoPauseOnGameKey, defaultAutoPauseOnGame);
     await prefs.setDouble(_prefRightBarNormYKey, defaultRightBarNormY);

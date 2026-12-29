@@ -47,7 +47,9 @@ class H264SurfaceDecoder(
         const val MAX_QUEUED_FRAMES = 5
         private const val HARD_RESYNC_MAX_FRAMES = 8
         private const val HARD_RESYNC_AGE_NS = 350_000_000L // 350 ms genuine stall
-        private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s
+        private const val FIRST_STATS_WINDOW_NS = 1_000_000_000L // 1.0 s fast initial HUD emit
+        private const val FIRST_STATS_MIN_FRAMES = 15
+        private const val STATS_WINDOW_NS = 2_500_000_000L // 2.5 s steady-state
         private const val RECOVER_COOLDOWN_NS = 3_000_000_000L // 3 s
         private const val IDR_REQUEST_COOLDOWN_NS = 750_000_000L // 750 ms
     }
@@ -80,6 +82,7 @@ class H264SurfaceDecoder(
 
     // Rolling perf metrics (updated on codec HandlerThread)
     private var windowStartNs = System.nanoTime()
+    private var emittedFirstStats = false
     private var decodedCount = 0
     private var droppedCount = 0
     private var sumDecodeMs = 0.0
@@ -108,6 +111,8 @@ class H264SurfaceDecoder(
 
             val mc = createAndStartCodec(s, handler)
             codec = mc
+            windowStartNs = System.nanoTime()
+            emittedFirstStats = false
             Log.i(
                 TAG,
                 "Started H264SurfaceDecoder ${width}x${height}@${targetFps}fps producer=${surfaceProducer.javaClass.simpleName} " +
@@ -509,10 +514,19 @@ class H264SurfaceDecoder(
     }
 
     private fun maybeEmitStats(nowNs: Long) {
+        if (decodedCount == 0) return
         val elapsedNs = nowNs - windowStartNs
-        if (elapsedNs < STATS_WINDOW_NS || decodedCount == 0) return
+        if (elapsedNs <= 0L) return
+        if (!emittedFirstStats) {
+            // Emit first stats callback fast (>= 1.0s OR >= 15 decoded frames) so Mini Live HUD
+            // populates immediately instead of staying stuck on "-- FPS".
+            if (elapsedNs < FIRST_STATS_WINDOW_NS && decodedCount < FIRST_STATS_MIN_FRAMES) return
+            emittedFirstStats = true
+        } else if (elapsedNs < STATS_WINDOW_NS) {
+            return
+        }
 
-        val elapsedSec = elapsedNs / 1_000_000_000.0
+        val elapsedSec = maxOf(elapsedNs / 1_000_000_000.0, 0.05)
         val fps = decodedCount / elapsedSec
         val avgDecodeMs = sumDecodeMs / decodedCount
         val avgQueueMs = sumQueueMs / decodedCount

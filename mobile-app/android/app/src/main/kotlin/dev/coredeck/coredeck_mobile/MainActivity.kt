@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -386,6 +387,17 @@ class MainActivity : FlutterActivity() {
                     result.success(ok)
                 }
 
+                "displayStreamSendBinary" -> {
+                    val packet = call.argument<ByteArray>("packet")
+                    val wsClient = nativeDisplayWs
+                    val ok = wsClient != null && packet != null && packet.isNotEmpty() && wsClient.sendRawBinary(packet)
+                    result.success(ok)
+                }
+
+                "hasPhysicalGamepad" -> {
+                    result.success(hasConnectedPhysicalGamepad())
+                }
+
                 "h264SetTargetFps" -> {
                     val fps = (call.argument<Int>("fps") ?: 60).coerceIn(15, 120)
                     activeDecoder?.updateTargetFps(fps)
@@ -423,7 +435,10 @@ class MainActivity : FlutterActivity() {
                 "setGyroAimConfig" -> {
                     val mode = call.argument<String>("mode") ?: "off"
                     val sensitivity = (call.argument<Double>("sensitivity") ?: 1.0).toFloat()
-                    gyroAimController?.setConfig(mode, sensitivity)
+                    val invertX = call.argument<Boolean>("invertX") == true
+                    val invertY = call.argument<Boolean>("invertY") == true
+                    val deadzone = (call.argument<Double>("deadzone") ?: 0.02).toFloat()
+                    gyroAimController?.setConfig(mode, sensitivity, invertX, invertY, deadzone)
                     result.success(true)
                 }
 
@@ -941,6 +956,25 @@ class MainActivity : FlutterActivity() {
         gyroAimController?.setCaptureActive(false)
         offlineWakeWord?.stop()
         super.onPause()
+    }
+
+    private fun hasConnectedPhysicalGamepad(): Boolean {
+        return try {
+            val ids = InputDevice.getDeviceIds()
+            for (id in ids) {
+                val dev = InputDevice.getDevice(id) ?: continue
+                if (dev.isVirtual) continue
+                val sources = dev.sources
+                val isGamepad = (sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                val isJoystick = (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                if (isGamepad || isJoystick) {
+                    return true
+                }
+            }
+            false
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun readThermalStatusLabel(): String {

@@ -2,7 +2,7 @@ const DEFAULT_WS_URL = 'ws://127.0.0.1:51820/ws/browser-ext';
 const EXTENSION_VERSION =
   (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function'
     ? chrome.runtime.getManifest()?.version
-    : null) || '0.21.1';
+    : null) || '0.21.2';
 const COMMAND_TIMEOUT_MS = 10000;
 const RECONNECT_INITIAL_MS = 1000;
 const RECONNECT_STEADY_MS = 1500;
@@ -1101,17 +1101,43 @@ async function handleCommand(command, payload) {
       return await handleCommand('player_control', { ...(payload || {}), action: 'skip_intro', control: 'skip_intro' });
     }
 
+    case 'get_fullscreen_state': {
+      const tab = await resolveTargetTab(payload.tabId);
+      assertHttpTab(tab, 'cek status fullscreen');
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: () => ({
+          isFullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement)
+        })
+      });
+      return res?.[0]?.result || { isFullscreen: false };
+    }
+
     case 'player_control': {
       const tab = await resolveTargetTab(payload.tabId);
       assertHttpTab(tab, 'kontrol pemutar');
       const rawAction = String(payload?.control || payload?.action || 'toggle_play').trim().toLowerCase();
       const isPlayIntent = rawAction === 'play' || rawAction === 'resume' || rawAction === 'toggle_play' || rawAction === 'play_pause';
+      const isFullscreenIntent = rawAction === 'fullscreen' || rawAction === 'toggle_fullscreen' || rawAction === 'exit_fullscreen';
 
       // Layer 1: Check existing <video> / known players (Vidstack, ArtPlayer, Plyr, Shaka, DPlayer, Clappr, HTML5, iframes) across all frames
       const results = await execAllFramesSafe(tab.id, injectedPlayerControl, [payload || {}], { frameTimeoutMs: 1800 });
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return { layer: 1, ...acted };
+
+      if (isFullscreenIntent) {
+        const fsFallback = valid
+          .filter((r) => r.needsCenterDoubleClick || r.needsFullscreenKey)
+          .sort((a, b) => {
+            const topDiff = (b.isTopFrame ? 1 : 0) - (a.isTopFrame ? 1 : 0);
+            if (topDiff !== 0) return topDiff;
+            const rectDiff = (b.rect ? 1 : 0) - (a.rect ? 1 : 0);
+            if (rectDiff !== 0) return rectDiff;
+            return (b.priority || 0) - (a.priority || 0);
+          })[0];
+        if (fsFallback) return fsFallback;
+      }
 
       const adWait = valid.find((r) => r.adCountdown);
       if (adWait) return adWait;
@@ -2828,10 +2854,16 @@ async function injectedPlayerControl(payload) {
 
   const findBestVideo = () => {
     const vids = queryAllDeep('video').filter((v) => {
+      if (!isVisible(v)) return false;
       const r = v.getBoundingClientRect();
       return r.width > 40 && r.height > 40;
     });
-    if (vids.length === 0) return queryAllDeep('video')[0] || null;
+    if (vids.length === 0) {
+      if (rawAction === 'pause') {
+        return queryAllDeep('video').find((v) => !v.paused && !v.ended) || null;
+      }
+      return null;
+    }
     vids.sort((a, b) => {
       const ra = a.getBoundingClientRect();
       const rb = b.getBoundingClientRect();
@@ -2844,6 +2876,23 @@ async function injectedPlayerControl(payload) {
       return (rb.width * rb.height) - (ra.width * ra.height);
     });
     return vids[0];
+  };
+
+  const findBestPlayerIframe = () => {
+    const iframes = queryAllDeep('iframe').filter((f) => {
+      if (!isVisible(f)) return false;
+      const r = f.getBoundingClientRect();
+      if (r.width < 260 || r.height < 150 || r.bottom <= 0 || r.top >= vh) return false;
+      const src = `${f.src || ''} ${f.id || ''} ${f.className || ''} ${f.title || ''}`.toLowerCase();
+      if (/ads|doubleclick|googlesyndication|facebook\.com\/plugins|disqus|recaptcha|hcaptcha|turnstile|chat/.test(src)) return false;
+      return true;
+    });
+    iframes.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return (rb.width * rb.height) - (ra.width * ra.height);
+    });
+    return iframes[0] || null;
   };
 
   const clickWithFlash = (el) => dispatchFullPointerClick(el);
@@ -3002,14 +3051,7 @@ async function injectedPlayerControl(payload) {
     }
 
     // Fake player / lazy cross-origin iframe -> return needsTrustedClick + exact normalized center rect!
-    const lazyIframe = queryAllDeep('iframe').find((f) => {
-      if (!isVisible(f)) return false;
-      const r = f.getBoundingClientRect();
-      if (r.width < 260 || r.height < 150 || r.bottom <= 0 || r.top >= vh) return false;
-      const src = `${f.src || ''} ${f.id || ''} ${f.className || ''} ${f.title || ''}`.toLowerCase();
-      if (/ads|doubleclick|googlesyndication|facebook\.com\/plugins|disqus|recaptcha|hcaptcha|turnstile|chat/.test(src)) return false;
-      return true;
-    });
+    const lazyIframe = findBestPlayerIframe();
     if (lazyIframe) {
       const wrapper = lazyIframe.parentElement;
       const overlayPlay = wrapper?.querySelector?.('button, [role="button"], [class*="play" i], media-play-button');
@@ -3042,6 +3084,8 @@ async function injectedPlayerControl(payload) {
       const activelyPlaying = !a.paused && !a.ended && a.currentTime > 0;
       if (rawAction === 'pause' && activelyPlaying) return true;
       if (!isVisible(a)) return false;
+      const hasSource = a.readyState > 0 || Boolean(a.currentSrc || a.src || a.querySelector?.('source[src]'));
+      if (!hasSource) return false;
       const r = a.getBoundingClientRect();
       if (r.width >= 120 && r.height >= 24) return true;
       if (a.controls && r.width >= 80 && r.height >= 20) return true;
@@ -3128,6 +3172,9 @@ async function injectedPlayerControl(payload) {
   if (rawAction === 'fullscreen' || rawAction === 'toggle_fullscreen' || rawAction === 'exit_fullscreen') {
     const isCurrentlyFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
     const wasFs = isCurrentlyFs();
+    const bestIframe = findBestPlayerIframe();
+    const bestVideoOrIframe = video || bestIframe;
+    const bestVideoOrIframeRect = bestVideoOrIframe ? toNormCenter(bestVideoOrIframe) : null;
 
     // Cleanly exit fullscreen first if already fullscreen (exitFullscreen never needs user gesture and won't hang)
     if (wasFs) {
@@ -3149,10 +3196,62 @@ async function injectedPlayerControl(payload) {
       return { acted: true, fullscreen: false, priority: 10, message: 'Layar udah nggak fullscreen kok.' };
     }
 
-    const fsBtn = findBestInViewport([
+    // Strictly validate fullscreen button controls:
+    // FORBIDDEN to click wrapper bars / containers with innerText length > 30 chars or oversized bounds!
+    const isValidFullscreenControl = (el) => {
+      if (!isVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 8 || r.height <= 8 || r.width > 220 || r.height > 120) return false;
+      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return false;
+      const textLen = (el.innerText || '').replace(/\s+/g, ' ').trim().length;
+      if (textLen > 30) return false;
+      const tag = (el.tagName || '').toUpperCase();
+      const role = (el.getAttribute?.('role') || '').toLowerCase();
+      const isExplicitButton = tag === 'BUTTON' || role === 'button' || tag === 'MEDIA-FULLSCREEN-BUTTON';
+      if (isExplicitButton) return true;
+      const st = getComputedStyle(el);
+      return r.width <= 120 && r.height <= 80 && st.cursor === 'pointer';
+    };
+
+    const findExactFullscreenButton = (selectors) => {
+      const centerY = vh / 2;
+      let best = null;
+      let bestDist = Infinity;
+      for (const sel of selectors) {
+        const nodes = queryAllDeep(sel).filter(isValidFullscreenControl);
+        for (const el of nodes) {
+          const r = el.getBoundingClientRect();
+          const dist = Math.abs((r.top + r.bottom) / 2 - centerY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = el;
+          }
+        }
+        if (best) return best;
+      }
+      return null;
+    };
+
+    const fsBtn = findExactFullscreenButton([
       'button.ytp-fullscreen-button',
+      '.ytp-fullscreen-button',
       'media-fullscreen-button',
       '[data-media-fullscreen-button]',
+      'button[aria-label*="Full screen" i]',
+      'button[aria-label*="Fullscreen" i]',
+      'button[aria-label*="Layar penuh" i]',
+      '[role="button"][aria-label*="Full screen" i]',
+      '[role="button"][aria-label*="Fullscreen" i]',
+      '[role="button"][aria-label*="Layar penuh" i]',
+      'button[title*="Full screen" i]',
+      'button[title*="Fullscreen" i]',
+      'button[title*="Layar penuh" i]',
+      '[role="button"][title*="Full screen" i]',
+      '[role="button"][title*="Fullscreen" i]',
+      '[role="button"][title*="Layar penuh" i]',
+      'button.fullscreen',
+      '[role="button"].fullscreen',
+      '.fullscreen',
       '.bpx-player-ctrl-full',
       '.bilibili-player-video-btn-fullscreen',
       '[data-e2e="fullscreen-icon"]',
@@ -3163,18 +3262,10 @@ async function injectedPlayerControl(payload) {
       '.dplayer-full-icon',
       '.art-control-fullscreen',
       '.media-control-button[data-fullscreen]',
-      '[data-fullscreen]',
+      'button[data-fullscreen]',
+      '[role="button"][data-fullscreen]',
       'button[data-uia="control-fullscreen-enter"]',
-      'button[data-uia="control-fullscreen-exit"]',
-      'button[aria-label*="Full screen" i]',
-      'button[aria-label*="Fullscreen" i]',
-      'button[aria-label*="Layar penuh" i]',
-      '[role="button"][aria-label*="Full screen" i]',
-      '[role="button"][aria-label*="Fullscreen" i]',
-      '[role="button"][aria-label*="Layar penuh" i]',
-      'button[title*="Full screen" i]',
-      'button[title*="Fullscreen" i]',
-      'button[title*="Layar penuh" i]'
+      'button[data-uia="control-fullscreen-exit"]'
     ]);
     if (fsBtn) {
       const beforeAria = `${fsBtn.getAttribute('aria-label') || ''}|${fsBtn.getAttribute('aria-pressed') || ''}|${fsBtn.getAttribute('title') || ''}`;
@@ -3208,10 +3299,13 @@ async function injectedPlayerControl(payload) {
       return {
         acted: false,
         fullscreen: wasFs,
+        hasPlayer: true,
+        isTopFrame,
         needsFullscreenKey: true,
-        priority: 10,
-        rect: toNormCenter(fsBtn),
-        message: 'Tombol fullscreen butuh input keyboard F / klik asli dari sistem.'
+        needsCenterDoubleClick: true,
+        priority: isTopFrame ? 14 : 10,
+        rect: bestVideoOrIframeRect || toNormCenter(fsBtn),
+        message: 'Tombol fullscreen butuh input keyboard F / double-click asli dari sistem.'
       };
     }
     if (video && typeof video.requestFullscreen === 'function') {
@@ -3228,13 +3322,37 @@ async function injectedPlayerControl(payload) {
       return {
         acted: false,
         fullscreen: false,
+        hasPlayer: true,
+        isTopFrame,
         needsFullscreenKey: true,
-        priority: 8,
-        rect: toNormCenter(video),
-        message: 'Fullscreen diblokir autoplay/gesture policy, lanjut fallback tombol F.'
+        needsCenterDoubleClick: true,
+        priority: isTopFrame ? 13 : 9,
+        rect: bestVideoOrIframeRect || toNormCenter(video),
+        message: 'Fullscreen diblokir autoplay/gesture policy, lanjut fallback tombol F / double-click.'
       };
     }
-    return { acted: false, priority: 0, message: 'Tombol fullscreen tidak ditemukan' };
+    if (bestIframe) {
+      return {
+        acted: false,
+        fullscreen: false,
+        hasPlayer: true,
+        isTopFrame,
+        needsFullscreenKey: true,
+        needsCenterDoubleClick: true,
+        priority: isTopFrame ? 15 : 8,
+        rect: bestVideoOrIframeRect,
+        message: 'Player iframe lintas-domain, lanjut fallback tombol F / double-click tengah player.'
+      };
+    }
+    return {
+      acted: false,
+      fullscreen: false,
+      hasPlayer: false,
+      needsCenterDoubleClick: false,
+      isTopFrame,
+      priority: 0,
+      message: 'Tombol fullscreen tidak ditemukan'
+    };
   }
 
   if (rawAction === 'skip_forward' || rawAction === 'seek_forward' || rawAction === 'forward' ||
@@ -3781,13 +3899,63 @@ function injectedClickElement(payload) {
   }
 
   const textQuery = String(payload?.text || payload?.query || '').trim();
+  let matchPriority = 12;
   if (!target && textQuery) {
-    const q = textQuery.toLowerCase();
-    const candidates = queryAllDeep('a, button, [role="button"], [role="link"], input[type="submit"], [tabindex]').filter(isVisible);
-    target = candidates.find((el) => {
-      const hay = `${el.innerText || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase();
-      return hay.includes(q);
-    }) || null;
+    const q = textQuery.replace(/\s+/g, ' ').trim().toLowerCase();
+    const isFullscreenQuery = /^(?:(?:toggle|enter|exit|tombol|button|icon|ikon|mode)\s+)*(?:full\s*screen|layar\s+penuh)(?:\s+(?:button|icon|ikon|tombol))?$/i.test(q);
+    const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordBoundaryRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(q)}(?:$|[^a-z0-9])`, 'i');
+
+    const selectorPool = isFullscreenQuery
+      ? 'button, [role="button"], media-fullscreen-button, .ytp-fullscreen-button, .fullscreen'
+      : 'a, button, [role="button"], [role="link"], input[type="submit"], [tabindex]';
+    const candidates = queryAllDeep(selectorPool).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (isFullscreenQuery) {
+        const r = el.getBoundingClientRect();
+        const innerLen = (el.innerText || '').replace(/\s+/g, ' ').trim().length;
+        // FORBIDDEN to click wrapper bars / containers with innerText > 30 chars or oversized bounds
+        if (innerLen > 30 || r.width > 220 || r.height > 120) return false;
+      }
+      return true;
+    });
+
+    const scored = [];
+    for (const el of candidates) {
+      const text = (el.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const fields = [text, aria, title].filter(Boolean);
+      if (fields.length === 0) continue;
+
+      let tier = 0;
+      const isCloseGlyphMatch = q === 'x' && fields.some((f) => f === '×' || f === '✕' || f === '✖');
+      if (fields.some((f) => f === q) || isCloseGlyphMatch) {
+        // Tier 1: Exact match
+        tier = 3;
+      } else if (fields.some((f) => wordBoundaryRe.test(f))) {
+        // Tier 2: Strict word-boundary match (\bquery\b) — prevents "x" matching "NEXT Ep 2"!
+        tier = 2;
+      } else if (q.length >= 3 && fields.some((f) => f.includes(q))) {
+        // Tier 3: Loose substring match ONLY when query.length >= 3
+        tier = 1;
+      }
+
+      if (tier === 0) continue;
+      const tag = (el.tagName || '').toUpperCase();
+      const isPrimaryControl = tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button';
+      const r = el.getBoundingClientRect();
+      const compactBonus = (r.width <= 360 && r.height <= 120) ? 4 : 0;
+      const textLenPenalty = Math.min(20, Math.floor(text.length / 25));
+      const score = tier * 100 + (isPrimaryControl ? 15 : 0) + compactBonus - textLenPenalty;
+      scored.push({ el, tier, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    if (scored.length > 0) {
+      target = scored[0].el;
+      matchPriority = scored[0].tier === 3 ? 20 : (scored[0].tier === 2 ? 15 : 10);
+    }
   }
 
   if (!target) {
@@ -3813,7 +3981,7 @@ function injectedClickElement(payload) {
   window.__coredeckSnapshotStale = true;
   const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'elemen')
     .replace(/\s+/g, ' ').trim().slice(0, 50);
-  return { acted: true, priority: 12, message: `Mengklik "${label}"` };
+  return { acted: true, priority: matchPriority, message: `Mengklik "${label}"` };
 }
 
 function injectedDomAction(payload) {
@@ -4073,7 +4241,7 @@ function injectedShowSomBadges(opts) {
 
   // Also include unlabeled clickable geometric Play icons centered over a player/hero area
   const seenEls = new Set(nodes);
-  for (const el of document.querySelectorAll('div, span, svg')) {
+  for (const el of document.querySelectorAll('div, span, svg, i')) {
     if (seenEls.has(el) || !isVisible(el)) continue;
     const r = el.getBoundingClientRect();
     if (isGeometricPlayIcon(el, r)) {
@@ -4094,8 +4262,8 @@ function injectedShowSomBadges(opts) {
       imgAlt ||
       ''
     ).replace(/\s+/g, ' ').trim().slice(0, 56);
-    const geoPlay = !label && isGeometricPlayIcon(el, r);
-    if (geoPlay) {
+    const geoPlay = isGeometricPlayIcon(el, r);
+    if (!label && geoPlay) {
       label = 'Play';
     }
     if (!label) continue;

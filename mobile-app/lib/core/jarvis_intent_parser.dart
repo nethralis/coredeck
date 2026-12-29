@@ -288,13 +288,22 @@ class JarvisIntentParser {
     if (RegExp(r'^(?:restore|kembalikan)(?:\s+(?:window|jendela|ukuran))?$').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.windowAction, rawTranscript: original, target: 'restore');
     }
+    final comboKeyMatch = RegExp(
+      r'^(?:(?:do|hit|send|press|tekan|pencet)\s+)?((?:(?:ctrl|control|alt|shift|win|windows)\s*(?:\+|\s+)\s*)+(?:f(?:1[0-2]|[1-9])|esc|escape|enter|tab|space|backspace|delete|del|up|down|left|right|home|end|pgup|pgdn|[a-z0-9]))$',
+    ).firstMatch(text);
+    if (comboKeyMatch != null) {
+      final normalized = _normalizeKeyCombo(comboKeyMatch.group(1) ?? '');
+      if (normalized.isNotEmpty) {
+        return JarvisIntent(type: JarvisIntentType.pressKey, rawTranscript: original, target: normalized);
+      }
+    }
     final quickKeyMatch = RegExp(
-      r'^(?:tekan|pencet|press)\s+((?:(?:ctrl|alt|shift|win)\s*\+\s*)*[a-z0-9]+|f(?:1[0-2]|[1-9])|esc|escape|enter|tab|space|backspace)$',
+      r'^(?:do|hit|send|press|tekan|pencet)\s+(f(?:1[0-2]|[1-9])|esc|escape|enter|tab|space|backspace|delete|del|up|down|left|right|[a-z0-9])$',
     ).firstMatch(text);
     if (quickKeyMatch != null) {
-      final rawKey = (quickKeyMatch.group(1) ?? '').replaceAll(' ', '').toUpperCase();
-      if (rawKey.isNotEmpty) {
-        return JarvisIntent(type: JarvisIntentType.pressKey, rawTranscript: original, target: rawKey);
+      final normalized = _normalizeKeyCombo(quickKeyMatch.group(1) ?? '');
+      if (normalized.isNotEmpty) {
+        return JarvisIntent(type: JarvisIntentType.pressKey, rawTranscript: original, target: normalized);
       }
     }
 
@@ -538,6 +547,23 @@ class JarvisIntentParser {
     return JarvisIntent(type: JarvisIntentType.unknown, rawTranscript: original);
   }
 
+  static String _normalizeKeyCombo(String raw) {
+    final tokens = raw
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'[\s+]+'))
+        .where((t) => t.isNotEmpty)
+        .map((t) => switch (t) {
+              'control' => 'CTRL',
+              'windows' => 'WIN',
+              'escape' => 'ESC',
+              'del' => 'DELETE',
+              _ => t.toUpperCase(),
+            })
+        .toList();
+    return tokens.join('+');
+  }
+
   static bool _looksLikeMultiStepCommand(String text) {
     final connector = RegExp(
       r'\b(lalu|terus|kemudian|habis itu|trus|and then|then)\b|\b(dan|and)\s+(?:buka|bukain|tutup|cari|carikan|putar|mute|unmute|screenshot|ss|pindah|set|atur|open|close|search|play|pause|lock|click|klik|pencet)\b',
@@ -728,6 +754,8 @@ class JarvisIntentParser {
       'focusApp' => JarvisIntentType.focusApp,
       'closeApp' => JarvisIntentType.closeApp,
       'closeTab' || 'close_tab' => JarvisIntentType.closeTab,
+      'pressKey' || 'press_key' => JarvisIntentType.pressKey,
+      'windowAction' || 'window_action' => JarvisIntentType.windowAction,
       'scanScreen' || 'scan_screen' => JarvisIntentType.scanScreen,
       'clickOnScreen' || 'click_on_screen' => JarvisIntentType.clickOnScreen,
       'scrollUp' || 'scroll_up' => JarvisIntentType.scrollUp,

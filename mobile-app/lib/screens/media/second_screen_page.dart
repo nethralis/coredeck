@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
+import 'dart:ui' show FramePhase;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -20,6 +21,7 @@ import '../../core/native_media_bridge.dart';
 import '../../core/phone_mic_controller.dart';
 import '../../models/deck_feature_models.dart';
 import '../../models/deck_models.dart';
+import '../../models/virtual_gamepad_layout.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/liquid_hold_button.dart';
 import '../../widgets/status_badge.dart';
@@ -387,6 +389,24 @@ class DisplayTouchMapper {
     return (inlineText: inlineText, compactLines: compactLines);
   }
 
+  /// Computes rolling displayed FPS from frame finish timestamps (microseconds)
+  /// over the trailing [windowUs] window (default 1.0 second).
+  static double? computeRollingFps(
+    List<int> timestampsUs,
+    int nowUs, {
+    int windowUs = 1000000,
+  }) {
+    final cutoff = nowUs - windowUs;
+    while (timestampsUs.isNotEmpty && timestampsUs.first < cutoff) {
+      timestampsUs.removeAt(0);
+    }
+    if (timestampsUs.isEmpty) return null;
+    if (timestampsUs.length == 1) return 1.0;
+    final spanUs = math.max(100000, nowUs - timestampsUs.first);
+    final effectiveSpanSec = (spanUs >= windowUs ? windowUs : spanUs) / 1000000.0;
+    return (timestampsUs.length / effectiveSpanSec).clamp(0.0, 240.0);
+  }
+
   /// Combines [MediaQueryData.padding] and [MediaQueryData.viewPadding] component-wise
   /// so physical camera punch-hole cutouts remain respected in both `landscapeLeft` and
   /// `landscapeRight` even under `SystemUiMode.immersiveSticky`.
@@ -524,6 +544,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   final ValueNotifier<({double scale, Offset pan})> _viewportZoomNotifier =
       ValueNotifier<({double scale, Offset pan})>((scale: 1.0, pan: Offset.zero));
   final ValueNotifier<Offset?> _holdRingNotifier = ValueNotifier<Offset?>(null);
+  final ValueNotifier<({TelemetrySnapshot? snapshot, double? fps})> _miniHudNotifier =
+      ValueNotifier<({TelemetrySnapshot? snapshot, double? fps})>((snapshot: null, fps: null));
+  final ValueNotifier<({int? pingMs, double? decodeMs, String compactModeLabel})>
+      _latencyStatsNotifier =
+      ValueNotifier<({int? pingMs, double? decodeMs, String compactModeLabel})>(
+    (pingMs: null, decodeMs: null, compactModeLabel: 'LAN'),
+  );
+  final List<int> _renderedFrameTimestampsUs = <int>[];
+  final List<int> _mjpegFrameTimestampsUs = <int>[];
+  int _lastFpsPublishUs = 0;
+  double? _displayedFps;
+  bool _lastConnOnline = false;
   final TextEditingController _kbController = TextEditingController();
   final FocusNode _kbFocusNode = FocusNode();
 
@@ -537,6 +569,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   double _cursorSensitivity = 1.6;
   Timer? _toolbarAutoHideTimer;
   bool _monitorMenuOpen = false;
+  bool _hasPhysicalGamepad = false;
 
   // Right utility + unified full Audio Mixer popover & free-drag toolbar state
   int _pcVolumePercent = 60;
@@ -648,6 +681,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _deckService = DeckService(widget.connectionManager);
     _monitorService = MonitorService(widget.connectionManager);
     _lastTransportMode = widget.connectionManager.status.mode;
+    _lastConnOnline = widget.connectionManager.status.isOnline;
+    _refreshLatencyNotifier();
+    SchedulerBinding.instance.addTimingsCallback(_onFrameTimings);
     widget.connectionManager.addListener(_onConnectionStateChanged);
     AutoHideTabController.instance.addListener(_onGamingPrefsChanged);
     _controlWsEventsSub = widget.connectionManager.wsEvents.listen(_onControlWsEvent);
@@ -688,20 +724,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         final hasActiveVideoStats =
             _h264TextureId != null &&
             (decMs != null || (fps != null && fps > 0) || nativeRx > 0);
-        setState(() {
-          _lastDecodeMs = decMs;
-          _lastDecodedFps = fps;
-          _lastDecodeDrop = drop;
-          if (hasActiveVideoStats &&
-              (_statusMessage != null ||
-                  _transitionMessage != null ||
-                  _awaitingFreshStreamFrame)) {
-            _awaitingFreshStreamFrame = false;
+        _lastDecodeMs = decMs;
+        _lastDecodedFps = fps;
+        _lastDecodeDrop = drop;
+        _refreshLatencyNotifier();
+        _refreshMiniHudNotifier();
+        if (hasActiveVideoStats &&
+            (_statusMessage != null ||
+                _transitionMessage != null ||
+                _awaitingFreshStreamFrame)) {
+          _awaitingFreshStreamFrame = false;
+          setState(() {
             _statusMessage = null;
             _transitionMessage = null;
             _pausedForGame = false;
-          }
-        });
+          });
+        }
         unawaited(_recordClientLatencySample(
           pingMs: widget.connectionManager.status.latencyMs,
           decodeMs: decMs,
@@ -769,6 +807,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       _appIsResumed = true;
       _enforceSensorLandscape();
       unawaited(NativeMediaBridge.setKeepScreenOn(true));
+      unawaited(_refreshPhysicalGamepadStatus());
       _syncNativeGamingCapture();
       _reconcileMiniHudPolling();
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
@@ -935,8 +974,64 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
   }
 
+  void _onFrameTimings(List<FrameTiming> timings) {
+    if (!mounted || timings.isEmpty) return;
+    int latestUs = 0;
+    for (final timing in timings) {
+      final finishUs = timing.timestampInMicroseconds(FramePhase.rasterFinish);
+      if (finishUs > 0) {
+        _renderedFrameTimestampsUs.add(finishUs);
+        if (finishUs > latestUs) latestUs = finishUs;
+      }
+    }
+    if (latestUs <= 0) return;
+    // Trim rolling 1.0s window and publish at ~2Hz into _miniHudNotifier (0 setState!)
+    final fps = DisplayTouchMapper.computeRollingFps(_renderedFrameTimestampsUs, latestUs);
+    if (latestUs - _lastFpsPublishUs >= 500000) {
+      _lastFpsPublishUs = latestUs;
+      _displayedFps = fps;
+      _refreshMiniHudNotifier();
+    }
+  }
+
+  void _refreshMiniHudNotifier() {
+    final effectiveFps = (_displayedFps != null && _displayedFps! > 0.5)
+        ? _displayedFps
+        : _lastDecodedFps;
+    final prev = _miniHudNotifier.value;
+    final fpsChanged = (prev.fps == null) != (effectiveFps == null) ||
+        (prev.fps != null &&
+            effectiveFps != null &&
+            (prev.fps! - effectiveFps).abs() >= 0.4);
+    if (prev.snapshot != _miniHudSnapshot || fpsChanged) {
+      _miniHudNotifier.value = (snapshot: _miniHudSnapshot, fps: effectiveFps);
+    }
+  }
+
+  void _refreshLatencyNotifier() {
+    final connStatus = widget.connectionManager.status;
+    final rawMs = connStatus.latencyMs;
+    if (rawMs != _lastRawPingSample) {
+      _lastRawPingSample = rawMs;
+      if (rawMs == null) {
+        _emaPingMs = null;
+      } else {
+        _emaPingMs = DisplayTouchMapper.smoothPingEma(_emaPingMs, rawMs);
+      }
+    }
+    final next = (
+      pingMs: _emaPingMs?.round() ?? rawMs,
+      decodeMs: _lastDecodeMs,
+      compactModeLabel: connStatus.compactModeLabel,
+    );
+    if (_latencyStatsNotifier.value != next) {
+      _latencyStatsNotifier.value = next;
+    }
+  }
+
   @override
   void dispose() {
+    SchedulerBinding.instance.removeTimingsCallback(_onFrameTimings);
     unawaited(_flushClientLatencyBatch());
     _endMonitorAltTab();
     _stopMiniHudPolling();
@@ -947,6 +1042,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     unawaited(NativeMediaBridge.setGyroAimConfig(
       mode: 'off',
       sensitivity: AutoHideTabController.instance.gyroSensitivity,
+      invertX: AutoHideTabController.instance.gyroInvertX,
+      invertY: AutoHideTabController.instance.gyroInvertY,
+      deadzone: AutoHideTabController.instance.gyroDeadzone,
     ));
     unawaited(NativeMediaBridge.setKeepScreenOn(false));
     _controlWsEventsSub?.cancel();
@@ -985,6 +1083,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _transformController.dispose();
     _viewportZoomNotifier.dispose();
     _holdRingNotifier.dispose();
+    _miniHudNotifier.dispose();
+    _latencyStatsNotifier.dispose();
     _kbController.dispose();
     _kbFocusNode.dispose();
     _closeStream();
@@ -1012,15 +1112,27 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   void _onConnectionStateChanged() {
     if (!mounted) return;
-    final currentMode = widget.connectionManager.status.mode;
-    if (currentMode != _lastTransportMode) {
+    final status = widget.connectionManager.status;
+    final currentMode = status.mode;
+    final currentOnline = status.isOnline;
+    _refreshLatencyNotifier();
+    final modeChanged = currentMode != _lastTransportMode;
+    final onlineChanged = currentOnline != _lastConnOnline;
+    if (modeChanged) {
       _lastTransportMode = currentMode;
-      if (widget.connectionManager.status.isOnline) {
+      if (currentOnline) {
         final modeLabel = currentMode == TransportMode.usb ? 'USB' : 'LAN';
         _openStream(_selectedDisplay, transitionLabel: 'Menyambung via $modeLabel...');
       }
     }
-    setState(() {});
+    if (onlineChanged) {
+      _lastConnOnline = currentOnline;
+    }
+    // Only trigger full-page setState when transport mode or online status changed
+    // (routine 1-2Hz ping updates stay isolated inside _latencyStatsNotifier!).
+    if (modeChanged || onlineChanged) {
+      setState(() {});
+    }
   }
 
   void _handleH264DecodeError() {
@@ -1171,9 +1283,20 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     unawaited(NativeMediaBridge.setGyroAimConfig(
       mode: (forceOff || !_appIsResumed) ? 'off' : prefs.gyroAimMode,
       sensitivity: prefs.gyroSensitivity,
+      invertX: prefs.gyroInvertX,
+      invertY: prefs.gyroInvertY,
+      deadzone: prefs.gyroDeadzone,
     ));
     if (forceOff || !_appIsResumed) {
-      unawaited(NativeMediaBridge.sendVirtualGamepadPacket(VirtualGamepadPacketBuilder.neutral()));
+      _sendDisplayBinary(VirtualGamepadPacketBuilder.neutral());
+      _sendDisplayBinary(VirtualGamepadPacketBuilder.releaseAllDirectInput());
+    }
+  }
+
+  Future<void> _refreshPhysicalGamepadStatus() async {
+    final detected = await NativeMediaBridge.hasPhysicalGamepad();
+    if (mounted && detected != _hasPhysicalGamepad) {
+      setState(() => _hasPhysicalGamepad = detected);
     }
   }
 
@@ -1210,7 +1333,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     try {
       final snap = await _monitorService.getSnapshot(includeGpu: true);
       if (mounted && AutoHideTabController.instance.showMiniLiveHud) {
-        setState(() => _miniHudSnapshot = snap);
+        _miniHudSnapshot = snap;
+        _refreshMiniHudNotifier();
       }
     } catch (_) {
       // Best-effort HUD polling; never disrupt Monitor streaming.
@@ -1235,16 +1359,23 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       await prefs.setGamepadMode('auto');
       _sendStreamJson({'type': 'set_gamepad_mode', 'mode': 'auto'});
     } else if (!next) {
-      unawaited(NativeMediaBridge.sendVirtualGamepadPacket(VirtualGamepadPacketBuilder.neutral()));
+      _sendDisplayBinary(VirtualGamepadPacketBuilder.neutral());
+      _sendDisplayBinary(VirtualGamepadPacketBuilder.releaseAllDirectInput());
     }
     if (mounted) setState(() {});
   }
 
   Future<void> _cycleVirtualGamepadPreset() async {
     HapticFeedback.selectionClick();
-    final prefs = AutoHideTabController.instance;
-    final next = prefs.virtualGamepadPreset == 'wuwa' ? 'xbox' : 'wuwa';
-    await prefs.setVirtualGamepadPreset(next);
+    final layoutCtrl = VirtualGamepadLayoutController.instance;
+    if (!layoutCtrl.isLoaded) await layoutCtrl.load();
+    final presets = layoutCtrl.presets;
+    if (presets.isNotEmpty) {
+      final curIdx = presets.indexWhere((p) => p.id == layoutCtrl.activePresetId);
+      final nextPreset = presets[(curIdx + 1) % presets.length];
+      await layoutCtrl.selectPreset(nextPreset.id);
+      await AutoHideTabController.instance.setVirtualGamepadPreset(nextPreset.id);
+    }
     if (mounted) setState(() {});
   }
 
@@ -1297,7 +1428,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final next = !AutoHideTabController.instance.showMiniLiveHud;
     await AutoHideTabController.instance.setShowMiniLiveHud(next);
     if (!next && mounted) {
-      setState(() => _miniHudSnapshot = null);
+      _miniHudSnapshot = null;
+      _refreshMiniHudNotifier();
     }
   }
 
@@ -1439,6 +1571,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   Future<void> _initPrefsAndConnect() async {
+    unawaited(VirtualGamepadLayoutController.instance.load());
+    unawaited(_refreshPhysicalGamepadStatus());
     final prefs = await SharedPreferences.getInstance();
     final savedFit = prefs.getString(_prefFitModeKey);
     final savedFps = prefs.getString(_prefFpsOverrideKey);
@@ -1821,6 +1955,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final shouldDisposeOldH264 = _h264TextureId != null || _pendingDisposeOldH264OnJpeg;
     _pendingDisposeOldH264OnJpeg = false;
     _awaitingFreshStreamFrame = false;
+    final nowUs = DateTime.now().microsecondsSinceEpoch;
+    _mjpegFrameTimestampsUs.add(nowUs);
+    final mjpegFps = DisplayTouchMapper.computeRollingFps(_mjpegFrameTimestampsUs, nowUs);
+    if (mjpegFps != null) {
+      _lastDecodedFps = mjpegFps;
+      _refreshMiniHudNotifier();
+    }
     if (mounted) {
       setState(() {
         _h264TextureId = null;
@@ -1890,9 +2031,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
             'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
         debugPrint('[CoreDeck Monitor Perf] $_activeEngineName | $summary');
-        if (mounted) {
-          setState(() => _perfSummary = summary);
-        }
+        _perfSummary = summary;
       } else if (DisplayTouchMapper.shouldAutoShowKeyboard(map)) {
         // Ignore stale events right after user manually dismissed the keyboard
         if (DateTime.now().difference(_lastManualKeyboardClose).inMilliseconds > 350) {
@@ -1922,6 +2061,22 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (ws == null) return;
     try {
       ws.sink.add(encoded);
+    } catch (_) {}
+  }
+
+  /// Sends binary input packets (`0x47` gamepad, `0x4B` direct key/mouse, `0x4D` camera/mouse delta)
+  /// via Native Kotlin WebSocket when active, falling back cleanly to Dart `_ws` so packets are
+  /// NEVER silently dropped.
+  void _sendDisplayBinary(Uint8List packet) {
+    if (packet.isEmpty) return;
+    if (_usingNativeDisplayStream) {
+      unawaited(NativeMediaBridge.sendDisplayBinaryPacket(packet));
+      return;
+    }
+    final ws = _ws;
+    if (ws == null) return;
+    try {
+      ws.sink.add(packet);
     } catch (_) {}
   }
 
@@ -2038,6 +2193,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   void _handleDoubleTapZoomAt(Offset globalPos) {
+    if (_inputMode == DisplayInputMode.cursor) return;
     final box = _getVideoRenderBox();
     if (box == null) return;
     final local = box.globalToLocal(globalPos);
@@ -2063,7 +2219,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  static const Color _frostedGlassFill = Color.fromRGBO(16, 19, 26, 0.88);
+  static const Color _frostedGlassFill = Color.fromRGBO(16, 19, 26, 0.86);
+  static const Color _translucentGlassFill = Color.fromRGBO(16, 19, 26, 0.86);
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
 
   Future<void> _setFitMode(DisplayFitMode next) async {
@@ -2132,111 +2289,96 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               child: RepaintBoundary(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(14),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                      sigmaX: GlassDialogTokens.blurSigma,
-                      sigmaY: GlassDialogTokens.blurSigma,
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: GlassDialogTokens.surfaceBase,
-                          gradient: const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              GlassDialogTokens.surfaceTop,
-                              GlassDialogTokens.surfaceBase,
-                              GlassDialogTokens.surfaceBottom,
-                            ],
-                          ),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: GlassDialogTokens.hairline,
-                            width: 1,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.56),
-                              blurRadius: 24,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
+                  child: Material(
+                    color: Colors.transparent,
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: _translucentGlassFill,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          width: 1,
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final item in items)
-                              TactilePress(
-                                pressedScale: 0.97,
-                                haptic: TactileHaptic.selection,
-                                onTap: () => Navigator.of(ctx).pop(item.value),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  margin: const EdgeInsets.symmetric(vertical: 2),
-                                  decoration: BoxDecoration(
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.56),
+                            blurRadius: 24,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final item in items)
+                            TactilePress(
+                              pressedScale: 0.97,
+                              haptic: TactileHaptic.selection,
+                              onTap: () => Navigator.of(ctx).pop(item.value),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                margin: const EdgeInsets.symmetric(vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: item.selected
+                                      ? accent.withValues(alpha: 0.15)
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(9),
+                                  border: Border.all(
                                     color: item.selected
-                                        ? accent.withValues(alpha: 0.15)
+                                        ? accent.withValues(alpha: 0.42)
                                         : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: item.selected
-                                          ? accent.withValues(alpha: 0.42)
-                                          : Colors.transparent,
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              item.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: item.selected ? accent : Colors.white,
-                                                fontSize: 12.5,
-                                                fontWeight: item.selected
-                                                    ? FontWeight.w600
-                                                    : FontWeight.w500,
-                                              ),
-                                            ),
-                                            if (item.subtitle != null &&
-                                                item.subtitle!.isNotEmpty) ...[
-                                              const SizedBox(height: 1),
-                                              Text(
-                                                item.subtitle!,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Color(0xFF94A3B8),
-                                                  fontSize: 10.5,
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                      if (item.selected) ...[
-                                        const SizedBox(width: 6),
-                                        Icon(Icons.check_rounded, size: 15, color: accent),
-                                      ],
-                                    ],
+                                    width: 1,
                                   ),
                                 ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            item.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: item.selected ? accent : Colors.white,
+                                              fontSize: 12.5,
+                                              fontWeight: item.selected
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                            ),
+                                          ),
+                                          if (item.subtitle != null &&
+                                              item.subtitle!.isNotEmpty) ...[
+                                            const SizedBox(height: 1),
+                                            Text(
+                                              item.subtitle!,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Color(0xFF94A3B8),
+                                                fontSize: 10.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                    if (item.selected) ...[
+                                      const SizedBox(width: 6),
+                                      Icon(Icons.check_rounded, size: 15, color: accent),
+                                    ],
+                                  ],
+                                ),
                               ),
-                          ],
-                        ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -2524,6 +2666,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     if (!cancelled) {
       switch (_gestureState) {
         case _SingleGestureState.pending:
+          if (_inputMode == DisplayInputMode.cursor) {
+            // Cursor Mode: 0ms instant left-click (skip double-tap zoom & 195ms wait timer so
+            // rapid taps dispatch native Windows double-clicks cleanly).
+            _singleTapTimer?.cancel();
+            _lastTapAt = DateTime.fromMillisecondsSinceEpoch(0);
+            HapticFeedback.selectionClick();
+            _sendCursorAction('tap');
+            break;
+          }
           final now = DateTime.now();
           final isDoubleTap = now.difference(_lastTapAt) <= _doubleTapWindow &&
               (globalPos - _lastTapGlobalPos).distance <= _doubleTapSlopPx;
@@ -2535,16 +2686,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             _lastTapAt = now;
             _lastTapGlobalPos = globalPos;
             final tapPos = globalPos;
-            final tapInputMode = _inputMode;
             _singleTapTimer?.cancel();
             _singleTapTimer = Timer(_doubleTapWindow, () {
               if (!mounted) return;
               HapticFeedback.selectionClick();
-              if (tapInputMode == DisplayInputMode.cursor) {
-                _sendCursorAction('tap');
-              } else {
-                _sendTouchGlobal('tap', tapPos);
-              }
+              _sendTouchGlobal('tap', tapPos);
             });
           }
           break;
@@ -2601,20 +2747,21 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     }
 
     // Strictly isolate the live hardware video Texture in its own RepaintBoundary so HUD,
-    // Virtual Gamepad, latency badges, and BackdropFilter overlays NEVER trigger texture rebuilds.
+    // Virtual Gamepad, and latency badges NEVER trigger texture rebuilds (FilterQuality.low
+    // avoids Vulkan mipmap overhead on Impeller / MediaTek HyperOS).
     final Widget mediaChild = RepaintBoundary(
       key: const ValueKey('monitor_video_repaint_boundary'),
       child: _h264TextureId != null
           ? Texture(
               key: ValueKey<int>(_h264TextureId!),
               textureId: _h264TextureId!,
-              filterQuality: FilterQuality.medium,
+              filterQuality: FilterQuality.low,
             )
           : Image.memory(
               _currentJpegFrame!,
               fit: BoxFit.fill,
               gaplessPlayback: true,
-              filterQuality: FilterQuality.medium,
+              filterQuality: FilterQuality.low,
             ),
     );
 
@@ -3044,33 +3191,26 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final radius = _toolbarBorderRadiusFor(style);
     return switch (style) {
       MonitorIconStyle.plain => BoxDecoration(
-          color: GlassDialogTokens.surfaceBase.withValues(alpha: 0.62),
+          color: const Color.fromRGBO(16, 19, 26, 0.72),
           borderRadius: radius,
           border: Border.all(
-            color: GlassDialogTokens.hairline,
+            color: Colors.white.withValues(alpha: 0.12),
             width: 1,
           ),
         ),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              GlassDialogTokens.surfaceTop,
-              GlassDialogTokens.surfaceBottom,
-            ],
-          ),
+          color: _translucentGlassFill,
           borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.14),
+            color: Colors.white.withValues(alpha: 0.12),
             width: 1,
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: GlassDialogTokens.sheetBase,
+          color: _translucentGlassFill,
           borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.14),
+            color: Colors.white.withValues(alpha: 0.12),
             width: 1,
           ),
         ),
@@ -3202,122 +3342,106 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       child: RepaintBoundary(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(
-              sigmaX: GlassDialogTokens.blurSigma,
-              sigmaY: GlassDialogTokens.blurSigma,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: GlassDialogTokens.sheetBase,
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      GlassDialogTokens.surfaceTop,
-                      GlassDialogTokens.sheetBase,
-                      GlassDialogTokens.surfaceBottom,
-                    ],
-                    stops: [0.0, 0.44, 1.0],
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: GlassDialogTokens.hairline,
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.60),
-                      blurRadius: 28,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: _translucentGlassFill,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  width: 1,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          margin: const EdgeInsets.only(right: 7),
-                          decoration: BoxDecoration(
-                            color: accent,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const Expanded(
-                          child: Text(
-                            'Smart Actions',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: GlassDialogTokens.textPrimary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: -0.1,
-                            ),
-                          ),
-                        ),
-                        Tooltip(
-                          message: 'Tutup Smart Actions',
-                          child: TactilePress(
-                            pressedScale: 0.90,
-                            haptic: TactileHaptic.selection,
-                            onTap: () => setState(() => _smartActionsOpen = false),
-                            child: Container(
-                              key: const ValueKey('monitor_smart_actions_close_btn'),
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: GlassDialogTokens.cardFill,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(color: GlassDialogTokens.hairline),
-                              ),
-                              child: const Icon(
-                                Icons.close_rounded,
-                                size: 15,
-                                color: GlassDialogTokens.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 9),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        physics: const ClampingScrollPhysics(),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (int row = 0; row < allActions.length; row += 2) ...[
-                              if (row > 0) const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: _buildSmartActionTile(allActions[row], accent),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: row + 1 < allActions.length
-                                        ? _buildSmartActionTile(allActions[row + 1], accent)
-                                        : const SizedBox.shrink(),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ],
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.56),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        margin: const EdgeInsets.only(right: 7),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
                         ),
                       ),
+                      const Expanded(
+                        child: Text(
+                          'Smart Actions',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: GlassDialogTokens.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Tutup Smart Actions',
+                        child: TactilePress(
+                          pressedScale: 0.90,
+                          haptic: TactileHaptic.selection,
+                          onTap: () => setState(() => _smartActionsOpen = false),
+                          child: Container(
+                            key: const ValueKey('monitor_smart_actions_close_btn'),
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: GlassDialogTokens.cardFill,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: GlassDialogTokens.hairline),
+                            ),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 15,
+                              color: GlassDialogTokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 9),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      physics: const ClampingScrollPhysics(),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (int row = 0; row < allActions.length; row += 2) ...[
+                            if (row > 0) const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _buildSmartActionTile(allActions[row], accent),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: row + 1 < allActions.length
+                                      ? _buildSmartActionTile(allActions[row + 1], accent)
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -3415,43 +3539,28 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       child: RepaintBoundary(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(
-              sigmaX: GlassDialogTokens.blurSigma,
-              sigmaY: GlassDialogTokens.blurSigma,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: _emilEaseOut,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: GlassDialogTokens.sheetBase,
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      GlassDialogTokens.surfaceTop,
-                      GlassDialogTokens.sheetBase,
-                      GlassDialogTokens.surfaceBottom,
-                    ],
-                    stops: [0.0, 0.44, 1.0],
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: GlassDialogTokens.hairline,
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.60),
-                      blurRadius: 28,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
+          child: Material(
+            color: Colors.transparent,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: _emilEaseOut,
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: _translucentGlassFill,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  width: 1,
                 ),
-                child: SingleChildScrollView(
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.56),
+                    blurRadius: 24,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: SingleChildScrollView(
                   physics: const ClampingScrollPhysics(),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -4160,7 +4269,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           ),
                                         ),
                                         child: Text(
-                                          vpadPreset == 'wuwa' ? 'WuWa' : 'Xbox',
+                                          VirtualGamepadLayoutController.instance.isLoaded
+                                              ? VirtualGamepadLayoutController.instance.activePreset.name
+                                              : (vpadPreset == 'wuwa' ? 'WuWa' : 'Xbox'),
                                           style: TextStyle(
                                             color: accent,
                                             fontSize: 10.5,
@@ -4356,8 +4467,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _buildMiniMediaIcon({
@@ -4609,18 +4719,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
     final profile = _resolveStreamProfile();
-    final connStatus = widget.connectionManager.status;
-    final rawMs = connStatus.latencyMs;
-    if (rawMs != _lastRawPingSample) {
-      _lastRawPingSample = rawMs;
-      if (rawMs == null) {
-        _emaPingMs = null;
-      } else {
-        _emaPingMs = DisplayTouchMapper.smoothPingEma(_emaPingMs, rawMs);
-      }
-    }
-    final ms = _emaPingMs?.round() ?? rawMs;
-    final latColor = ms != null ? StatusBadge.latencyColorFor(ms) : accent;
 
     return PopScope(
       canPop: false,
@@ -4951,183 +5049,196 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
                       // Mini Live HUD (opt-in, strictly D3cold-safe when OFF) stacked directly ABOVE
                       // the Ping/Video latency pill in the opposite black bar.
+                      // Isolated via ValueNotifiers + RepaintBoundary so 1-2Hz updates NEVER rebuild Scaffold!
                       if (tabPrefs.showLatencyBadge || tabPrefs.showMiniLiveHud)
                         Positioned(
                           key: const ValueKey('monitor_latency_badge'),
                           left: latLeft,
                           bottom: (boxSize.height - (latTop + estBadgeH))
                               .clamp(8.0, math.max(8.0, boxSize.height - 20.0)),
-                          child: ValueListenableBuilder<({double scale, Offset pan})>(
-                            valueListenable: _viewportZoomNotifier,
-                            builder: (_, viewport, __) {
-                              final showBadge = _fitMode == DisplayFitMode.fit &&
-                                  viewport.scale <= 1.05 &&
-                                  !_showKeyboard &&
-                                  !_pausedForGame;
-                              final latLabels = DisplayTouchMapper.formatLatencyLabels(
-                                pingMs: ms,
-                                videoDecodeMs: _lastDecodeMs,
-                                fallbackModeLabel: connStatus.compactModeLabel,
-                              );
-                              final pingLabel = latLabels.pingText;
-                              final videoLabel = latLabels.videoText;
-                              final miniHud = tabPrefs.showMiniLiveHud
-                                  ? DisplayTouchMapper.formatMiniHudMetrics(
-                                      snapshot: _miniHudSnapshot,
-                                      fps: _lastDecodedFps,
-                                    )
-                                  : null;
-                              return IgnorePointer(
-                                ignoring: !showBadge,
-                                child: AnimatedOpacity(
-                                  duration: const Duration(milliseconds: 200),
-                                  opacity: showBadge ? tabPrefs.latencyOpacity : 0.0,
-                                  child: Transform.scale(
-                                    scale: latScale,
-                                    alignment: dockOnLeft
-                                        ? Alignment.bottomRight
-                                        : Alignment.bottomLeft,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment: dockOnLeft
-                                          ? CrossAxisAlignment.end
-                                          : CrossAxisAlignment.start,
-                                      children: [
-                                        if (miniHud != null) ...[
-                                          ConstrainedBox(
-                                            constraints: BoxConstraints(
-                                              maxWidth: compactStackedLat ? 84 : 260,
-                                            ),
-                                            child: Container(
-                                              key: const ValueKey('monitor_mini_live_hud'),
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 7,
-                                                vertical: 4,
+                          child: RepaintBoundary(
+                            child: AnimatedBuilder(
+                              animation: Listenable.merge([
+                                _viewportZoomNotifier,
+                                _miniHudNotifier,
+                                _latencyStatsNotifier,
+                              ]),
+                              builder: (_, __) {
+                                final viewport = _viewportZoomNotifier.value;
+                                final latStats = _latencyStatsNotifier.value;
+                                final hudState = _miniHudNotifier.value;
+                                final latColor = latStats.pingMs != null
+                                    ? StatusBadge.latencyColorFor(latStats.pingMs!)
+                                    : accent;
+                                final showBadge = _fitMode == DisplayFitMode.fit &&
+                                    viewport.scale <= 1.05 &&
+                                    !_showKeyboard &&
+                                    !_pausedForGame;
+                                final latLabels = DisplayTouchMapper.formatLatencyLabels(
+                                  pingMs: latStats.pingMs,
+                                  videoDecodeMs: latStats.decodeMs,
+                                  fallbackModeLabel: latStats.compactModeLabel,
+                                );
+                                final pingLabel = latLabels.pingText;
+                                final videoLabel = latLabels.videoText;
+                                final miniHud = tabPrefs.showMiniLiveHud
+                                    ? DisplayTouchMapper.formatMiniHudMetrics(
+                                        snapshot: hudState.snapshot,
+                                        fps: hudState.fps,
+                                      )
+                                    : null;
+                                return IgnorePointer(
+                                  ignoring: !showBadge,
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 200),
+                                    opacity: showBadge ? tabPrefs.latencyOpacity : 0.0,
+                                    child: Transform.scale(
+                                      scale: latScale,
+                                      alignment: dockOnLeft
+                                          ? Alignment.bottomRight
+                                          : Alignment.bottomLeft,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment: dockOnLeft
+                                            ? CrossAxisAlignment.end
+                                            : CrossAxisAlignment.start,
+                                        children: [
+                                          if (miniHud != null) ...[
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxWidth: compactStackedLat ? 84 : 260,
                                               ),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xE60B0F14),
-                                                borderRadius: BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color: accent.withValues(alpha: 0.36),
-                                                  width: 1,
+                                              child: Container(
+                                                key: const ValueKey('monitor_mini_live_hud'),
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 4,
                                                 ),
-                                              ),
-                                              child: compactStackedLat
-                                                  ? Column(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                                      children: [
-                                                        for (int i = 0;
-                                                            i < miniHud.compactLines.length;
-                                                            i++) ...[
-                                                          if (i > 0) const SizedBox(height: 1.0),
-                                                          Text(
-                                                            miniHud.compactLines[i],
-                                                            maxLines: 1,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            style: TextStyle(
-                                                              color: i == 0
-                                                                  ? const Color(0xFFE2E8F0)
-                                                                  : (i == 3
-                                                                      ? const Color(0xFF34D399)
-                                                                      : const Color(0xFF94A3B8)),
-                                                              fontSize: 8.2,
-                                                              fontFamily: 'monospace',
-                                                              fontWeight: FontWeight.w600,
-                                                              letterSpacing: -0.25,
-                                                              fontFeatures: const [
-                                                                FontFeature.tabularFigures(),
-                                                              ],
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ],
-                                                    )
-                                                  : Text(
-                                                      miniHud.inlineText,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(
-                                                        color: Color(0xFFE2E8F0),
-                                                        fontSize: 8.6,
-                                                        fontFamily: 'monospace',
-                                                        fontWeight: FontWeight.w600,
-                                                        letterSpacing: -0.2,
-                                                        fontFeatures: [
-                                                          FontFeature.tabularFigures(),
-                                                        ],
-                                                      ),
-                                                    ),
-                                            ),
-                                          ),
-                                          if (tabPrefs.showLatencyBadge)
-                                            const SizedBox(height: 4),
-                                        ],
-                                        if (tabPrefs.showLatencyBadge)
-                                          ConstrainedBox(
-                                            constraints: BoxConstraints(
-                                              maxWidth: compactStackedLat ? 84 : 162,
-                                            ),
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 7,
-                                                vertical: 4,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: const Color(0xE60B0F14),
-                                                borderRadius: BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color: latColor.withValues(alpha: 0.42),
-                                                  width: 1,
-                                                ),
-                                              ),
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                crossAxisAlignment: CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    pingLabel,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      color: latColor,
-                                                      fontSize: 9.0,
-                                                      fontFamily: 'monospace',
-                                                      fontWeight: FontWeight.w600,
-                                                      letterSpacing: -0.2,
-                                                      fontFeatures: const [
-                                                        FontFeature.tabularFigures(),
-                                                      ],
-                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xE60B0F14),
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  border: Border.all(
+                                                    color: accent.withValues(alpha: 0.36),
+                                                    width: 1,
                                                   ),
-                                                  if (videoLabel != null) ...[
-                                                    const SizedBox(height: 1.5),
+                                                ),
+                                                child: compactStackedLat
+                                                    ? Column(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                                        children: [
+                                                          for (int i = 0;
+                                                              i < miniHud.compactLines.length;
+                                                              i++) ...[
+                                                            if (i > 0) const SizedBox(height: 1.0),
+                                                            Text(
+                                                              miniHud.compactLines[i],
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                              style: TextStyle(
+                                                                color: i == 0
+                                                                    ? const Color(0xFFE2E8F0)
+                                                                    : (i == 3
+                                                                        ? const Color(0xFF34D399)
+                                                                        : const Color(0xFF94A3B8)),
+                                                                fontSize: 8.2,
+                                                                fontFamily: 'monospace',
+                                                                fontWeight: FontWeight.w600,
+                                                                letterSpacing: -0.25,
+                                                                fontFeatures: const [
+                                                                  FontFeature.tabularFigures(),
+                                                                ],
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ],
+                                                      )
+                                                    : Text(
+                                                        miniHud.inlineText,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: const TextStyle(
+                                                          color: Color(0xFFE2E8F0),
+                                                          fontSize: 8.6,
+                                                          fontFamily: 'monospace',
+                                                          fontWeight: FontWeight.w600,
+                                                          letterSpacing: -0.2,
+                                                          fontFeatures: [
+                                                            FontFeature.tabularFigures(),
+                                                          ],
+                                                        ),
+                                                      ),
+                                              ),
+                                            ),
+                                            if (tabPrefs.showLatencyBadge)
+                                              const SizedBox(height: 4),
+                                          ],
+                                          if (tabPrefs.showLatencyBadge)
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxWidth: compactStackedLat ? 84 : 162,
+                                              ),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xE60B0F14),
+                                                  borderRadius: BorderRadius.circular(10),
+                                                  border: Border.all(
+                                                    color: latColor.withValues(alpha: 0.42),
+                                                    width: 1,
+                                                  ),
+                                                ),
+                                                child: Column(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                                  children: [
                                                     Text(
-                                                      videoLabel,
+                                                      pingLabel,
                                                       maxLines: 1,
                                                       overflow: TextOverflow.ellipsis,
-                                                      style: const TextStyle(
-                                                        color: Color(0xFF94A3B8),
-                                                        fontSize: 8.6,
+                                                      style: TextStyle(
+                                                        color: latColor,
+                                                        fontSize: 9.0,
                                                         fontFamily: 'monospace',
                                                         fontWeight: FontWeight.w600,
                                                         letterSpacing: -0.2,
-                                                        fontFeatures: [
+                                                        fontFeatures: const [
                                                           FontFeature.tabularFigures(),
                                                         ],
                                                       ),
                                                     ),
+                                                    if (videoLabel != null) ...[
+                                                      const SizedBox(height: 1.5),
+                                                      Text(
+                                                        videoLabel,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: const TextStyle(
+                                                          color: Color(0xFF94A3B8),
+                                                          fontSize: 8.6,
+                                                          fontFamily: 'monospace',
+                                                          fontWeight: FontWeight.w600,
+                                                          letterSpacing: -0.2,
+                                                          fontFeatures: [
+                                                            FontFeature.tabularFigures(),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ],
-                                                ],
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                              );
-                            },
+                                );
+                              },
+                            ),
                           ),
                         ),
 
@@ -5165,65 +5276,59 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             safeVideoRect: safeVideo,
                             accent: accent,
                             preset: tabPrefs.virtualGamepadPreset,
-                            onSendPacket: (packet) {
-                              unawaited(NativeMediaBridge.sendVirtualGamepadPacket(packet));
-                            },
+                            layoutController: VirtualGamepadLayoutController.instance,
+                            physicalGamepadConnected: _hasPhysicalGamepad,
+                            onSendPacket: _sendDisplayBinary,
                           ),
                         ),
 
-                      // Subtle dark frosted corner pill during display switch / reconnect / FPS / Eco↔Turbo
-                      // while holding the last valid rendered frame (Anti White-Screen!)
+                      // Subtle dark translucent corner pill during display switch / reconnect / FPS / Eco↔Turbo
+                      // while holding the last valid rendered frame (Anti White-Screen, ZERO Vulkan blur!)
                       if (_transitionMessage != null && _hasRenderedFrame && !_pausedForGame)
                         Positioned(
                           left: safeVideo.left + 8,
                           bottom: (boxSize.height - safeVideo.bottom) + 8,
                           child: IgnorePointer(
                             child: RepaintBoundary(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(999),
-                                child: BackdropFilter(
-                                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xCC111318),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(alpha: 0.12),
-                                        width: 1,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _translucentGlassFill,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.12),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox(
+                                      width: 10,
+                                      height: 10,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.6,
+                                        color: accent,
                                       ),
                                     ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        SizedBox(
-                                          width: 10,
-                                          height: 10,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 1.6,
-                                            color: accent,
-                                          ),
+                                    const SizedBox(width: 7),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 220),
+                                      child: Text(
+                                        _transitionMessage!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xFFE2E8F0),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
                                         ),
-                                        const SizedBox(width: 7),
-                                        ConstrainedBox(
-                                          constraints: const BoxConstraints(maxWidth: 220),
-                                          child: Text(
-                                            _transitionMessage!,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color: Color(0xFFE2E8F0),
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -5339,24 +5444,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             switchInCurve: Curves.easeOutCubic,
                             switchOutCurve: Curves.easeOutCubic,
                             child: _draggingToolbar
-                                ? ClipOval(
+                                ? Container(
                                     key: const ValueKey('toolbar_drag_bubble'),
-                                    child: BackdropFilter(
-                                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                                      child: Container(
-                                        width: bubbleSize,
-                                        height: bubbleSize,
-                                        decoration: BoxDecoration(
-                                          color: GlassDialogTokens.sheetBase,
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: accent.withValues(alpha: 0.72),
-                                            width: 1.2,
-                                          ),
-                                        ),
-                                        child: Icon(Icons.open_with_rounded, size: 19, color: accent),
+                                    width: bubbleSize,
+                                    height: bubbleSize,
+                                    decoration: BoxDecoration(
+                                      color: _translucentGlassFill,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: accent.withValues(alpha: 0.72),
+                                        width: 1.2,
                                       ),
                                     ),
+                                    child: Icon(Icons.open_with_rounded, size: 19, color: accent),
                                   )
                                 : (!showFullBar
                                     ? GestureDetector(
@@ -5425,22 +5525,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           child: Transform.scale(
                                             scale: tabPrefs.toolbarScale,
                                             alignment: Alignment.topLeft,
-                                            child: ClipRRect(
-                                              borderRadius: _toolbarBorderRadiusFor(toolbarStyle),
-                                              child: BackdropFilter(
-                                                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                                                child: Container(
-                                                  padding: const EdgeInsets.symmetric(
-                                                    horizontal: 7,
-                                                    vertical: 5,
-                                                  ),
-                                                  decoration: _toolbarDecorationFor(toolbarStyle),
-                                                  child: SingleChildScrollView(
-                                                    scrollDirection: Axis.horizontal,
-                                                    physics: const BouncingScrollPhysics(),
-                                                    child: Row(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      children: [
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 5,
+                                              ),
+                                              decoration: _toolbarDecorationFor(toolbarStyle),
+                                              child: SingleChildScrollView(
+                                                scrollDirection: Axis.horizontal,
+                                                physics: const BouncingScrollPhysics(),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
                                                 // Left collapse control -> collapses toolbar flush to edge tab
                                                 Tooltip(
                                                   message: 'Ciutkan Toolbar ke Tepi',
@@ -5552,9 +5648,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     }
                                                   },
                                                 ),
-                                                      ],
-                                                    ),
-                                                  ),
+                                                  ],
                                                 ),
                                               ),
                                             ),
@@ -5611,21 +5705,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 560),
                   child: RepaintBoundary(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Container(
-                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                          decoration: BoxDecoration(
-                            color: _frostedGlassFill,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                              width: 1,
-                            ),
-                          ),
-                          child: Column(
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                      decoration: BoxDecoration(
+                        color: _frostedGlassFill,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          width: 1,
+                        ),
+                      ),
+                      child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Row(
@@ -5737,14 +5827,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+          ),
+        );
+      }
+    }
 
 class _CompactToolbarIconBtn extends StatelessWidget {
   final String tooltip;

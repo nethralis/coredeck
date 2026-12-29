@@ -29,7 +29,8 @@ class GyroAimController(
 ) : SensorEventListener {
     companion object {
         private const val BASE_COUNTS_PER_RADIAN = 580f
-        private const val GYRO_NOISE_FLOOR_RAD_S = 0.015f
+        private const val DEFAULT_DEADZONE_RAD_S = 0.02f
+        private const val MAX_DEADZONE_RAD_S = 0.15f
         private const val MAX_DT_SECONDS = 0.05f
     }
 
@@ -46,6 +47,12 @@ class GyroAimController(
     private var mode: String = "off" // "off" | "hold_lt" | "always"
     @Volatile
     private var sensitivity: Float = 1.0f
+    @Volatile
+    private var invertX: Boolean = false
+    @Volatile
+    private var invertY: Boolean = false
+    @Volatile
+    private var deadzoneRadS: Float = DEFAULT_DEADZONE_RAD_S
     @Volatile
     private var ltHeld: Boolean = false
 
@@ -65,7 +72,13 @@ class GyroAimController(
         }
     }
 
-    fun setConfig(newMode: String, newSensitivity: Float) {
+    fun setConfig(
+        newMode: String,
+        newSensitivity: Float,
+        newInvertX: Boolean = false,
+        newInvertY: Boolean = false,
+        newDeadzone: Float = DEFAULT_DEADZONE_RAD_S,
+    ) {
         val normalized = when (newMode.trim().lowercase()) {
             "hold_lt", "always" -> newMode.trim().lowercase()
             else -> "off"
@@ -73,6 +86,9 @@ class GyroAimController(
         synchronized(lock) {
             mode = normalized
             sensitivity = newSensitivity.coerceIn(0.25f, 3.0f)
+            invertX = newInvertX
+            invertY = newInvertY
+            deadzoneRadS = newDeadzone.coerceIn(0.0f, MAX_DEADZONE_RAD_S)
             reconcileRegistrationLocked()
         }
     }
@@ -163,8 +179,12 @@ class GyroAimController(
             else -> 1f
         }
 
-        val yawRadS = if (kotlin.math.abs(omegaX) < GYRO_NOISE_FLOOR_RAD_S) 0f else omegaX * sign
-        val pitchRadS = if (kotlin.math.abs(omegaY) < GYRO_NOISE_FLOOR_RAD_S) 0f else omegaY * sign
+        val floor = deadzoneRadS.coerceAtLeast(0f)
+        val xSign = sign * (if (invertX) -1f else 1f)
+        val ySign = sign * (if (invertY) -1f else 1f)
+
+        val yawRadS = if (kotlin.math.abs(omegaX) < floor) 0f else omegaX * xSign
+        val pitchRadS = if (kotlin.math.abs(omegaY) < floor) 0f else omegaY * ySign
         if (yawRadS == 0f && pitchRadS == 0f) return
 
         val scale = BASE_COUNTS_PER_RADIAN * sensitivity * dt

@@ -175,6 +175,28 @@ class NativeDisplayWsClient(
         return true
     }
 
+    /**
+     * Sends a raw binary packet on the background TCP_NODELAY writer thread.
+     * Supports 4-byte `0x4B` direct key/mouse packets, 5-byte `0x4D` camera/mouse deltas,
+     * and 13-byte `0x47` gamepad packets (coalesced via [sendGamepadState]).
+     */
+    fun sendRawBinary(payload: ByteArray): Boolean {
+        if (!running.get() || payload.isEmpty()) return false
+        if (payload.size == GamepadInputHandler.PACKET_SIZE && payload[0] == 0x47.toByte()) {
+            return sendGamepadState(payload)
+        }
+        val copy = payload.copyOf()
+        return try {
+            sendExecutor.execute {
+                if (!running.get()) return@execute
+                sendFrameLocked(opcode = 0x2, payload = copy)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun scheduleGamepadDrain() {
         if (!gamepadFlushScheduled.compareAndSet(false, true)) return
         try {

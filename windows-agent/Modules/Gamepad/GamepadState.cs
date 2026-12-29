@@ -26,7 +26,8 @@ public enum GamepadButtons : ushort
 /// <summary>
 /// Shared binary wire contract between Android native capture and Windows GamepadHostService:
 /// - 13-byte Gamepad State packet: [0x47, buttons(u16 LE), lx(i16 LE), ly(i16 LE), rx(i16 LE), ry(i16 LE), lt(u8), rt(u8)]
-/// - 5-byte Gyro Mouse Delta packet: [0x4D, dx(i16 LE), dy(i16 LE)]
+/// - 5-byte Gyro/Camera Mouse Delta packet: [0x4D, dx(i16 LE), dy(i16 LE)]
+/// - 4-byte Direct Keyboard/Mouse Input packet: [0x4B, kind(u8: 0=key, 1=mouseBtn, 2=releaseAll), code(u8: VK or 1..3), pressed(u8: 0|1)]
 /// - 4-byte Rumble Feedback packet: [0x52, largeMotor(u8), smallMotor(u8), flags(u8: 1 when stop)]
 /// </summary>
 public readonly record struct GamepadState(
@@ -43,6 +44,12 @@ public readonly record struct GamepadState(
 
     public const byte GyroMousePacketMagic = 0x4D; // 'M'
     public const int GyroMousePacketLength = 5;
+
+    public const byte DirectInputPacketMagic = 0x4B; // 'K'
+    public const int DirectInputPacketLength = 4;
+    public const byte DirectInputKindKey = 0;
+    public const byte DirectInputKindMouseButton = 1;
+    public const byte DirectInputKindReleaseAll = 2;
 
     public const byte RumblePacketMagic = 0x52; // 'R'
     public const int RumblePacketLength = 4;
@@ -92,6 +99,46 @@ public readonly record struct GamepadState(
         dx = BinaryPrimitives.ReadInt16LittleEndian(packet.Slice(1, 2));
         dy = BinaryPrimitives.ReadInt16LittleEndian(packet.Slice(3, 2));
         return true;
+    }
+
+    public static bool TryParseDirectInputPacket(
+        ReadOnlySpan<byte> packet,
+        out byte kind,
+        out byte code,
+        out bool pressed)
+    {
+        if (packet.Length != DirectInputPacketLength || packet[0] != DirectInputPacketMagic)
+        {
+            kind = 0;
+            code = 0;
+            pressed = false;
+            return false;
+        }
+
+        byte rawKind = packet[1];
+        if (rawKind > DirectInputKindReleaseAll)
+        {
+            kind = 0;
+            code = 0;
+            pressed = false;
+            return false;
+        }
+
+        kind = rawKind;
+        code = packet[2];
+        pressed = packet[3] != 0;
+        return true;
+    }
+
+    public static byte[] BuildDirectInputPacket(byte kind, byte code, bool pressed)
+    {
+        return new byte[]
+        {
+            DirectInputPacketMagic,
+            kind,
+            code,
+            pressed ? (byte)1 : (byte)0
+        };
     }
 
     public static byte[] BuildRumblePacket(byte largeMotor, byte smallMotor)

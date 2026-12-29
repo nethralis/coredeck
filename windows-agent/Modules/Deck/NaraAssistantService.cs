@@ -924,6 +924,7 @@ public sealed class NaraAssistantService
         "mediaPlayPause", "mediaNext", "mediaPrev", "playerControl",
         "switchMonitor", "switchTab",
         "openApp", "focusApp", "closeApp", "closeTab",
+        "pressKey", "windowAction",
         "clickOnScreen", "scanScreen",
         "scrollUp", "scrollDown", "scrollLeft", "scrollRight", "autoScroll",
         "scrollSensitivityUp", "scrollSensitivityDown",
@@ -933,6 +934,11 @@ public sealed class NaraAssistantService
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
         "reply", "chat", "unknown"
     };
+
+    public static IReadOnlyCollection<string> AllowedIntentNames => AllowedIntents;
+
+    public static bool IsAllowedIntent(string? intent) =>
+        !string.IsNullOrWhiteSpace(intent) && AllowedIntents.Contains(intent.Trim());
 
     private const int VisionMaxWidth = 1920;
     private const long VisionJpegQuality = 88;
@@ -2687,7 +2693,162 @@ public sealed class NaraAssistantService
             return new NaraResolveResult(true, "resumeLastWatched", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
 
+        // 13. Deterministic Hotkey Fast-Path ("do alt f4", "alt f4", "press alt f4", "tekan alt f4", "ctrl w", "ctrl shift t", etc.)
+        // Maps directly to `pressKey` with normalized combo tokens so hotkeys NEVER fall through to `closeApp` with an empty target (HTTP 400).
+        if (TryParseDeterministicHotkey(clean, out var hotkeyTokens))
+        {
+            var combo = string.Join("+", hotkeyTokens);
+            var reply = isEn ? $"Pressed {combo}." : $"Udah gue pencet {combo}.";
+            var step = new NaraActionStep("pressKey", combo, null, null);
+            return new NaraResolveResult(true, "pressKey", combo, null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
         return null;
+    }
+
+    private static readonly HashSet<string> HotkeyModifierTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CTRL", "ALT", "SHIFT", "WIN"
+    };
+
+    private static readonly HashSet<string> StandaloneSpecialKeyTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "ESC", "ENTER", "TAB", "SPACE", "BACKSPACE", "DELETE", "INSERT",
+        "HOME", "END", "PAGE_UP", "PAGE_DOWN", "PRINTSCREEN",
+        "UP", "DOWN", "LEFT", "RIGHT"
+    };
+
+    private static string NormalizeHotkeyToken(string raw)
+    {
+        var t = raw.Trim().ToUpperInvariant();
+        return t switch
+        {
+            "CONTROL" or "LCTRL" or "RCTRL" => "CTRL",
+            "LALT" or "RALT" => "ALT",
+            "LSHIFT" or "RSHIFT" => "SHIFT",
+            "WINDOWS" or "LWIN" or "RWIN" or "SUPER" or "META" => "WIN",
+            "ESCAPE" => "ESC",
+            "DEL" => "DELETE",
+            "INS" => "INSERT",
+            "RETURN" => "ENTER",
+            "SPACEBAR" => "SPACE",
+            "BS" => "BACKSPACE",
+            "PGUP" or "PAGEUP" => "PAGE_UP",
+            "PGDN" or "PAGEDOWN" => "PAGE_DOWN",
+            "PRTSC" or "SNAPSHOT" => "PRINTSCREEN",
+            _ => t
+        };
+    }
+
+    /// <summary>
+    /// Normalizes a hotkey expression (e.g. "alt f4", "ALT+F4", "ctrl shift t", "alt f 4")
+    /// into validated Win32 key combo tokens (e.g. ["ALT", "F4"]).
+    /// </summary>
+    public static bool TryNormalizeHotkeyCombo(string? raw, out string[] tokens)
+    {
+        tokens = Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        var normalizedInput = Regex.Replace(raw.Trim(), @"\bpage\s+up\b", "PAGE_UP", RegexOptions.IgnoreCase);
+        normalizedInput = Regex.Replace(normalizedInput, @"\bpage\s+down\b", "PAGE_DOWN", RegexOptions.IgnoreCase);
+        normalizedInput = Regex.Replace(normalizedInput, @"\bprint\s+screen\b", "PRINTSCREEN", RegexOptions.IgnoreCase);
+        // Merge STT-split function keys like "f 4" -> "f4", "f 11" -> "f11"
+        normalizedInput = Regex.Replace(normalizedInput, @"\bf\s+(1[0-2]|[1-9])\b", "F$1", RegexOptions.IgnoreCase);
+
+        var rawParts = normalizedInput.Split(new[] { '+', ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (rawParts.Length == 0 || rawParts.Length > 4) return false;
+
+        var resolved = new List<string>(rawParts.Length);
+        foreach (var part in rawParts)
+        {
+            var norm = NormalizeHotkeyToken(part);
+            if (!InputService.TryResolveVirtualKey(norm, out _))
+            {
+                return false;
+            }
+            resolved.Add(norm);
+        }
+
+        tokens = resolved.ToArray();
+        return tokens.Length > 0;
+    }
+
+    /// <summary>
+    /// Deterministically parses explicit hotkey voice/text commands such as:
+    /// "do alt f4", "alt f4", "press alt f4", "tekan alt f4", "ctrl w", "ctrl shift t", "press f11".
+    /// Returns exact uppercase key tokens (e.g. ["ALT", "F4"], ["CTRL", "W"]).
+    /// </summary>
+    public static bool TryParseDeterministicHotkey(string? rawTranscript, out string[] tokens)
+    {
+        tokens = Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(rawTranscript)) return false;
+
+        var clean = Regex.Replace(rawTranscript.ToLowerInvariant(), @"[^\w\s+]", " ");
+        clean = WhitespaceCollapseRegex.Replace(clean, " ").Trim();
+        clean = Regex.Replace(clean, @"^(?:hey|hai|halo|oke|ok|hi)\s+", string.Empty).Trim();
+        clean = Regex.Replace(clean, @"^(?:nara|jarvis)\s+", string.Empty).Trim();
+        clean = Regex.Replace(clean, @"\s+(?:dong|ya|please|pls|now|sekarang|aja)$", string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(clean)) return false;
+
+        var verbMatch = Regex.Match(clean, @"^(?:do|press|hit|tap|send|run|tekan|tekanin|pencet|pencetin|lakukan)\s+(?:(?:tombol|key|hotkey|shortcut)\s+)?(?<body>.+)$");
+        bool hasExplicitVerb = verbMatch.Success;
+        var body = hasExplicitVerb ? verbMatch.Groups["body"].Value.Trim() : clean;
+        body = Regex.Replace(body, @"^(?:tombol|key|hotkey|shortcut)\s+", string.Empty).Trim();
+        // Allow spoken "plus" / "and" / "dan" between modifier keys ("alt plus f4", "ctrl and w")
+        body = Regex.Replace(body, @"\s+(?:plus|and|dan)\s+", "+", RegexOptions.IgnoreCase);
+
+        if (!TryNormalizeHotkeyCombo(body, out var parsed))
+        {
+            return false;
+        }
+
+        // Single-key command: require an explicit key verb AND a special/function key (e.g. "press f11", "tekan esc")
+        // so normal words like "do a" or "tab" are never hijacked.
+        if (parsed.Length == 1)
+        {
+            if (hasExplicitVerb && StandaloneSpecialKeyTokens.Contains(parsed[0]))
+            {
+                tokens = parsed;
+                return true;
+            }
+            return false;
+        }
+
+        // Multi-key combo (2..4 tokens): must start with / include at least one modifier (CTRL/ALT/SHIFT/WIN)
+        // and end with a non-modifier target key (e.g. ALT+F4, CTRL+W, CTRL+SHIFT+T, ALT+TAB, WIN+D).
+        bool hasModifier = parsed.Any(t => HotkeyModifierTokens.Contains(t));
+        bool endsWithNonModifier = !HotkeyModifierTokens.Contains(parsed[^1]);
+        bool modifiersFirst = true;
+        bool seenNonModifier = false;
+        foreach (var tok in parsed)
+        {
+            if (HotkeyModifierTokens.Contains(tok))
+            {
+                if (seenNonModifier)
+                {
+                    modifiersFirst = false;
+                    break;
+                }
+            }
+            else
+            {
+                seenNonModifier = true;
+            }
+        }
+
+        if (!hasModifier || !endsWithNonModifier || !modifiersFirst)
+        {
+            return false;
+        }
+
+        // Ensure no duplicate modifiers (e.g. "ctrl ctrl w") and at most one non-modifier key at the end
+        int nonModCount = parsed.Count(t => !HotkeyModifierTokens.Contains(t));
+        if (nonModCount != 1) return false;
+        if (parsed.Distinct(StringComparer.OrdinalIgnoreCase).Count() != parsed.Length) return false;
+
+        tokens = parsed;
+        return true;
     }
 
     public async Task<NaraResolveResult> ResolveIntentAsync(
@@ -3723,6 +3884,36 @@ public sealed class NaraAssistantService
             secondary = null;
             num = null;
         }
+        else if (matchedIntent == "pressKey")
+        {
+            var rawKey = !string.IsNullOrWhiteSpace(target) ? target : secondary;
+            if (!TryNormalizeHotkeyCombo(rawKey, out var keyTokens))
+            {
+                return null;
+            }
+            target = string.Join("+", keyTokens);
+            secondary = null;
+            num = null;
+        }
+        else if (matchedIntent == "windowAction")
+        {
+            var normalizedAct = (target ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "minimize" or "min" => "minimize",
+                "maximize" or "max" => "maximize",
+                "restore" or "unmaximize" => "restore",
+                "focus" or "show" => "focus",
+                "close" => "close",
+                _ => null
+            };
+            if (normalizedAct is null) return null;
+            target = normalizedAct;
+            if (!string.IsNullOrWhiteSpace(secondary) && secondary.Length > 64)
+            {
+                secondary = secondary[..64];
+            }
+            num = null;
+        }
         else if (matchedIntent == "setAudioOutput")
         {
             target = (target ?? "pc").Trim().ToLowerInvariant() switch
@@ -3924,8 +4115,10 @@ public sealed class NaraAssistantService
             - switchDisplay / switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
             - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
             - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
-            - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute" — ALWAYS use playerControl("fullscreen") for fullscreen requests, NEVER clickOnScreen!)
+            - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute" — UNIVERSAL PLAY 4-LAYER: (1) visible <video>/player iframe, never hidden/tiny <audio> -> (2) prominent Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon overlay >=32px in center/hero viewport -> (4) Vision fallback; UNIVERSAL FULLSCREEN: ALWAYS use playerControl("fullscreen") — exact button -> F key -> OS double-click at player center, NEVER clickOnScreen!)
             - switchTab (target: tab keyword or "next"/"prev", numberValue: optional 1-based unpinned tab index; skips pinned tabs unless explicitly named; NEVER ask for a URL!)
+            - pressKey (target: keyboard key or '+'-separated hotkey combo e.g. "ALT+F4", "CTRL+W", "CTRL+SHIFT+T", "F11", "ESC"; ALWAYS use pressKey for explicit keyboard/hotkey commands like "do alt f4", "alt f4", "press ctrl w" — NEVER map hotkeys to closeApp with an empty target!)
+            - windowAction (target: "minimize"|"maximize"|"restore"|"focus"|"close", secondaryTarget: optional app/window name)
             - openApp, focusApp, closeApp (target: any safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; dangerous shells like cmd/powershell/regedit are blocked)
             - closeTab (closes only active browser tab via Ctrl+W, never the whole browser)
             - scanScreen (numberValue: monitor 0..3), clickOnScreen (target: visual element description, numberValue: 0..3)
@@ -4080,6 +4273,11 @@ public sealed class NaraAssistantService
 
         foreach (var el in elements)
         {
+            if (IsSemanticallyExcludedCachedCandidate(cleanQuery, queryTokens, el))
+            {
+                continue;
+            }
+
             var candidates = new List<string>(1 + el.Aliases.Length) { el.Name };
             candidates.AddRange(el.Aliases);
 
@@ -4095,8 +4293,10 @@ public sealed class NaraAssistantService
                     continue;
                 }
 
-                if (cand.Contains(cleanQuery, StringComparison.Ordinal) ||
-                    cleanQuery.Contains(cand, StringComparison.Ordinal))
+                // Only allow loose substring matches for queries >= 3 chars so short queries like "x" never match longer labels.
+                if (cleanQuery.Length >= 3 &&
+                    (cand.Contains(cleanQuery, StringComparison.Ordinal) ||
+                     cleanQuery.Contains(cand, StringComparison.Ordinal)))
                 {
                     elScore = Math.Max(elScore, 78.0);
                 }
@@ -4107,7 +4307,10 @@ public sealed class NaraAssistantService
                     int overlap = 0;
                     foreach (var qt in queryTokens)
                     {
-                        if (candTokens.Any(ct => ct == qt || ct.Contains(qt, StringComparison.Ordinal) || qt.Contains(ct, StringComparison.Ordinal)))
+                        if (candTokens.Any(ct =>
+                                ct == qt ||
+                                (qt.Length >= 3 && ct.Length >= 3 &&
+                                 (ct.Contains(qt, StringComparison.Ordinal) || qt.Contains(ct, StringComparison.Ordinal)))))
                         {
                             overlap++;
                         }
@@ -4130,6 +4333,36 @@ public sealed class NaraAssistantService
         }
 
         return bestScore >= 60.0 ? best : null;
+    }
+
+    private static bool IsSemanticallyExcludedCachedCandidate(
+        string cleanQuery,
+        string[] queryTokens,
+        NaraScannedElement el)
+    {
+        bool queryMentionsVideo = queryTokens.Any(t => t is "video" or "videos") ||
+                                  Regex.IsMatch(cleanQuery, @"\bvideos?\b", RegexOptions.IgnoreCase);
+        bool queryMentionsShorts = queryTokens.Any(t => t is "short" or "shorts" or "reel" or "reels") ||
+                                   Regex.IsMatch(cleanQuery, @"\b(?:shorts?|reels?)\b", RegexOptions.IgnoreCase);
+
+        if (queryMentionsVideo && !queryMentionsShorts)
+        {
+            var elLabel = NormalizeMatchText(el.Name);
+            if (Regex.IsMatch(elLabel, @"\bshorts?\b", RegexOptions.IgnoreCase))
+            {
+                return true;
+            }
+            foreach (var alias in el.Aliases)
+            {
+                var normAlias = NormalizeMatchText(alias);
+                if (Regex.IsMatch(normAlias, @"\bshorts?\b", RegexOptions.IgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static string NormalizeMatchText(string? s)

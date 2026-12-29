@@ -898,6 +898,8 @@ public sealed class NaraLiveProxyService
                                         "undoLastAction" => "undo_last_action",
                                         "getSystemStatus" => "get_system_status",
                                         "playerControl" => "player_control",
+                                        "pressKey" => "press_key",
+                                        "windowAction" => "window_action",
                                         "switchTab" => "switch_tab",
                                         "openUrl" => "open_url",
                                         "showScreenNumbers" => "show_screen_numbers",
@@ -916,6 +918,8 @@ public sealed class NaraLiveProxyService
                                             "set_ai_provider" => JsonSerializer.SerializeToElement(new { provider = fastHit.Target ?? "auto" }),
                                             "toggle_phone_mic" => JsonSerializer.SerializeToElement(new { state = fastHit.Target ?? "toggle" }),
                                             "player_control" => JsonSerializer.SerializeToElement(new { action = fastHit.Target ?? "toggle_play" }),
+                                            "press_key" => JsonSerializer.SerializeToElement(new { keys = fastHit.Target ?? string.Empty }),
+                                            "window_action" => JsonSerializer.SerializeToElement(new { action = fastHit.Target ?? "minimize", app = fastHit.SecondaryTarget }),
                                             "switch_tab" => fastHit.Target is "next" or "prev"
                                                 ? JsonSerializer.SerializeToElement(new { direction = fastHit.Target, includePinned = false })
                                                 : (fastHit.NumberValue.HasValue
@@ -2701,8 +2705,74 @@ public sealed class NaraLiveProxyService
         return Regex.IsMatch(clean, @"^(?:(?:toggle|enter|exit|tombol|button|icon|ikon|mode|bikin|make)\s+)*(?:full\s*screen|layar\s+penuh)(?:\s+(?:button|icon|ikon|tombol|mode|it))?$");
     }
 
+    /// <summary>
+    /// Universal fullscreen escalation guard: decides whether to fire a trusted OS double-click (`double_tap`)
+    /// at the center of the active video/player after exact DOM fullscreen button and `F` key fallback.
+    /// </summary>
+    public static bool ShouldEscalateFullscreenToDoubleClick(
+        JsonElement? extensionResult,
+        out double targetNx,
+        out double targetNy,
+        bool isFullscreenAfterFKey = false,
+        bool wasFullscreenBefore = false)
+    {
+        targetNx = 0.50;
+        targetNy = 0.48;
+
+        // If the `F` key already toggled fullscreen state cleanly, NEVER double-click (avoid toggling right back out).
+        if (isFullscreenAfterFKey != wasFullscreenBefore)
+        {
+            return false;
+        }
+
+        if (extensionResult.HasValue && extensionResult.Value.ValueKind == JsonValueKind.Object)
+        {
+            var root = extensionResult.Value;
+            if (root.TryGetProperty("rect", out var rectEl) && rectEl.ValueKind == JsonValueKind.Object)
+            {
+                var rx = GetDouble(rectEl, "nx");
+                var ry = GetDouble(rectEl, "ny");
+                if (rx.HasValue && ry.HasValue &&
+                    rx.Value is >= 0.05 and <= 0.95 &&
+                    ry.Value is >= 0.05 and <= 0.95)
+                {
+                    targetNx = rx.Value;
+                    targetNy = ry.Value;
+                }
+            }
+
+            bool needsCenterDbl = root.TryGetProperty("needsCenterDoubleClick", out var ncd) && ncd.ValueKind == JsonValueKind.True;
+            bool needsFsKey = root.TryGetProperty("needsFullscreenKey", out var nfk) && nfk.ValueKind == JsonValueKind.True;
+            bool needsTrusted = root.TryGetProperty("needsTrustedClick", out var ntc) && ntc.ValueKind == JsonValueKind.True;
+            bool acted = root.TryGetProperty("acted", out var actedEl) && actedEl.ValueKind == JsonValueKind.True;
+
+            if (acted && !needsCenterDbl && !needsTrusted && !needsFsKey)
+            {
+                return false;
+            }
+
+            if (needsCenterDbl || needsFsKey || needsTrusted)
+            {
+                return true;
+            }
+
+            if (root.TryGetProperty("hasPlayer", out var hpEl) && hpEl.ValueKind == JsonValueKind.False)
+            {
+                return false;
+            }
+
+            return !acted;
+        }
+
+        // Extension offline or timed out and F key did not confirm fullscreen -> escalate to center double-click
+        return true;
+    }
+
     private async Task<(bool Ok, string Summary)> ExecuteFullscreenFastPathAsync(CancellationToken ct, bool isEn)
     {
+        JsonElement? extData = null;
+        bool wasFs = false;
+
         if (_browser is { IsConnected: true })
         {
             var (ok, data, _) = await _browser.SendCommandAsync(
@@ -2711,15 +2781,19 @@ public sealed class NaraLiveProxyService
                 timeoutMs: 2800,
                 ct: ct);
 
-            if (ok)
+            if (ok && data.HasValue)
             {
-                bool acted = !data.HasValue ||
-                             !data.Value.TryGetProperty("acted", out var actedEl) ||
+                extData = data.Value;
+                wasFs = data.Value.TryGetProperty("fullscreen", out var fsEl) && fsEl.ValueKind == JsonValueKind.True;
+                bool acted = !data.Value.TryGetProperty("acted", out var actedEl) ||
                              actedEl.ValueKind != JsonValueKind.False;
-                bool needsTrusted = data.HasValue &&
-                                    data.Value.TryGetProperty("needsTrustedClick", out var ntc) &&
+                bool needsTrusted = data.Value.TryGetProperty("needsTrustedClick", out var ntc) &&
                                     ntc.ValueKind == JsonValueKind.True;
-                if (acted && !needsTrusted)
+                bool needsCenterDbl = data.Value.TryGetProperty("needsCenterDoubleClick", out var ncd) &&
+                                      ncd.ValueKind == JsonValueKind.True;
+                bool needsFsKey = data.Value.TryGetProperty("needsFullscreenKey", out var nfk) &&
+                                  nfk.ValueKind == JsonValueKind.True;
+                if (acted && !needsTrusted && !needsCenterDbl && !needsFsKey)
                 {
                     return (true, isEn
                         ? "Toggled fullscreen."
@@ -2729,6 +2803,34 @@ public sealed class NaraLiveProxyService
         }
 
         var keyOk = _input.SendKeyCombo(new[] { "F" });
+
+        if (_touch is not null)
+        {
+            bool isFsAfterF = wasFs;
+            if (_browser is { IsConnected: true })
+            {
+                try
+                {
+                    await Task.Delay(140, ct);
+                    var (fsOk, fsState, _) = await _browser.SendCommandAsync("get_fullscreen_state", null, timeoutMs: 650, ct: ct);
+                    if (fsOk && fsState.HasValue && fsState.Value.TryGetProperty("isFullscreen", out var stateEl))
+                    {
+                        isFsAfterF = stateEl.ValueKind == JsonValueKind.True;
+                    }
+                }
+                catch { }
+            }
+
+            if (ShouldEscalateFullscreenToDoubleClick(extData, out var nx, out var ny, isFsAfterF, wasFs))
+            {
+                AppendLiveLog($"[fallback] FULLSCREEN_DOUBLE_CLICK nx={nx:0.00} ny={ny:0.00} keyOk={keyOk}");
+                _touch.InjectTouch(0, "double_tap", nx, ny);
+                return (true, isEn
+                    ? "Toggled fullscreen."
+                    : (IsNeutralPersona ? "Layar penuh sudah diatur." : "Sip, udah gue toggle fullscreen."));
+            }
+        }
+
         return (keyOk, keyOk
             ? (isEn ? "Toggled fullscreen." : (IsNeutralPersona ? "Layar penuh sudah diatur." : "Sip, udah gue toggle fullscreen."))
             : (isEn ? "Couldn't toggle fullscreen right now." : "Gagal toggle fullscreen nih."));
@@ -3089,11 +3191,11 @@ public sealed class NaraLiveProxyService
     {
         var fg = _windows.GetForegroundWindowMeta();
 
-        // Fast-path fullscreen directly through ExecuteFullscreenFastPathAsync (extension -> F key fallback, NEVER Vision!)
+        // Fast-path fullscreen directly through ExecuteFullscreenFastPathAsync (exact button -> F key -> OS double-click at player center, NEVER Vision!)
         if (toolName == "player_control")
         {
             var rawAct = (GetStr(args, "action") ?? "toggle_play").Trim().ToLowerInvariant();
-            if (rawAct is "fullscreen" or "toggle_fullscreen")
+            if (rawAct is "fullscreen" or "toggle_fullscreen" or "exit_fullscreen")
             {
                 return await ExecuteFullscreenFastPathAsync(ct, isEn);
             }
@@ -3113,6 +3215,14 @@ public sealed class NaraLiveProxyService
                 {
                     return (true, isEn ? $"Sent player control ({rawAct})." : "Sip, player-nya udah gue atur.");
                 }
+            }
+        }
+        else if (toolName == "click_element")
+        {
+            var rawQuery = GetStr(args, "query") ?? GetStr(args, "text");
+            if (IsFullscreenTargetLabel(rawQuery))
+            {
+                return await ExecuteFullscreenFastPathAsync(ct, isEn);
             }
         }
 
@@ -3729,7 +3839,12 @@ public sealed class NaraLiveProxyService
                 groqModel = cfg?.GroqModel ?? NaraAssistantService.GroqDefaultModel
             },
             capabilities = NaraToolRegistry.BuildCapabilityGroups(),
-            notes = "Universal <video> controls, TikTok bookmark_video, precision multi-tab close skipping pinned tabs, full Deck controls (set_audio_output, toggle_phone_mic, set_volume, mute, toggle_gaming_mode, switch_display, run_deck_shortcut, list_deck_shortcuts), safe dynamic open_app."
+            universalBrowserRules = new
+            {
+                playRule = "Universal 4-layer play: (1) visible <video> or player iframe (never hidden/tiny <audio> when no <video> is visible) -> (2) prominent Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon/overlay (cursor: pointer, >=32px) in center/hero viewport even without text/aria-label -> (4) same-turn Vision click fallback (needsVisionFallback).",
+                fullscreenRule = "Universal fullscreen cascade: (1) exact <button>/[role=\"button\"] fullscreen control (never wrapper bars with innerText > 30 chars) -> (2) F key -> (3) trusted OS SendInput double-click at center of video/player to pierce cross-origin iframes and gesture locks."
+            },
+            notes = "Universal site-agnostic browser controls (4-layer Play + exact-button/F/OS-double-click Fullscreen), precision multi-tab switching/closing skipping pinned tabs, bookmark_video, type_text, full Deck controls (set_audio_output, toggle_phone_mic, set_volume, mute, toggle_gaming_mode, switch_display, run_deck_shortcut, list_deck_shortcuts), safe dynamic open_app, and deterministic hotkeys (press_key)."
         };
         return JsonSerializer.Serialize(manifest);
     }
@@ -4000,7 +4115,7 @@ public sealed class NaraLiveProxyService
               "ANTI-HALLUCINATION: Wait for real tool results (ok=true/false) before claiming done. If audio is unclear/noise/gibberish, ask back briefly and NEVER guess destructive tools. " +
               "DIRECT CONTEXT RULE: Explain/summarize/translate already-discussed text directly without searching the web. " +
               "TOOL ROUTING: " +
-              "(1) Browsers (Helium, Chrome, Edge, Brave): use Omni-Eye extension tools (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control incl. fullscreen/skip_ad/skip_intro, scroll_container for episode lists & carousels, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). For fullscreen ALWAYS call player_control(action='fullscreen') — NEVER call click_on_screen! For switching tabs ALWAYS call switch_tab (skips pinned tabs like WhatsApp by default unless explicitly named) — NEVER ask the user for a URL! For drag-only carousels use scroll_container or drag_mouse. NEVER tell user to press F5 to reload extension; call reload_extension. " +
+              "(1) Browsers (Helium, Chrome, Edge, Brave): use Omni-Eye extension tools (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control incl. fullscreen/skip_ad/skip_intro, scroll_container for episode lists & carousels, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). UNIVERSAL PLAY (4-LAYER): always start with player_control(action='play') which cascades (1) visible <video>/player iframe (never hidden/tiny <audio>) -> (2) visible Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon overlay (>=32px) in center/hero viewport -> (4) same-turn Vision fallback. UNIVERSAL FULLSCREEN: ALWAYS call player_control(action='fullscreen') (exact button, never wrapper bars -> F key -> trusted OS double-click at player center) — NEVER call click_on_screen! For switching tabs ALWAYS call switch_tab (skips pinned tabs by default unless explicitly named) — NEVER ask the user for a URL! For drag-only carousels use scroll_container or drag_mouse. NEVER tell user to press F5 to reload extension; call reload_extension. " +
               "(2) Desktop apps: try desktop_ui_inspect / desktop_ui_click first; fall back to click_on_screen / scan_screen / hover_on_screen / double_click / right_click / drag_mouse. " +
               "(3) Full CoreDeck tools: list_coredeck_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
               "(4) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal metadata only; never echo them. Prefer Helium unless user says Chrome.\n\n" +
@@ -4014,7 +4129,7 @@ public sealed class NaraLiveProxyService
               "ANTI HALUSINASI: Tunggu hasil tool (ok=true/false) sebelum bilang selesai. Kalau suara cuma noise/nggak jelas, tanya balik singkat dan JANGAN nebak tool destruktif. " +
               "KONTEKS LANGSUNG: Kalau user minta jelasin/ringkas/terjemahin teks yang baru dibahas, jawab langsung tanpa cari di Google/Wikipedia. " +
               "ROUTING TOOL: " +
-              "(1) Browser (Helium, Chrome, Edge, Brave): utamakan tool extension Omni-Eye (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control termasuk fullscreen/skip_ad/skip_intro, scroll_container buat daftar episode & carousel, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). Buat fullscreen WAJIB pakai player_control(action='fullscreen') — JANGAN PERNAH pakai click_on_screen! Buat pindah tab WAJIB pakai switch_tab (skip tab pinned kayak WhatsApp secara default kecuali disebut) — JANGAN PERNAH minta URL ke user! Buat carousel yang perlu tarik/swipe pakai scroll_container atau drag_mouse. JANGAN suruh tekan F5 buat reload extension; panggil reload_extension. " +
+              "(1) Browser (Helium, Chrome, Edge, Brave): utamakan tool extension Omni-Eye (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control termasuk fullscreen/skip_ad/skip_intro, scroll_container buat daftar episode & carousel, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). ATURAN PLAY UNIVERSAL (4-LAYER): selalu mulai dari player_control(action='play') yang otomatis berurutan (1) <video>/iframe player terlihat (jangan pernah <audio> tersembunyi/kecil) -> (2) CTA Play/Watch/Tonton/Mulai -> (3) ikon Play geometris (>=32px) di tengah/hero layar -> (4) fallback Vision di giliran yang sama. ATURAN FULLSCREEN UNIVERSAL: WAJIB pakai player_control(action='fullscreen') (tombol exact, dilarang bar wrapper -> tombol F -> double-click OS di tengah player) — JANGAN PERNAH pakai click_on_screen! Buat pindah tab WAJIB pakai switch_tab (skip tab pinned secara default kecuali disebut) — JANGAN PERNAH minta URL ke user! Buat carousel yang perlu tarik/swipe pakai scroll_container atau drag_mouse. JANGAN suruh tekan F5 buat reload extension; panggil reload_extension. " +
               "(2) Desktop app: coba desktop_ui_inspect / desktop_ui_click dulu; kalau nggak ketemu baru click_on_screen / scan_screen / hover_on_screen / double_click / right_click / drag_mouse. " +
               "(3) Tool CoreDeck lengkap: list_coredeck_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both — jangan pakai mute buat speaker HP!), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
               "(4) KONTEKS AKTIF TERSEMBUNYI: Baris '[Active: ...]' cuma info internal; jangan pernah sebut atau tulis ke user. Utamakan Helium kecuali user sebut Chrome.\n\n" +

@@ -54,6 +54,9 @@ class AudioRoutingController extends ChangeNotifier {
   WebSocketChannel? _ws;
   StreamSubscription? _wsSub;
   bool _audioTrackActive = false;
+  bool _awaitingAudioConfig = false;
+  bool _startingAudioTrack = false;
+  int _socketGen = 0;
   int? _activeSampleRate;
   int? _activeChannels;
   String _activeEncoding = 'pcm16';
@@ -173,29 +176,49 @@ class AudioRoutingController extends ChangeNotifier {
       pathAndQuery: pathAndQuery,
       creds: creds,
     );
+    _attachAudioStream(
+      stream: ws.stream,
+      ws: ws,
+      baseUrl: baseUrl,
+      creds: creds,
+      nextMode: nextMode,
+      requestOpus: requestOpus,
+    );
+  }
+
+  /// Attaches a raw audio WebSocket stream with strict `_awaitingAudioConfig` /
+  /// `_startingAudioTrack` gating BEFORE `stream.listen(...)` so early binary Opus
+  /// packets #1/#2 arriving before `await startAudioPlayback(encoding: 'opus')` finishes
+  /// are safely dropped and NEVER overwrite the player with `pcm16`.
+  void _attachAudioStream({
+    required Stream<dynamic> stream,
+    WebSocketChannel? ws,
+    required String? baseUrl,
+    required PairedHostCredentials? creds,
+    required AudioRoutingMode nextMode,
+    required bool requestOpus,
+  }) {
+    final myGen = ++_socketGen;
     _ws = ws;
     _mode = nextMode;
     _isStreaming = true;
-    _activeEncoding = 'pcm16';
+    _activeEncoding = requestOpus ? 'opus' : 'pcm16';
+    _audioTrackActive = false;
+    _awaitingAudioConfig = true;
+    _startingAudioTrack = false;
 
-    _wsSub = ws.stream.listen(
+    _wsSub = stream.listen(
       (event) async {
+        if (_disposed || myGen != _socketGen) return;
         if (event is Uint8List || event is List<int>) {
           final bytes = event is Uint8List ? event : Uint8List.fromList(event as List<int>);
           if (bytes.isEmpty) return;
-          if (!_audioTrackActive) {
-            _activeSampleRate = 48000;
-            _activeChannels = 2;
-            _activeEncoding = 'pcm16';
-            _audioTrackActive = await NativeMediaBridge.startAudioPlayback(
-              sampleRate: 48000,
-              channels: 2,
-              encoding: 'pcm16',
-            );
+          // Gate: drop early binary packets until audio_config has finished initializing
+          // the exact negotiated codec (prevents Opus packets from triggering pcm16 fallback!).
+          if (_awaitingAudioConfig || _startingAudioTrack || !_audioTrackActive) {
+            return;
           }
-          if (_audioTrackActive) {
-            NativeMediaBridge.enqueueAudioPcm(bytes);
-          }
+          NativeMediaBridge.enqueueAudioPcm(bytes);
         } else {
           try {
             final map = jsonDecode(event.toString());
@@ -207,19 +230,35 @@ class AudioRoutingController extends ChangeNotifier {
                 final encRaw = (map['encoding'] ?? 'pcm16').toString().trim().toLowerCase();
                 final enc = encRaw == 'opus' ? 'opus' : 'pcm16';
 
-                if (!_audioTrackActive ||
+                final needsStart = !_audioTrackActive ||
                     _activeSampleRate != sr ||
                     _activeChannels != ch ||
-                    _activeEncoding != enc) {
+                    _activeEncoding != enc;
+
+                if (needsStart && !_startingAudioTrack) {
+                  _startingAudioTrack = true;
+                  _audioTrackActive = false;
                   _activeSampleRate = sr;
                   _activeChannels = ch;
                   _activeEncoding = enc;
-                  final started = await NativeMediaBridge.startAudioPlayback(
-                    sampleRate: sr,
-                    channels: ch,
-                    encoding: enc,
-                  );
-                  if (!started && enc == 'opus' && !_opusFallbackRetried) {
+                  bool started = false;
+                  try {
+                    started = await NativeMediaBridge.startAudioPlayback(
+                      sampleRate: sr,
+                      channels: ch,
+                      encoding: enc,
+                    );
+                  } finally {
+                    if (myGen == _socketGen) {
+                      _startingAudioTrack = false;
+                    }
+                  }
+                  if (_disposed || myGen != _socketGen) return;
+                  if (!started &&
+                      enc == 'opus' &&
+                      !_opusFallbackRetried &&
+                      baseUrl != null &&
+                      creds != null) {
                     // Safe automatic fallback to PCM16 if Android Opus MediaCodec rejects config
                     _opusFallbackRetried = true;
                     await _stopLocalStream(resetModeToPc: false);
@@ -232,7 +271,11 @@ class AudioRoutingController extends ChangeNotifier {
                     return;
                   }
                   _audioTrackActive = started;
+                  _awaitingAudioConfig = !started;
+                } else if (!needsStart) {
+                  _awaitingAudioConfig = false;
                 }
+                if (_disposed || myGen != _socketGen) return;
                 _mode = AudioRoutingModeExt.parse(map['mode']?.toString());
                 _isStreaming = true;
                 notifyListeners();
@@ -250,12 +293,31 @@ class AudioRoutingController extends ChangeNotifier {
         }
       },
       onError: (err) {
+        if (myGen != _socketGen) return;
         _lastError = 'Stream audio terputus';
         _stopLocalStream(resetModeToPc: true);
       },
       onDone: () {
+        if (myGen != _socketGen) return;
         _stopLocalStream(resetModeToPc: true);
       },
+    );
+  }
+
+  /// Exposes stream attachment for deterministic unit testing of the Opus `audio_config` gate.
+  @visibleForTesting
+  void attachTestAudioStream(
+    Stream<dynamic> stream, {
+    AudioRoutingMode mode = AudioRoutingMode.phone,
+    bool requestOpus = true,
+  }) {
+    _attachAudioStream(
+      stream: stream,
+      ws: null,
+      baseUrl: null,
+      creds: null,
+      nextMode: mode,
+      requestOpus: requestOpus,
     );
   }
 
@@ -269,6 +331,10 @@ class AudioRoutingController extends ChangeNotifier {
   }
 
   Future<void> _stopLocalStream({required bool resetModeToPc}) async {
+    _socketGen++;
+    _awaitingAudioConfig = false;
+    _startingAudioTrack = false;
+
     final sub = _wsSub;
     _wsSub = null;
     await sub?.cancel();
@@ -287,6 +353,10 @@ class AudioRoutingController extends ChangeNotifier {
       _activeChannels = null;
       _activeEncoding = 'pcm16';
       await NativeMediaBridge.stopAudioPlayback();
+    } else {
+      _activeSampleRate = null;
+      _activeChannels = null;
+      _activeEncoding = 'pcm16';
     }
 
     _isStreaming = false;
