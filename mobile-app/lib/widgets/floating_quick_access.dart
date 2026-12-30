@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../core/apps_service.dart';
 import '../core/audio_routing_controller.dart';
 import '../core/clipdrop_service.dart';
 import '../core/connection_manager.dart';
@@ -25,6 +26,8 @@ class FloatingQuickAccessOverlay extends StatefulWidget {
   final AudioRoutingController? audioRoutingController;
   final JarvisController? jarvisController;
   final PhoneMicController? phoneMicController;
+  final AppsService? appsService;
+  final DeckService? deckService;
 
   const FloatingQuickAccessOverlay({
     super.key,
@@ -33,6 +36,8 @@ class FloatingQuickAccessOverlay extends StatefulWidget {
     this.audioRoutingController,
     this.jarvisController,
     this.phoneMicController,
+    this.appsService,
+    this.deckService,
   });
 
   @override
@@ -107,7 +112,9 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
 
   void _snack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(content: Text(msg), duration: const Duration(milliseconds: 1500)),
     );
   }
@@ -121,7 +128,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
       return;
     }
 
-    final deckService = DeckService(widget.connectionManager);
+    final deckService = widget.deckService ?? DeckService(widget.connectionManager);
     try {
       switch (actionId) {
         case QuickAccessActionId.touchpad:
@@ -174,8 +181,27 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           break;
 
         case QuickAccessActionId.playPause:
-          deckService.sendKeyboardCombo(const ['MEDIA_PLAY_PAUSE']);
-          _snack('Media Play/Pause dikirim');
+          final appsService = widget.appsService ?? AppsService(widget.connectionManager);
+          RefrytSnapshot? refrytSnap;
+          try {
+            refrytSnap = await appsService
+                .getRefrytSnapshot()
+                .timeout(const Duration(milliseconds: 1200));
+          } catch (_) {
+            refrytSnap = null;
+          }
+
+          if (refrytSnap != null && refrytSnap.isRunning) {
+            final res = await appsService.refrytControl('play_pause');
+            if (res.ok) {
+              _snack(refrytSnap.isPlaying ? 'Refryt Dijeda' : 'Refryt Diputar');
+            } else {
+              _snack(res.message.isNotEmpty ? res.message : 'Refryt Play/Pause');
+            }
+          } else {
+            deckService.sendKeyboardCombo(const ['MEDIA_PLAY_PAUSE']);
+            _snack('Media Play/Pause dikirim');
+          }
           break;
       }
     } catch (e) {

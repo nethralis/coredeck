@@ -4,6 +4,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,7 +41,23 @@ func NewServer(backend wa.Backend, token string) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.authMiddleware(s.mux)
+	return s.authMiddleware(s.prefixAliasMiddleware(s.mux))
+}
+
+// prefixAliasMiddleware normalizes `/api/wa/...` to `/...` so both `/api/wa/*` and short loopback paths work identically.
+func (s *Server) prefixAliasMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/wa/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/api/wa")
+			if r2.URL.RawPath != "" && strings.HasPrefix(r2.URL.RawPath, "/api/wa/") {
+				r2.URL.RawPath = strings.TrimPrefix(r2.URL.RawPath, "/api/wa")
+			}
+			next.ServeHTTP(w, r2)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
@@ -48,7 +66,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			got := ""
 			if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 				got = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-			} else if r.URL.Path == "/ws" {
+			} else if r.URL.Path == "/ws" || r.URL.Path == "/api/wa/ws" {
 				got = r.URL.Query().Get("token")
 			}
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
@@ -66,6 +84,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/pair/qr", s.handlePairQR)
 	s.mux.HandleFunc("/pair/code", s.handlePairCode)
 	s.mux.HandleFunc("/logout", s.handleLogout)
+	s.mux.HandleFunc("/sync-metadata", s.handleSyncMetadata)
+	s.mux.HandleFunc("/avatar", s.handleAvatar)
+	s.mux.HandleFunc("/stickers", s.handleListStickers)
+	s.mux.HandleFunc("/stickers/", s.handleStickerSubroutes)
+	s.mux.HandleFunc("/import-export", s.handleImportExport)
 	s.mux.HandleFunc("/chats", s.handleListChats)
 	s.mux.HandleFunc("/chats/", s.handleChatSubroutes)
 	s.mux.HandleFunc("/search", s.handleSearch)
@@ -132,6 +155,179 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleSyncMetadata(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	res, err := s.backend.SyncMetadata(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	jid := strings.TrimSpace(r.URL.Query().Get("jid"))
+	if jid == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "jid_required"})
+		return
+	}
+	raw, mime, err := s.backend.GetAvatar(r.Context(), jid)
+	if err != nil || len(raw) == 0 {
+		code := http.StatusNotFound
+		if err != nil && !errors.Is(err, wa.ErrAvatarNotFound) {
+			code = http.StatusNotFound
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "error": "avatar_not_found"})
+		return
+	}
+	if mime == "" {
+		mime = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleListStickers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	recent, favorite, err := s.backend.Store().ListStickers(100)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"recent":   recent,
+		"favorite": favorite,
+	})
+}
+
+func (s *Server) handleStickerSubroutes(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/stickers/")
+	if trimmed == "favorite" {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+			return
+		}
+		var req struct {
+			ID       string `json:"id"`
+			Favorite bool   `json:"favorite"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "sticker_id_required"})
+			return
+		}
+		st, err := s.backend.Store().SetStickerFavorite(req.ID, req.Favorite)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sticker": st})
+		return
+	}
+
+	slash := strings.LastIndex(trimmed, "/")
+	if slash <= 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not_found"})
+		return
+	}
+	stickerID, err := url.PathUnescape(trimmed[:slash])
+	action := trimmed[slash+1:]
+	if err != nil || stickerID == "" || action != "file" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not_found"})
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	if resolvedID, ok := s.backend.Store().ResolveStickerID(stickerID); ok {
+		stickerID = resolvedID
+	}
+	raw, mime, err := s.backend.GetStickerFile(r.Context(), stickerID)
+	if err != nil || len(raw) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "sticker_not_found"})
+		return
+	}
+	if mime == "" {
+		mime = "image/webp"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleImportExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+
+	var fileName, chatName, jid string
+	var rawBytes []byte
+
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_multipart"})
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "file_required"})
+			return
+		}
+		defer file.Close()
+		fileName = header.Filename
+		chatName = r.FormValue("chatName")
+		jid = r.FormValue("jid")
+		rawBytes, err = io.ReadAll(io.LimitReader(file, 64<<20))
+		if err != nil || len(rawBytes) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "empty_file"})
+			return
+		}
+	} else {
+		var req struct {
+			FileName   string `json:"fileName"`
+			DataBase64 string `json:"dataBase64"`
+			ChatName   string `json:"chatName"`
+			JID        string `json:"jid"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 80<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil || len(decoded) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_base64"})
+			return
+		}
+		fileName = req.FileName
+		chatName = req.ChatName
+		jid = req.JID
+		rawBytes = decoded
+	}
+
+	res, err := s.backend.ImportExport(r.Context(), fileName, rawBytes, chatName, jid)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleListChats(w http.ResponseWriter, r *http.Request) {
 	filter := r.URL.Query().Get("filter")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -179,7 +375,14 @@ func (s *Server) handleChatSubroutes(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": msgs})
+		resp := map[string]any{"ok": true, "messages": msgs}
+		if chat, _ := s.backend.Store().GetChat(chatJID); chat != nil && (chat.PinnedMessageID != "" || chat.PinnedMessageText != "") {
+			resp["pinnedMessage"] = store.PinnedMessage{
+				ID:   chat.PinnedMessageID,
+				Text: chat.PinnedMessageText,
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 
 	case "backfill":
 		if r.Method != http.MethodPost {
@@ -248,6 +451,47 @@ func (s *Server) handleChatSubroutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, ts, err := s.backend.SendMedia(r.Context(), chatJID, rawBytes, req.MediaType, req.MimeType, req.FileName, req.Caption, req.PTT, req.DurationSec, req.QuotedID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messageId": id, "timestamp": ts})
+
+	case "send-sticker":
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+			return
+		}
+		if ok, retry := s.backend.RateLimiter().Allow(1); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate_limited"})
+			return
+		}
+		var req struct {
+			StickerID  string `json:"stickerId"`
+			DataBase64 string `json:"dataBase64"`
+			MimeType   string `json:"mimeType"`
+			Animated   bool   `json:"animated"`
+			ReplyToID  string `json:"replyToId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_json"})
+			return
+		}
+		var rawBytes []byte
+		if strings.TrimSpace(req.DataBase64) != "" {
+			decoded, err := base64.StdEncoding.DecodeString(req.DataBase64)
+			if err != nil || len(decoded) == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid_sticker_data"})
+				return
+			}
+			rawBytes = decoded
+		}
+		if len(rawBytes) == 0 && strings.TrimSpace(req.StickerID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "sticker_id_or_data_required"})
+			return
+		}
+		id, ts, err := s.backend.SendSticker(r.Context(), chatJID, req.StickerID, rawBytes, req.MimeType, req.Animated, req.ReplyToID)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return

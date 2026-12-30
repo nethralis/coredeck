@@ -8,19 +8,45 @@ import '../../core/native_media_bridge.dart';
 import '../../core/whatsapp_controller.dart';
 import '../../core/whatsapp_service.dart';
 import '../../widgets/glass_dialog.dart';
+import 'whatsapp_reveal_swipe_row.dart';
 import 'whatsapp_widgets.dart';
 
-/// Full WhatsApp Chat Room Screen:
-/// - Paginated history + lazy load-more
-/// - Swipe-to-reply quoted replies
-/// - Read receipts (✓ / ✓✓ blue) & online/typing status
-/// - Media bubbles (Image tap preview, Sticker, Document, Voice Note player + speed 1x/1.5x/2x + Transkrip via Nara)
-/// - Hold-to-Record PTT (`audio/ogg; codecs=opus`)
-/// - Attach PC File (ClipDrop) picker
-/// - 1-Tap Ringkas Chat sheet
-/// - Smart Reply Draft chips (`Jaksel` / `Ringkas` / `Formal`) that insert into composer (NEVER auto-send!)
-/// - Per-Chat Privacy Lock (`Exclude from Nara AI`) toggle in chat menu
-/// - Long-press message actions (Reactions, Edit 15m countdown, Delete For Me / Everyone confirm, Forward max 5, Copy, Star)
+sealed class _ChatListEntry {
+  const _ChatListEntry();
+}
+
+class _MessageEntry extends _ChatListEntry {
+  final WaMessage message;
+  final bool isFirstInGroup;
+  final bool isLastInGroup;
+
+  const _MessageEntry({
+    required this.message,
+    required this.isFirstInGroup,
+    required this.isLastInGroup,
+  });
+}
+
+class _DatePillEntry extends _ChatListEntry {
+  final String label;
+  final String dayKey;
+
+  const _DatePillEntry({required this.label, required this.dayKey});
+}
+
+class _LoadOlderEntry extends _ChatListEntry {
+  const _LoadOlderEntry();
+}
+
+/// Full WhatsApp Chat Room Screen (CoreDeck v0.23.1):
+/// - `ListView.builder(reverse: true)` so opening lands immediately at the latest message
+/// - Pinned Message Banner under AppBar (tap jumps smoothly or opens full preview)
+/// - Grouped message bubbles + subtle floating date pills (`Hari ini`, `Kemarin`, `29 Des`)
+/// - Smooth spring swipe-to-reply + haptic feedback
+/// - Circular Jump-to-Bottom button with unseen new-message badge
+/// - Transparent WebP Stickers (no bubble frame, tap to favorite) + Sticker Picker (Recent/Favorite)
+/// - Dedicated `loadingOlder` spinner & `noMoreHistory` feedback
+/// - Shimmer loading skeleton + isolated `markRead` try/catch
 /// - STRICTLY ZERO `BackdropFilter` inside scrolling `ListView.builder`!
 class WhatsAppChatRoomScreen extends StatefulWidget {
   final WhatsAppController controller;
@@ -41,7 +67,23 @@ class WhatsAppChatRoomScreen extends StatefulWidget {
 }
 
 class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
+  static const _indonesianMonths = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'Mei',
+    'Jun',
+    'Jul',
+    'Agu',
+    'Sep',
+    'Okt',
+    'Nov',
+    'Des',
+  ];
+
   final TextEditingController _composerCtrl = TextEditingController();
+  final FocusNode _composerFocusNode = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
 
   bool _recordingPtt = false;
@@ -51,13 +93,33 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   String? _playingVnMessageId;
   bool _sending = false;
   bool _loadingSummary = false;
+  bool _showStickerPicker = false;
+
+  bool _showJumpToBottom = false;
+  int _unseenNewCount = 0;
+  int _lastSeenMessageCount = 0;
+  String? _highlightedMessageId;
+  Timer? _highlightTimer;
 
   WaChat get _currentChat => widget.controller.chatByJid(widget.chat.jid) ?? widget.chat;
+
+  WaPinnedMessage? get _pinnedMessage {
+    final fromCtrl = widget.controller.activePinnedMessage;
+    if (fromCtrl != null && fromCtrl.text.isNotEmpty) return fromCtrl;
+    final c = _currentChat;
+    if (c.pinnedMessageText.isNotEmpty) {
+      return WaPinnedMessage(id: c.pinnedMessageId, text: c.pinnedMessageText);
+    }
+    return null;
+  }
 
   @override
   void initState() {
     super.initState();
+    _lastSeenMessageCount = widget.controller.messages.length;
     widget.controller.addListener(_onCtrlUpdate);
+    _scrollCtrl.addListener(_onScrollChanged);
+    _composerFocusNode.addListener(_onComposerFocusChanged);
     NativeMediaBridge.setWaVoiceNoteDoneCallback(_onNativeVnCompleted);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.controller.openChat(widget.chat.jid);
@@ -67,6 +129,8 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   @override
   void dispose() {
     widget.controller.removeListener(_onCtrlUpdate);
+    _scrollCtrl.removeListener(_onScrollChanged);
+    _composerFocusNode.removeListener(_onComposerFocusChanged);
     NativeMediaBridge.setWaVoiceNoteDoneCallback(null);
     if (_recordingPtt) {
       unawaited(NativeMediaBridge.cancelWaPttRecord());
@@ -75,9 +139,30 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       unawaited(NativeMediaBridge.stopWaVoiceNote());
     }
     _pttTimer?.cancel();
+    _highlightTimer?.cancel();
     _composerCtrl.dispose();
+    _composerFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onComposerFocusChanged() {
+    if (_composerFocusNode.hasFocus && _showStickerPicker) {
+      setState(() => _showStickerPicker = false);
+    }
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final scrolledUp = _scrollCtrl.offset > 160;
+    if (scrolledUp != _showJumpToBottom) {
+      setState(() {
+        _showJumpToBottom = scrolledUp;
+        if (!scrolledUp) {
+          _unseenNewCount = 0;
+        }
+      });
+    }
   }
 
   void _onNativeVnCompleted() {
@@ -87,7 +172,115 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   }
 
   void _onCtrlUpdate() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final currentLen = widget.controller.messages.length;
+    if (_showJumpToBottom && currentLen > _lastSeenMessageCount && !widget.controller.loadingOlder) {
+      _unseenNewCount += (currentLen - _lastSeenMessageCount);
+    }
+    _lastSeenMessageCount = currentLen;
+    setState(() {});
+  }
+
+  Future<void> _jumpToBottom() async {
+    HapticFeedback.selectionClick();
+    setState(() => _unseenNewCount = 0);
+    if (!_scrollCtrl.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scrollCtrl.jumpTo(0.0);
+    } else {
+      await _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  Future<void> _handlePinnedBannerTap(WaPinnedMessage pinned, List<_ChatListEntry> entries) async {
+    HapticFeedback.selectionClick();
+    if (pinned.id.isNotEmpty) {
+      final entryIndex = entries.indexWhere(
+        (e) => e is _MessageEntry && e.message.id == pinned.id,
+      );
+      if (entryIndex >= 0 && _scrollCtrl.hasClients) {
+        final targetOffset = (entryIndex * 66.0)
+            .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+        if (MediaQuery.disableAnimationsOf(context)) {
+          _scrollCtrl.jumpTo(targetOffset);
+        } else {
+          await _scrollCtrl.animateTo(
+            targetOffset,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+          );
+        }
+        _highlightTimer?.cancel();
+        setState(() => _highlightedMessageId = pinned.id);
+        _highlightTimer = Timer(const Duration(milliseconds: 1500), () {
+          if (mounted) setState(() => _highlightedMessageId = null);
+        });
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    await showGlassDialog<void>(
+      context: context,
+      builder: (ctx) => GlassDialogShell(
+        maxWidth: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.push_pin_rounded, size: 17, color: GlassDialogTokens.textPrimary),
+                SizedBox(width: 8),
+                Text(
+                  'Pesan disematkan',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: GlassDialogTokens.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              pinned.text,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.45,
+                color: GlassDialogTokens.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Tutup'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleLoadOlder() async {
+    final outcome = await widget.controller.loadOlderMessages();
+    if (!mounted) return;
+    if (outcome.backfillSent) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Meminta riwayat pesan lama dari WhatsApp...')),
+      );
+    } else if (outcome.noMoreHistory) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Semua riwayat pesan sudah dimuat.')),
+      );
+    }
   }
 
   Future<void> _sendComposer() async {
@@ -99,6 +292,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       if (res.ok) {
         _composerCtrl.clear();
         widget.controller.api.sendTyping(widget.chat.jid, false);
+        unawaited(_jumpToBottom());
       } else if (mounted && res.error != null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.error!)));
       }
@@ -107,9 +301,45 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     }
   }
 
+  Future<void> _sendSelectedSticker(WaStickerItem sticker) async {
+    HapticFeedback.selectionClick();
+    final res = await widget.controller.sendSticker(
+      widget.chat.jid,
+      stickerId: sticker.id,
+      mimeType: sticker.mimeType,
+      animated: sticker.animated,
+    );
+    if (!mounted) return;
+    if (res.ok) {
+      unawaited(_jumpToBottom());
+    } else if (res.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.error!)));
+    }
+  }
+
+  Future<void> _toggleStickerMessageFavorite(WaMessage msg) async {
+    final targetId = msg.stickerId.isNotEmpty ? msg.stickerId : msg.id;
+    final wasFav = widget.controller.isStickerFavorite(targetId);
+    HapticFeedback.lightImpact();
+    final ok = await widget.controller.toggleStickerFavorite(targetId, favorite: !wasFav);
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 68),
+        duration: const Duration(seconds: 2),
+        content: Text(
+          ok
+              ? (!wasFav ? 'Stiker ditambahkan ke Favorit.' : 'Stiker dihapus dari Favorit.')
+              : 'Gagal memperbarui favorit stiker.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _startPttRecord() async {
     HapticFeedback.mediumImpact();
-    // Stop any active VN playback before opening the microphone
     if (_playingVnMessageId != null) {
       await NativeMediaBridge.stopWaVoiceNote();
       if (mounted) setState(() => _playingVnMessageId = null);
@@ -170,7 +400,6 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       return;
     }
 
-    // Unit-test / non-Android fallback ONLY when platform plugin is absent
     final testBytes = Uint8List.fromList([0x4F, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00]);
     final res = await widget.controller.sendVoiceNote(widget.chat.jid, testBytes, fallbackDur);
     if (!res.ok && mounted && res.error != null) {
@@ -218,7 +447,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     try {
       final sum = await widget.controller.summarizeActiveChat(widget.chat.jid);
       if (!mounted) return;
-      await showDialog<void>(
+      await showGlassDialog<void>(
         context: context,
         builder: (_) => WhatsAppSummarySheet(summary: sum),
       );
@@ -242,7 +471,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       );
       return;
     }
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
       builder: (_) => WhatsAppPcFilePickerSheet(
         connectionManager: cm,
@@ -262,7 +491,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   }
 
   Future<void> _openMessageActions(WaMessage msg) async {
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
       builder: (_) => WhatsAppMessageActionsSheet(
         message: msg,
@@ -278,7 +507,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
           await widget.controller.deleteMessage(msg, forEveryone: forEveryone);
         },
         onForward: () async {
-          await showDialog<void>(
+          await showGlassDialog<void>(
             context: context,
             builder: (_) => WhatsAppForwardSheet(
               chats: widget.controller.chats,
@@ -312,7 +541,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Media tidak tersedia.')));
       return;
     }
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
       builder: (_) => GlassDialogShell(
         maxWidth: 520,
@@ -339,6 +568,65 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
   }
 
+  DateTime _dayOnly(int ts) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ts * 1000);
+    return DateTime(dt.year, dt.month, dt.day);
+  }
+
+  String _formatDatePill(DateTime day) {
+    final now = widget.nowOverride ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final diffDays = today.difference(day).inDays;
+    if (diffDays == 0) return 'Hari ini';
+    if (diffDays == 1) return 'Kemarin';
+    final month = _indonesianMonths[(day.month - 1).clamp(0, 11)];
+    if (day.year == today.year) {
+      return '${day.day} $month';
+    }
+    return '${day.day} $month ${day.year}';
+  }
+
+  bool _canGroupTogether(WaMessage a, WaMessage b) {
+    if (a.fromMe != b.fromMe) return false;
+    if (a.msgType == 'sticker' || b.msgType == 'sticker') return false;
+    if (!a.fromMe && _currentChat.isGroup && a.senderJid != b.senderJid) return false;
+    if (_dayOnly(a.timestamp) != _dayOnly(b.timestamp)) return false;
+    return (b.timestamp - a.timestamp).abs() <= 300;
+  }
+
+  /// Builds entries in newest-to-oldest order for `ListView.builder(reverse: true)`:
+  /// Index 0 is the latest message at the bottom; date pills appear after the earliest
+  /// message of each day (so they visually float ABOVE that day's first message).
+  List<_ChatListEntry> _buildReversedEntries(List<WaMessage> messages) {
+    final entries = <_ChatListEntry>[];
+    for (int i = messages.length - 1; i >= 0; i--) {
+      final msg = messages[i];
+      final prev = i > 0 ? messages[i - 1] : null;
+      final next = i + 1 < messages.length ? messages[i + 1] : null;
+
+      final isFirstInGroup = prev == null || !_canGroupTogether(prev, msg);
+      final isLastInGroup = next == null || !_canGroupTogether(msg, next);
+
+      entries.add(_MessageEntry(
+        message: msg,
+        isFirstInGroup: isFirstInGroup,
+        isLastInGroup: isLastInGroup,
+      ));
+
+      final msgDay = _dayOnly(msg.timestamp);
+      final prevDay = prev != null ? _dayOnly(prev.timestamp) : null;
+      if (prevDay == null || prevDay != msgDay) {
+        final dayKey = '${msgDay.year}-${msgDay.month}-${msgDay.day}';
+        entries.add(_DatePillEntry(
+          label: _formatDatePill(msgDay),
+          dayKey: dayKey,
+        ));
+      }
+    }
+    entries.add(const _LoadOlderEntry());
+    return entries;
+  }
+
   Widget _buildReceiptIcon(WaMessage msg) {
     if (!msg.fromMe) return const SizedBox.shrink();
     switch (msg.status) {
@@ -351,12 +639,38 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     }
   }
 
+  BorderRadius _bubbleBorderRadius({
+    required bool fromMe,
+    required bool isFirst,
+    required bool isLast,
+  }) {
+    const full = Radius.circular(16);
+    const tight = Radius.circular(5);
+    if (fromMe) {
+      return BorderRadius.only(
+        topLeft: full,
+        bottomLeft: full,
+        topRight: isFirst ? full : tight,
+        bottomRight: isLast ? tight : tight,
+      );
+    }
+    return BorderRadius.only(
+      topRight: full,
+      bottomRight: full,
+      topLeft: isFirst ? full : tight,
+      bottomLeft: isLast ? tight : tight,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final chat = _currentChat;
     final accent = Theme.of(context).colorScheme.primary;
     final typing = ctrl.typingStatusFor(chat.jid);
+    final isOnline = ctrl.isChatOnline(chat.jid);
+    final pinned = _pinnedMessage;
+    final entries = _buildReversedEntries(ctrl.messages);
 
     return Scaffold(
       backgroundColor: const Color(0xFF0A0D12),
@@ -364,30 +678,48 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         backgroundColor: GlassDialogTokens.surfaceBase,
         surfaceTintColor: Colors.transparent,
         titleSpacing: 0,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        title: Row(
           children: [
-            Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    chat.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                if (chat.excludeFromNara)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Icon(Icons.lock_outline, size: 14, color: GlassDialogTokens.textMuted),
-                  ),
-              ],
+            WhatsAppAvatar(
+              controller: ctrl,
+              chat: chat,
+              size: 36,
+              showOnlineDot: true,
             ),
-            if (typing != null)
-              Text(typing, style: TextStyle(fontSize: 11, color: accent))
-            else if (chat.phone.isNotEmpty)
-              Text(chat.phone, style: const TextStyle(fontSize: 11, color: GlassDialogTokens.textMuted)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          chat.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (chat.excludeFromNara)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 6),
+                          child: Icon(Icons.lock_outline, size: 14, color: GlassDialogTokens.textMuted),
+                        ),
+                    ],
+                  ),
+                  if (typing != null)
+                    Text(typing, style: TextStyle(fontSize: 11.5, color: accent))
+                  else if (isOnline)
+                    const Text('Online', style: TextStyle(fontSize: 11.5, color: Color(0xFF22C55E)))
+                  else if (chat.phone.isNotEmpty)
+                    Text(
+                      chat.phone,
+                      style: const TextStyle(fontSize: 11.5, color: GlassDialogTokens.textMuted),
+                    ),
+                ],
+              ),
+            ),
           ],
         ),
         actions: [
@@ -437,28 +769,141 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       ),
       body: Column(
         children: [
-          Expanded(
-            child: ctrl.loadingMessages && ctrl.messages.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
-                    key: const ValueKey('wa_messages_list_view'),
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                    itemCount: ctrl.messages.length + 1,
-                    itemBuilder: (context, idx) {
-                      if (idx == 0) {
-                        return Center(
-                          child: TextButton(
-                            key: const ValueKey('wa_load_older_btn'),
-                            onPressed: ctrl.loadOlderMessages,
-                            child: const Text('Muat pesan lebih lama', style: TextStyle(fontSize: 12)),
-                          ),
-                        );
-                      }
-                      final msg = ctrl.messages[idx - 1];
-                      return _buildMessageRow(msg, accent);
-                    },
+          if (pinned != null)
+            Material(
+              key: const ValueKey('wa_pinned_message_banner'),
+              color: const Color(0xFF121722),
+              child: InkWell(
+                onTap: () => _handlePinnedBannerTap(pinned, entries),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: GlassDialogTokens.hairline, width: 0.8),
+                    ),
                   ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.push_pin_rounded, size: 15, color: accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          pinned.text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: GlassDialogTokens.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: GlassDialogTokens.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          Expanded(
+            child: Stack(
+              children: [
+                ctrl.loadingMessages && ctrl.messages.isEmpty
+                    ? const WhatsAppChatShimmerSkeleton()
+                    : ListView.builder(
+                        key: const ValueKey('wa_messages_list_view'),
+                        controller: _scrollCtrl,
+                        reverse: true,
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+                        itemCount: entries.length,
+                        itemBuilder: (context, idx) {
+                          final entry = entries[idx];
+                          return switch (entry) {
+                            _LoadOlderEntry() => _buildLoadOlderRow(ctrl),
+                            _DatePillEntry(:final label, :final dayKey) => _buildDatePill(label, dayKey),
+                            _MessageEntry(:final message, :final isFirstInGroup, :final isLastInGroup) =>
+                              _buildMessageRow(
+                                message,
+                                accent,
+                                isFirstInGroup: isFirstInGroup,
+                                isLastInGroup: isLastInGroup,
+                              ),
+                          };
+                        },
+                      ),
+                Positioned(
+                  right: 14,
+                  bottom: 12,
+                  child: IgnorePointer(
+                    ignoring: !_showJumpToBottom,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      opacity: _showJumpToBottom ? 1.0 : 0.0,
+                      child: AnimatedScale(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        scale: _showJumpToBottom ? 1.0 : 0.92,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Material(
+                              key: const ValueKey('wa_jump_to_bottom_btn'),
+                              color: const Color(0xFF1A202C),
+                              shape: CircleBorder(
+                                side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+                              ),
+                              elevation: 4,
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: _jumpToBottom,
+                                child: const SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 22,
+                                    color: GlassDialogTokens.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (_unseenNewCount > 0)
+                              Positioned(
+                                top: -6,
+                                right: -2,
+                                child: Container(
+                                  key: const ValueKey('wa_jump_unread_badge'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '$_unseenNewCount',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF04150E),
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
 
           // Smart Reply Draft Chips — tapping inserts into composer, NEVER auto-sends!
@@ -475,9 +920,12 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   final draft = ctrl.smartReplies[i];
                   return ActionChip(
                     key: ValueKey('wa_smart_reply_${draft.style}'),
-                    label: Text('${draft.label}: ${draft.text}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    label: Text(
+                      '${draft.label}: ${draft.text}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     onPressed: () {
-                      // STRICT: insert into text composer ONLY — NEVER auto-send!
                       _composerCtrl.text = draft.text;
                       _composerCtrl.selection = TextSelection.collapsed(offset: draft.text.length);
                     },
@@ -527,118 +975,281 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
             ),
 
           _buildComposerBar(accent),
+
+          if (_showStickerPicker)
+            WhatsAppStickerPickerPanel(
+              controller: ctrl,
+              onSelectSticker: _sendSelectedSticker,
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildMessageRow(WaMessage msg, Color accent) {
-    final bubbleColor = msg.fromMe
-        ? accent.withValues(alpha: 0.16)
-        : GlassDialogTokens.cardFill;
-    final align = msg.fromMe ? Alignment.centerRight : Alignment.centerLeft;
-
-    // Swipe-to-reply using Dismissible (confirmDismiss returns false -> triggers reply cleanly)
-    return Dismissible(
-      key: ValueKey('wa_msg_swipe_${msg.id}'),
-      direction: DismissDirection.startToEnd,
-      dismissThresholds: const {DismissDirection.startToEnd: 0.20},
-      background: Container(
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.only(left: 16),
-        child: Icon(Icons.reply_outlined, color: accent, size: 18),
-      ),
-      confirmDismiss: (_) async {
-        widget.controller.setReplyingTo(msg);
-        return false;
-      },
-      child: Align(
-        alignment: align,
-        child: GestureDetector(
-          key: ValueKey('wa_msg_bubble_${msg.id}'),
-          onLongPress: () => _openMessageActions(msg),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 310),
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-            decoration: BoxDecoration(
-              color: bubbleColor,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: GlassDialogTokens.hairline),
+  Widget _buildLoadOlderRow(WhatsAppController ctrl) {
+    if (ctrl.loadingOlder) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Center(
+          child: TextButton.icon(
+            key: const ValueKey('wa_load_older_btn'),
+            onPressed: null,
+            icon: const SizedBox(
+              key: ValueKey('wa_load_older_spinner'),
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_currentChat.isGroup && !msg.fromMe && msg.senderName.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 3),
-                    child: Text(
-                      msg.senderName,
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: accent),
-                    ),
-                  ),
-                if (msg.quotedId.isNotEmpty)
-                  Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      msg.quotedBody.isNotEmpty ? msg.quotedBody : 'Pesan dikutip',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: GlassDialogTokens.textMuted),
-                    ),
-                  ),
-                _buildMessageContent(msg, accent),
-                if (msg.reactions.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 4,
-                    children: [
-                      for (final emoji in msg.reactions.values.toSet())
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: GlassDialogTokens.surfaceBase,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: GlassDialogTokens.hairline),
-                          ),
-                          child: Text(emoji, style: const TextStyle(fontSize: 12)),
-                        ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (msg.starred)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 4),
-                        child: Icon(Icons.star, size: 11, color: Color(0xFFFBBF24)),
-                      ),
-                    if (msg.edited)
-                      const Padding(
-                        padding: EdgeInsets.only(right: 4),
-                        child: Text('diedit', style: TextStyle(fontSize: 10, color: GlassDialogTokens.textMuted)),
-                      ),
-                    Text(
-                      _formatClock(msg.timestamp),
-                      style: const TextStyle(fontSize: 10, color: GlassDialogTokens.textMuted),
-                    ),
-                    if (msg.fromMe) ...[
-                      const SizedBox(width: 4),
-                      _buildReceiptIcon(msg),
-                    ],
-                  ],
-                ),
-              ],
+            label: const Text('Memuat pesan lama...', style: TextStyle(fontSize: 12)),
+          ),
+        ),
+      );
+    }
+    if (ctrl.noMoreHistory) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 10),
+        child: Center(
+          child: Text(
+            'Awal percakapan',
+            key: ValueKey('wa_no_more_history_label'),
+            style: TextStyle(fontSize: 11.5, color: GlassDialogTokens.textMuted),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Center(
+        child: TextButton(
+          key: const ValueKey('wa_load_older_btn'),
+          onPressed: _handleLoadOlder,
+          child: const Text('Muat pesan lebih lama', style: TextStyle(fontSize: 12)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDatePill(String label, String dayKey) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Center(
+        child: Container(
+          key: ValueKey('wa_date_pill_$dayKey'),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFF151A24),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: GlassDialogTokens.hairline, width: 0.8),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: GlassDialogTokens.textMuted,
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageRow(
+    WaMessage msg,
+    Color accent, {
+    required bool isFirstInGroup,
+    required bool isLastInGroup,
+  }) {
+    final isSticker = msg.msgType == 'sticker' && !msg.deletedForEveryone;
+    final align = msg.fromMe ? Alignment.centerRight : Alignment.centerLeft;
+    final bottomMargin = isLastInGroup ? 10.0 : 2.5;
+    final highlighted = _highlightedMessageId == msg.id;
+
+    return WhatsAppSwipeToReply(
+      key: ValueKey('wa_msg_swipe_${msg.id}'),
+      accentColor: accent,
+      onReply: () => widget.controller.setReplyingTo(msg),
+      child: Align(
+        alignment: align,
+        child: isSticker
+            ? _buildTransparentStickerMessage(msg, accent, bottomMargin: bottomMargin)
+            : _buildBubbleMessage(
+                msg,
+                accent,
+                isFirstInGroup: isFirstInGroup,
+                isLastInGroup: isLastInGroup,
+                bottomMargin: bottomMargin,
+                highlighted: highlighted,
+              ),
+      ),
+    );
+  }
+
+  Widget _buildTransparentStickerMessage(
+    WaMessage msg,
+    Color accent, {
+    required double bottomMargin,
+  }) {
+    final targetId = msg.stickerId.isNotEmpty ? msg.stickerId : msg.id;
+    final isFav = widget.controller.isStickerFavorite(targetId);
+
+    return GestureDetector(
+      key: ValueKey('wa_msg_bubble_${msg.id}'),
+      onTap: () => _toggleStickerMessageFavorite(msg),
+      onLongPress: () => _openMessageActions(msg),
+      child: Padding(
+        key: ValueKey('wa_sticker_msg_${msg.id}'),
+        padding: EdgeInsets.only(bottom: bottomMargin),
+        child: Column(
+          crossAxisAlignment: msg.fromMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          children: [
+            _WaStickerMessageImage(
+              controller: widget.controller,
+              message: msg,
+            ),
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: const Color(0xB810141C),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isFav || msg.starred)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Icon(Icons.star_rounded, size: 11, color: Color(0xFFFBBF24)),
+                    ),
+                  Text(
+                    _formatClock(msg.timestamp),
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: GlassDialogTokens.textMuted,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (msg.fromMe) ...[
+                    const SizedBox(width: 4),
+                    _buildReceiptIcon(msg),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBubbleMessage(
+    WaMessage msg,
+    Color accent, {
+    required bool isFirstInGroup,
+    required bool isLastInGroup,
+    required double bottomMargin,
+    required bool highlighted,
+  }) {
+    final bubbleColor = msg.fromMe ? accent.withValues(alpha: 0.16) : const Color(0xFF151A24);
+    final radius = _bubbleBorderRadius(
+      fromMe: msg.fromMe,
+      isFirst: isFirstInGroup,
+      isLast: isLastInGroup,
+    );
+
+    return GestureDetector(
+      key: ValueKey('wa_msg_bubble_${msg.id}'),
+      onLongPress: () => _openMessageActions(msg),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        constraints: const BoxConstraints(maxWidth: 312),
+        margin: EdgeInsets.only(bottom: bottomMargin),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: radius,
+          border: Border.all(
+            color: highlighted ? accent : GlassDialogTokens.hairline,
+            width: highlighted ? 1.4 : 0.9,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_currentChat.isGroup && !msg.fromMe && isFirstInGroup && msg.senderName.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 3),
+                child: Text(
+                  msg.senderName,
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: accent),
+                ),
+              ),
+            if (msg.quotedId.isNotEmpty)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.24),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  msg.quotedBody.isNotEmpty ? msg.quotedBody : 'Pesan dikutip',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: GlassDialogTokens.textMuted),
+                ),
+              ),
+            _buildMessageContent(msg, accent),
+            if (msg.reactions.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 4,
+                children: [
+                  for (final emoji in msg.reactions.values.toSet())
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: GlassDialogTokens.surfaceBase,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: GlassDialogTokens.hairline),
+                      ),
+                      child: Text(emoji, style: const TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 4),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (msg.starred)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: Icon(Icons.star, size: 11, color: Color(0xFFFBBF24)),
+                  ),
+                if (msg.edited)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: Text('diedit', style: TextStyle(fontSize: 10, color: GlassDialogTokens.textMuted)),
+                  ),
+                Text(
+                  _formatClock(msg.timestamp),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: GlassDialogTokens.textMuted,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (msg.fromMe) ...[
+                  const SizedBox(width: 4),
+                  _buildReceiptIcon(msg),
+                ],
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -685,7 +1296,10 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   children: [
                     Icon(Icons.image_outlined, size: 18, color: accent),
                     const SizedBox(width: 8),
-                    const Text('Ketuk untuk melihat gambar', style: TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary)),
+                    const Text(
+                      'Ketuk untuk melihat gambar',
+                      style: TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
+                    ),
                   ],
                 ),
               ),
@@ -693,18 +1307,6 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 const SizedBox(height: 6),
                 Text(msg.caption, style: const TextStyle(fontSize: 14, color: GlassDialogTokens.textPrimary)),
               ],
-            ],
-          ),
-        );
-      case 'sticker':
-        return InkWell(
-          onTap: () => _openImagePreview(msg),
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.sticky_note_2_outlined, size: 18, color: GlassDialogTokens.textMuted),
-              SizedBox(width: 6),
-              Text('Stiker', style: TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary)),
             ],
           ),
         );
@@ -744,14 +1346,32 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   Widget _buildComposerBar(Color accent) {
     return SafeArea(
       top: false,
+      bottom: !_showStickerPicker,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+        padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
         decoration: const BoxDecoration(
           color: GlassDialogTokens.surfaceBase,
           border: Border(top: BorderSide(color: GlassDialogTokens.hairline)),
         ),
         child: Row(
           children: [
+            IconButton(
+              key: const ValueKey('wa_sticker_picker_toggle_btn'),
+              tooltip: _showStickerPicker ? 'Tutup stiker' : 'Pilih stiker',
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+                if (!_showStickerPicker) {
+                  _composerFocusNode.unfocus();
+                }
+                setState(() => _showStickerPicker = !_showStickerPicker);
+              },
+              icon: Icon(
+                _showStickerPicker ? Icons.keyboard_outlined : Icons.sticky_note_2_outlined,
+                size: 20,
+                color: _showStickerPicker ? accent : GlassDialogTokens.textMuted,
+              ),
+            ),
             IconButton(
               key: const ValueKey('wa_attach_pc_file_btn'),
               tooltip: 'Lampirkan file PC',
@@ -780,6 +1400,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   : TextField(
                       key: const ValueKey('wa_composer_field'),
                       controller: _composerCtrl,
+                      focusNode: _composerFocusNode,
                       minLines: 1,
                       maxLines: 4,
                       onChanged: (v) {
@@ -823,6 +1444,83 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _WaStickerMessageImage extends StatefulWidget {
+  final WhatsAppController controller;
+  final WaMessage message;
+
+  const _WaStickerMessageImage({
+    required this.controller,
+    required this.message,
+  });
+
+  @override
+  State<_WaStickerMessageImage> createState() => _WaStickerMessageImageState();
+}
+
+class _WaStickerMessageImageState extends State<_WaStickerMessageImage> {
+  @override
+  void initState() {
+    super.initState();
+    _maybeLoad();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WaStickerMessageImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.id != widget.message.id) {
+      _maybeLoad();
+    }
+  }
+
+  void _maybeLoad() {
+    final msg = widget.message;
+    final hasBytes = widget.controller.cachedMediaFor(msg.id) != null ||
+        (msg.stickerId.isNotEmpty && widget.controller.cachedStickerBytes(msg.stickerId) != null);
+    if (!hasBytes) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (msg.stickerId.isNotEmpty) {
+          unawaited(widget.controller.downloadStickerFileLazy(msg.stickerId));
+        } else {
+          unawaited(widget.controller.downloadMediaLazy(msg));
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final msg = widget.message;
+    final bytes = widget.controller.cachedMediaFor(msg.id) ??
+        (msg.stickerId.isNotEmpty ? widget.controller.cachedStickerBytes(msg.stickerId) : null);
+
+    if (bytes != null && bytes.isNotEmpty) {
+      return Image.memory(
+        bytes,
+        width: 148,
+        height: 148,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => const SizedBox(
+          width: 112,
+          height: 112,
+          child: Center(
+            child: Icon(Icons.sticky_note_2_outlined, size: 42, color: GlassDialogTokens.textMuted),
+          ),
+        ),
+      );
+    }
+
+    return const SizedBox(
+      width: 112,
+      height: 112,
+      child: Center(
+        child: Icon(Icons.sticky_note_2_outlined, size: 36, color: GlassDialogTokens.textMuted),
       ),
     );
   }

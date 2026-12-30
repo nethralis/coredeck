@@ -37,6 +37,11 @@ class RefrytSheetContent extends StatefulWidget {
   final Future<({bool ok, String message})> Function(RefrytTrack track)? onPlayTrack;
   final Future<({bool ok, String message, bool isRunning})> Function()? onLaunch;
   final Future<({bool ok, String message, bool isRunning})> Function()? onClose;
+  final DateTime Function()? clock;
+
+  static const Duration settleCooldown = Duration(milliseconds: 900);
+  static const Duration tickerInterval = Duration(milliseconds: 250);
+  static const double seekResyncThresholdSec = 1.5;
 
   const RefrytSheetContent({
     super.key,
@@ -52,6 +57,7 @@ class RefrytSheetContent extends StatefulWidget {
     this.onPlayTrack,
     this.onLaunch,
     this.onClose,
+    this.clock,
   });
 
   static String formatDuration(num seconds) {
@@ -101,54 +107,127 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
   int _tab = 0; // 0 = Queue, 1 = Liked, 2 = Recent
   String _searchQuery = '';
 
-  // Smooth live progress ticker (strictly active ONLY while playing, 0% CPU when idle/paused)
+  // Smooth 250ms local progress interpolation + anti-teleport optimistic lock
+  // (strictly active ONLY while playing; 0% CPU when idle/paused)
   Timer? _progressTicker;
+  Timer? _seekPostSettleTimer;
   double _displayPosSec = 0;
-  bool _isSeeking = false;
+  double _localAnchorPosSec = 0;
+  late DateTime _localAnchorAt;
+  bool _draggingSeek = false;
   double _seekDraftSec = 0;
+  DateTime? _seekLockedUntil;
+  int _seekSeq = 0;
+  String _lastTrackKey = '';
+  bool _lastIsPlaying = false;
 
-  // Per-app volume slider drag state
-  bool _isDraggingVolume = false;
+  // Per-app volume slider anti-teleport optimistic lock + monotonic sequence
+  bool _draggingVolume = false;
   double _volumeDraft = 50;
+  bool _mutedDraft = false;
+  DateTime? _volumeLockedUntil;
+  int _volumeSeq = 0;
   Timer? _volumeDebounce;
+  Timer? _volumePostSettleTimer;
 
+  int _loadSeq = 0;
   StreamSubscription<Map<String, dynamic>>? _wsSub;
+
+  DateTime _now() => widget.clock?.call() ?? DateTime.now();
+
+  bool get _isVolumeLocked =>
+      _draggingVolume ||
+      (_volumeLockedUntil != null && _now().isBefore(_volumeLockedUntil!));
+
+  bool get _isSeekLocked =>
+      _draggingSeek ||
+      (_seekLockedUntil != null && _now().isBefore(_seekLockedUntil!));
+
+  static String _trackKeyOf(RefrytSnapshot snap) {
+    final np = snap.nowPlaying;
+    if (np == null) return 'idx:${snap.currentIndex}';
+    if (np.videoId.isNotEmpty) return 'vid:${np.videoId}';
+    return 'ta:${np.title}|${np.artist}|${snap.currentIndex}';
+  }
+
+  double _computeLocalPositionSec(RefrytSnapshot snap, DateTime now) {
+    final dur = snap.resolvedDurationSec;
+    double pos = _localAnchorPosSec;
+    if (snap.isRunning && snap.isPlaying) {
+      final elapsed = now.difference(_localAnchorAt).inMilliseconds / 1000.0;
+      if (elapsed > 0 && elapsed < 86400) {
+        pos += elapsed;
+      }
+    }
+    if (pos < 0) pos = 0;
+    return dur > 0 ? pos.clamp(0.0, dur) : pos;
+  }
 
   @override
   void initState() {
     super.initState();
+    _localAnchorAt = _now();
     if (widget.initialSnapshot != null) {
       _snapshot = widget.initialSnapshot;
       _loading = false;
-      _syncDerivedFromSnapshot(widget.initialSnapshot!);
+      _syncDerivedFromSnapshot(widget.initialSnapshot!, forceInit: true);
     } else {
       _load();
     }
 
     final stream = widget.wsEvents ?? widget.connectionManager?.wsEvents;
     _wsSub = stream?.listen((event) {
-      if (event['type']?.toString() == 'refryt_update' && mounted) {
-        _load(silent: true);
-      }
+      if (event['type']?.toString() != 'refryt_update' || !mounted) return;
+      // Never trigger HTTP refresh mid-drag on Volume or Seek!
+      if (_draggingVolume || _draggingSeek) return;
+      _load(silent: true);
     });
   }
 
   @override
   void dispose() {
     _progressTicker?.cancel();
+    _seekPostSettleTimer?.cancel();
     _volumeDebounce?.cancel();
+    _volumePostSettleTimer?.cancel();
     _wsSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  void _syncDerivedFromSnapshot(RefrytSnapshot snap) {
-    final pos = snap.effectivePositionSec(DateTime.now());
-    if (!_isSeeking) {
-      _displayPosSec = pos;
+  void _syncDerivedFromSnapshot(RefrytSnapshot snap, {bool forceInit = false}) {
+    final now = _now();
+    final trackKey = _trackKeyOf(snap);
+    final trackChanged = forceInit || trackKey != _lastTrackKey;
+    final playStateFlipped = !forceInit && _lastIsPlaying != snap.isPlaying;
+    final smtcPos = snap.effectivePositionSec(now);
+
+    if (trackChanged) {
+      _lastTrackKey = trackKey;
+      if (!_draggingSeek) {
+        _seekLockedUntil = null;
+        _localAnchorPosSec = smtcPos;
+        _localAnchorAt = now;
+        _displayPosSec = smtcPos;
+      }
+    } else if (!_isSeekLocked) {
+      final localPos = _computeLocalPositionSec(snap, now);
+      final drift = (smtcPos - localPos).abs();
+      // Only resync from SMTC snapshot outside settle window when drift > 1.5s
+      // (or when playback transitions playing <-> paused).
+      if (drift > RefrytSheetContent.seekResyncThresholdSec || playStateFlipped) {
+        _localAnchorPosSec = smtcPos;
+        _localAnchorAt = now;
+        _displayPosSec = smtcPos;
+      } else {
+        _displayPosSec = localPos;
+      }
     }
-    if (!_isDraggingVolume) {
-      _volumeDraft = snap.volumePercent.toDouble().clamp(0, 100);
+    _lastIsPlaying = snap.isPlaying;
+
+    if (forceInit || !_isVolumeLocked) {
+      _volumeDraft = snap.volumePercent.toDouble().clamp(0.0, 100.0);
+      _mutedDraft = snap.muted;
     }
     _syncProgressTicker(snap);
   }
@@ -160,7 +239,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       _progressTicker = null;
       return;
     }
-    _progressTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+    _progressTicker ??= Timer.periodic(RefrytSheetContent.tickerInterval, (_) {
       if (!mounted) return;
       final cur = _snapshot;
       if (cur == null || !cur.isRunning || !cur.isPlaying) {
@@ -168,10 +247,13 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         _progressTicker = null;
         return;
       }
-      if (_isSeeking) return;
-      setState(() {
-        _displayPosSec = cur.effectivePositionSec(DateTime.now());
-      });
+      if (_draggingSeek) return;
+      final nextPos = _computeLocalPositionSec(cur, _now());
+      if ((nextPos - _displayPosSec).abs() >= 0.05) {
+        setState(() {
+          _displayPosSec = nextPos;
+        });
+      }
     });
   }
 
@@ -181,6 +263,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       if (mounted) setState(() => _loading = false);
       return;
     }
+    final reqSeq = ++_loadSeq;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -189,7 +272,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
     }
     try {
       final snap = await fetcher();
-      if (!mounted) return;
+      if (!mounted || reqSeq != _loadSeq) return;
       setState(() {
         _snapshot = snap;
         _loading = false;
@@ -197,7 +280,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         _syncDerivedFromSnapshot(snap);
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || reqSeq != _loadSeq) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -234,30 +317,67 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
 
   Future<void> _commitSeek(double targetSec) async {
     HapticFeedback.selectionClick();
+    final seq = ++_seekSeq;
+    final now = _now();
+    _seekPostSettleTimer?.cancel();
     setState(() {
-      _isSeeking = false;
+      _draggingSeek = false;
+      _seekDraftSec = targetSec;
+      _localAnchorPosSec = targetSec;
+      _localAnchorAt = now;
       _displayPosSec = targetSec;
+      _seekLockedUntil = now.add(RefrytSheetContent.settleCooldown);
     });
     try {
       final handler = widget.onSeek ??
           (_apps != null ? (pos) => _apps!.refrytSeek(positionSec: pos) : null);
       if (handler == null) return;
       final res = await handler(targetSec);
-      if (res.positionSec != null && mounted) {
-        setState(() => _displayPosSec = res.positionSec!);
+      if (!mounted || seq != _seekSeq) return;
+      if (res.positionSec != null) {
+        final settledAt = _now();
+        setState(() {
+          _localAnchorPosSec = res.positionSec!;
+          _localAnchorAt = settledAt;
+          _displayPosSec = res.positionSec!;
+          _seekLockedUntil = settledAt.add(RefrytSheetContent.settleCooldown);
+        });
       }
       if (!res.ok && res.message.isNotEmpty) {
         _snack(res.message);
       }
-      Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (mounted) _load(silent: true);
-      });
+      // Schedule a single post-settle resync strictly AFTER settleCooldown so SMTC never snaps back.
+      _seekPostSettleTimer = Timer(
+        RefrytSheetContent.settleCooldown + const Duration(milliseconds: 60),
+        () {
+          if (mounted && seq == _seekSeq && !_draggingSeek) {
+            _load(silent: true);
+          }
+        },
+      );
     } catch (e) {
+      if (!mounted || seq != _seekSeq) return;
       _snack('Gagal seek: $e');
     }
   }
 
-  Future<void> _applyVolume({int? volumePercent, bool? mute, bool toggleMute = false}) async {
+  Future<void> _applyVolume({
+    int? volumePercent,
+    bool? mute,
+    bool toggleMute = false,
+    int? seq,
+    bool isFinalCommit = true,
+  }) async {
+    final callSeq = seq ?? ++_volumeSeq;
+    if (toggleMute) {
+      setState(() {
+        _mutedDraft = !_mutedDraft;
+        _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
+      });
+    } else if (volumePercent != null || mute != null) {
+      _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
+    }
+
     try {
       final handler = widget.onSetVolume ??
           (_apps != null
@@ -274,13 +394,35 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         mute: mute,
         toggleMute: toggleMute,
       );
+      if (!mounted || callSeq != _volumeSeq) return;
       if (!res.ok && res.message.isNotEmpty) {
         _snack(res.message);
+      } else if (res.ok && isFinalCommit) {
+        setState(() {
+          if (res.volumePercent != null) {
+            _volumeDraft = res.volumePercent!.toDouble().clamp(0.0, 100.0);
+          }
+          if (res.muted != null) {
+            _mutedDraft = res.muted!;
+          }
+          _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
+        });
       }
-      Future<void>.delayed(const Duration(milliseconds: 220), () {
-        if (mounted) _load(silent: true);
-      });
+
+      // Zero mid-drag _load calls! Only schedule a single post-settle refresh on final commit.
+      if (isFinalCommit) {
+        _volumePostSettleTimer?.cancel();
+        _volumePostSettleTimer = Timer(
+          RefrytSheetContent.settleCooldown + const Duration(milliseconds: 60),
+          () {
+            if (mounted && callSeq == _volumeSeq && !_draggingVolume) {
+              _load(silent: true);
+            }
+          },
+        );
+      }
     } catch (e) {
+      if (!mounted || callSeq != _volumeSeq) return;
       _snack('Gagal ubah volume: $e');
     }
   }
@@ -602,16 +744,17 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
   Widget _buildRunningPlayerCard(Color accent, Color muted, RefrytSnapshot snap) {
     final now = snap.nowPlaying;
     final dur = snap.resolvedDurationSec;
-    final activePos = _isSeeking ? _seekDraftSec : _displayPosSec;
+    final activePos = _draggingSeek ? _seekDraftSec : _displayPosSec;
     final sliderMax = dur > 0 ? dur : 1.0;
     final sliderVal = activePos.clamp(0.0, sliderMax);
-    final volVal = (_isDraggingVolume ? _volumeDraft : snap.volumePercent.toDouble()).clamp(0.0, 100.0);
+    final volVal = _volumeDraft.clamp(0.0, 100.0);
+    final isMuted = _mutedDraft;
 
     final repeatIcon = snap.repeat == 'one' ? Icons.repeat_one_rounded : Icons.repeat_rounded;
     final repeatActive = snap.repeat == 'one' || snap.repeat == 'all';
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
       decoration: BoxDecoration(
         color: GlassDialogTokens.cardFill,
         borderRadius: BorderRadius.circular(16),
@@ -620,7 +763,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       child: Column(
         children: [
           _buildStatusAndLifecycleRow(accent, snap),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
               ClipRRect(
@@ -642,7 +785,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                         color: GlassDialogTokens.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 3),
+                    const SizedBox(height: 4),
                     Text(
                       now?.artist ?? '—',
                       maxLines: 1,
@@ -654,14 +797,14 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
 
-          // Live Progress Bar + Drag-to-Seek
+          // Live 250ms Interpolated Progress Bar + Anti-Teleport Drag-to-Seek
           SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: 3.0,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
+              trackHeight: _draggingSeek ? 4.0 : 3.0,
+              thumbShape: RoundSliderThumbShape(enabledThumbRadius: _draggingSeek ? 7.0 : 5.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
               activeTrackColor: accent,
               inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
               thumbColor: accent,
@@ -672,15 +815,21 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
               min: 0,
               max: sliderMax,
               onChangeStart: dur > 0
-                  ? (v) => setState(() {
-                        _isSeeking = true;
+                  ? (v) {
+                      _seekSeq++;
+                      _seekPostSettleTimer?.cancel();
+                      setState(() {
+                        _draggingSeek = true;
                         _seekDraftSec = v;
-                      })
+                        _seekLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
+                      });
+                    }
                   : null,
               onChanged: dur > 0
                   ? (v) => setState(() {
-                        _isSeeking = true;
+                        _draggingSeek = true;
                         _seekDraftSec = v;
+                        _seekLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
                       })
                   : null,
               onChangeEnd: dur > 0 ? _commitSeek : null,
@@ -696,7 +845,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   key: const ValueKey('refryt_pos_text'),
                   style: TextStyle(
                     fontSize: 11,
-                    color: muted,
+                    color: _draggingSeek ? GlassDialogTokens.textPrimary : muted,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -712,7 +861,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
               ],
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
 
           // Transport Controls strictly scoped to refryt.exe
           Row(
@@ -734,17 +883,34 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                 onPressed: () => _control('prev'),
                 icon: const Icon(Icons.skip_previous_rounded, size: 28),
               ),
-              FilledButton(
+              TactilePress(
                 key: const ValueKey('refryt_play_pause_btn'),
-                style: FilledButton.styleFrom(
-                  shape: const CircleBorder(),
-                  padding: const EdgeInsets.all(13),
-                  minimumSize: const Size(48, 48),
-                ),
-                onPressed: () => _control('play_pause'),
-                child: Icon(
-                  snap.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  size: 24,
+                onTap: () => _control('play_pause'),
+                pressedScale: 0.96,
+                haptic: TactileHaptic.none,
+                child: Semantics(
+                  button: true,
+                  label: snap.isPlaying ? 'Pause Refryt' : 'Play Refryt',
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 160),
+                      switchInCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                      switchOutCurve: Curves.easeOut,
+                      child: Icon(
+                        snap.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                        key: ValueKey<bool>(snap.isPlaying),
+                        size: 24,
+                        color: Theme.of(context).colorScheme.onPrimary,
+                      ),
+                    ),
+                  ),
                 ),
               ),
               IconButton(
@@ -767,36 +933,36 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
           ),
           const SizedBox(height: 4),
 
-          // Per-App Volume Slider + Mute specifically for refryt.exe
+          // Per-App Volume Slider + Mute specifically for refryt.exe (Anti-Teleport)
           Row(
             children: [
               IconButton(
                 key: const ValueKey('refryt_mute_btn'),
-                tooltip: snap.muted ? 'Unmute Refryt' : 'Mute Refryt',
+                tooltip: isMuted ? 'Unmute Refryt' : 'Mute Refryt',
                 visualDensity: VisualDensity.compact,
                 onPressed: snap.perAppVolumeAvailable
                     ? () {
                         HapticFeedback.selectionClick();
-                        _applyVolume(toggleMute: true);
+                        _applyVolume(toggleMute: true, isFinalCommit: true);
                       }
                     : null,
                 icon: Icon(
-                  snap.muted || volVal <= 0
+                  isMuted || volVal <= 0
                       ? Icons.volume_off_rounded
                       : (volVal < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded),
                   size: 19,
-                  color: snap.muted ? const Color(0xFFF87171) : (snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted),
+                  color: isMuted ? const Color(0xFFF87171) : (snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted),
                 ),
               ),
               Expanded(
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
-                    trackHeight: 2.6,
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+                    trackHeight: _draggingVolume ? 3.6 : 2.6,
+                    thumbShape: RoundSliderThumbShape(enabledThumbRadius: _draggingVolume ? 6.8 : 5.5),
                     overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                    activeTrackColor: snap.muted ? muted : accent,
+                    activeTrackColor: isMuted ? muted : accent,
                     inactiveTrackColor: Colors.white.withValues(alpha: 0.12),
-                    thumbColor: snap.muted ? muted : accent,
+                    thumbColor: isMuted ? muted : accent,
                   ),
                   child: Slider(
                     key: const ValueKey('refryt_volume_slider'),
@@ -804,31 +970,53 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                     min: 0,
                     max: 100,
                     onChangeStart: snap.perAppVolumeAvailable
-                        ? (v) => setState(() {
-                              _isDraggingVolume = true;
+                        ? (v) {
+                            _volumeSeq++;
+                            _volumeDebounce?.cancel();
+                            _volumePostSettleTimer?.cancel();
+                            setState(() {
+                              _draggingVolume = true;
                               _volumeDraft = v;
-                            })
+                              _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
+                            });
+                          }
                         : null,
                     onChanged: snap.perAppVolumeAvailable
                         ? (v) {
+                            final seq = ++_volumeSeq;
                             setState(() {
-                              _isDraggingVolume = true;
+                              _draggingVolume = true;
                               _volumeDraft = v;
+                              _mutedDraft = false;
+                              _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
                             });
                             _volumeDebounce?.cancel();
                             _volumeDebounce = Timer(const Duration(milliseconds: 90), () {
-                              _applyVolume(volumePercent: v.round(), mute: false);
+                              _applyVolume(
+                                volumePercent: v.round(),
+                                mute: false,
+                                seq: seq,
+                                isFinalCommit: false,
+                              );
                             });
                           }
                         : null,
                     onChangeEnd: snap.perAppVolumeAvailable
                         ? (v) {
                             _volumeDebounce?.cancel();
+                            final seq = ++_volumeSeq;
                             setState(() {
-                              _isDraggingVolume = false;
+                              _draggingVolume = false;
                               _volumeDraft = v;
+                              _mutedDraft = false;
+                              _volumeLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
                             });
-                            _applyVolume(volumePercent: v.round(), mute: false);
+                            _applyVolume(
+                              volumePercent: v.round(),
+                              mute: false,
+                              seq: seq,
+                              isFinalCommit: true,
+                            );
                           }
                         : null,
                   ),
@@ -842,7 +1030,9 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     fontSize: 11.5,
-                    color: snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted,
+                    color: _draggingVolume
+                        ? accent
+                        : (snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),

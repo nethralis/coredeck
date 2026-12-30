@@ -159,6 +159,7 @@ public sealed class NaraLiveProxyService
         _phoneMic = phoneMic;
         _desktopUi = new DesktopUiAutomationService(windows, touch);
         _nara?.AttachActiveContextProvider(() => BuildHiddenLiveActiveContextAsync(null, CancellationToken.None));
+        if (refryt is not null) _nara?.AttachRefrytService(refryt);
     }
 
     /// <summary>
@@ -917,6 +918,8 @@ public sealed class NaraLiveProxyService
                                         "runVoiceRoutine" => "run_voice_routine",
                                         "cancelSleepTimer" => "cancel_sleep_timer",
                                         "resumeLastWatched" => "resume_last_watched",
+                                        "refrytControl" => "refryt_control",
+                                        "refrytGetState" => "refryt_get_state",
                                         _ => null
                                     };
                                     if (fastToolName is not null)
@@ -937,6 +940,12 @@ public sealed class NaraLiveProxyService
                                             "open_url" => JsonSerializer.SerializeToElement(new { url = fastHit.Target ?? string.Empty }),
                                             "click_numbered_element" => JsonSerializer.SerializeToElement(new { number = fastHit.NumberValue ?? 1 }),
                                             "run_voice_routine" => JsonSerializer.SerializeToElement(new { routine = fastHit.Target ?? "watch", minutes = fastHit.NumberValue }),
+                                            "refryt_control" => fastHit.Target == "play_track"
+                                                ? JsonSerializer.SerializeToElement(new { action = "play_track", query = fastHit.SecondaryTarget ?? string.Empty })
+                                                : (fastHit.Target == "set_volume" && fastHit.NumberValue.HasValue
+                                                    ? JsonSerializer.SerializeToElement(new { action = "set_volume", volumePercent = fastHit.NumberValue.Value })
+                                                    : JsonSerializer.SerializeToElement(new { action = fastHit.Target ?? "play_pause" })),
+                                            "refryt_get_state" => JsonSerializer.SerializeToElement(new { }),
                                             _ => null
                                         };
                                         var (fastOk, fastSummary) = await ExecuteLiveToolAsync(
@@ -2496,22 +2505,12 @@ public sealed class NaraLiveProxyService
 
                 case "refryt_control":
                 {
-                    var act = (GetStr(args, "action") ?? "play_pause").ToLowerInvariant();
-                    string key = act switch
-                    {
-                        "next" => "MEDIA_NEXT",
-                        "prev" or "previous" => "MEDIA_PREV",
-                        "vol_up" => "VOLUME_UP",
-                        "vol_down" => "VOLUME_DOWN",
-                        _ => "MEDIA_PLAY_PAUSE"
-                    };
-                    var ok = _input.SendKeyCombo(new[] { key });
-                    var np = _refryt?.GetSnapshot().NowPlaying?.Title;
-                    if (isEn)
-                    {
-                        return (ok, np is not null ? $"Sent Refryt control ({act}). Now playing: {np}." : $"Sent media control ({act}).");
-                    }
-                    return (ok, np is not null ? $"Kontrol Refryt ({act}) dikirim. Sekarang: {np}." : $"Kontrol media ({act}) dikirim.");
+                    return await ExecuteRefrytControlToolAsync(args, ct, isEn);
+                }
+
+                case "refryt_get_state":
+                {
+                    return await ExecuteRefrytGetStateToolAsync(args, ct, isEn);
                 }
 
                 case "press_key":
@@ -2733,6 +2732,312 @@ public sealed class NaraLiveProxyService
         {
             return (false, isEn ? $"Failed to run {name}: {ex.Message}" : $"Gagal menjalankan {name}: {ex.Message}");
         }
+    }
+
+    private async Task<(bool Ok, string Summary)> ExecuteRefrytControlToolAsync(
+        JsonElement? args,
+        CancellationToken ct,
+        bool isEn)
+    {
+        if (_refryt is null)
+        {
+            return (false, isEn
+                ? "Refryt service is not available on this PC."
+                : "Layanan Refryt belum aktif di PC.");
+        }
+
+        var rawAct = (GetStr(args, "action") ?? "play_pause").Trim().ToLowerInvariant();
+        var act = rawAct switch
+        {
+            "resume" => "play",
+            "skip" => "next",
+            "previous" => "prev",
+            "volume_up" => "vol_up",
+            "volume_down" => "vol_down",
+            "volume" => "set_volume",
+            "stop" or "stop_app" => "close",
+            "open" => "launch",
+            _ => rawAct
+        };
+
+        // Strictly scoped to RefrytService — NEVER sends global MEDIA_* keyboard spam to YouTube/Helium/browser!
+        switch (act)
+        {
+            case "launch":
+            {
+                var res = await _refryt.LaunchAsync(ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "close":
+            {
+                var res = await _refryt.CloseAsync(ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "play_track":
+            {
+                var videoId = (GetStr(args, "videoId") ?? string.Empty).Trim();
+                var query = (GetStr(args, "query") ?? string.Empty).Trim();
+                var title = (GetStr(args, "title") ?? string.Empty).Trim();
+                var artist = (GetStr(args, "artist") ?? string.Empty).Trim();
+
+                var snap = await _refryt.GetSnapshotAsync(ct);
+                RefrytTrackInfo? matched = null;
+                if (!string.IsNullOrWhiteSpace(videoId))
+                {
+                    matched = NaraAssistantService.FindRefrytTrackByQuery(snap, videoId);
+                }
+                if (matched is null && !string.IsNullOrWhiteSpace(query))
+                {
+                    matched = NaraAssistantService.FindRefrytTrackByQuery(snap, query);
+                }
+                if (matched is null && !string.IsNullOrWhiteSpace(title))
+                {
+                    matched = NaraAssistantService.FindRefrytTrackByQuery(snap, title);
+                }
+
+                var targetVid = !string.IsNullOrWhiteSpace(matched?.VideoId) ? matched.VideoId : videoId;
+                var targetTitle = !string.IsNullOrWhiteSpace(matched?.Title) ? matched.Title : (!string.IsNullOrWhiteSpace(title) ? title : query);
+                var targetArtist = !string.IsNullOrWhiteSpace(matched?.Artist) ? matched.Artist : artist;
+
+                if (string.IsNullOrWhiteSpace(targetVid) && string.IsNullOrWhiteSpace(targetTitle))
+                {
+                    return (false, isEn
+                        ? "Tell me which song or videoId to play in Refryt."
+                        : "Sebutin judul lagu atau artis yang mau diputer di Refryt ya.");
+                }
+
+                var res = await _refryt.PlayTrackAsync(targetVid, targetTitle, targetArtist, ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "set_volume":
+            {
+                var volPct = GetInt(args, "volumePercent") ?? GetInt(args, "volume");
+                var muted = GetBool(args, "muted") ?? GetBool(args, "mute");
+                if (!volPct.HasValue && !muted.HasValue)
+                {
+                    return (false, isEn
+                        ? "Specify a target volume (0-100) for Refryt."
+                        : "Sebutin volume Refryt yang diinginkan (0-100).");
+                }
+                var res = await _refryt.SetVolumeAsync(volPct, mute: muted, toggleMute: false, ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "mute":
+            {
+                var muted = GetBool(args, "muted");
+                var res = await _refryt.SetVolumeAsync(null, mute: muted, toggleMute: !muted.HasValue, ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "unmute":
+            {
+                var res = await _refryt.SetVolumeAsync(null, mute: false, toggleMute: false, ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "seek":
+            {
+                var posSec = GetDouble(args, "positionSec") ?? GetDouble(args, "position");
+                var deltaSec = GetDouble(args, "deltaSec") ?? GetDouble(args, "delta");
+                if (!posSec.HasValue && !deltaSec.HasValue)
+                {
+                    return (false, isEn
+                        ? "Specify positionSec or deltaSec to seek in Refryt."
+                        : "Sebutin posisi detik tujuan untuk seek di Refryt.");
+                }
+                var res = await _refryt.SeekAsync(posSec, deltaSec, ct);
+                return (res.Ok, FormatRefrytActionReply(res, act, isEn));
+            }
+
+            case "play":
+            case "play_pause":
+            case "toggle":
+            {
+                var snap = await _refryt.GetSnapshotAsync(ct);
+                if (!snap.IsRunning)
+                {
+                    var launch = await _refryt.LaunchAsync(ct);
+                    if (!launch.Ok)
+                    {
+                        return (false, FormatRefrytActionReply(launch, "launch", isEn));
+                    }
+                    var after = await _refryt.GetSnapshotAsync(ct);
+                    if (after.SmtcConnected && !after.IsPlaying)
+                    {
+                        await _refryt.ControlAsync("play", ct: ct);
+                    }
+                    return (true, isEn
+                        ? "Opened Refryt and started playback."
+                        : (IsNeutralPersona ? "Refryt dibuka dan mulai memutar." : "Sip, Refryt udah dibuka buat muter musik."));
+                }
+
+                var ctrl = await _refryt.ControlAsync(act == "toggle" ? "play_pause" : act, ct: ct);
+                var updated = await _refryt.GetSnapshotAsync(ct);
+                var npTitle = updated.NowPlaying?.Title;
+                if (ctrl.Ok && !string.IsNullOrWhiteSpace(npTitle))
+                {
+                    return (true, isEn
+                        ? $"{FormatRefrytActionReply(ctrl, act, isEn)} Track: {npTitle}."
+                        : $"{FormatRefrytActionReply(ctrl, act, isEn)} Lagu: {npTitle}.");
+                }
+                return (ctrl.Ok, FormatRefrytActionReply(ctrl, act, isEn));
+            }
+
+            case "pause":
+            case "next":
+            case "prev":
+            case "shuffle":
+            case "repeat":
+            case "vol_up":
+            case "vol_down":
+            case "seek_forward":
+            case "seek_back":
+            {
+                var shuffleOverride = GetBool(args, "shuffle");
+                var repeatOverride = GetStr(args, "repeat");
+                var ctrl = await _refryt.ControlAsync(act, shuffleOverride, repeatOverride, ct);
+                return (ctrl.Ok, FormatRefrytActionReply(ctrl, act, isEn));
+            }
+
+            default:
+                return (false, isEn
+                    ? $"Unsupported Refryt action '{rawAct}'."
+                    : $"Aksi Refryt '{rawAct}' tidak dikenali.");
+        }
+    }
+
+    private static string FormatRefrytActionReply(RefrytActionResult res, string act, bool isEn)
+    {
+        if (!isEn) return res.Message;
+        if (!res.Ok)
+        {
+            if (res.IsRunning == false) return "Refryt is not running right now.";
+            return string.IsNullOrWhiteSpace(res.Message) ? $"Refryt action ({act}) failed." : res.Message;
+        }
+        return act switch
+        {
+            "launch" => "Refryt opened.",
+            "close" => "Refryt closed.",
+            "play_pause" or "toggle" => "Toggled Refryt play/pause.",
+            "play" => "Playing Refryt.",
+            "pause" => "Paused Refryt.",
+            "next" => "Skipped to next track in Refryt.",
+            "prev" => "Went to previous track in Refryt.",
+            "shuffle" => res.Message,
+            "repeat" => res.Message,
+            "set_volume" or "vol_up" or "vol_down" => res.VolumePercent.HasValue
+                ? $"Refryt volume set to {res.VolumePercent.Value}%."
+                : "Updated Refryt volume.",
+            "mute" or "unmute" => res.Muted == true ? "Refryt muted." : "Refryt unmuted.",
+            "seek" or "seek_forward" or "seek_back" => res.PositionSec.HasValue
+                ? $"Seeked Refryt to {Math.Round(res.PositionSec.Value, 1)}s."
+                : "Seeked Refryt.",
+            _ => string.IsNullOrWhiteSpace(res.Message) ? "Done." : res.Message
+        };
+    }
+
+    private async Task<(bool Ok, string Summary)> ExecuteRefrytGetStateToolAsync(
+        JsonElement? args,
+        CancellationToken ct,
+        bool isEn)
+    {
+        if (_refryt is null)
+        {
+            return (false, isEn
+                ? "Refryt service is not available on this PC."
+                : "Layanan Refryt belum aktif di PC.");
+        }
+
+        var snap = await _refryt.GetSnapshotAsync(ct);
+        var limit = Math.Clamp(GetInt(args, "limit") ?? 15, 1, 50);
+        var query = (GetStr(args, "query") ?? string.Empty).Trim();
+
+        static bool MatchesQuery(RefrytTrackInfo t, string q) =>
+            string.IsNullOrEmpty(q) ||
+            t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            t.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(t.Album) && t.Album.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+            t.VideoId.Equals(q, StringComparison.OrdinalIgnoreCase);
+
+        var queueItems = snap.Queue
+            .Select((t, idx) => (Index: idx, Track: t))
+            .Where(x => MatchesQuery(x.Track, query))
+            .Take(limit)
+            .Select(x => new
+            {
+                index = x.Index,
+                videoId = x.Track.VideoId,
+                title = x.Track.Title,
+                artist = x.Track.Artist,
+                durationSec = x.Track.DurationSec
+            })
+            .ToArray();
+
+        var likedItems = snap.Liked
+            .Where(t => MatchesQuery(t, query))
+            .Take(limit)
+            .Select(t => new
+            {
+                videoId = t.VideoId,
+                title = t.Title,
+                artist = t.Artist,
+                durationSec = t.DurationSec
+            })
+            .ToArray();
+
+        var recentSource = snap.Recent ?? Array.Empty<RefrytTrackInfo>();
+        var recentItems = recentSource
+            .Where(t => MatchesQuery(t, query))
+            .Take(limit)
+            .Select(t => new
+            {
+                videoId = t.VideoId,
+                title = t.Title,
+                artist = t.Artist,
+                durationSec = t.DurationSec,
+                playedAtUnix = t.PlayedAtUnix
+            })
+            .ToArray();
+
+        var payload = new
+        {
+            installed = snap.Installed,
+            isRunning = snap.IsRunning,
+            isPlaying = snap.IsPlaying,
+            playbackStatus = snap.PlaybackStatus,
+            smtcConnected = snap.SmtcConnected,
+            canSeek = snap.CanSeek,
+            perAppVolumeAvailable = snap.PerAppVolumeAvailable,
+            currentIndex = snap.CurrentIndex,
+            positionSec = snap.PositionSec,
+            durationSec = snap.DurationSec,
+            volumePercent = snap.VolumePercent,
+            muted = snap.Muted,
+            shuffle = snap.Shuffle,
+            repeat = snap.Repeat,
+            nowPlaying = snap.NowPlaying is null
+                ? null
+                : new
+                {
+                    videoId = snap.NowPlaying.VideoId,
+                    title = snap.NowPlaying.Title,
+                    artist = snap.NowPlaying.Artist,
+                    album = snap.NowPlaying.Album,
+                    durationSec = snap.NowPlaying.DurationSec
+                },
+            totalQueueCount = snap.TotalQueueCount > 0 ? snap.TotalQueueCount : snap.Queue.Count,
+            totalLikedCount = snap.TotalLikedCount > 0 ? snap.TotalLikedCount : snap.Liked.Count,
+            totalRecentCount = snap.TotalRecentCount > 0 ? snap.TotalRecentCount : recentSource.Count,
+            queue = queueItems,
+            liked = likedItems,
+            recent = recentItems
+        };
+
+        return (true, JsonSerializer.Serialize(payload));
     }
 
     private (bool Ok, string Summary) CancelSleepTimerInternal(bool isEn)
@@ -3890,6 +4195,8 @@ public sealed class NaraLiveProxyService
                 groqModel = cfg?.GroqModel ?? NaraAssistantService.GroqDefaultModel
             },
             capabilities = NaraToolRegistry.BuildCapabilityGroups(),
+            primaryMusicApp = "Refryt (refryt.exe)",
+            musicRoutingRule = "Refryt (refryt.exe) is the user's PRIMARY music app. Route music-app requests ('open my music app', 'buka aplikasi musik gue', 'play song outside browser', 'puter lagu di luar browser', 'putar lagu di refryt', 'lagu apa yang lagi diputer di refryt') strictly to refryt_control / refryt_get_state (SMTC + per-app WASAPI scoped to refryt.exe) — NEVER hijack browser tabs and NEVER send global MEDIA_* keys.",
             universalBrowserRules = new
             {
                 playRule = "Universal 4-layer play: (1) visible <video> or player iframe (never hidden/tiny <audio> when no <video> is visible) -> (2) prominent Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon/overlay (cursor: pointer, >=32px) in center/hero viewport even without text/aria-label -> (4) same-turn Vision click fallback (needsVisionFallback).",
@@ -4170,7 +4477,8 @@ public sealed class NaraLiveProxyService
               "(1) Browsers (Helium, Chrome, Edge, Brave): use Omni-Eye extension tools (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control incl. fullscreen/skip_ad/skip_intro, scroll_container for episode lists & carousels, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). UNIVERSAL PLAY (4-LAYER): always start with player_control(action='play') which cascades (1) visible <video>/player iframe (never hidden/tiny <audio>) -> (2) visible Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon overlay (>=32px) in center/hero viewport -> (4) same-turn Vision fallback. UNIVERSAL FULLSCREEN: ALWAYS call player_control(action='fullscreen') (exact button, never wrapper bars -> F key -> trusted OS double-click at player center) — NEVER call click_on_screen! For switching tabs ALWAYS call switch_tab (skips pinned tabs by default unless explicitly named) — NEVER ask the user for a URL! For drag-only carousels use scroll_container or drag_mouse. NEVER tell user to press F5 to reload extension; call reload_extension. " +
               "(2) Desktop apps: try desktop_ui_inspect / desktop_ui_click first; fall back to click_on_screen / scan_screen / hover_on_screen / double_click / right_click / drag_mouse. " +
               "(3) Full CoreDeck tools: list_coredeck_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
-              "(4) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal metadata only; never echo them. Prefer Helium unless user says Chrome.\n\n" +
+              "(4) PRIMARY MUSIC APP = Refryt (refryt.exe): Refryt is the user's PRIMARY desktop music app. Commands like 'open my music app', 'buka aplikasi musik gue', 'buka music app', 'play song not in helium', 'puter lagu di luar browser/youtube', 'putar lagu di refryt', or 'what is playing on refryt' MUST route strictly to refryt_control / refryt_get_state (SMTC + per-app WASAPI scoped strictly to refryt.exe) — NEVER open Helium/Chrome/YouTube and NEVER hijack browser video with global media keys! " +
+              "(5) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal metadata only; never echo them. Prefer Helium unless user says Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet
             : idPersona +
               "ATURAN BAHASA KETAT: Hanya transkripsi dan balas dalam Bahasa Indonesia atau English. Dilarang Hindi, Devanagari, Arab, CJK, Cyrillic, Thai, atau Hangul. " +
@@ -4184,7 +4492,8 @@ public sealed class NaraLiveProxyService
               "(1) Browser (Helium, Chrome, Edge, Brave): utamakan tool extension Omni-Eye (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control termasuk fullscreen/skip_ad/skip_intro, scroll_container buat daftar episode & carousel, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). ATURAN PLAY UNIVERSAL (4-LAYER): selalu mulai dari player_control(action='play') yang otomatis berurutan (1) <video>/iframe player terlihat (jangan pernah <audio> tersembunyi/kecil) -> (2) CTA Play/Watch/Tonton/Mulai -> (3) ikon Play geometris (>=32px) di tengah/hero layar -> (4) fallback Vision di giliran yang sama. ATURAN FULLSCREEN UNIVERSAL: WAJIB pakai player_control(action='fullscreen') (tombol exact, dilarang bar wrapper -> tombol F -> double-click OS di tengah player) — JANGAN PERNAH pakai click_on_screen! Buat pindah tab WAJIB pakai switch_tab (skip tab pinned secara default kecuali disebut) — JANGAN PERNAH minta URL ke user! Buat carousel yang perlu tarik/swipe pakai scroll_container atau drag_mouse. JANGAN suruh tekan F5 buat reload extension; panggil reload_extension. " +
               "(2) Desktop app: coba desktop_ui_inspect / desktop_ui_click dulu; kalau nggak ketemu baru click_on_screen / scan_screen / hover_on_screen / double_click / right_click / drag_mouse. " +
               "(3) Tool CoreDeck lengkap: list_coredeck_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both — jangan pakai mute buat speaker HP!), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
-              "(4) KONTEKS AKTIF TERSEMBUNYI: Baris '[Active: ...]' cuma info internal; jangan pernah sebut atau tulis ke user. Utamakan Helium kecuali user sebut Chrome.\n\n" +
+              "(4) APLIKASI MUSIK UTAMA = Refryt (refryt.exe): Refryt adalah aplikasi musik UTAMA user. Perintah seperti 'open my music app', 'buka aplikasi musik gue', 'buka music app', 'play song not in helium', 'puter lagu di luar browser/youtube', 'putar lagu di refryt', atau 'lagu apa yang lagi diputer di refryt' WAJIB diarahkan langsung ke refryt_control / refryt_get_state (SMTC + WASAPI khusus refryt.exe) — JANGAN PERNAH buka Helium/Chrome/YouTube dan JANGAN pernah ganggu video browser pakai tombol media global! " +
+              "(5) KONTEKS AKTIF TERSEMBUNYI: Baris '[Active: ...]' cuma info internal; jangan pernah sebut atau tulis ke user. Utamakan Helium kecuali user sebut Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet;
 
         if (!string.IsNullOrWhiteSpace(hiddenActiveContext))

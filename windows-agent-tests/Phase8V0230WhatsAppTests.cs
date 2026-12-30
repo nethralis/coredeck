@@ -37,6 +37,33 @@ public sealed class Phase8V0230WhatsAppTests
         public Task<(bool Ok, string? Error)> LogoutAsync(CancellationToken ct = default)
             => Task.FromResult<(bool, string?)>((true, null));
 
+        public Task<WaSyncMetadataResult> SyncMetadataAsync(CancellationToken ct = default)
+            => Task.FromResult(new WaSyncMetadataResult(true, 0, 0, 0));
+
+        public Task<WaAvatarResult> GetAvatarAsync(string jid, CancellationToken ct = default)
+            => Task.FromResult(new WaAvatarResult(false, Array.Empty<byte>(), "image/jpeg", "avatar_not_found", 404));
+
+        public Task<WaStickersListResult> ListStickersAsync(CancellationToken ct = default)
+            => Task.FromResult(new WaStickersListResult(true, Array.Empty<WaStickerDto>(), Array.Empty<WaStickerDto>()));
+
+        public Task<WaMediaDownloadResult> GetStickerFileAsync(string stickerId, CancellationToken ct = default)
+            => Task.FromResult(new WaMediaDownloadResult(false, Array.Empty<byte>(), "image/webp", "", "sticker_not_found"));
+
+        public Task<WaStickerFavoriteResult> SetStickerFavoriteAsync(string stickerId, bool favorite, CancellationToken ct = default)
+            => Task.FromResult(new WaStickerFavoriteResult(true, new WaStickerDto(stickerId, "hash", "image/webp", false, favorite, 1700000000)));
+
+        public Task<WaSendResult> SendStickerAsync(string chatJid, string? stickerId, byte[]? data, string? mimeType, bool animated, string? replyToId = null, CancellationToken ct = default)
+            => Task.FromResult(new WaSendResult(true, "stk-1", DateTimeOffset.UtcNow.ToUnixTimeSeconds(), null, 200));
+
+        public Task<WaImportExportResult> ImportExportAsync(string fileName, byte[] data, string? chatName = null, string? jid = null, CancellationToken ct = default)
+            => Task.FromResult(new WaImportExportResult(true, 0, 0, jid ?? "import@import.local", chatName ?? "Imported"));
+
+        public Task<WaMessagesPageDto> GetMessagesWithPinnedAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default)
+        {
+            var msgs = MessagesByChat.TryGetValue(chatJid, out var list) ? list.TakeLast(limit).ToList() : new List<WaMessageDto>();
+            return Task.FromResult(new WaMessagesPageDto(msgs, null));
+        }
+
         public Task<IReadOnlyList<WaChatDto>> ListChatsAsync(string filter = "all", int limit = 50, int offset = 0, CancellationToken ct = default)
         {
             IEnumerable<WaChatDto> q = Chats;

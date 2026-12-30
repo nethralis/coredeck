@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../core/whatsapp_controller.dart';
@@ -8,7 +11,8 @@ enum _PairMethod { qr, phoneCode }
 
 /// WhatsApp Multi-Device pairing view:
 /// - Mandatory opt-in anti-ban disclaimer checkbox BEFORE linking.
-/// - Toggleable QR Code (`qr_flutter`) and 8-digit Pairing Code (`XXXX-XXXX`).
+/// - Toggleable QR Code (`qr_flutter`) and 8-digit Pairing Code (`XXXX-XXXX`)
+///   with 1-tap copy button and clear 4-step guide.
 class WhatsAppPairingView extends StatefulWidget {
   final WhatsAppController controller;
 
@@ -22,9 +26,12 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
   _PairMethod _method = _PairMethod.qr;
   final TextEditingController _phoneCtrl = TextEditingController();
   bool _busy = false;
+  bool _copied = false;
+  Timer? _copiedTimer;
 
   @override
   void dispose() {
+    _copiedTimer?.cancel();
     _phoneCtrl.dispose();
     super.dispose();
   }
@@ -47,6 +54,68 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _copyCode(String formattedCode) async {
+    final raw = formattedCode.replaceAll(RegExp(r'[\s-]'), '');
+    await Clipboard.setData(ClipboardData(text: raw));
+    HapticFeedback.lightImpact();
+    _copiedTimer?.cancel();
+    if (mounted) {
+      setState(() => _copied = true);
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          duration: Duration(seconds: 2),
+          content: Text('Kode pairing disalin.'),
+        ),
+      );
+    }
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  Widget _buildGuideStep(int number, List<InlineSpan> spans) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 20,
+            height: 20,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              shape: BoxShape.circle,
+            ),
+            child: Text(
+              '$number',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: GlassDialogTokens.textPrimary,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  height: 1.4,
+                  color: GlassDialogTokens.textMuted,
+                ),
+                children: spans,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -210,6 +279,11 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
 
   Widget _buildCodeSection(WhatsAppController ctrl, bool accepted, Color accent) {
     final code = ctrl.pairingCode;
+    const boldStyle = TextStyle(
+      fontWeight: FontWeight.w600,
+      color: GlassDialogTokens.textPrimary,
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -225,32 +299,87 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
           ),
         ),
         const SizedBox(height: 12),
-        if (code != null && code.isNotEmpty)
+        if (code != null && code.isNotEmpty) ...[
           Container(
             key: const ValueKey('wa_pair_code_display'),
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
             decoration: BoxDecoration(
               color: GlassDialogTokens.cardFill,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: accent.withValues(alpha: 0.5)),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: accent.withValues(alpha: 0.48)),
             ),
-            child: Text(
-              code,
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 3,
-                color: GlassDialogTokens.textPrimary,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
+            child: Column(
+              children: [
+                Text(
+                  code,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 3.5,
+                    color: GlassDialogTokens.textPrimary,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  key: const ValueKey('wa_copy_pair_code_btn'),
+                  onPressed: () => _copyCode(code),
+                  icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded, size: 16),
+                  label: Text(_copied ? 'Tersalin' : 'Salin Kode'),
+                ),
+              ],
             ),
           ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         FilledButton(
           key: const ValueKey('wa_request_code_btn'),
           onPressed: (!accepted || _busy) ? null : _requestCode,
           child: Text(_busy ? 'Meminta kode...' : 'Minta kode 8 digit'),
+        ),
+        const SizedBox(height: 16),
+        Container(
+          key: const ValueKey('wa_pair_code_guide'),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+          decoration: BoxDecoration(
+            color: GlassDialogTokens.cardFill,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: GlassDialogTokens.hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Cara menautkan dengan kode 8 digit',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: GlassDialogTokens.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _buildGuideStep(1, const [
+                TextSpan(text: 'Buka '),
+                TextSpan(text: 'WhatsApp', style: boldStyle),
+                TextSpan(text: ' di HP utama'),
+              ]),
+              _buildGuideStep(2, const [
+                TextSpan(text: 'Ketuk menu '),
+                TextSpan(text: '⋮', style: boldStyle),
+                TextSpan(text: ' → '),
+                TextSpan(text: 'Perangkat tertaut', style: boldStyle),
+              ]),
+              _buildGuideStep(3, const [
+                TextSpan(text: 'Ketuk '),
+                TextSpan(text: 'Tautkan perangkat', style: boldStyle),
+              ]),
+              _buildGuideStep(4, const [
+                TextSpan(text: 'Pilih '),
+                TextSpan(text: '"Tautkan dengan nomor telepon saja"', style: boldStyle),
+                TextSpan(text: ' lalu masukkan kode di atas.'),
+              ]),
+            ],
+          ),
         ),
       ],
     );

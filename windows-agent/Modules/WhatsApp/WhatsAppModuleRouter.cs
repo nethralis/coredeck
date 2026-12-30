@@ -35,6 +35,18 @@ public sealed record WaChatFlagsRequest(
     int? UnreadCount);
 public sealed record WaTypingRequest(bool Typing);
 public sealed record WaTranscribeRequest(string? ChatJid);
+public sealed record WaStickerFavoriteRequest(string? Id, bool Favorite);
+public sealed record WaSendStickerRequest(
+    string? StickerId,
+    string? DataBase64,
+    string? MimeType,
+    bool Animated = false,
+    string? ReplyToId = null);
+public sealed record WaImportExportRequest(
+    string? FileName,
+    string? DataBase64,
+    string? ChatName = null,
+    string? Jid = null);
 
 /// <summary>
 /// Maps `/api/v1/whatsapp/*` endpoints onto CoreDeck's LocalApiHost and bridges live sidecar
@@ -105,6 +117,134 @@ public sealed class WhatsAppModuleRouter : IDisposable
             return ok ? Results.Ok(new { ok = true }) : Results.BadRequest(new { ok = false, error = err });
         });
 
+        // --- Metadata Sync (Contacts, Groups, LID->PN, Native Pinned) ---
+        app.MapPost("/api/v1/whatsapp/sync-metadata", async (CancellationToken ct) =>
+        {
+            var res = await _service.SyncMetadataAsync(ct);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        // --- Lazy Profile Picture / Avatar Cache (D3cold-safe, negative-cached) ---
+        app.MapGet("/api/v1/whatsapp/avatar", async (string? jid, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(jid))
+            {
+                return Results.BadRequest(new { ok = false, error = "jid_required" });
+            }
+            var res = await _service.GetAvatarAsync(jid, ct);
+            if (!res.Ok || res.Bytes.Length == 0)
+            {
+                return Results.NotFound(new { ok = false, error = res.Error ?? "avatar_not_found" });
+            }
+            return Results.File(res.Bytes, contentType: res.ContentType);
+        });
+
+        // --- Stickers (Recent, Favorite, WebP File, SendSticker) ---
+        app.MapGet("/api/v1/whatsapp/stickers", async (CancellationToken ct) =>
+        {
+            var res = await _service.ListStickersAsync(ct);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapGet("/api/v1/whatsapp/stickers/{id}/file", async (string id, CancellationToken ct) =>
+        {
+            var media = await _service.GetStickerFileAsync(Uri.UnescapeDataString(id), ct);
+            if (!media.Ok || media.Bytes.Length == 0)
+            {
+                return Results.NotFound(new { ok = false, error = media.Error ?? "sticker_not_found" });
+            }
+            return Results.File(media.Bytes, contentType: media.ContentType);
+        });
+
+        app.MapPost("/api/v1/whatsapp/stickers/favorite", async (WaStickerFavoriteRequest req, CancellationToken ct) =>
+        {
+            var res = await _service.SetStickerFavoriteAsync(req.Id ?? string.Empty, req.Favorite, ct);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        app.MapPost("/api/v1/whatsapp/chats/{jid}/send-sticker", async (string jid, WaSendStickerRequest req, CancellationToken ct) =>
+        {
+            byte[]? bytes = null;
+            if (!string.IsNullOrWhiteSpace(req.DataBase64))
+            {
+                try
+                {
+                    bytes = Convert.FromBase64String(req.DataBase64);
+                }
+                catch
+                {
+                    return Results.BadRequest(new { ok = false, error = "invalid_base64" });
+                }
+            }
+            var res = await _service.SendStickerAsync(
+                Uri.UnescapeDataString(jid),
+                req.StickerId,
+                bytes,
+                req.MimeType,
+                req.Animated,
+                req.ReplyToId,
+                ct);
+            return Results.Json(res, statusCode: res.StatusCode);
+        });
+
+        // --- Offline/Local WhatsApp Export Import (.txt / .zip via JSON or multipart) ---
+        app.MapPost("/api/v1/whatsapp/import-export", async (HttpRequest httpReq, CancellationToken ct) =>
+        {
+            string fileName;
+            byte[] bytes;
+            string? chatName;
+            string? jid;
+
+            if (httpReq.HasFormContentType)
+            {
+                var form = await httpReq.ReadFormAsync(ct);
+                var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+                if (file is null || file.Length <= 0)
+                {
+                    return Results.BadRequest(new { ok = false, error = "file_required" });
+                }
+                fileName = file.FileName;
+                chatName = form["chatName"].FirstOrDefault();
+                jid = form["jid"].FirstOrDefault();
+                using var ms = new MemoryStream();
+                await file.CopyToAsync(ms, ct);
+                bytes = ms.ToArray();
+            }
+            else
+            {
+                WaImportExportRequest? req;
+                try
+                {
+                    req = await JsonSerializer.DeserializeAsync<WaImportExportRequest>(
+                        httpReq.Body,
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true },
+                        ct);
+                }
+                catch
+                {
+                    return Results.BadRequest(new { ok = false, error = "invalid_json" });
+                }
+                if (req is null || string.IsNullOrWhiteSpace(req.DataBase64))
+                {
+                    return Results.BadRequest(new { ok = false, error = "data_base64_required" });
+                }
+                try
+                {
+                    bytes = Convert.FromBase64String(req.DataBase64);
+                }
+                catch
+                {
+                    return Results.BadRequest(new { ok = false, error = "invalid_base64" });
+                }
+                fileName = req.FileName ?? "chat.txt";
+                chatName = req.ChatName;
+                jid = req.Jid;
+            }
+
+            var res = await _service.ImportExportAsync(fileName, bytes, chatName, jid, ct);
+            return Results.Json(res, statusCode: res.StatusCode);
+        });
+
         // --- Chats & FTS5 Search ---
         app.MapGet("/api/v1/whatsapp/chats", async (string? filter, int? limit, int? offset, CancellationToken ct) =>
         {
@@ -121,8 +261,8 @@ public sealed class WhatsAppModuleRouter : IDisposable
         // --- Chat Messages & Lazy History Backfill ---
         app.MapGet("/api/v1/whatsapp/chats/{jid}/messages", async (string jid, long? before, int? limit, CancellationToken ct) =>
         {
-            var messages = await _service.GetMessagesAsync(Uri.UnescapeDataString(jid), before ?? 0, limit ?? 50, ct);
-            return Results.Ok(new { ok = true, messages });
+            var page = await _service.GetMessagesWithPinnedAsync(Uri.UnescapeDataString(jid), before ?? 0, limit ?? 50, ct);
+            return Results.Ok(new { ok = true, messages = page.Messages, pinnedMessage = page.PinnedMessage });
         });
 
         app.MapPost("/api/v1/whatsapp/chats/{jid}/backfill", async (string jid, CancellationToken ct) =>

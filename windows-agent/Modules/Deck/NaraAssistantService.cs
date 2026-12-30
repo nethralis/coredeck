@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CoreDeck.Agent.Core.Security;
+using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
 using CoreDeck.Agent.Modules.WhatsApp;
@@ -637,10 +638,26 @@ public static class NaraToolRegistry
             }),
 
         // Media & Discord
-        new("refryt_control", "audio_media_discord", "Control Refryt music playback (play_pause, next, prev, vol_up, vol_down).",
+        new("refryt_control", "audio_media_discord", "Control Refryt (primary music app, strictly scoped to refryt.exe, NEVER global media keys or browser): play_pause, play, pause, next, prev, shuffle, repeat, vol_up, vol_down, set_volume, mute, unmute, seek, seek_forward, seek_back, launch/open, close/stop, play_track.",
             new NaraToolParamSpec[]
             {
-                new("action", "string", "play_pause, next, prev, vol_up, or vol_down", Required: true)
+                new("action", "string", "play_pause, play, pause, next, prev, shuffle, repeat, vol_up, vol_down, set_volume, mute, unmute, seek, seek_forward, seek_back, launch, open, close, stop, or play_track", Required: true),
+                new("volumePercent", "integer", "Target Refryt per-app volume 0..100 for set_volume."),
+                new("muted", "boolean", "Optional mute flag for mute or set_volume."),
+                new("positionSec", "number", "Target seek position in seconds for seek."),
+                new("deltaSec", "number", "Optional relative seek delta in seconds for seek."),
+                new("shuffle", "boolean", "Optional shuffle override for shuffle."),
+                new("repeat", "string", "Optional repeat mode (off, all, one) for repeat."),
+                new("query", "string", "Song title or artist query matching Queue/Liked/Recent for play_track."),
+                new("videoId", "string", "Optional exact videoId for play_track."),
+                new("title", "string", "Optional track title for play_track."),
+                new("artist", "string", "Optional track artist for play_track.")
+            }),
+        new("refryt_get_state", "audio_media_discord", "Read live Refryt (primary music app) state: isRunning, isPlaying, playbackStatus, smtcConnected, nowPlaying, positionSec, durationSec, volumePercent, muted, shuffle, repeat, plus compact Queue, Liked, and Recent lists.",
+            new NaraToolParamSpec[]
+            {
+                new("query", "string", "Optional keyword to filter queue, liked, and recent lists."),
+                new("limit", "integer", "Optional max items per list (default 15, max 50).")
             }),
         new("discord_voice", "audio_media_discord", "Control Discord voice (join, leave, mute, unmute, deafen, undeafen).",
             new NaraToolParamSpec[]
@@ -911,7 +928,7 @@ public sealed class NaraAssistantService
         RegexOptions.Compiled);
 
     private static readonly Regex InternalSnakeToolRegex = new(
-        @"`?\b(?:open_app|open_url|window_action|take_screenshot|list_coredeck_status|set_audio_output|set_ai_provider|undo_last_action|get_system_status|toggle_phone_mic|set_phone_mic_loopback|camera_take_photo|camera_record_toggle|set_volume|toggle_gaming_mode|switch_display|switch_monitor|set_display_mode|run_deck_shortcut|list_deck_shortcuts|audio_control|get_page_snapshot|list_videos|click_video|read_video_info|read_page_text|search_on_page|player_control|reload_extension|scroll_container|switch_tab|list_tabs|close_tab|close_tabs|browser_dom_action|dom_action|click_element|show_screen_numbers|hide_screen_numbers|click_numbered_element|show_som_badges|hide_som_badges|click_som_badge|set_media_guardian|move_window_to_monitor|run_voice_routine|cancel_sleep_timer|sleep_timer|resume_last_watched|desktop_ui_inspect|desktop_ui_click|click_on_screen|scan_screen|search_pc_files|scroll_screen|auto_scroll|type_text|press_key|drag_mouse|hover_on_screen|double_click|right_click|refryt_control|discord_voice|save_memory|list_memories|run_memory|get_capabilities|skip_ad|skip_intro|extract_page|whatsapp_read|whatsapp_send)\b`?",
+        @"`?\b(?:open_app|open_url|window_action|take_screenshot|list_coredeck_status|set_audio_output|set_ai_provider|undo_last_action|get_system_status|toggle_phone_mic|set_phone_mic_loopback|camera_take_photo|camera_record_toggle|set_volume|toggle_gaming_mode|switch_display|switch_monitor|set_display_mode|run_deck_shortcut|list_deck_shortcuts|audio_control|get_page_snapshot|list_videos|click_video|read_video_info|read_page_text|search_on_page|player_control|reload_extension|scroll_container|switch_tab|list_tabs|close_tab|close_tabs|browser_dom_action|dom_action|click_element|show_screen_numbers|hide_screen_numbers|click_numbered_element|show_som_badges|hide_som_badges|click_som_badge|set_media_guardian|move_window_to_monitor|run_voice_routine|cancel_sleep_timer|sleep_timer|resume_last_watched|desktop_ui_inspect|desktop_ui_click|click_on_screen|scan_screen|search_pc_files|scroll_screen|auto_scroll|type_text|press_key|drag_mouse|hover_on_screen|double_click|right_click|refryt_control|refryt_get_state|discord_voice|save_memory|list_memories|run_memory|get_capabilities|skip_ad|skip_intro|extract_page|whatsapp_read|whatsapp_send)\b`?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
@@ -925,6 +942,7 @@ public sealed class NaraAssistantService
         "lockPc", "sleepPc", "shutdownPc", "restartPc",
         "screenshot", "screenshotAll", "applyProfile",
         "mediaPlayPause", "mediaNext", "mediaPrev", "playerControl",
+        "refrytControl", "refrytGetState",
         "switchMonitor", "switchTab",
         "openApp", "focusApp", "closeApp", "closeTab",
         "pressKey", "windowAction",
@@ -973,10 +991,16 @@ public sealed class NaraAssistantService
     private Func<Task<object>>? _bridgeGetSystemStatus;
     private Func<Task<string?>>? _activeContextProvider;
     private WhatsAppService? _whatsApp;
+    private RefrytService? _refryt;
 
     public void AttachWhatsAppService(WhatsAppService whatsApp)
     {
         _whatsApp = whatsApp;
+    }
+
+    public void AttachRefrytService(RefrytService refryt)
+    {
+        _refryt = refryt;
     }
 
     // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
@@ -1359,6 +1383,9 @@ public sealed class NaraAssistantService
                 "player_control" => isEn
                     ? "Couldn't control the media player right now."
                     : (isNeutral ? "Belum berhasil mengatur pemutar video." : "Player-nya belum bisa diatur nih."),
+                "refryt_control" or "refryt_get_state" => isEn
+                    ? "Couldn't reach Refryt right now."
+                    : (isNeutral ? "Belum berhasil mengakses Refryt." : "Refryt belum bisa diakses nih."),
                 _ => isEn
                     ? "Couldn't finish that right now."
                     : (isNeutral ? "Aksi tersebut belum berhasil dijalankan." : "Belum berhasil nih, coba bentar lagi ya.")
@@ -1370,6 +1397,12 @@ public sealed class NaraAssistantService
             "player_control" => isEn
                 ? "Done, updated the player."
                 : (isNeutral ? "Pemutar video sudah diatur." : "Sip, player-nya udah gue atur."),
+            "refryt_control" => isEn
+                ? "Updated Refryt playback."
+                : (isNeutral ? "Pemutar musik Refryt sudah diatur." : "Sip, Refryt udah gue atur."),
+            "refryt_get_state" => isEn
+                ? "Checked Refryt status."
+                : (isNeutral ? "Status Refryt sudah diperiksa." : "Status Refryt udah gue cek."),
             "switch_tab" => isEn
                 ? "Switched browser tab."
                 : (isNeutral ? "Tab browser sudah dipindahkan." : "Sip, tab-nya udah gue pindahin."),
@@ -3003,6 +3036,13 @@ public sealed class NaraAssistantService
             return new NaraResolveResult(true, "resumeLastWatched", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
 
+        // 12b. Primary Music App Smart Routing -> strictly Refryt (NEVER Helium/Chrome/YouTube!)
+        var refrytHit = TryMatchRefrytSmartRoutingFastPath(clean, isEn);
+        if (refrytHit is not null)
+        {
+            return refrytHit;
+        }
+
         // 13. Deterministic Hotkey Fast-Path ("do alt f4", "alt f4", "press alt f4", "tekan alt f4", "ctrl w", "ctrl shift t", etc.)
         // Maps directly to `pressKey` with normalized combo tokens so hotkeys NEVER fall through to `closeApp` with an empty target (HTTP 400).
         if (TryParseDeterministicHotkey(clean, out var hotkeyTokens))
@@ -3013,6 +3053,302 @@ public sealed class NaraAssistantService
             return new NaraResolveResult(true, "pressKey", combo, null, null, reply, "local", new[] { step }, "fast-path");
         }
 
+        return null;
+    }
+
+    /// <summary>
+    /// Deterministic smart music routing: Refryt (`refryt.exe`) is the user's PRIMARY music app.
+    /// Routes commands like "open my music app", "buka aplikasi musik gue", "buka music app",
+    /// "play song not in helium", "puter lagu di luar browser/youtube", "putar lagu di refryt",
+    /// and "lagu apa yang lagi diputer di refryt" strictly to Refryt — NEVER to Helium/Chrome/YouTube!
+    /// </summary>
+    private static NaraResolveResult? TryMatchRefrytSmartRoutingFastPath(string clean, bool isEn)
+    {
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+
+        bool mentionsRefryt = Regex.IsMatch(clean, @"\brefryt\b");
+        bool mentionsMusicApp = Regex.IsMatch(clean, @"\b(?:(?:my|the)\s+)?music\s+app\b|\b(?:aplikasi|app)\s+musik(?:\s+(?:gue|gua|aku|saya|ku))?\b");
+        bool mentionsOutsideBrowser = Regex.IsMatch(
+            clean,
+            @"\b(?:not\s+in|outside(?:\s+of)?|bukan\s+di|di\s*luar|selain\s+di)\s+(?:the\s+)?(?:helium|browser|youtube|yt|chrome)(?:\s+(?:youtube|yt|browser|helium))*\b");
+
+        // A. Query live Refryt state ("lagu apa yang lagi diputer di refryt", "cek refryt", "what's playing on refryt")
+        if ((mentionsRefryt || mentionsMusicApp) &&
+            (Regex.IsMatch(clean, @"\b(?:lagu\s+apa|musik\s+apa|lagi\s+(?:muter|puter|putar|play|mainin)\s+apa|apa\s+yang\s+(?:lagi\s+)?(?:diputer|diputar|main)|what(?:\s*s|\s+is)?\s+(?:song\s+(?:is\s+)?)?playing|currently\s+playing|now\s+playing)\b") ||
+             Regex.IsMatch(clean, @"^(?:cek|check|lihat|status|info|state)\s+(?:refryt|(?:my\s+)?music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)$") ||
+             Regex.IsMatch(clean, @"^(?:refryt|(?:my\s+)?music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)\s+(?:status|state|info|lagi\s+apa|muter\s+apa|lagi\s+muter\s+apa)$")))
+        {
+            var reply = isEn ? "Checking what's playing on Refryt." : "Bentar, gue cek Refryt dulu.";
+            var step = new NaraActionStep("refrytGetState", null, null, null);
+            return new NaraResolveResult(true, "refrytGetState", null, null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
+        bool hasPlayVerb = Regex.IsMatch(clean, @"\b(?:play|putar|puter|puterin|putarin|setel|setelin|mainkan|mainin|dengerin|denger)\b");
+
+        // B. Close Refryt / close music app (strictly exclude play commands so song titles like "Exit Music" never trigger close!)
+        if ((mentionsRefryt || mentionsMusicApp) &&
+            !hasPlayVerb &&
+            Regex.IsMatch(clean, @"^(?:tolong\s+|coba\s+)?(?:close|quit|exit|kill|stop|tutup|matikan|matiin|keluar)\b|\b(?:refryt|music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)\s+(?:close|quit|exit|kill|stop|tutup|matikan|matiin)$"))
+        {
+            var reply = isEn ? "Closing Refryt." : "Sip, gue tutup Refryt.";
+            var step = new NaraActionStep("refrytControl", "close", null, null);
+            return new NaraResolveResult(true, "refrytControl", "close", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // C. Open / launch Refryt / "open my music app" / "buka aplikasi musik gue" / "buka music app"
+        if ((mentionsRefryt || mentionsMusicApp) &&
+            Regex.IsMatch(clean, @"^(?:tolong\s+|coba\s+)?(?:open|launch|start|buka|bukain|nyalain|nyalakan|jalanin|jalankan)\b") &&
+            !Regex.IsMatch(clean, @"\b(?:lagu|song|track|play|putar|puter|setel)\b"))
+        {
+            var reply = isEn ? "Opening Refryt." : "Sip, gue bukain Refryt.";
+            var step = new NaraActionStep("refrytControl", "launch", null, null);
+            return new NaraResolveResult(true, "refrytControl", "launch", null, null, reply, "local", new[] { step }, "fast-path");
+        }
+
+        // D. Play song in Refryt / music app OR explicitly NOT in Helium/browser/YouTube
+        if (hasPlayVerb && (mentionsRefryt || mentionsMusicApp || mentionsOutsideBrowser))
+        {
+            var stripped = Regex.Replace(
+                clean,
+                @"\b(?:di\s+refryt|in\s+refryt|on\s+refryt|pakai\s+refryt|pake\s+refryt|via\s+refryt|refryt|" +
+                @"(?:di|in|on)\s+(?:(?:my|the)\s+)?music\s+app|(?:di|pakai|pake)\s+(?:aplikasi|app)\s+musik(?:\s+(?:gue|gua|aku|saya|ku))?|" +
+                @"(?:not\s+in|outside(?:\s+of)?|bukan\s+di|di\s*luar|selain\s+di)\s+(?:the\s+)?(?:helium|browser|youtube|yt|chrome)(?:\s+(?:youtube|yt|browser|helium))*)\b",
+                " ");
+            stripped = Regex.Replace(
+                stripped,
+                @"^(?:tolong\s+|coba\s+)?(?:play|putar|puter|puterin|putarin|setel|setelin|mainkan|mainin|dengerin|denger)\s*",
+                string.Empty);
+            stripped = Regex.Replace(
+                stripped,
+                @"^(?:a\s+|some\s+|my\s+|the\s+)?(?:lagu|musik|song|songs|music|track)\b\s*",
+                string.Empty);
+            stripped = Regex.Replace(stripped, @"\b(?:dong|ya|please|pls|aja|sekarang|now|gue|gua)\b", " ");
+            stripped = WhitespaceCollapseRegex.Replace(stripped, " ").Trim();
+
+            if (!string.IsNullOrWhiteSpace(stripped) &&
+                stripped is not ("lagu" or "musik" or "song" or "music" or "track" or "di" or "in" or "on"))
+            {
+                var reply = isEn ? $"Playing {stripped} in Refryt." : $"Sip, gue puter {stripped} di Refryt.";
+                var step = new NaraActionStep("refrytControl", "play_track", stripped, null);
+                return new NaraResolveResult(true, "refrytControl", "play_track", stripped, null, reply, "local", new[] { step }, "fast-path");
+            }
+
+            var playReply = isEn ? "Playing music in Refryt." : "Sip, gue puter musik di Refryt.";
+            var playStep = new NaraActionStep("refrytControl", "play", null, null);
+            return new NaraResolveResult(true, "refrytControl", "play", null, null, playReply, "local", new[] { playStep }, "fast-path");
+        }
+
+        // E. Explicit Refryt / music app playback & volume controls
+        if (mentionsRefryt || mentionsMusicApp)
+        {
+            if (Regex.IsMatch(clean, @"\b(?:pause|jeda|berhenti|stop\s+lagu)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "pause", null, null);
+                return new NaraResolveResult(true, "refrytControl", "pause", null, null,
+                    isEn ? "Paused Refryt." : "Refryt udah dijeda.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:resume|lanjut|lanjutin|play\s+pause|play)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "play", null, null);
+                return new NaraResolveResult(true, "refrytControl", "play", null, null,
+                    isEn ? "Resuming Refryt." : "Refryt udah dilanjutin.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:next|skip|berikutnya|selanjutnya|ganti\s+lagu)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "next", null, null);
+                return new NaraResolveResult(true, "refrytControl", "next", null, null,
+                    isEn ? "Skipping to next track in Refryt." : "Pindah ke lagu berikutnya di Refryt.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:prev|previous|sebelumnya|mundur\s+lagu|balik\s+lagu)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "prev", null, null);
+                return new NaraResolveResult(true, "refrytControl", "prev", null, null,
+                    isEn ? "Going to previous track in Refryt." : "Balik ke lagu sebelumnya di Refryt.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:shuffle|acak)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "shuffle", null, null);
+                return new NaraResolveResult(true, "refrytControl", "shuffle", null, null,
+                    isEn ? "Toggling shuffle in Refryt." : "Toggle shuffle di Refryt.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:repeat|ulang|loop)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "repeat", null, null);
+                return new NaraResolveResult(true, "refrytControl", "repeat", null, null,
+                    isEn ? "Updating repeat mode in Refryt." : "Ubah mode repeat di Refryt.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\bunmute\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "unmute", null, null);
+                return new NaraResolveResult(true, "refrytControl", "unmute", null, null,
+                    isEn ? "Unmuting Refryt." : "Unmute Refryt.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:mute|bisukan|senyap)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "mute", null, null);
+                return new NaraResolveResult(true, "refrytControl", "mute", null, null,
+                    isEn ? "Muting Refryt." : "Mute Refryt.", "local", new[] { step }, "fast-path");
+            }
+            var volNumMatch = Regex.Match(clean, @"\b(?:volume|vol|suara)\b.*?\b(\d{1,3})\b|\b(\d{1,3})\s*(?:%|persen|percent)\b");
+            if (volNumMatch.Success)
+            {
+                var rawNum = volNumMatch.Groups[1].Success ? volNumMatch.Groups[1].Value : volNumMatch.Groups[2].Value;
+                if (int.TryParse(rawNum, out var volPct))
+                {
+                    volPct = Math.Clamp(volPct, 0, 100);
+                    var step = new NaraActionStep("refrytControl", "set_volume", null, volPct);
+                    return new NaraResolveResult(true, "refrytControl", "set_volume", null, volPct,
+                        isEn ? $"Setting Refryt volume to {volPct}%." : $"Volume Refryt gue set ke {volPct}%.",
+                        "local", new[] { step }, "fast-path");
+                }
+            }
+            if (Regex.IsMatch(clean, @"\b(?:vol(?:ume)?\s*up|naik(?:in|kan)?|gede(?:in)?|besar(?:in|kan)?|keras(?:in|kan)?|louder|up)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "vol_up", null, null);
+                return new NaraResolveResult(true, "refrytControl", "vol_up", null, null,
+                    isEn ? "Turning up Refryt volume." : "Volume Refryt dinaikin.", "local", new[] { step }, "fast-path");
+            }
+            if (Regex.IsMatch(clean, @"\b(?:vol(?:ume)?\s*down|turun(?:in|kan)?|kecil(?:in|kan)?|pelan(?:in|kan)?|quieter|down)\b"))
+            {
+                var step = new NaraActionStep("refrytControl", "vol_down", null, null);
+                return new NaraResolveResult(true, "refrytControl", "vol_down", null, null,
+                    isEn ? "Turning down Refryt volume." : "Volume Refryt dikecilin.", "local", new[] { step }, "fast-path");
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<NaraResolveResult> ExecuteRefrytFastPathAsync(
+        NaraResolveResult fastHit,
+        bool isEn,
+        CancellationToken ct)
+    {
+        if (_refryt is null) return fastHit;
+
+        if (string.Equals(fastHit.Intent, "refrytGetState", StringComparison.OrdinalIgnoreCase))
+        {
+            var snap = await _refryt.GetSnapshotAsync(ct);
+            string reply;
+            if (!snap.IsRunning)
+            {
+                var lastTitle = snap.NowPlaying?.Title;
+                reply = isEn
+                    ? (lastTitle is not null ? $"Refryt is closed. Last track was {lastTitle}." : "Refryt is not running right now.")
+                    : (lastTitle is not null ? $"Refryt lagi tutup. Lagu terakhir: {lastTitle}." : "Refryt lagi nggak jalan sekarang.");
+            }
+            else if (snap.NowPlaying is not null)
+            {
+                var np = snap.NowPlaying;
+                var stateWord = snap.IsPlaying ? (isEn ? "Playing" : "Lagi muter") : (isEn ? "Paused on" : "Dijeda di");
+                reply = isEn
+                    ? $"{stateWord} {np.Title} by {np.Artist} on Refryt (volume {snap.VolumePercent}%)."
+                    : $"{stateWord} {np.Title} dari {np.Artist} di Refryt (volume {snap.VolumePercent}%).";
+            }
+            else
+            {
+                reply = isEn
+                    ? $"Refryt is running ({snap.PlaybackStatus}), volume {snap.VolumePercent}%."
+                    : $"Refryt lagi jalan ({snap.PlaybackStatus}), volume {snap.VolumePercent}%.";
+            }
+            return fastHit with { Ok = true, Reply = reply, Actions = Array.Empty<NaraActionStep>() };
+        }
+
+        var act = (fastHit.Target ?? "play_pause").Trim().ToLowerInvariant();
+        RefrytActionResult res;
+        switch (act)
+        {
+            case "launch":
+            case "open":
+                res = await _refryt.LaunchAsync(ct);
+                break;
+            case "close":
+            case "stop":
+                res = await _refryt.CloseAsync(ct);
+                break;
+            case "play_track":
+            {
+                var q = (fastHit.SecondaryTarget ?? string.Empty).Trim();
+                var snap = await _refryt.GetSnapshotAsync(ct);
+                var matched = FindRefrytTrackByQuery(snap, q);
+                res = matched is not null
+                    ? await _refryt.PlayTrackAsync(matched.VideoId, matched.Title, matched.Artist, ct)
+                    : new RefrytActionResult(false, isEn
+                        ? $"Couldn't find \"{q}\" in Refryt Queue, Liked, or Recent."
+                        : $"Lagu \"{q}\" nggak ketemu di Queue, Liked, atau Recent Refryt.", IsRunning: snap.IsRunning);
+                break;
+            }
+            case "play":
+            case "play_pause":
+            {
+                var snap = await _refryt.GetSnapshotAsync(ct);
+                if (!snap.IsRunning)
+                {
+                    var launch = await _refryt.LaunchAsync(ct);
+                    if (launch.Ok)
+                    {
+                        var after = await _refryt.GetSnapshotAsync(ct);
+                        if (after.SmtcConnected && !after.IsPlaying)
+                        {
+                            await _refryt.ControlAsync("play", ct: ct);
+                        }
+                    }
+                    res = launch;
+                }
+                else
+                {
+                    res = await _refryt.ControlAsync(act, ct: ct);
+                }
+                break;
+            }
+            case "set_volume":
+                res = await _refryt.SetVolumeAsync(fastHit.NumberValue, mute: false, toggleMute: false, ct);
+                break;
+            case "unmute":
+                res = await _refryt.SetVolumeAsync(null, mute: false, toggleMute: false, ct);
+                break;
+            default:
+                res = await _refryt.ControlAsync(act, ct: ct);
+                break;
+        }
+
+        return fastHit with
+        {
+            Ok = res.Ok,
+            Reply = string.IsNullOrWhiteSpace(res.Message) ? fastHit.Reply : res.Message,
+            Actions = Array.Empty<NaraActionStep>()
+        };
+    }
+
+    internal static RefrytTrackInfo? FindRefrytTrackByQuery(RefrytSnapshot snap, string? rawQuery)
+    {
+        var q = (rawQuery ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(q)) return null;
+
+        IEnumerable<RefrytTrackInfo> all = snap.Queue
+            .Concat(snap.Liked)
+            .Concat(snap.Recent ?? Array.Empty<RefrytTrackInfo>());
+
+        var exact = all.FirstOrDefault(t =>
+            (!string.IsNullOrWhiteSpace(t.VideoId) && t.VideoId.Equals(q, StringComparison.OrdinalIgnoreCase)) ||
+            t.Title.Equals(q, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+
+        var sub = all.FirstOrDefault(t =>
+            t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            t.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(t.Album) && t.Album.Contains(q, StringComparison.OrdinalIgnoreCase)));
+        if (sub is not null) return sub;
+
+        var tokens = q.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length > 1)
+        {
+            return all.FirstOrDefault(t =>
+            {
+                var hay = $"{t.Title} {t.Artist} {t.Album}";
+                return tokens.All(tok => hay.Contains(tok, StringComparison.OrdinalIgnoreCase));
+            });
+        }
         return null;
     }
 
@@ -3235,6 +3571,12 @@ public sealed class NaraAssistantService
                     Provider = activeBadgeProvider,
                     Model = activeBadgeModel
                 };
+            }
+            else if ((string.Equals(fastHit.Intent, "refrytControl", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(fastHit.Intent, "refrytGetState", StringComparison.OrdinalIgnoreCase)) &&
+                     _refryt is not null)
+            {
+                fastHit = await ExecuteRefrytFastPathAsync(fastHit, isEn, ct);
             }
             else if (string.Equals(fastHit.Intent, "reloadExtension", StringComparison.OrdinalIgnoreCase) &&
                      _bridgeReloadExtension is not null)
@@ -4438,6 +4780,7 @@ public sealed class NaraAssistantService
             - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
             - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
             - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute" — UNIVERSAL PLAY 4-LAYER: (1) visible <video>/player iframe, never hidden/tiny <audio> -> (2) prominent Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon overlay >=32px in center/hero viewport -> (4) Vision fallback; UNIVERSAL FULLSCREEN: ALWAYS use playerControl("fullscreen") — exact button -> F key -> OS double-click at player center, NEVER clickOnScreen!)
+            - refrytControl (target: "play_pause"|"play"|"pause"|"next"|"prev"|"shuffle"|"repeat"|"vol_up"|"vol_down"|"set_volume"|"mute"|"unmute"|"seek"|"launch"|"close"|"play_track", secondaryTarget: optional song query, numberValue: optional volume 0..100 or seek sec) and refrytGetState (inspect live Refryt state, nowPlaying, Queue, Liked, Recent) — PRIMARY MUSIC APP RULE: Refryt (`refryt.exe`) is the user's PRIMARY music app! Commands like "open my music app", "buka aplikasi musik gue", "buka music app", "play song not in helium", "puter lagu di luar browser/youtube", "putar lagu di refryt", or "lagu apa yang lagi diputer di refryt" MUST route strictly to refrytControl / refrytGetState, NEVER to Helium/Chrome/YouTube!
             - switchTab (target: tab keyword or "next"/"prev", numberValue: optional 1-based unpinned tab index; skips pinned tabs unless explicitly named; NEVER ask for a URL!)
             - pressKey (target: keyboard key or '+'-separated hotkey combo e.g. "ALT+F4", "CTRL+W", "CTRL+SHIFT+T", "F11", "ESC"; ALWAYS use pressKey for explicit keyboard/hotkey commands like "do alt f4", "alt f4", "press ctrl w" — NEVER map hotkeys to closeApp with an empty target!)
             - windowAction (target: "minimize"|"maximize"|"restore"|"focus"|"close", secondaryTarget: optional app/window name)

@@ -62,7 +62,9 @@ public sealed class AppsModulesTests
             }
             """);
 
-            using var svc = new RefrytService(tempDir);
+            using var svc = new RefrytService(
+                configDir: tempDir,
+                processProvider: new StoppedRefrytProcessProvider());
             var snap = svc.GetSnapshot();
 
             Assert.True(snap.Installed);
@@ -471,5 +473,14 @@ public sealed class AppsModulesTests
             _inbound.Writer.TryWrite(reply);
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class StoppedRefrytProcessProvider : IRefrytProcessProvider
+    {
+        public IReadOnlyList<int> GetRefrytProcessIds() => Array.Empty<int>();
+        public IntPtr GetRefrytMainWindowHandle() => IntPtr.Zero;
+        public string? FindExecutablePath() => null;
+        public Task<(bool Ok, string Message)> LaunchAsync(string executablePath, CancellationToken ct = default) => Task.FromResult((false, "stub"));
+        public Task<(bool Ok, string Message)> CloseAllAsync(CancellationToken ct = default) => Task.FromResult((true, "stub"));
     }
 }

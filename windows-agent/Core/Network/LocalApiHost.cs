@@ -27,7 +27,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.23.0";
+    public const string AgentVersion = "0.23.1";
     public const int MaxControlMessageBytes = 64 * 1024;
 
     private readonly DpapiSecretStore _secretStore;
