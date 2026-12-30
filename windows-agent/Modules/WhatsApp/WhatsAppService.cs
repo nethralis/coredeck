@@ -163,12 +163,84 @@ public sealed class WhatsAppService : IDisposable
     public Task<WaPairCodeResult> RequestPairingCodeAsync(string phoneNumber, CancellationToken ct = default) => _transport.RequestPairingCodeAsync(phoneNumber, ct);
     public Task<(bool Ok, string? Error)> LogoutAsync(CancellationToken ct = default) => _transport.LogoutAsync(ct);
 
+    // --- Metadata Sync, Lazy Avatar Cache, Stickers & Offline Export Import ---
+
+    public Task<WaSyncMetadataResult> SyncMetadataAsync(CancellationToken ct = default)
+        => _transport.SyncMetadataAsync(ct);
+
+    public Task<WaAvatarResult> GetAvatarAsync(string jid, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(jid))
+        {
+            return Task.FromResult(new WaAvatarResult(false, Array.Empty<byte>(), "image/jpeg", "jid_required", 400));
+        }
+        return _transport.GetAvatarAsync(jid.Trim(), ct);
+    }
+
+    public Task<WaStickersListResult> ListStickersAsync(CancellationToken ct = default)
+        => _transport.ListStickersAsync(ct);
+
+    public Task<WaMediaDownloadResult> GetStickerFileAsync(string stickerId, CancellationToken ct = default)
+        => _transport.GetStickerFileAsync(stickerId, ct);
+
+    public Task<WaStickerFavoriteResult> SetStickerFavoriteAsync(string stickerId, bool favorite, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(stickerId))
+        {
+            return Task.FromResult(new WaStickerFavoriteResult(false, null, "sticker_id_required"));
+        }
+        return _transport.SetStickerFavoriteAsync(stickerId.Trim(), favorite, ct);
+    }
+
+    public async Task<WaSendResult> SendStickerAsync(
+        string chatJid,
+        string? stickerId,
+        byte[]? data,
+        string? mimeType = "image/webp",
+        bool animated = false,
+        string? replyToId = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(chatJid) || (string.IsNullOrWhiteSpace(stickerId) && (data is null || data.Length == 0)))
+        {
+            return new WaSendResult(false, null, 0, "sticker_id_or_data_required", 400);
+        }
+        if (!_rateLimiter.TryConsume(1, out var retrySec))
+        {
+            return new WaSendResult(false, null, 0, $"rate_limited: retry after {retrySec:0}s (max 15 sends/min)", 429);
+        }
+        return await _transport.SendStickerAsync(chatJid, stickerId, data, mimeType, animated, replyToId, ct);
+    }
+
+    public async Task<WaImportExportResult> ImportExportAsync(
+        string fileName,
+        byte[] data,
+        string? chatName = null,
+        string? jid = null,
+        CancellationToken ct = default)
+    {
+        if (data is null || data.Length == 0)
+        {
+            return new WaImportExportResult(false, 0, 0, string.Empty, string.Empty, "empty_export_file", 400);
+        }
+        if (data.Length > MaxPcAttachBytes)
+        {
+            return new WaImportExportResult(false, 0, 0, string.Empty, string.Empty, "export_file_too_large", 413);
+        }
+        return await _transport.ImportExportAsync(string.IsNullOrWhiteSpace(fileName) ? "chat.txt" : fileName, data, chatName, jid, ct);
+    }
+
     // --- Chats, Search, Messages ---
 
     public async Task<IReadOnlyList<WaChatDto>> ListChatsAsync(string filter = "all", int limit = 50, int offset = 0, CancellationToken ct = default)
     {
         var chats = await _transport.ListChatsAsync(filter, limit, offset, ct);
-        return chats.Select(c => c with { ExcludeFromNara = IsExcludedFromNara(c.Jid, c.ExcludeFromNara) }).ToList();
+        return chats
+            .Select(c => c with { ExcludeFromNara = IsExcludedFromNara(c.Jid, c.ExcludeFromNara) })
+            .OrderByDescending(c => c.Pinned)
+            .ThenByDescending(c => c.PinnedAt)
+            .ThenByDescending(c => c.LastMessageTs)
+            .ToList();
     }
 
     public async Task<WaSearchResultDto> SearchAsync(string query, int limit = 30, CancellationToken ct = default)
@@ -180,6 +252,9 @@ public sealed class WhatsAppService : IDisposable
 
     public Task<IReadOnlyList<WaMessageDto>> GetMessagesAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default)
         => _transport.GetMessagesAsync(chatJid, beforeTs, limit, ct);
+
+    public Task<WaMessagesPageDto> GetMessagesWithPinnedAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default)
+        => _transport.GetMessagesWithPinnedAsync(chatJid, beforeTs, limit, ct);
 
     public Task<(bool Ok, string? Error)> RequestBackfillAsync(string chatJid, CancellationToken ct = default)
         => _transport.RequestBackfillAsync(chatJid, ct);

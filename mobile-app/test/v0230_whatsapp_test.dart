@@ -209,6 +209,45 @@ class FakeWhatsAppApi implements WhatsAppApi {
   @override
   Future<({bool ok, String text, String? error})> transcribeVoiceNote(String messageId, String chatJid) async =>
       (ok: true, text: 'Halo ini transkrip voice note', error: null);
+
+  @override
+  WaPinnedMessage? lastPinnedMessage(String chatJid) => null;
+
+  @override
+  Future<WaSyncMetadataResult> syncMetadata() async =>
+      const WaSyncMetadataResult(ok: true, updatedContacts: 2, updatedGroups: 1, updatedPinned: 1);
+
+  @override
+  Future<Uint8List?> getAvatar(String jid) async => null;
+
+  @override
+  Future<WaStickersResult> listStickers() async => const WaStickersResult(ok: true);
+
+  @override
+  Future<Uint8List?> downloadStickerFile(String stickerId) async => null;
+
+  @override
+  Future<bool> setStickerFavorite(String stickerId, bool favorite) async => true;
+
+  @override
+  Future<({bool ok, String? messageId, int timestamp, String? error})> sendSticker(
+    String chatJid, {
+    String? stickerId,
+    Uint8List? bytes,
+    String mimeType = 'image/webp',
+    bool animated = false,
+    String? replyToId,
+  }) async =>
+      (ok: true, messageId: 'stk-1', timestamp: 1700000600, error: null);
+
+  @override
+  Future<WaImportExportResult> importChatExport({
+    required String fileName,
+    required Uint8List bytes,
+    String? chatName,
+    String? jid,
+  }) async =>
+      const WaImportExportResult(ok: true, importedCount: 0, skippedDuplicates: 0);
 }
 
 void main() {

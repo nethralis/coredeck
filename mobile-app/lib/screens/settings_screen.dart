@@ -54,8 +54,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen>
     with SingleTickerProviderStateMixin {
-  static const String _appVersion = '0.23.0';
-  static const String _appBuildLabel = 'v0.23.0 (build 48)';
+  static const String _appVersion = '0.23.1';
+  static const String _appBuildLabel = 'v0.23.1 (build 49)';
   static const String _githubLatestReleaseUrl =
       'https://api.github.com/repos/nethralis/coredeck/releases/latest';
   bool _exportingDebugLogs = false;

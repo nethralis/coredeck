@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
@@ -9,6 +10,7 @@ enum WaChatFilter { all, unread, groups, pinned, archived }
 
 class WhatsAppController extends ChangeNotifier {
   static const int maxForwardTargets = 5;
+  static const int _maxAvatarCacheEntries = 120;
 
   final WhatsAppApi api;
   final ConnectionManager? connectionManager;
@@ -17,6 +19,11 @@ class WhatsAppController extends ChangeNotifier {
   bool _loadingStatus = false;
   bool _loadingChats = false;
   bool _loadingMessages = false;
+  bool _loadingOlder = false;
+  bool _noMoreHistory = false;
+  bool _backfillRequested = false;
+  bool _syncingMetadata = false;
+  bool _importingChat = false;
   String? _error;
 
   String? _pendingQr;
@@ -25,15 +32,32 @@ class WhatsAppController extends ChangeNotifier {
 
   WaChatFilter _filter = WaChatFilter.all;
   List<WaChat> _chats = const [];
+  int _unreadChatsCount = 0;
   String _searchQuery = '';
   WaSearchResult? _searchResult;
   bool _searching = false;
 
   String? _activeChatJid;
   List<WaMessage> _messages = const [];
+  WaPinnedMessage? _activePinnedMessage;
   final Map<String, String> _typingStatusByChat = {};
+  final Map<String, bool> _onlineByChat = {};
   final Map<String, String> _transcriptByMsgId = {};
   final Map<String, Uint8List> _mediaCache = {};
+
+  // Avatar LRU cache + negative cache (404s are remembered so we never spam refetch)
+  final LinkedHashMap<String, Uint8List> _avatarCache = LinkedHashMap();
+  final Set<String> _avatarMissing = {};
+  final Set<String> _avatarLoading = {};
+
+  // Sticker library cache
+  List<WaStickerItem> _recentStickers = const [];
+  List<WaStickerItem> _favoriteStickers = const [];
+  bool _loadingStickers = false;
+  final Map<String, Uint8List> _stickerBytesCache = {};
+  final Set<String> _stickerMissing = {};
+  final Set<String> _stickerLoading = {};
+  final Set<String> _favoriteStickerIds = {};
 
   WaMessage? _replyingTo;
   WaMessage? _editingMessage;
@@ -53,21 +77,30 @@ class WhatsAppController extends ChangeNotifier {
   bool get loadingStatus => _loadingStatus;
   bool get loadingChats => _loadingChats;
   bool get loadingMessages => _loadingMessages;
+  bool get loadingOlder => _loadingOlder;
+  bool get noMoreHistory => _noMoreHistory;
+  bool get syncingMetadata => _syncingMetadata;
+  bool get importingChat => _importingChat;
   String? get error => _error;
   String? get pendingQr => _pendingQr ?? _status.pendingQr;
   String? get pairingCode => _pairingCode;
   bool get disclaimerAccepted => _disclaimerAccepted;
   WaChatFilter get filter => _filter;
   List<WaChat> get chats => _chats;
+  int get unreadChatsCount => _unreadChatsCount;
   String get searchQuery => _searchQuery;
   WaSearchResult? get searchResult => _searchResult;
   bool get searching => _searching;
   String? get activeChatJid => _activeChatJid;
   List<WaMessage> get messages => _messages;
+  WaPinnedMessage? get activePinnedMessage => _activePinnedMessage;
   WaMessage? get replyingTo => _replyingTo;
   WaMessage? get editingMessage => _editingMessage;
   List<WaSmartReplyDraft> get smartReplies => _smartReplies;
   bool get loadingSmartReplies => _loadingSmartReplies;
+  List<WaStickerItem> get recentStickers => _recentStickers;
+  List<WaStickerItem> get favoriteStickers => _favoriteStickers;
+  bool get loadingStickers => _loadingStickers;
 
   WaChat? chatByJid(String jid) {
     for (final c in _chats) {
@@ -77,8 +110,99 @@ class WhatsAppController extends ChangeNotifier {
   }
 
   String? typingStatusFor(String chatJid) => _typingStatusByChat[chatJid];
+  bool isChatOnline(String chatJid) =>
+      _onlineByChat[chatJid] == true || (chatByJid(chatJid)?.online == true);
   String? transcriptFor(String messageId) => _transcriptByMsgId[messageId];
   Uint8List? cachedMediaFor(String messageId) => _mediaCache[messageId];
+
+  Uint8List? cachedAvatarFor(String jid) {
+    final existing = _avatarCache.remove(jid);
+    if (existing != null) {
+      _avatarCache[jid] = existing;
+    }
+    return existing;
+  }
+
+  bool isAvatarMissing(String jid) => _avatarMissing.contains(jid);
+
+  Future<Uint8List?> fetchAvatarLazy(String jid) async {
+    if (jid.isEmpty) return null;
+    final cached = cachedAvatarFor(jid);
+    if (cached != null) return cached;
+    if (_avatarMissing.contains(jid) || _avatarLoading.contains(jid)) return null;
+
+    _avatarLoading.add(jid);
+    try {
+      final bytes = await api.getAvatar(jid);
+      if (bytes != null && bytes.isNotEmpty) {
+        _avatarMissing.remove(jid);
+        _avatarCache.remove(jid);
+        _avatarCache[jid] = bytes;
+        while (_avatarCache.length > _maxAvatarCacheEntries) {
+          _avatarCache.remove(_avatarCache.keys.first);
+        }
+        notifyListeners();
+        return bytes;
+      } else {
+        _avatarMissing.add(jid);
+        return null;
+      }
+    } catch (_) {
+      _avatarMissing.add(jid);
+      return null;
+    } finally {
+      _avatarLoading.remove(jid);
+    }
+  }
+
+  Uint8List? cachedStickerBytes(String stickerId) => _stickerBytesCache[stickerId];
+
+  Future<Uint8List?> downloadStickerFileLazy(String stickerId) async {
+    if (stickerId.isEmpty) return null;
+    if (_stickerBytesCache.containsKey(stickerId)) return _stickerBytesCache[stickerId];
+    if (_stickerMissing.contains(stickerId) || _stickerLoading.contains(stickerId)) return null;
+
+    _stickerLoading.add(stickerId);
+    try {
+      final bytes = await api.downloadStickerFile(stickerId);
+      if (bytes != null && bytes.isNotEmpty) {
+        _stickerBytesCache[stickerId] = bytes;
+        notifyListeners();
+        return bytes;
+      }
+      _stickerMissing.add(stickerId);
+      return null;
+    } catch (_) {
+      _stickerMissing.add(stickerId);
+      return null;
+    } finally {
+      _stickerLoading.remove(stickerId);
+    }
+  }
+
+  bool isStickerFavorite(String stickerId) => _favoriteStickerIds.contains(stickerId);
+
+  static List<WaChat> _sortChatsPinnedFirst(List<WaChat> list) {
+    final sorted = List<WaChat>.from(list);
+    sorted.sort((a, b) {
+      if (a.pinned != b.pinned) {
+        return a.pinned ? -1 : 1;
+      }
+      if (a.pinned && b.pinned && a.pinnedAt != b.pinnedAt) {
+        return b.pinnedAt.compareTo(a.pinnedAt);
+      }
+      return b.lastMessageTs.compareTo(a.lastMessageTs);
+    });
+    return sorted;
+  }
+
+  void _syncUnreadCountFromChats() {
+    if (_filter == WaChatFilter.all) {
+      _unreadChatsCount = _chats.where((c) => !c.archived && c.unreadCount > 0).length;
+    } else if (_filter == WaChatFilter.unread) {
+      _unreadChatsCount = _chats.where((c) => !c.archived && c.unreadCount > 0).length;
+    }
+  }
 
   void setDisclaimerAccepted(bool value) {
     if (_disclaimerAccepted == value) return;
@@ -164,10 +288,14 @@ class WhatsAppController extends ChangeNotifier {
     await api.logout();
     _status = const WaStatus(running: true, connected: false, paired: false);
     _chats = const [];
+    _unreadChatsCount = 0;
     _messages = const [];
     _activeChatJid = null;
+    _activePinnedMessage = null;
     _pendingQr = null;
     _pairingCode = null;
+    _avatarCache.clear();
+    _avatarMissing.clear();
     notifyListeners();
   }
 
@@ -182,11 +310,54 @@ class WhatsAppController extends ChangeNotifier {
     _loadingChats = true;
     notifyListeners();
     try {
-      _chats = await api.listChats(filter: _filter.name, limit: 80);
+      final fetched = await api.listChats(filter: _filter.name, limit: 80);
+      _chats = _sortChatsPinnedFirst(fetched);
+      _syncUnreadCountFromChats();
     } catch (e) {
       _error = e.toString();
     } finally {
       _loadingChats = false;
+      notifyListeners();
+    }
+  }
+
+  Future<WaSyncMetadataResult> syncMetadata() async {
+    _syncingMetadata = true;
+    notifyListeners();
+    try {
+      final res = await api.syncMetadata();
+      if (res.ok) {
+        _avatarMissing.clear();
+        await loadChats();
+      }
+      return res;
+    } finally {
+      _syncingMetadata = false;
+      notifyListeners();
+    }
+  }
+
+  Future<WaImportExportResult> importChatExport({
+    required String fileName,
+    required Uint8List bytes,
+    String? chatName,
+    String? jid,
+  }) async {
+    _importingChat = true;
+    notifyListeners();
+    try {
+      final res = await api.importChatExport(
+        fileName: fileName,
+        bytes: bytes,
+        chatName: chatName,
+        jid: jid,
+      );
+      if (res.ok) {
+        await loadChats();
+      }
+      return res;
+    } finally {
+      _importingChat = false;
       notifyListeners();
     }
   }
@@ -209,39 +380,83 @@ class WhatsAppController extends ChangeNotifier {
     }
   }
 
+  WaPinnedMessage? _initialPinnedFromChat(String chatJid) {
+    final c = chatByJid(chatJid);
+    if (c != null && c.pinnedMessageText.isNotEmpty) {
+      return WaPinnedMessage(id: c.pinnedMessageId, text: c.pinnedMessageText);
+    }
+    return null;
+  }
+
   Future<void> openChat(String chatJid) async {
     _activeChatJid = chatJid;
     _replyingTo = null;
     _editingMessage = null;
     _smartReplies = const [];
     _loadingMessages = true;
+    _loadingOlder = false;
+    _noMoreHistory = false;
+    _backfillRequested = false;
+    _activePinnedMessage = _initialPinnedFromChat(chatJid);
     notifyListeners();
     try {
       _messages = await api.getMessages(chatJid, limit: 50);
-      // Explicit human-driven read receipt ONLY when user opens the chat
-      await api.markRead(chatJid);
-      _chats = _chats
-          .map((c) => c.jid == chatJid ? c.copyWith(unreadCount: 0) : c)
-          .toList();
+      final apiPinned = api.lastPinnedMessage(chatJid);
+      if (apiPinned != null && apiPinned.text.isNotEmpty) {
+        _activePinnedMessage = apiPinned;
+      }
+      // Isolated human-driven read receipt: failure MUST NEVER block or error out rendering the chat!
+      try {
+        await api.markRead(chatJid);
+        _chats = _chats
+            .map((c) => c.jid == chatJid ? c.copyWith(unreadCount: 0) : c)
+            .toList();
+        _syncUnreadCountFromChats();
+      } catch (_) {
+        // Intentionally ignored so read-receipt errors never break message rendering.
+      }
     } finally {
       _loadingMessages = false;
       notifyListeners();
     }
   }
 
-  Future<void> loadOlderMessages() async {
+  Future<({int addedCount, bool backfillSent, bool noMoreHistory})> loadOlderMessages() async {
     final jid = _activeChatJid;
-    if (jid == null || _loadingMessages) return;
-    final oldestTs = _messages.isNotEmpty ? _messages.first.timestamp : 0;
-    final older = await api.getMessages(jid, beforeTs: oldestTs, limit: 40);
-    if (older.isEmpty) {
-      await api.requestBackfill(jid);
-      return;
+    if (jid == null || _loadingMessages || _loadingOlder) {
+      return (addedCount: 0, backfillSent: false, noMoreHistory: _noMoreHistory);
     }
-    final existingIds = _messages.map((m) => m.id).toSet();
-    final merged = [...older.where((m) => !existingIds.contains(m.id)), ..._messages];
-    _messages = merged;
+    _loadingOlder = true;
     notifyListeners();
+    try {
+      final oldestTs = _messages.isNotEmpty ? _messages.first.timestamp : 0;
+      final older = await api.getMessages(jid, beforeTs: oldestTs, limit: 40);
+      final existingIds = _messages.map((m) => m.id).toSet();
+      final freshOlder = older.where((m) => !existingIds.contains(m.id)).toList();
+
+      if (freshOlder.isNotEmpty) {
+        _messages = [...freshOlder, ..._messages];
+        _backfillRequested = false;
+        _noMoreHistory = false;
+        return (addedCount: freshOlder.length, backfillSent: false, noMoreHistory: false);
+      }
+
+      if (!_backfillRequested) {
+        final ok = await api.requestBackfill(jid);
+        _backfillRequested = true;
+        if (ok) {
+          return (addedCount: 0, backfillSent: true, noMoreHistory: false);
+        }
+      }
+
+      _noMoreHistory = true;
+      return (addedCount: 0, backfillSent: false, noMoreHistory: true);
+    } catch (_) {
+      return (addedCount: 0, backfillSent: false, noMoreHistory: _noMoreHistory);
+    } finally {
+      _loadingOlder = false;
+      notifyListeners();
+    }
   }
 
   Future<({bool ok, String? error})> sendText(String chatJid, String text) async {
@@ -281,6 +496,99 @@ class WhatsAppController extends ChangeNotifier {
       return (ok: true, error: null);
     }
     return (ok: false, error: res.error ?? 'Gagal mengirim pesan');
+  }
+
+  Future<void> loadStickers() async {
+    _loadingStickers = true;
+    notifyListeners();
+    try {
+      final res = await api.listStickers();
+      if (res.ok) {
+        _recentStickers = res.recent;
+        _favoriteStickers = res.favorite;
+        _favoriteStickerIds
+          ..clear()
+          ..addAll(res.favorite.map((s) => s.id))
+          ..addAll(res.recent.where((s) => s.favorite).map((s) => s.id));
+      }
+    } finally {
+      _loadingStickers = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> toggleStickerFavorite(String stickerId, {bool? favorite}) async {
+    if (stickerId.isEmpty) return false;
+    final nextFav = favorite ?? !_favoriteStickerIds.contains(stickerId);
+    final ok = await api.setStickerFavorite(stickerId, nextFav);
+    if (ok) {
+      if (nextFav) {
+        _favoriteStickerIds.add(stickerId);
+      } else {
+        _favoriteStickerIds.remove(stickerId);
+      }
+      _recentStickers = _recentStickers
+          .map((s) => s.id == stickerId ? s.copyWith(favorite: nextFav) : s)
+          .toList();
+      if (nextFav) {
+        if (!_favoriteStickers.any((s) => s.id == stickerId)) {
+          final existing = _recentStickers.where((s) => s.id == stickerId).firstOrNull;
+          _favoriteStickers = [
+            (existing ?? WaStickerItem(id: stickerId, favorite: true)).copyWith(favorite: true),
+            ..._favoriteStickers,
+          ];
+        }
+      } else {
+        _favoriteStickers = _favoriteStickers.where((s) => s.id != stickerId).toList();
+      }
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  Future<({bool ok, String? error})> sendSticker(
+    String chatJid, {
+    String? stickerId,
+    Uint8List? bytes,
+    String mimeType = 'image/webp',
+    bool animated = false,
+  }) async {
+    final quoted = _replyingTo;
+    final res = await api.sendSticker(
+      chatJid,
+      stickerId: stickerId,
+      bytes: bytes,
+      mimeType: mimeType,
+      animated: animated,
+      replyToId: quoted?.id,
+    );
+    if (res.ok) {
+      _replyingTo = null;
+      final msgId = res.messageId ?? 'sticker-${DateTime.now().millisecondsSinceEpoch}';
+      final cachedBytes = bytes ?? (stickerId != null ? _stickerBytesCache[stickerId] : null);
+      if (cachedBytes != null) {
+        _mediaCache[msgId] = cachedBytes;
+      }
+      final newMsg = WaMessage(
+        id: msgId,
+        chatJid: chatJid,
+        fromMe: true,
+        timestamp: res.timestamp > 0 ? res.timestamp : DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        msgType: 'sticker',
+        mediaMime: mimeType,
+        stickerId: stickerId ?? '',
+        quotedId: quoted?.id ?? '',
+        quotedBody: quoted?.body ?? '',
+        quotedSender: quoted?.senderName ?? '',
+        status: 'sent',
+      );
+      if (_activeChatJid == chatJid && !_messages.any((m) => m.id == newMsg.id)) {
+        _messages = [..._messages, newMsg];
+      }
+      notifyListeners();
+      return (ok: true, error: null);
+    }
+    return (ok: false, error: res.error ?? 'Gagal mengirim stiker');
   }
 
   Future<({bool ok, String? error})> sendVoiceNote(
@@ -401,6 +709,16 @@ class WhatsAppController extends ChangeNotifier {
     return ok;
   }
 
+  bool _matchesCurrentFilter(WaChat c) {
+    return switch (_filter) {
+      WaChatFilter.all => !c.archived,
+      WaChatFilter.unread => !c.archived && c.unreadCount > 0,
+      WaChatFilter.groups => !c.archived && c.isGroup,
+      WaChatFilter.pinned => !c.archived && c.pinned,
+      WaChatFilter.archived => c.archived,
+    };
+  }
+
   Future<void> toggleChatFlag(
     WaChat chat, {
     bool? pinned,
@@ -417,17 +735,29 @@ class WhatsAppController extends ChangeNotifier {
       excludeFromNara: excludeFromNara,
       unreadCount: unreadCount,
     );
-    _chats = _chats.map((c) {
-      if (c.jid != chat.jid) return c;
-      return updated ??
-          c.copyWith(
-            pinned: pinned,
-            muted: muted,
-            archived: archived,
-            excludeFromNara: excludeFromNara,
-            unreadCount: unreadCount,
-          );
-    }).toList();
+    final nextChat = updated ??
+        chat.copyWith(
+          pinned: pinned,
+          muted: muted,
+          archived: archived,
+          excludeFromNara: excludeFromNara,
+          unreadCount: unreadCount,
+        );
+
+    final nextList = List<WaChat>.from(_chats);
+    final idx = nextList.indexWhere((c) => c.jid == chat.jid);
+    if (_matchesCurrentFilter(nextChat)) {
+      if (idx >= 0) {
+        nextList[idx] = nextChat;
+      } else {
+        nextList.add(nextChat);
+      }
+    } else if (idx >= 0) {
+      nextList.removeAt(idx);
+    }
+
+    _chats = _sortChatsPinnedFirst(nextList);
+    _syncUnreadCountFromChats();
     notifyListeners();
   }
 
@@ -498,7 +828,9 @@ class WhatsAppController extends ChangeNotifier {
       case 'logged_out':
         _status = const WaStatus(running: true, connected: false, paired: false);
         _chats = const [];
+        _unreadChatsCount = 0;
         _messages = const [];
+        _activePinnedMessage = null;
         notifyListeners();
         break;
       case 'message':
@@ -587,11 +919,36 @@ class WhatsAppController extends ChangeNotifier {
         if (chatJid.isNotEmpty) {
           if (state == 'composing') {
             _typingStatusByChat[chatJid] = 'Mengetik...';
+            _onlineByChat[chatJid] = true;
+          } else if (state == 'available') {
+            _typingStatusByChat.remove(chatJid);
+            _onlineByChat[chatJid] = true;
           } else {
             _typingStatusByChat.remove(chatJid);
+            _onlineByChat[chatJid] = false;
           }
           notifyListeners();
         }
+        break;
+      case 'chat_updated':
+        final chatJid = (data['jid'] ?? data['chatJid'] ?? '').toString();
+        if (chatJid.isNotEmpty && chatJid == _activeChatJid) {
+          final hasPinnedKey =
+              data.containsKey('pinnedMessageText') || data.containsKey('pinnedMessageId');
+          if (hasPinnedKey) {
+            final pmId = (data['pinnedMessageId'] ?? '').toString();
+            final pmText = (data['pinnedMessageText'] ?? '').toString();
+            _activePinnedMessage = pmText.isNotEmpty
+                ? WaPinnedMessage(id: pmId, text: pmText)
+                : null;
+            notifyListeners();
+          }
+        }
+        unawaited(loadChats());
+        break;
+      case 'metadata_synced':
+        _avatarMissing.clear();
+        unawaited(loadChats());
         break;
       case 'history_synced':
         unawaited(loadChats());

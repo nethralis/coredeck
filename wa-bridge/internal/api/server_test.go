@@ -1,12 +1,17 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,15 +23,21 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"coredeck.local/wa-bridge/internal/guard"
+	"coredeck.local/wa-bridge/internal/importer"
 	"coredeck.local/wa-bridge/internal/store"
 	"coredeck.local/wa-bridge/internal/wa"
 )
 
 type fakeBackend struct {
-	st          *store.MessageStore
-	rl          *guard.SendRateLimiter
-	sentCount   int
-	markReadCnt int
+	st           *store.MessageStore
+	rl           *guard.SendRateLimiter
+	avatarCache  *wa.AvatarCache
+	sentCount    int
+	stickerSends int
+	avatarHits   int
+	markReadCnt  int
+	avatars      map[string][]byte
+	stickers     map[string][]byte
 }
 
 func (f *fakeBackend) Store() *store.MessageStore        { return f.st }
@@ -51,6 +62,10 @@ func (f *fakeBackend) SendText(ctx context.Context, chatJID, text, quotedID stri
 func (f *fakeBackend) SendMedia(ctx context.Context, chatJID string, data []byte, mediaType, mimeType, fileName, caption string, ptt bool, durationSec int, quotedID string) (string, int64, error) {
 	f.sentCount++
 	return "media-1", time.Now().Unix(), nil
+}
+func (f *fakeBackend) SendSticker(ctx context.Context, chatJID, stickerID string, data []byte, mimeType string, animated bool, replyToID string) (string, int64, error) {
+	f.stickerSends++
+	return "stk-msg-1", time.Now().Unix(), nil
 }
 func (f *fakeBackend) React(ctx context.Context, msgID, chatJID, emoji string) error {
 	_, err := f.st.SetReaction(msgID, "me", emoji)
@@ -80,7 +95,43 @@ func (f *fakeBackend) DownloadMedia(ctx context.Context, msgID string) ([]byte, 
 	return nil, "", "", errors.New("not_found")
 }
 func (f *fakeBackend) RequestBackfill(ctx context.Context, chatJID string) error { return nil }
-func (f *fakeBackend) Close() error                                              { return nil }
+func (f *fakeBackend) SyncMetadata(ctx context.Context) (wa.SyncMetadataResult, error) {
+	return wa.SyncMetadataResult{OK: true, UpdatedContacts: 3, UpdatedGroups: 2, UpdatedPinned: 1}, nil
+}
+func (f *fakeBackend) GetAvatar(ctx context.Context, jid string) ([]byte, string, error) {
+	if f.avatarCache == nil {
+		if b, ok := f.avatars[jid]; ok {
+			return b, "image/jpeg", nil
+		}
+		return nil, "", wa.ErrAvatarNotFound
+	}
+	b, err := f.avatarCache.Get(ctx, jid, func(ctx context.Context, target string) ([]byte, error) {
+		f.avatarHits++
+		if img, ok := f.avatars[target]; ok {
+			return img, nil
+		}
+		return nil, wa.ErrAvatarNotFound
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return b, "image/jpeg", nil
+}
+func (f *fakeBackend) GetStickerFile(ctx context.Context, stickerID string) ([]byte, string, error) {
+	if b, ok := f.stickers[stickerID]; ok {
+		return b, "image/webp", nil
+	}
+	if st, _ := f.st.GetSticker(stickerID); st != nil && st.FilePath != "" {
+		if b, err := os.ReadFile(st.FilePath); err == nil {
+			return b, st.MimeType, nil
+		}
+	}
+	return nil, "", errors.New("sticker_not_found")
+}
+func (f *fakeBackend) ImportExport(ctx context.Context, fileName string, data []byte, chatName, chatJID string) (importer.ImportResult, error) {
+	return importer.ImportBytes(f.st, fileName, data, chatName, chatJID)
+}
+func (f *fakeBackend) Close() error { return nil }
 
 func TestTokenAuthAndRateLimitAndForwardAndEditWindow(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "wa-messages.db"))
@@ -181,6 +232,7 @@ func TestTokenAuthAndRateLimitAndForwardAndEditWindow(t *testing.T) {
 	writeRoutes := []string{
 		"/chats/628111@s.whatsapp.net/send",
 		"/chats/628111@s.whatsapp.net/send-media",
+		"/chats/628111@s.whatsapp.net/send-sticker",
 		"/chats/628111@s.whatsapp.net/flags",
 		"/chats/628111@s.whatsapp.net/read",
 		"/chats/628111@s.whatsapp.net/typing",
@@ -190,6 +242,9 @@ func TestTokenAuthAndRateLimitAndForwardAndEditWindow(t *testing.T) {
 		"/messages/fresh-msg/forward",
 		"/messages/fresh-msg/react",
 		"/messages/fresh-msg/star",
+		"/api/wa/sync-metadata",
+		"/api/wa/stickers/favorite",
+		"/api/wa/import-export",
 	}
 	for _, route := range writeRoutes {
 		r = doReq("GET", route, nil)
@@ -197,6 +252,204 @@ func TestTokenAuthAndRateLimitAndForwardAndEditWindow(t *testing.T) {
 			t.Fatalf("GET %s expected 405 Method Not Allowed, got %d", route, r.StatusCode)
 		}
 		r.Body.Close()
+	}
+}
+
+func TestV0231Endpoints_SyncMetadataAvatarStickersImportAndPinnedMessage(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "wa-messages.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now()
+	fb := &fakeBackend{
+		st:          st,
+		rl:          guard.NewSendRateLimiter(func() time.Time { return now }),
+		avatarCache: wa.NewAvatarCache(filepath.Join(tmp, "avatars"), 24*time.Hour, 30*time.Minute, func() time.Time { return now }),
+		avatars: map[string][]byte{
+			"628111@s.whatsapp.net": {0xFF, 0xD8, 0xFF, 0xE0},
+		},
+		stickers: map[string][]byte{},
+	}
+	srv := NewServer(fb, "tok-v0231")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	doReq := func(method, path string, body any) *http.Response {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, &buf)
+		req.Header.Set("Authorization", "Bearer tok-v0231")
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request %s %s failed: %v", method, path, err)
+		}
+		return r
+	}
+
+	// 1. POST /api/wa/sync-metadata
+	r := doReq("POST", "/api/wa/sync-metadata", map[string]any{})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("sync-metadata expected 200, got %d", r.StatusCode)
+	}
+	var syncResp wa.SyncMetadataResult
+	_ = json.NewDecoder(r.Body).Decode(&syncResp)
+	r.Body.Close()
+	if !syncResp.OK || syncResp.UpdatedContacts != 3 || syncResp.UpdatedGroups != 2 || syncResp.UpdatedPinned != 1 {
+		t.Fatalf("unexpected sync-metadata resp: %+v", syncResp)
+	}
+
+	// 2. GET /api/wa/avatar (hit 200 image/jpeg + negative-cached 404 without upstream spam)
+	r = doReq("GET", "/api/wa/avatar?jid=628111@s.whatsapp.net", nil)
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("expected 200 image/jpeg avatar, got %d %q", r.StatusCode, r.Header.Get("Content-Type"))
+	}
+	r.Body.Close()
+
+	beforeMissHits := fb.avatarHits
+	for i := 0; i < 4; i++ {
+		r = doReq("GET", "/api/wa/avatar?jid=missing@s.whatsapp.net", nil)
+		if r.StatusCode != http.StatusNotFound {
+			t.Fatalf("missing avatar attempt %d expected 404, got %d", i, r.StatusCode)
+		}
+		r.Body.Close()
+	}
+	if fb.avatarHits-beforeMissHits != 1 {
+		t.Fatalf("expected negative cache to block repeated upstream avatar hits, got %d hits", fb.avatarHits-beforeMissHits)
+	}
+
+	// 3. Stickers: list, favorite toggle, file fetch, send-sticker with rate-limiter
+	stkFile := filepath.Join(tmp, "sample.webp")
+	webpBytes := []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00test")
+	_ = os.WriteFile(stkFile, webpBytes, 0o600)
+	stk, _ := st.UpsertSticker(store.Sticker{SHA256: "hash-webp-1", MimeType: "image/webp", FilePath: stkFile, LastUsedTS: 100})
+
+	r = doReq("POST", "/api/wa/stickers/favorite", map[string]any{"id": stk.ID, "favorite": true})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("sticker favorite expected 200, got %d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = doReq("GET", "/api/wa/stickers", nil)
+	var stkList struct {
+		OK       bool            `json:"ok"`
+		Recent   []store.Sticker `json:"recent"`
+		Favorite []store.Sticker `json:"favorite"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&stkList)
+	r.Body.Close()
+	if !stkList.OK || len(stkList.Recent) != 1 || len(stkList.Favorite) != 1 {
+		t.Fatalf("unexpected stickers list: %+v", stkList)
+	}
+
+	r = doReq("GET", "/api/wa/stickers/"+stk.ID+"/file", nil)
+	bodyBytes, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK || r.Header.Get("Content-Type") != "image/webp" || !bytes.Equal(bodyBytes, webpBytes) {
+		t.Fatalf("unexpected sticker file response: status=%d ct=%q len=%d", r.StatusCode, r.Header.Get("Content-Type"), len(bodyBytes))
+	}
+
+	// SendSticker respects burst <= 5 anti-ban rate limiter (6th -> 429)
+	for i := 0; i < guard.MaxSendBurst; i++ {
+		r = doReq("POST", "/api/wa/chats/628111@s.whatsapp.net/send-sticker", map[string]any{"stickerId": stk.ID})
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("send-sticker %d expected 200, got %d", i+1, r.StatusCode)
+		}
+		r.Body.Close()
+	}
+	r = doReq("POST", "/api/wa/chats/628111@s.whatsapp.net/send-sticker", map[string]any{"stickerId": stk.ID})
+	if r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("6th send-sticker expected 429 rate_limited, got %d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 4. POST /api/wa/import-export (JSON .txt + Multipart .zip idempotency)
+	exportTxt := "30/12/25, 09.00 - Dika: Pagi bro!\n30/12/25, 09.01 - Me: Pagi juga!\n"
+	r = doReq("POST", "/api/wa/import-export", map[string]any{
+		"fileName":   "WhatsApp Chat with Dika.txt",
+		"dataBase64": base64.StdEncoding.EncodeToString([]byte(exportTxt)),
+	})
+	var imp1 importer.ImportResult
+	_ = json.NewDecoder(r.Body).Decode(&imp1)
+	r.Body.Close()
+	if !imp1.OK || imp1.ImportedCount != 2 || imp1.SkippedDuplicates != 0 {
+		t.Fatalf("unexpected json import resp: %+v", imp1)
+	}
+
+	// Multipart .zip re-import skips duplicates
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	zf, _ := zw.Create("_chat.txt")
+	_, _ = zf.Write([]byte(exportTxt))
+	_ = zw.Close()
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "WhatsApp Chat with Dika.zip")
+	_, _ = fw.Write(zipBuf.Bytes())
+	_ = mw.Close()
+
+	mpReq, _ := http.NewRequest("POST", ts.URL+"/api/wa/import-export", &mpBuf)
+	mpReq.Header.Set("Authorization", "Bearer tok-v0231")
+	mpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	mpResp, err := http.DefaultClient.Do(mpReq)
+	if err != nil || mpResp.StatusCode != http.StatusOK {
+		t.Fatalf("multipart zip import failed: status=%v err=%v", mpResp.StatusCode, err)
+	}
+	var imp2 importer.ImportResult
+	_ = json.NewDecoder(mpResp.Body).Decode(&imp2)
+	mpResp.Body.Close()
+	if !imp2.OK || imp2.ImportedCount != 0 || imp2.SkippedDuplicates != 2 {
+		t.Fatalf("expected 0 imported and 2 skipped duplicates on re-import, got %+v", imp2)
+	}
+
+	// 5. GET /api/wa/chats/{jid}/messages returns pinnedMessage + alias merged messages + stickerId
+	_ = st.UpsertChat(store.Chat{JID: "628222@s.whatsapp.net", LID: "777@lid", DisplayName: "Maya"})
+	_ = st.UpsertMessage(store.Message{ID: "pm1", ChatJID: "628222@s.whatsapp.net", Timestamp: 100, Body: "Alamat kantor baru di SCBD"})
+	_ = st.UpsertMessage(store.Message{ID: "pm2", ChatJID: "777@lid", Timestamp: 200, Body: "Oke noted"})
+	_ = st.UpsertMessage(store.Message{ID: "stk-wa-msg-99", ChatJID: "628222@s.whatsapp.net", Timestamp: 250, MsgType: "sticker", MediaMime: "image/webp", MediaLocalPath: stkFile, StickerID: stk.ID})
+	_ = st.SetPinnedMessage("628222@s.whatsapp.net", "pm1", "Alamat kantor baru di SCBD")
+
+	r = doReq("GET", "/api/wa/chats/628222@s.whatsapp.net/messages", nil)
+	var msgResp struct {
+		OK            bool                 `json:"ok"`
+		Messages      []store.Message      `json:"messages"`
+		PinnedMessage *store.PinnedMessage `json:"pinnedMessage"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&msgResp)
+	r.Body.Close()
+	if !msgResp.OK || len(msgResp.Messages) != 3 || msgResp.PinnedMessage == nil || msgResp.PinnedMessage.ID != "pm1" {
+		t.Fatalf("expected 3 merged messages + pinnedMessage pm1, got %+v", msgResp)
+	}
+	if msgResp.Messages[2].ID != "stk-wa-msg-99" || msgResp.Messages[2].StickerID != stk.ID {
+		t.Fatalf("expected sticker message to expose stickerId=%q, got %+v", stk.ID, msgResp.Messages[2])
+	}
+
+	// 6. Tap-to-favorite using WhatsApp message ID (fallback path) MUST succeed with 200!
+	r = doReq("POST", "/api/wa/stickers/favorite", map[string]any{"id": "stk-wa-msg-99", "favorite": false})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("sticker favorite by wa message ID expected 200, got %d", r.StatusCode)
+	}
+	var favByMsgResp struct {
+		OK      bool          `json:"ok"`
+		Sticker store.Sticker `json:"sticker"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&favByMsgResp)
+	r.Body.Close()
+	if !favByMsgResp.OK || favByMsgResp.Sticker.ID != stk.ID || favByMsgResp.Sticker.Favorite {
+		t.Fatalf("expected canonical sticker %q updated via msgID, got %+v", stk.ID, favByMsgResp)
+	}
+
+	// GET /api/wa/stickers/{msgId}/file also resolves message ID cleanly
+	r = doReq("GET", "/api/wa/stickers/stk-wa-msg-99/file", nil)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("sticker file by wa message ID expected 200, got %d", r.StatusCode)
 	}
 }
 

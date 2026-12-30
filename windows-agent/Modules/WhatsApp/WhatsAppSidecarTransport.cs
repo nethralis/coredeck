@@ -367,6 +367,158 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
         return ParseOkError(code, body);
     }
 
+    public async Task<WaSyncMetadataResult> SyncMetadataAsync(CancellationToken ct = default)
+    {
+        var (code, body) = await SendJsonRawAsync(HttpMethod.Post, "/api/wa/sync-metadata", new { }, ct);
+        return ParseOrFallback(body, code, root => new WaSyncMetadataResult(
+            Ok: code is >= 200 and < 300 && (!root.TryGetProperty("ok", out var ok) || ok.GetBoolean()),
+            UpdatedContacts: root.TryGetProperty("updatedContacts", out var uc) && uc.TryGetInt32(out var c) ? c : 0,
+            UpdatedGroups: root.TryGetProperty("updatedGroups", out var ug) && ug.TryGetInt32(out var g) ? g : 0,
+            UpdatedPinned: root.TryGetProperty("updatedPinned", out var up) && up.TryGetInt32(out var p) ? p : 0,
+            Error: root.TryGetProperty("error", out var err) ? err.GetString() : null),
+            err => new WaSyncMetadataResult(false, 0, 0, 0, err));
+    }
+
+    public async Task<WaAvatarResult> GetAvatarAsync(string jid, CancellationToken ct = default)
+    {
+        if (!await EnsureStartedAsync(ct))
+        {
+            return new WaAvatarResult(false, Array.Empty<byte>(), "image/jpeg", _lastError ?? "sidecar_unavailable", 503);
+        }
+        var q = $"/api/wa/avatar?jid={Uri.EscapeDataString(jid ?? string.Empty)}";
+        using var req = BuildRequest(HttpMethod.Get, q);
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new WaAvatarResult(false, Array.Empty<byte>(), "image/jpeg", "avatar_not_found", (int)resp.StatusCode);
+        }
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+        var ctHeader = resp.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+        return new WaAvatarResult(bytes.Length > 0, bytes, ctHeader, bytes.Length > 0 ? null : "avatar_not_found", bytes.Length > 0 ? 200 : 404);
+    }
+
+    public async Task<WaStickersListResult> ListStickersAsync(CancellationToken ct = default)
+    {
+        var (code, body) = await SendJsonRawAsync(HttpMethod.Get, "/api/wa/stickers", null, ct);
+        if (code < 200 || code >= 300)
+        {
+            return new WaStickersListResult(false, Array.Empty<WaStickerDto>(), Array.Empty<WaStickerDto>(), body);
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var r = doc.RootElement;
+            var recent = r.TryGetProperty("recent", out var rArr)
+                ? JsonSerializer.Deserialize<List<WaStickerDto>>(rArr.GetRawText(), JsonOpts) ?? new List<WaStickerDto>()
+                : new List<WaStickerDto>();
+            var fav = r.TryGetProperty("favorite", out var fArr)
+                ? JsonSerializer.Deserialize<List<WaStickerDto>>(fArr.GetRawText(), JsonOpts) ?? new List<WaStickerDto>()
+                : new List<WaStickerDto>();
+            return new WaStickersListResult(true, recent, fav, null);
+        }
+        catch (Exception ex)
+        {
+            return new WaStickersListResult(false, Array.Empty<WaStickerDto>(), Array.Empty<WaStickerDto>(), ex.Message);
+        }
+    }
+
+    public async Task<WaMediaDownloadResult> GetStickerFileAsync(string stickerId, CancellationToken ct = default)
+    {
+        if (!await EnsureStartedAsync(ct))
+        {
+            return new WaMediaDownloadResult(false, Array.Empty<byte>(), "image/webp", "", _lastError ?? "sidecar_unavailable");
+        }
+        var q = $"/api/wa/stickers/{Uri.EscapeDataString(stickerId)}/file";
+        using var req = BuildRequest(HttpMethod.Get, q);
+        using var resp = await _http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            return new WaMediaDownloadResult(false, Array.Empty<byte>(), "image/webp", "", "sticker_not_found");
+        }
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+        var ctHeader = resp.Content.Headers.ContentType?.MediaType ?? "image/webp";
+        return new WaMediaDownloadResult(true, bytes, ctHeader, $"{stickerId}.webp", null);
+    }
+
+    public async Task<WaStickerFavoriteResult> SetStickerFavoriteAsync(string stickerId, bool favorite, CancellationToken ct = default)
+    {
+        var (code, body) = await SendJsonRawAsync(
+            HttpMethod.Post,
+            "/api/wa/stickers/favorite",
+            new { id = stickerId, favorite },
+            ct);
+        return ParseOrFallback(body, code, root =>
+        {
+            var ok = code is >= 200 and < 300 && (!root.TryGetProperty("ok", out var o) || o.GetBoolean());
+            WaStickerDto? stk = null;
+            if (root.TryGetProperty("sticker", out var s) && s.ValueKind == JsonValueKind.Object)
+            {
+                stk = JsonSerializer.Deserialize<WaStickerDto>(s.GetRawText(), JsonOpts);
+            }
+            var err = root.TryGetProperty("error", out var e) ? e.GetString() : null;
+            return new WaStickerFavoriteResult(ok, stk, err);
+        }, err => new WaStickerFavoriteResult(false, null, err));
+    }
+
+    public async Task<WaSendResult> SendStickerAsync(
+        string chatJid,
+        string? stickerId,
+        byte[]? data,
+        string? mimeType,
+        bool animated,
+        string? replyToId = null,
+        CancellationToken ct = default)
+    {
+        var (code, body) = await SendJsonRawAsync(
+            HttpMethod.Post,
+            $"/api/wa/chats/{Uri.EscapeDataString(chatJid)}/send-sticker",
+            new
+            {
+                stickerId,
+                dataBase64 = data is { Length: > 0 } ? Convert.ToBase64String(data) : null,
+                mimeType = string.IsNullOrWhiteSpace(mimeType) ? "image/webp" : mimeType,
+                animated,
+                replyToId
+            },
+            ct);
+        return ParseOrFallback(body, code, root => new WaSendResult(
+            Ok: code is >= 200 and < 300 && (!root.TryGetProperty("ok", out var ok) || ok.GetBoolean()),
+            MessageId: root.TryGetProperty("messageId", out var id) ? id.GetString() : null,
+            Timestamp: root.TryGetProperty("timestamp", out var ts) && ts.TryGetInt64(out var t) ? t : 0,
+            Error: root.TryGetProperty("error", out var err) ? err.GetString() : null,
+            StatusCode: code),
+            err => new WaSendResult(false, null, 0, err, code));
+    }
+
+    public async Task<WaImportExportResult> ImportExportAsync(
+        string fileName,
+        byte[] data,
+        string? chatName = null,
+        string? jid = null,
+        CancellationToken ct = default)
+    {
+        var (code, body) = await SendJsonRawAsync(
+            HttpMethod.Post,
+            "/api/wa/import-export",
+            new
+            {
+                fileName,
+                dataBase64 = Convert.ToBase64String(data),
+                chatName,
+                jid
+            },
+            ct);
+        return ParseOrFallback(body, code, root => new WaImportExportResult(
+            Ok: code is >= 200 and < 300 && (!root.TryGetProperty("ok", out var ok) || ok.GetBoolean()),
+            ImportedCount: root.TryGetProperty("importedCount", out var ic) && ic.TryGetInt32(out var n) ? n : 0,
+            SkippedDuplicates: root.TryGetProperty("skippedDuplicates", out var sd) && sd.TryGetInt32(out var s) ? s : 0,
+            ChatJid: root.TryGetProperty("chatJid", out var cj) ? cj.GetString() ?? string.Empty : string.Empty,
+            DisplayName: root.TryGetProperty("displayName", out var dn) ? dn.GetString() ?? string.Empty : string.Empty,
+            Error: root.TryGetProperty("error", out var err) ? err.GetString() : null,
+            StatusCode: code),
+            err => new WaImportExportResult(false, 0, 0, string.Empty, string.Empty, err, code));
+    }
+
     public async Task<IReadOnlyList<WaChatDto>> ListChatsAsync(string filter = "all", int limit = 50, int offset = 0, CancellationToken ct = default)
     {
         var q = $"/chats?filter={Uri.EscapeDataString(filter)}&limit={limit}&offset={offset}";
@@ -405,19 +557,30 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
 
     public async Task<IReadOnlyList<WaMessageDto>> GetMessagesAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default)
     {
-        var q = $"/chats/{Uri.EscapeDataString(chatJid)}/messages?before={beforeTs}&limit={limit}";
+        var page = await GetMessagesWithPinnedAsync(chatJid, beforeTs, limit, ct);
+        return page.Messages;
+    }
+
+    public async Task<WaMessagesPageDto> GetMessagesWithPinnedAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default)
+    {
+        var q = $"/api/wa/chats/{Uri.EscapeDataString(chatJid)}/messages?before={beforeTs}&limit={limit}";
         var (code, body) = await SendJsonRawAsync(HttpMethod.Get, q, null, ct);
-        if (code < 200 || code >= 300) return Array.Empty<WaMessageDto>();
+        if (code < 200 || code >= 300) return new WaMessagesPageDto(Array.Empty<WaMessageDto>(), null);
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("messages", out var arr))
+            var messages = doc.RootElement.TryGetProperty("messages", out var arr)
+                ? JsonSerializer.Deserialize<List<WaMessageDto>>(arr.GetRawText(), JsonOpts) ?? new List<WaMessageDto>()
+                : new List<WaMessageDto>();
+            WaPinnedMessageDto? pinned = null;
+            if (doc.RootElement.TryGetProperty("pinnedMessage", out var pm) && pm.ValueKind == JsonValueKind.Object)
             {
-                return JsonSerializer.Deserialize<List<WaMessageDto>>(arr.GetRawText(), JsonOpts) ?? new List<WaMessageDto>();
+                pinned = JsonSerializer.Deserialize<WaPinnedMessageDto>(pm.GetRawText(), JsonOpts);
             }
+            return new WaMessagesPageDto(messages, pinned);
         }
         catch { }
-        return Array.Empty<WaMessageDto>();
+        return new WaMessagesPageDto(Array.Empty<WaMessageDto>(), null);
     }
 
     public async Task<(bool Ok, string? Error)> RequestBackfillAsync(string chatJid, CancellationToken ct = default)

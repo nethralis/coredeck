@@ -48,11 +48,15 @@ class WaChat {
   final bool isGroup;
   final int unreadCount;
   final bool pinned;
+  final int pinnedAt;
   final bool muted;
   final bool archived;
   final bool excludeFromNara;
   final int lastMessageTs;
   final String lastMessagePreview;
+  final String pinnedMessageId;
+  final String pinnedMessageText;
+  final bool online;
 
   const WaChat({
     required this.jid,
@@ -62,11 +66,15 @@ class WaChat {
     this.isGroup = false,
     this.unreadCount = 0,
     this.pinned = false,
+    this.pinnedAt = 0,
     this.muted = false,
     this.archived = false,
     this.excludeFromNara = false,
     this.lastMessageTs = 0,
     this.lastMessagePreview = '',
+    this.pinnedMessageId = '',
+    this.pinnedMessageText = '',
+    this.online = false,
   });
 
   factory WaChat.fromJson(Map<String, dynamic> j) => WaChat(
@@ -77,35 +85,175 @@ class WaChat {
         isGroup: j['isGroup'] == true,
         unreadCount: (j['unreadCount'] is num) ? (j['unreadCount'] as num).toInt() : 0,
         pinned: j['pinned'] == true,
+        pinnedAt: (j['pinnedAt'] is num) ? (j['pinnedAt'] as num).toInt() : 0,
         muted: j['muted'] == true,
         archived: j['archived'] == true,
         excludeFromNara: j['excludeFromNara'] == true,
         lastMessageTs: (j['lastMessageTs'] is num) ? (j['lastMessageTs'] as num).toInt() : 0,
         lastMessagePreview: (j['lastMessagePreview'] ?? '').toString(),
+        pinnedMessageId: (j['pinnedMessageId'] ?? '').toString(),
+        pinnedMessageText: (j['pinnedMessageText'] ?? '').toString(),
+        online: j['online'] == true,
       );
 
   WaChat copyWith({
+    String? displayName,
     int? unreadCount,
     bool? pinned,
+    int? pinnedAt,
     bool? muted,
     bool? archived,
     bool? excludeFromNara,
     int? lastMessageTs,
     String? lastMessagePreview,
+    String? pinnedMessageId,
+    String? pinnedMessageText,
+    bool? online,
   }) =>
       WaChat(
         jid: jid,
         lid: lid,
         phone: phone,
-        displayName: displayName,
+        displayName: displayName ?? this.displayName,
         isGroup: isGroup,
         unreadCount: unreadCount ?? this.unreadCount,
         pinned: pinned ?? this.pinned,
+        pinnedAt: pinnedAt ?? this.pinnedAt,
         muted: muted ?? this.muted,
         archived: archived ?? this.archived,
         excludeFromNara: excludeFromNara ?? this.excludeFromNara,
         lastMessageTs: lastMessageTs ?? this.lastMessageTs,
         lastMessagePreview: lastMessagePreview ?? this.lastMessagePreview,
+        pinnedMessageId: pinnedMessageId ?? this.pinnedMessageId,
+        pinnedMessageText: pinnedMessageText ?? this.pinnedMessageText,
+        online: online ?? this.online,
+      );
+}
+
+class WaPinnedMessage {
+  final String id;
+  final String text;
+
+  const WaPinnedMessage({
+    required this.id,
+    required this.text,
+  });
+
+  factory WaPinnedMessage.fromJson(Map<String, dynamic> j) => WaPinnedMessage(
+        id: (j['id'] ?? '').toString(),
+        text: (j['text'] ?? '').toString(),
+      );
+}
+
+class WaSyncMetadataResult {
+  final bool ok;
+  final int updatedContacts;
+  final int updatedGroups;
+  final int updatedPinned;
+  final String? error;
+
+  const WaSyncMetadataResult({
+    required this.ok,
+    this.updatedContacts = 0,
+    this.updatedGroups = 0,
+    this.updatedPinned = 0,
+    this.error,
+  });
+
+  factory WaSyncMetadataResult.fromJson(Map<String, dynamic> j) => WaSyncMetadataResult(
+        ok: j['ok'] == true,
+        updatedContacts: (j['updatedContacts'] is num) ? (j['updatedContacts'] as num).toInt() : 0,
+        updatedGroups: (j['updatedGroups'] is num) ? (j['updatedGroups'] as num).toInt() : 0,
+        updatedPinned: (j['updatedPinned'] is num) ? (j['updatedPinned'] as num).toInt() : 0,
+        error: j['error']?.toString(),
+      );
+}
+
+class WaStickerItem {
+  final String id;
+  final String sha256;
+  final String mimeType;
+  final bool animated;
+  final bool favorite;
+  final int lastUsedTs;
+
+  const WaStickerItem({
+    required this.id,
+    this.sha256 = '',
+    this.mimeType = 'image/webp',
+    this.animated = false,
+    this.favorite = false,
+    this.lastUsedTs = 0,
+  });
+
+  factory WaStickerItem.fromJson(Map<String, dynamic> j) => WaStickerItem(
+        id: (j['id'] ?? '').toString(),
+        sha256: (j['sha256'] ?? '').toString(),
+        mimeType: (j['mimeType'] ?? 'image/webp').toString(),
+        animated: j['animated'] == true,
+        favorite: j['favorite'] == true,
+        lastUsedTs: (j['lastUsedTs'] is num) ? (j['lastUsedTs'] as num).toInt() : 0,
+      );
+
+  WaStickerItem copyWith({bool? favorite, int? lastUsedTs}) => WaStickerItem(
+        id: id,
+        sha256: sha256,
+        mimeType: mimeType,
+        animated: animated,
+        favorite: favorite ?? this.favorite,
+        lastUsedTs: lastUsedTs ?? this.lastUsedTs,
+      );
+}
+
+class WaStickersResult {
+  final bool ok;
+  final List<WaStickerItem> recent;
+  final List<WaStickerItem> favorite;
+  final String? error;
+
+  const WaStickersResult({
+    required this.ok,
+    this.recent = const [],
+    this.favorite = const [],
+    this.error,
+  });
+
+  factory WaStickersResult.fromJson(Map<String, dynamic> j) => WaStickersResult(
+        ok: j['ok'] == true,
+        recent: (j['recent'] is List)
+            ? (j['recent'] as List).whereType<Map<String, dynamic>>().map(WaStickerItem.fromJson).toList()
+            : const [],
+        favorite: (j['favorite'] is List)
+            ? (j['favorite'] as List).whereType<Map<String, dynamic>>().map(WaStickerItem.fromJson).toList()
+            : const [],
+        error: j['error']?.toString(),
+      );
+}
+
+class WaImportExportResult {
+  final bool ok;
+  final int importedCount;
+  final int skippedDuplicates;
+  final String chatJid;
+  final String displayName;
+  final String? error;
+
+  const WaImportExportResult({
+    required this.ok,
+    this.importedCount = 0,
+    this.skippedDuplicates = 0,
+    this.chatJid = '',
+    this.displayName = '',
+    this.error,
+  });
+
+  factory WaImportExportResult.fromJson(Map<String, dynamic> j) => WaImportExportResult(
+        ok: j['ok'] == true,
+        importedCount: (j['importedCount'] is num) ? (j['importedCount'] as num).toInt() : 0,
+        skippedDuplicates: (j['skippedDuplicates'] is num) ? (j['skippedDuplicates'] as num).toInt() : 0,
+        chatJid: (j['chatJid'] ?? '').toString(),
+        displayName: (j['displayName'] ?? '').toString(),
+        error: j['error']?.toString(),
       );
 }
 
@@ -134,6 +282,7 @@ class WaMessage {
   final bool deletedForEveryone;
   final bool deletedForMe;
   final Map<String, String> reactions;
+  final String stickerId;
 
   const WaMessage({
     required this.id,
@@ -160,6 +309,7 @@ class WaMessage {
     this.deletedForEveryone = false,
     this.deletedForMe = false,
     this.reactions = const {},
+    this.stickerId = '',
   });
 
   /// Returns remaining seconds inside WhatsApp's 15-minute edit window (0 if expired or not own text message).
@@ -209,6 +359,7 @@ class WaMessage {
       deletedForEveryone: j['deletedForEveryone'] == true,
       deletedForMe: j['deletedForMe'] == true,
       reactions: rx,
+      stickerId: (j['stickerId'] ?? '').toString(),
     );
   }
 
@@ -221,6 +372,7 @@ class WaMessage {
     bool? deletedForEveryone,
     bool? deletedForMe,
     Map<String, String>? reactions,
+    String? stickerId,
   }) =>
       WaMessage(
         id: id,
@@ -247,6 +399,7 @@ class WaMessage {
         deletedForEveryone: deletedForEveryone ?? this.deletedForEveryone,
         deletedForMe: deletedForMe ?? this.deletedForMe,
         reactions: reactions ?? this.reactions,
+        stickerId: stickerId ?? this.stickerId,
       );
 }
 
@@ -468,12 +621,38 @@ abstract class WhatsAppApi {
   Future<WaUnreadDigest> getUnreadDigest();
   Future<({bool ok, List<WaSmartReplyDraft> drafts, String? error})> getSmartReplies(String chatJid);
   Future<({bool ok, String text, String? error})> transcribeVoiceNote(String messageId, String chatJid);
+
+  // v0.23.1 endpoints
+  WaPinnedMessage? lastPinnedMessage(String chatJid) => null;
+  Future<WaSyncMetadataResult> syncMetadata();
+  Future<Uint8List?> getAvatar(String jid);
+  Future<WaStickersResult> listStickers();
+  Future<Uint8List?> downloadStickerFile(String stickerId);
+  Future<bool> setStickerFavorite(String stickerId, bool favorite);
+  Future<({bool ok, String? messageId, int timestamp, String? error})> sendSticker(
+    String chatJid, {
+    String? stickerId,
+    Uint8List? bytes,
+    String mimeType = 'image/webp',
+    bool animated = false,
+    String? replyToId,
+  });
+  Future<WaImportExportResult> importChatExport({
+    required String fileName,
+    required Uint8List bytes,
+    String? chatName,
+    String? jid,
+  });
 }
 
 class WhatsAppService implements WhatsAppApi {
   final ConnectionManager connectionManager;
+  final Map<String, WaPinnedMessage> _lastPinnedByChat = {};
 
   WhatsAppService(this.connectionManager);
+
+  @override
+  WaPinnedMessage? lastPinnedMessage(String chatJid) => _lastPinnedByChat[chatJid];
 
   ({String baseUrl, dynamic creds})? _requireOnline() {
     final baseUrl = connectionManager.status.activeBaseUrl;
@@ -592,6 +771,14 @@ class WhatsAppService implements WhatsAppApi {
       creds: ctx.creds,
       timeout: const Duration(seconds: 8),
     );
+    if (resp['pinnedMessage'] is Map<String, dynamic>) {
+      final pm = WaPinnedMessage.fromJson(resp['pinnedMessage'] as Map<String, dynamic>);
+      if (pm.text.isNotEmpty) {
+        _lastPinnedByChat[chatJid] = pm;
+      }
+    } else if (beforeTs == 0 && resp.containsKey('pinnedMessage') && resp['pinnedMessage'] == null) {
+      _lastPinnedByChat.remove(chatJid);
+    }
     final raw = resp['messages'];
     if (raw is List) {
       return raw.whereType<Map<String, dynamic>>().map(WaMessage.fromJson).toList();
@@ -966,6 +1153,157 @@ class WhatsAppService implements WhatsAppApi {
       );
     } on CoreDeckApiException catch (e) {
       return (ok: false, text: '', error: e.message);
+    }
+  }
+
+  @override
+  Future<WaSyncMetadataResult> syncMetadata() async {
+    final ctx = _requireOnline();
+    if (ctx == null) return const WaSyncMetadataResult(ok: false, error: 'PC offline');
+    try {
+      final resp = await connectionManager.apiClient.signedPost(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/sync-metadata',
+        creds: ctx.creds,
+        payload: const {},
+        timeout: const Duration(seconds: 25),
+      );
+      return WaSyncMetadataResult.fromJson(resp);
+    } on CoreDeckApiException catch (e) {
+      return WaSyncMetadataResult(ok: false, error: e.message);
+    }
+  }
+
+  @override
+  Future<Uint8List?> getAvatar(String jid) async {
+    final ctx = _requireOnline();
+    if (ctx == null) return null;
+    try {
+      final q = '/api/v1/whatsapp/avatar?jid=${Uri.encodeQueryComponent(jid)}';
+      return await connectionManager.apiClient.signedGetBytes(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: q,
+        creds: ctx.creds,
+        timeout: const Duration(seconds: 10),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<WaStickersResult> listStickers() async {
+    final ctx = _requireOnline();
+    if (ctx == null) return const WaStickersResult(ok: false, error: 'PC offline');
+    try {
+      final resp = await connectionManager.apiClient.signedGet(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/stickers',
+        creds: ctx.creds,
+        timeout: const Duration(seconds: 10),
+      );
+      return WaStickersResult.fromJson(resp);
+    } on CoreDeckApiException catch (e) {
+      return WaStickersResult(ok: false, error: e.message);
+    }
+  }
+
+  @override
+  Future<Uint8List?> downloadStickerFile(String stickerId) async {
+    final ctx = _requireOnline();
+    if (ctx == null) return null;
+    try {
+      final enc = Uri.encodeComponent(stickerId);
+      return await connectionManager.apiClient.signedGetBytes(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/stickers/$enc/file',
+        creds: ctx.creds,
+        timeout: const Duration(seconds: 12),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> setStickerFavorite(String stickerId, bool favorite) async {
+    final ctx = _requireOnline();
+    if (ctx == null) return false;
+    try {
+      final resp = await connectionManager.apiClient.signedPost(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/stickers/favorite',
+        creds: ctx.creds,
+        payload: {'id': stickerId, 'favorite': favorite},
+      );
+      return resp['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<({bool ok, String? messageId, int timestamp, String? error})> sendSticker(
+    String chatJid, {
+    String? stickerId,
+    Uint8List? bytes,
+    String mimeType = 'image/webp',
+    bool animated = false,
+    String? replyToId,
+  }) async {
+    final ctx = _requireOnline();
+    if (ctx == null) return (ok: false, messageId: null, timestamp: 0, error: 'PC offline');
+    try {
+      final enc = Uri.encodeComponent(chatJid);
+      final resp = await connectionManager.apiClient.signedPost(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/chats/$enc/send-sticker',
+        creds: ctx.creds,
+        payload: {
+          if (stickerId != null && stickerId.isNotEmpty) 'stickerId': stickerId,
+          if (bytes != null && bytes.isNotEmpty) 'dataBase64': base64Encode(bytes),
+          'mimeType': mimeType,
+          'animated': animated,
+          if (replyToId != null && replyToId.isNotEmpty) 'replyToId': replyToId,
+        },
+        timeout: const Duration(seconds: 20),
+      );
+      return (
+        ok: resp['ok'] == true,
+        messageId: resp['messageId']?.toString(),
+        timestamp: (resp['timestamp'] is num) ? (resp['timestamp'] as num).toInt() : 0,
+        error: resp['error']?.toString(),
+      );
+    } on CoreDeckApiException catch (e) {
+      return (ok: false, messageId: null, timestamp: 0, error: e.message);
+    }
+  }
+
+  @override
+  Future<WaImportExportResult> importChatExport({
+    required String fileName,
+    required Uint8List bytes,
+    String? chatName,
+    String? jid,
+  }) async {
+    final ctx = _requireOnline();
+    if (ctx == null) return const WaImportExportResult(ok: false, error: 'PC offline');
+    try {
+      final resp = await connectionManager.apiClient.signedPost(
+        baseUrl: ctx.baseUrl,
+        pathAndQuery: '/api/v1/whatsapp/import-export',
+        creds: ctx.creds,
+        payload: {
+          'fileName': fileName,
+          'dataBase64': base64Encode(bytes),
+          if (chatName != null && chatName.isNotEmpty) 'chatName': chatName,
+          if (jid != null && jid.isNotEmpty) 'jid': jid,
+        },
+        timeout: const Duration(seconds: 45),
+      );
+      return WaImportExportResult.fromJson(resp);
+    } on CoreDeckApiException catch (e) {
+      return WaImportExportResult(ok: false, error: e.message);
     }
   }
 }

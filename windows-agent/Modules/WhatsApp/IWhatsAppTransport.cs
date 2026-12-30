@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CoreDeck.Agent.Modules.WhatsApp;
 
@@ -26,7 +27,60 @@ public sealed record WaChatDto(
     bool ExcludeFromNara,
     long LastMessageTs,
     string LastMessagePreview,
-    long UpdatedAt);
+    long UpdatedAt,
+    long PinnedAt = 0,
+    string PinnedMessageId = "",
+    string PinnedMessageText = "");
+
+public sealed record WaPinnedMessageDto(
+    string Id,
+    string Text);
+
+public sealed record WaMessagesPageDto(
+    IReadOnlyList<WaMessageDto> Messages,
+    WaPinnedMessageDto? PinnedMessage);
+
+public sealed record WaSyncMetadataResult(
+    bool Ok,
+    int UpdatedContacts,
+    int UpdatedGroups,
+    int UpdatedPinned,
+    string? Error = null);
+
+public sealed record WaAvatarResult(
+    bool Ok,
+    byte[] Bytes,
+    string ContentType,
+    string? Error = null,
+    int StatusCode = 200);
+
+public sealed record WaStickerDto(
+    string Id,
+    string Sha256,
+    string MimeType,
+    bool Animated,
+    bool Favorite,
+    long LastUsedTs);
+
+public sealed record WaStickersListResult(
+    bool Ok,
+    IReadOnlyList<WaStickerDto> Recent,
+    IReadOnlyList<WaStickerDto> Favorite,
+    string? Error = null);
+
+public sealed record WaStickerFavoriteResult(
+    bool Ok,
+    WaStickerDto? Sticker,
+    string? Error = null);
+
+public sealed record WaImportExportResult(
+    bool Ok,
+    int ImportedCount,
+    int SkippedDuplicates,
+    string ChatJid,
+    string DisplayName,
+    string? Error = null,
+    int StatusCode = 200);
 
 public sealed record WaMessageDto(
     string Id,
@@ -53,7 +107,8 @@ public sealed record WaMessageDto(
     long EditedAt,
     bool DeletedForEveryone,
     bool DeletedForMe,
-    Dictionary<string, string>? Reactions);
+    Dictionary<string, string>? Reactions,
+    [property: JsonPropertyName("stickerId")] string? StickerId = null);
 
 public sealed record WaSearchResultDto(
     string Query,
@@ -154,9 +209,32 @@ public interface IWhatsAppTransport : IDisposable
     Task<WaPairCodeResult> RequestPairingCodeAsync(string phoneNumber, CancellationToken ct = default);
     Task<(bool Ok, string? Error)> LogoutAsync(CancellationToken ct = default);
 
+    Task<WaSyncMetadataResult> SyncMetadataAsync(CancellationToken ct = default);
+    Task<WaAvatarResult> GetAvatarAsync(string jid, CancellationToken ct = default);
+
+    Task<WaStickersListResult> ListStickersAsync(CancellationToken ct = default);
+    Task<WaMediaDownloadResult> GetStickerFileAsync(string stickerId, CancellationToken ct = default);
+    Task<WaStickerFavoriteResult> SetStickerFavoriteAsync(string stickerId, bool favorite, CancellationToken ct = default);
+    Task<WaSendResult> SendStickerAsync(
+        string chatJid,
+        string? stickerId,
+        byte[]? data,
+        string? mimeType,
+        bool animated,
+        string? replyToId = null,
+        CancellationToken ct = default);
+
+    Task<WaImportExportResult> ImportExportAsync(
+        string fileName,
+        byte[] data,
+        string? chatName = null,
+        string? jid = null,
+        CancellationToken ct = default);
+
     Task<IReadOnlyList<WaChatDto>> ListChatsAsync(string filter = "all", int limit = 50, int offset = 0, CancellationToken ct = default);
     Task<WaSearchResultDto> SearchAsync(string query, int limit = 30, CancellationToken ct = default);
     Task<IReadOnlyList<WaMessageDto>> GetMessagesAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default);
+    Task<WaMessagesPageDto> GetMessagesWithPinnedAsync(string chatJid, long beforeTs = 0, int limit = 50, CancellationToken ct = default);
     Task<(bool Ok, string? Error)> RequestBackfillAsync(string chatJid, CancellationToken ct = default);
 
     Task<WaSendResult> SendTextAsync(string chatJid, string text, string? quotedId = null, CancellationToken ct = default);

@@ -1,12 +1,17 @@
 package wa
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +21,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -24,6 +30,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"coredeck.local/wa-bridge/internal/guard"
+	"coredeck.local/wa-bridge/internal/importer"
 	"coredeck.local/wa-bridge/internal/store"
 )
 
@@ -37,6 +44,14 @@ type StatusSnapshot struct {
 	PushName  string `json:"pushName"`
 	PendingQR string `json:"pendingQr,omitempty"`
 	LastError string `json:"lastError,omitempty"`
+}
+
+// SyncMetadataResult summarizes a metadata sync run across contacts, groups, and pinned chats.
+type SyncMetadataResult struct {
+	OK              bool `json:"ok"`
+	UpdatedContacts int  `json:"updatedContacts"`
+	UpdatedGroups   int  `json:"updatedGroups"`
+	UpdatedPinned   int  `json:"updatedPinned"`
 }
 
 // Event is pushed to subscribed WebSocket clients.
@@ -53,6 +68,7 @@ type MediaMeta struct {
 	MediaKey    string `json:"mediaKey"`    // base64
 	MediaType   string `json:"mediaType"`   // image, document, audio, sticker, video
 	MmsType     string `json:"mmsType"`
+	IsAnimated  bool   `json:"isAnimated,omitempty"`
 }
 
 // Backend defines the WhatsApp operations consumed by the HTTP/WS API server (mockable in tests).
@@ -66,6 +82,7 @@ type Backend interface {
 	Logout(ctx context.Context) error
 	SendText(ctx context.Context, chatJID, text, quotedID string) (string, int64, error)
 	SendMedia(ctx context.Context, chatJID string, data []byte, mediaType, mimeType, fileName, caption string, ptt bool, durationSec int, quotedID string) (string, int64, error)
+	SendSticker(ctx context.Context, chatJID, stickerID string, data []byte, mimeType string, animated bool, replyToID string) (string, int64, error)
 	React(ctx context.Context, msgID, chatJID, emoji string) error
 	EditMessage(ctx context.Context, msgID, chatJID, newText string) error
 	DeleteMessage(ctx context.Context, msgID, chatJID string, forEveryone bool) error
@@ -75,21 +92,28 @@ type Backend interface {
 	SendTyping(ctx context.Context, chatJID string, typing bool) error
 	DownloadMedia(ctx context.Context, msgID string) ([]byte, string, string, error)
 	RequestBackfill(ctx context.Context, chatJID string) error
+	SyncMetadata(ctx context.Context) (SyncMetadataResult, error)
+	GetAvatar(ctx context.Context, jid string) ([]byte, string, error)
+	GetStickerFile(ctx context.Context, stickerID string) ([]byte, string, error)
+	ImportExport(ctx context.Context, fileName string, data []byte, chatName, chatJID string) (importer.ImportResult, error)
 	Close() error
 }
 
 // Client wraps go.mau.fi/whatsmeow with pure-Go SQLite session + message store and anti-ban guardrails.
 type Client struct {
-	dataDir   string
-	msgStore  *store.MessageStore
-	sessionDB *sql.DB
-	container *sqlstore.Container
-	waClient  *whatsmeow.Client
-	limiter   *guard.SendRateLimiter
+	dataDir     string
+	msgStore    *store.MessageStore
+	sessionDB   *sql.DB
+	container   *sqlstore.Container
+	waClient    *whatsmeow.Client
+	limiter     *guard.SendRateLimiter
+	avatarCache *AvatarCache
+	httpClient  *http.Client
 
-	mu        sync.RWMutex
-	pendingQR string
-	lastError string
+	mu           sync.RWMutex
+	pendingQR    string
+	lastError    string
+	lastAutoSync time.Time
 
 	subMu sync.RWMutex
 	subs  map[chan Event]struct{}
@@ -135,13 +159,15 @@ func NewClient(ctx context.Context, dataDir string) (*Client, error) {
 	waCli.EnableAutoReconnect = true
 
 	c := &Client{
-		dataDir:   dataDir,
-		msgStore:  msgStore,
-		sessionDB: sessionDB,
-		container: container,
-		waClient:  waCli,
-		limiter:   guard.NewSendRateLimiter(nil),
-		subs:      make(map[chan Event]struct{}),
+		dataDir:     dataDir,
+		msgStore:    msgStore,
+		sessionDB:   sessionDB,
+		container:   container,
+		waClient:    waCli,
+		limiter:     guard.NewSendRateLimiter(nil),
+		avatarCache: NewAvatarCache(filepath.Join(dataDir, "avatars"), 24*time.Hour, 30*time.Minute, nil),
+		httpClient:  &http.Client{Timeout: 12 * time.Second},
+		subs:        make(map[chan Event]struct{}),
 	}
 	waCli.AddEventHandler(c.handleEvent)
 
@@ -155,6 +181,40 @@ func NewClient(ctx context.Context, dataDir string) (*Client, error) {
 	}
 
 	return c, nil
+}
+
+// ResolveBestContactName returns the best human-friendly name in strict priority order:
+// FullName -> FirstName -> BusinessName -> PushName.
+func ResolveBestContactName(info types.ContactInfo) string {
+	candidates := []string{
+		info.FullName,
+		info.FirstName,
+		info.BusinessName,
+		info.PushName,
+	}
+	for _, cand := range candidates {
+		clean := strings.TrimSpace(cand)
+		if clean == "" {
+			continue
+		}
+		lower := strings.ToLower(clean)
+		if strings.Contains(lower, "@lid") || strings.Contains(lower, "@s.whatsapp.net") || strings.Contains(lower, "@g.us") {
+			continue
+		}
+		return clean
+	}
+	return ""
+}
+
+// IsAnimatedWebP inspects RIFF/WEBP bytes for the VP8X animation flag or ANIM chunk.
+func IsAnimatedWebP(data []byte) bool {
+	if len(data) < 16 {
+		return false
+	}
+	if string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return false
+	}
+	return bytes.Contains(data[12:], []byte("ANIM"))
 }
 
 func (c *Client) Store() *store.MessageStore        { return c.msgStore }
@@ -337,6 +397,20 @@ func (c *Client) handleEvent(rawEvt any) {
 	case *events.Connected:
 		c.setLastError("")
 		c.emit("status", c.Status())
+		// Automatically run metadata sync once shortly after connect (rate-guarded at max 1x per 5 min)
+		c.mu.Lock()
+		shouldSync := c.lastAutoSync.IsZero() || time.Since(c.lastAutoSync) > 5*time.Minute
+		if shouldSync {
+			c.lastAutoSync = time.Now()
+		}
+		c.mu.Unlock()
+		if shouldSync {
+			time.AfterFunc(2*time.Second, func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_, _ = c.SyncMetadata(ctx)
+			})
+		}
 	case *events.Disconnected:
 		c.emit("status", c.Status())
 	case *events.LoggedOut:
@@ -351,6 +425,43 @@ func (c *Client) handleEvent(rawEvt any) {
 		c.ingestLiveMessage(evt)
 	case *events.Receipt:
 		c.ingestReceipt(evt)
+	case *events.Pin:
+		if evt.Action != nil {
+			pinned := evt.Action.GetPinned()
+			ts := evt.Timestamp.Unix()
+			if ts <= 0 {
+				ts = time.Now().Unix()
+			}
+			jidStr := evt.JID.String()
+			_, _, _ = c.msgStore.UpdateChatMetadata(jidStr, "", "", "", &pinned, &ts, nil, nil)
+			c.emit("chat_updated", map[string]any{"chatJid": jidStr, "pinned": pinned, "pinnedAt": ts})
+		}
+	case *events.Mute:
+		if evt.Action != nil {
+			muted := evt.Action.GetMuted()
+			jidStr := evt.JID.String()
+			_, _, _ = c.msgStore.UpdateChatMetadata(jidStr, "", "", "", nil, nil, &muted, nil)
+			c.emit("chat_updated", map[string]any{"chatJid": jidStr, "muted": muted})
+		}
+	case *events.Archive:
+		if evt.Action != nil {
+			archived := evt.Action.GetArchived()
+			jidStr := evt.JID.String()
+			_, _, _ = c.msgStore.UpdateChatMetadata(jidStr, "", "", "", nil, nil, nil, &archived)
+			c.emit("chat_updated", map[string]any{"chatJid": jidStr, "archived": archived})
+		}
+	case *events.Contact:
+		if evt.Action != nil {
+			name := strings.TrimSpace(evt.Action.GetFullName())
+			if name == "" {
+				name = strings.TrimSpace(evt.Action.GetFirstName())
+			}
+			if name != "" {
+				jidStr := evt.JID.String()
+				_, _, _ = c.msgStore.UpdateChatMetadata(jidStr, "", "", name, nil, nil, nil, nil)
+				c.emit("chat_updated", map[string]any{"chatJid": jidStr, "displayName": name})
+			}
+		}
 	case *events.ChatPresence:
 		c.emit("presence", map[string]any{
 			"chatJid": evt.Chat.String(),
@@ -361,12 +472,254 @@ func (c *Client) handleEvent(rawEvt any) {
 	}
 }
 
+func (c *Client) lookupContactName(ctx context.Context, jids ...types.JID) string {
+	if c.waClient == nil || c.waClient.Store == nil || c.waClient.Store.Contacts == nil {
+		return ""
+	}
+	for _, j := range jids {
+		if j.IsEmpty() {
+			continue
+		}
+		info, err := c.waClient.Store.Contacts.GetContact(ctx, j)
+		if err == nil && info.Found {
+			if best := ResolveBestContactName(info); best != "" {
+				return best
+			}
+		}
+	}
+	return ""
+}
+
+func (c *Client) resolveLIDAndPhone(ctx context.Context, parsedJID types.JID, existingLID, existingPhone string) (lidStr, phone string, pnJID types.JID) {
+	lidStr = strings.TrimSpace(existingLID)
+	phone = strings.TrimSpace(existingPhone)
+
+	switch parsedJID.Server {
+	case types.DefaultUserServer:
+		phone = parsedJID.User
+		pnJID = parsedJID
+		if lidStr == "" && c.waClient != nil && c.waClient.Store != nil && c.waClient.Store.LIDs != nil {
+			if foundLID, err := c.waClient.Store.LIDs.GetLIDForPN(ctx, parsedJID); err == nil && !foundLID.IsEmpty() {
+				lidStr = foundLID.String()
+			}
+		}
+	case types.HiddenUserServer:
+		if lidStr == "" {
+			lidStr = parsedJID.String()
+		}
+		if c.waClient != nil && c.waClient.Store != nil && c.waClient.Store.LIDs != nil {
+			if foundPN, err := c.waClient.Store.LIDs.GetPNForLID(ctx, parsedJID); err == nil && !foundPN.IsEmpty() {
+				pnJID = foundPN
+				phone = foundPN.User
+			}
+		}
+	}
+	if pnJID.IsEmpty() && phone != "" {
+		pnJID = types.NewJID(phone, types.DefaultUserServer)
+	}
+	return lidStr, phone, pnJID
+}
+
+// SyncMetadata resolves real contact names, group names, LID<->PN mappings, and native pinned status
+// for every existing chat in wa-messages.db WITHOUT re-pairing.
+func (c *Client) SyncMetadata(ctx context.Context) (SyncMetadataResult, error) {
+	res := SyncMetadataResult{OK: true}
+	chats, err := c.msgStore.ListAllChats()
+	if err != nil {
+		return res, err
+	}
+
+	// 1. Batch-load contacts from whatsmeow local contact store
+	contactMap := map[string]types.ContactInfo{}
+	if c.waClient != nil && c.waClient.Store != nil && c.waClient.Store.Contacts != nil {
+		if allContacts, err := c.waClient.Store.Contacts.GetAllContacts(ctx); err == nil {
+			for j, info := range allContacts {
+				contactMap[j.String()] = info
+			}
+		}
+	}
+
+	// 2. Batch-load joined groups in a single network call when connected
+	groupMap := map[string]string{}
+	if c.waClient != nil && c.waClient.IsConnected() {
+		if groups, err := c.waClient.GetJoinedGroups(ctx); err == nil {
+			for _, g := range groups {
+				if g != nil && strings.TrimSpace(g.Name) != "" {
+					groupMap[g.JID.String()] = strings.TrimSpace(g.Name)
+				}
+			}
+		}
+	}
+
+	fallbackGroupLookups := 0
+	for _, ch := range chats {
+		parsedJID, err := types.ParseJID(ch.JID)
+		if err != nil {
+			continue
+		}
+
+		// Group chat name resolution
+		if ch.IsGroup || parsedJID.Server == types.GroupServer {
+			groupName := groupMap[ch.JID]
+			if groupName == "" && c.waClient != nil && c.waClient.IsConnected() && fallbackGroupLookups < 10 && store.IsFallbackDisplayName(ch.DisplayName) {
+				fallbackGroupLookups++
+				if info, err := c.waClient.GetGroupInfo(ctx, parsedJID); err == nil && info != nil {
+					groupName = strings.TrimSpace(info.Name)
+				}
+			}
+			var pinnedPtr *bool
+			var mutedPtr *bool
+			var archivedPtr *bool
+			if c.waClient != nil && c.waClient.Store != nil && c.waClient.Store.ChatSettings != nil {
+				if cs, err := c.waClient.Store.ChatSettings.GetChatSettings(ctx, parsedJID); err == nil && cs.Found {
+					p := cs.Pinned
+					m := !cs.MutedUntil.IsZero() && cs.MutedUntil.After(time.Now())
+					a := cs.Archived
+					pinnedPtr = &p
+					mutedPtr = &m
+					archivedPtr = &a
+				}
+			}
+			nameChanged, pinChanged, _ := c.msgStore.UpdateChatMetadata(ch.JID, "", "", groupName, pinnedPtr, nil, mutedPtr, archivedPtr)
+			if nameChanged {
+				res.UpdatedGroups++
+			}
+			if pinChanged {
+				res.UpdatedPinned++
+			}
+			continue
+		}
+
+		// 1:1 Contact chat resolution (LID <-> PN + ContactStore priority + ChatSettings)
+		lidStr, phone, pnJID := c.resolveLIDAndPhone(ctx, parsedJID, ch.LID, ch.Phone)
+
+		// If this row is keyed by @lid and we resolved its canonical PN JID, merge alias cleanly!
+		targetJID := ch.JID
+		if parsedJID.Server == types.HiddenUserServer && !pnJID.IsEmpty() {
+			if err := c.msgStore.MergeChatAlias(pnJID.String(), ch.JID, phone); err == nil {
+				targetJID = pnJID.String()
+			}
+		} else if parsedJID.Server == types.DefaultUserServer && lidStr != "" {
+			_ = c.msgStore.MergeChatAlias(ch.JID, lidStr, phone)
+		}
+
+		// Resolve best contact name: FullName -> FirstName -> BusinessName -> PushName
+		bestName := ""
+		lookupKeys := []types.JID{parsedJID}
+		if !pnJID.IsEmpty() {
+			lookupKeys = append(lookupKeys, pnJID)
+		}
+		if lidStr != "" {
+			if lj, err := types.ParseJID(lidStr); err == nil {
+				lookupKeys = append(lookupKeys, lj)
+			}
+		}
+		for _, k := range lookupKeys {
+			if info, ok := contactMap[k.String()]; ok {
+				if n := ResolveBestContactName(info); n != "" {
+					bestName = n
+					break
+				}
+			}
+		}
+		if bestName == "" {
+			bestName = c.lookupContactName(ctx, lookupKeys...)
+		}
+		if bestName == "" && phone != "" {
+			bestName = store.FormatPhoneDisplay(phone)
+		}
+
+		var pinnedPtr *bool
+		var mutedPtr *bool
+		var archivedPtr *bool
+		if c.waClient != nil && c.waClient.Store != nil && c.waClient.Store.ChatSettings != nil {
+			for _, k := range lookupKeys {
+				if cs, err := c.waClient.Store.ChatSettings.GetChatSettings(ctx, k); err == nil && cs.Found {
+					p := cs.Pinned
+					m := !cs.MutedUntil.IsZero() && cs.MutedUntil.After(time.Now())
+					a := cs.Archived
+					pinnedPtr = &p
+					mutedPtr = &m
+					archivedPtr = &a
+					break
+				}
+			}
+		}
+
+		nameChanged, pinChanged, _ := c.msgStore.UpdateChatMetadata(targetJID, lidStr, phone, bestName, pinnedPtr, nil, mutedPtr, archivedPtr)
+		if nameChanged {
+			res.UpdatedContacts++
+		}
+		if pinChanged {
+			res.UpdatedPinned++
+		}
+	}
+
+	c.emit("metadata_synced", res)
+	return res, nil
+}
+
+// GetAvatar lazily fetches and caches a contact/group profile picture JPEG with 24h disk TTL & 30m negative cache TTL.
+func (c *Client) GetAvatar(ctx context.Context, jidStr string) ([]byte, string, error) {
+	raw, err := c.avatarCache.Get(ctx, jidStr, func(fetchCtx context.Context, target string) ([]byte, error) {
+		if c.waClient == nil || !c.waClient.IsConnected() {
+			return nil, ErrAvatarNotFound
+		}
+		parsed, err := types.ParseJID(target)
+		if err != nil {
+			return nil, ErrAvatarNotFound
+		}
+
+		info, err := c.waClient.GetProfilePictureInfo(fetchCtx, parsed, &whatsmeow.GetProfilePictureParams{Preview: true})
+		if (err != nil || info == nil || info.URL == "") && parsed.Server == types.HiddenUserServer {
+			// Try resolved PN JID if LID lookup had no picture
+			_, _, pnJID := c.resolveLIDAndPhone(fetchCtx, parsed, target, "")
+			if !pnJID.IsEmpty() {
+				info, err = c.waClient.GetProfilePictureInfo(fetchCtx, pnJID, &whatsmeow.GetProfilePictureParams{Preview: true})
+			}
+		}
+		if err != nil || info == nil || info.URL == "" {
+			return nil, ErrAvatarNotFound
+		}
+
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, info.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, ErrAvatarNotFound
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
+		if err != nil || len(data) == 0 {
+			return nil, ErrAvatarNotFound
+		}
+		return data, nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, "image/jpeg", nil
+}
+
 // IngestHistorySync stores INITIAL_BOOTSTRAP / RECENT / ON_DEMAND chats and message metadata into SQLite+FTS5
 // strictly WITHOUT eagerly downloading any media blobs (lazy on-demand media download only!).
 func (c *Client) IngestHistorySync(data *waHistorySync.HistorySync) {
 	if data == nil {
 		return
 	}
+	ctx := context.Background()
+	pushNames := map[string]string{}
+	for _, p := range data.GetPushnames() {
+		if id := strings.TrimSpace(p.GetID()); id != "" && strings.TrimSpace(p.GetPushname()) != "" {
+			pushNames[id] = strings.TrimSpace(p.GetPushname())
+		}
+	}
+
 	for _, conv := range data.GetConversations() {
 		jidStr := strings.TrimSpace(conv.GetID())
 		if jidStr == "" {
@@ -383,25 +736,43 @@ func (c *Client) IngestHistorySync(data *waHistorySync.HistorySync) {
 				phone = pJID.User
 			}
 		}
+		resolvedLID, resolvedPhone, pnJID := c.resolveLIDAndPhone(ctx, parsedJID, lidStr, phone)
+		if resolvedLID != "" {
+			lidStr = resolvedLID
+		}
+		if resolvedPhone != "" {
+			phone = resolvedPhone
+		}
+
+		isGroup := parsedJID.Server == types.GroupServer
 		displayName := strings.TrimSpace(conv.GetName())
 		if displayName == "" {
 			displayName = strings.TrimSpace(conv.GetDisplayName())
 		}
-		if displayName == "" {
-			if phone != "" {
-				displayName = "+" + phone
-			} else {
-				displayName = parsedJID.User
+		if !isGroup && (displayName == "" || store.IsFallbackDisplayName(displayName)) {
+			if contactName := c.lookupContactName(ctx, parsedJID, pnJID); contactName != "" {
+				displayName = contactName
 			}
 		}
+		if displayName == "" || store.IsFallbackDisplayName(displayName) {
+			if pn := pushNames[jidStr]; pn != "" {
+				displayName = pn
+			} else if !pnJID.IsEmpty() && pushNames[pnJID.String()] != "" {
+				displayName = pushNames[pnJID.String()]
+			}
+		}
+		displayName = store.SanitizeDisplayName(displayName, phone, jidStr)
+
+		pinnedOrder := int64(conv.GetPinned())
 		_ = c.msgStore.UpsertChat(store.Chat{
 			JID:           jidStr,
 			LID:           lidStr,
 			Phone:         phone,
 			DisplayName:   displayName,
-			IsGroup:       parsedJID.Server == types.GroupServer,
+			IsGroup:       isGroup,
 			UnreadCount:   int(conv.GetUnreadCount()),
-			Pinned:        conv.GetPinned() > 0,
+			Pinned:        pinnedOrder > 0,
+			PinnedAt:      pinnedOrder,
 			Muted:         conv.GetMuteEndTime() > 0,
 			Archived:      conv.GetArchived(),
 			LastMessageTS: int64(conv.GetConversationTimestamp()),
@@ -416,6 +787,16 @@ func (c *Client) IngestHistorySync(data *waHistorySync.HistorySync) {
 			if msgID == "" {
 				continue
 			}
+
+			// Handle history pin-in-chat event if present
+			if pin := wm.GetPinInChat(); pin != nil && pin.GetKey() != nil {
+				c.applyWebPinInChat(jidStr, pin)
+			}
+			if wm.GetMessage() != nil && wm.GetMessage().GetPinInChatMessage() != nil {
+				c.applyE2EPinInChat(jidStr, wm.GetMessage().GetPinInChatMessage())
+				continue
+			}
+
 			fromMe := wm.GetKey().GetFromMe()
 			senderJID := wm.GetKey().GetParticipant()
 			if senderJID == "" {
@@ -435,10 +816,70 @@ func (c *Client) IngestHistorySync(data *waHistorySync.HistorySync) {
 	})
 }
 
+func (c *Client) applyWebPinInChat(chatJID string, pin *waWeb.PinInChat) {
+	if pin == nil || pin.GetKey() == nil {
+		return
+	}
+	targetID := pin.GetKey().GetID()
+	if pin.GetType() == 2 { // UNPIN_FOR_ALL
+		_ = c.msgStore.SetPinnedMessage(chatJID, "", "")
+		return
+	}
+	if targetID == "" {
+		return
+	}
+	preview := "Pesan disematkan"
+	if target, _ := c.msgStore.GetMessage(targetID); target != nil {
+		if target.Body != "" {
+			preview = target.Body
+		} else if target.Caption != "" {
+			preview = target.Caption
+		} else {
+			preview = "[" + target.MsgType + "]"
+		}
+	}
+	_ = c.msgStore.SetPinnedMessage(chatJID, targetID, preview)
+}
+
+func (c *Client) applyE2EPinInChat(chatJID string, pin *waE2E.PinInChatMessage) {
+	if pin == nil || pin.GetKey() == nil {
+		return
+	}
+	targetID := pin.GetKey().GetID()
+	if pin.GetType() == waE2E.PinInChatMessage_UNPIN_FOR_ALL {
+		_ = c.msgStore.SetPinnedMessage(chatJID, "", "")
+		c.emit("chat_updated", map[string]any{"chatJid": chatJID, "pinnedMessageId": "", "pinnedMessageText": ""})
+		return
+	}
+	if targetID == "" {
+		return
+	}
+	preview := "Pesan disematkan"
+	if target, _ := c.msgStore.GetMessage(targetID); target != nil {
+		if target.Body != "" {
+			preview = target.Body
+		} else if target.Caption != "" {
+			preview = target.Caption
+		} else {
+			preview = "[" + target.MsgType + "]"
+		}
+	}
+	_ = c.msgStore.SetPinnedMessage(chatJID, targetID, preview)
+	c.emit("chat_updated", map[string]any{"chatJid": chatJID, "pinnedMessageId": targetID, "pinnedMessageText": preview})
+}
+
 func (c *Client) ingestLiveMessage(evt *events.Message) {
 	if evt == nil || evt.Message == nil {
 		return
 	}
+	chatJID := evt.Info.Chat.String()
+
+	// Handle PinInChatMessage cleanly
+	if pinMsg := evt.Message.GetPinInChatMessage(); pinMsg != nil {
+		c.applyE2EPinInChat(chatJID, pinMsg)
+		return
+	}
+
 	// Handle reaction message cleanly
 	if rx := evt.Message.GetReactionMessage(); rx != nil {
 		targetID := rx.GetKey().GetID()
@@ -457,20 +898,20 @@ func (c *Client) ingestLiveMessage(evt *events.Message) {
 		case waE2E.ProtocolMessage_REVOKE:
 			if targetID := protoMsg.GetKey().GetID(); targetID != "" {
 				_ = c.msgStore.UpdateMessageDeleted(targetID, true)
-				c.emit("message_deleted", map[string]any{"id": targetID, "chatJid": evt.Info.Chat.String(), "forEveryone": true})
+				c.emit("message_deleted", map[string]any{"id": targetID, "chatJid": chatJID, "forEveryone": true})
 			}
 			return
 		case waE2E.ProtocolMessage_MESSAGE_EDIT:
 			if targetID := protoMsg.GetKey().GetID(); targetID != "" && protoMsg.GetEditedMessage() != nil {
 				newBody := extractPlainText(protoMsg.GetEditedMessage())
 				_ = c.msgStore.UpdateMessageEdit(targetID, newBody, evt.Info.Timestamp.Unix())
-				c.emit("message_edited", map[string]any{"id": targetID, "chatJid": evt.Info.Chat.String(), "body": newBody})
+				c.emit("message_edited", map[string]any{"id": targetID, "chatJid": chatJID, "body": newBody})
 			}
 			return
 		}
 	}
 
-	chatJID := evt.Info.Chat.String()
+	ctx := context.Background()
 	senderJID := evt.Info.Sender.String()
 	senderLID := ""
 	if evt.Info.Sender.Server == types.HiddenUserServer {
@@ -479,20 +920,34 @@ func (c *Client) ingestLiveMessage(evt *events.Message) {
 		senderLID = evt.Info.SenderAlt.String()
 	}
 
-	phone := ""
-	if evt.Info.Chat.Server == types.DefaultUserServer {
-		phone = evt.Info.Chat.User
+	chatLID, phone, pnJID := c.resolveLIDAndPhone(ctx, evt.Info.Chat, "", "")
+	if !evt.Info.IsGroup && chatLID == "" && senderLID != "" && !evt.Info.IsFromMe {
+		chatLID = senderLID
 	}
-	displayName := strings.TrimSpace(evt.Info.PushName)
-	if displayName == "" {
-		if phone != "" {
-			displayName = "+" + phone
-		} else {
-			displayName = evt.Info.Chat.User
-		}
+	// Canonicalize 1:1 chat JID to PN JID when available so LID & PN stay unified
+	canonicalChatJID := chatJID
+	if !evt.Info.IsGroup && evt.Info.Chat.Server == types.HiddenUserServer && !pnJID.IsEmpty() {
+		canonicalChatJID = pnJID.String()
 	}
 
-	existingChat, _ := c.msgStore.GetChat(chatJID)
+	existingChat, _ := c.msgStore.GetChat(canonicalChatJID)
+	displayName := ""
+	if evt.Info.IsGroup {
+		if existingChat != nil && !store.IsFallbackDisplayName(existingChat.DisplayName) {
+			displayName = existingChat.DisplayName
+		} else if c.waClient != nil && c.waClient.IsConnected() {
+			if gi, err := c.waClient.GetGroupInfo(ctx, evt.Info.Chat); err == nil && gi != nil && strings.TrimSpace(gi.Name) != "" {
+				displayName = strings.TrimSpace(gi.Name)
+			}
+		}
+	} else {
+		displayName = c.lookupContactName(ctx, evt.Info.Chat, pnJID)
+		if displayName == "" && !evt.Info.IsFromMe {
+			displayName = strings.TrimSpace(evt.Info.PushName)
+		}
+	}
+	displayName = store.SanitizeDisplayName(displayName, phone, canonicalChatJID)
+
 	unread := 0
 	if existingChat != nil {
 		unread = existingChat.UnreadCount
@@ -501,8 +956,8 @@ func (c *Client) ingestLiveMessage(evt *events.Message) {
 		unread++
 	}
 	_ = c.msgStore.UpsertChat(store.Chat{
-		JID:           chatJID,
-		LID:           senderLID,
+		JID:           canonicalChatJID,
+		LID:           chatLID,
 		Phone:         phone,
 		DisplayName:   displayName,
 		IsGroup:       evt.Info.IsGroup,
@@ -510,12 +965,19 @@ func (c *Client) ingestLiveMessage(evt *events.Message) {
 		LastMessageTS: evt.Info.Timestamp.Unix(),
 	})
 
+	senderDisplay := strings.TrimSpace(evt.Info.PushName)
+	if !evt.Info.IsFromMe {
+		if resolved := c.lookupContactName(ctx, evt.Info.Sender, evt.Info.SenderAlt); resolved != "" {
+			senderDisplay = resolved
+		}
+	}
+
 	rec := ExtractMessageRecord(
 		evt.Info.ID,
-		chatJID,
+		canonicalChatJID,
 		senderJID,
 		senderLID,
-		evt.Info.PushName,
+		senderDisplay,
 		evt.Info.IsFromMe,
 		evt.Info.Timestamp.Unix(),
 		evt.Message,
@@ -588,7 +1050,7 @@ func ExtractMessageRecord(id, chatJID, senderJID, senderLID, senderName string, 
 		m.MediaMime = img.GetMimetype()
 		m.MediaSize = int64(img.GetFileLength())
 		ctxInfo = img.GetContextInfo()
-		m.MediaMetaJSON = encodeMediaMeta(img.GetDirectPath(), img.GetFileEncSHA256(), img.GetFileSHA256(), img.GetMediaKey(), "image", "image")
+		m.MediaMetaJSON = encodeMediaMeta(img.GetDirectPath(), img.GetFileEncSHA256(), img.GetFileSHA256(), img.GetMediaKey(), "image", "image", false)
 	case msg.GetDocumentMessage() != nil:
 		doc := msg.GetDocumentMessage()
 		m.MsgType = "document"
@@ -598,7 +1060,7 @@ func ExtractMessageRecord(id, chatJID, senderJID, senderLID, senderName string, 
 		m.MediaFilename = doc.GetFileName()
 		m.MediaSize = int64(doc.GetFileLength())
 		ctxInfo = doc.GetContextInfo()
-		m.MediaMetaJSON = encodeMediaMeta(doc.GetDirectPath(), doc.GetFileEncSHA256(), doc.GetFileSHA256(), doc.GetMediaKey(), "document", "document")
+		m.MediaMetaJSON = encodeMediaMeta(doc.GetDirectPath(), doc.GetFileEncSHA256(), doc.GetFileSHA256(), doc.GetMediaKey(), "document", "document", false)
 	case msg.GetAudioMessage() != nil:
 		aud := msg.GetAudioMessage()
 		if aud.GetPTT() {
@@ -610,14 +1072,18 @@ func ExtractMessageRecord(id, chatJID, senderJID, senderLID, senderName string, 
 		m.MediaSize = int64(aud.GetFileLength())
 		m.MediaDurationSec = int(aud.GetSeconds())
 		ctxInfo = aud.GetContextInfo()
-		m.MediaMetaJSON = encodeMediaMeta(aud.GetDirectPath(), aud.GetFileEncSHA256(), aud.GetFileSHA256(), aud.GetMediaKey(), "audio", "audio")
+		m.MediaMetaJSON = encodeMediaMeta(aud.GetDirectPath(), aud.GetFileEncSHA256(), aud.GetFileSHA256(), aud.GetMediaKey(), "audio", "audio", false)
 	case msg.GetStickerMessage() != nil:
 		st := msg.GetStickerMessage()
 		m.MsgType = "sticker"
 		m.MediaMime = st.GetMimetype()
+		if m.MediaMime == "" {
+			m.MediaMime = "image/webp"
+		}
+		m.MediaFilename = id + ".webp"
 		m.MediaSize = int64(st.GetFileLength())
 		ctxInfo = st.GetContextInfo()
-		m.MediaMetaJSON = encodeMediaMeta(st.GetDirectPath(), st.GetFileEncSHA256(), st.GetFileSHA256(), st.GetMediaKey(), "sticker", "image")
+		m.MediaMetaJSON = encodeMediaMeta(st.GetDirectPath(), st.GetFileEncSHA256(), st.GetFileSHA256(), st.GetMediaKey(), "sticker", "image", st.GetIsAnimated())
 	case msg.GetVideoMessage() != nil:
 		vid := msg.GetVideoMessage()
 		m.MsgType = "video"
@@ -627,7 +1093,7 @@ func ExtractMessageRecord(id, chatJID, senderJID, senderLID, senderName string, 
 		m.MediaSize = int64(vid.GetFileLength())
 		m.MediaDurationSec = int(vid.GetSeconds())
 		ctxInfo = vid.GetContextInfo()
-		m.MediaMetaJSON = encodeMediaMeta(vid.GetDirectPath(), vid.GetFileEncSHA256(), vid.GetFileSHA256(), vid.GetMediaKey(), "video", "video")
+		m.MediaMetaJSON = encodeMediaMeta(vid.GetDirectPath(), vid.GetFileEncSHA256(), vid.GetFileSHA256(), vid.GetMediaKey(), "video", "video", false)
 	default:
 		return nil
 	}
@@ -642,7 +1108,7 @@ func ExtractMessageRecord(id, chatJID, senderJID, senderLID, senderName string, 
 	return m
 }
 
-func encodeMediaMeta(directPath string, encHash, fileHash, mediaKey []byte, mediaType, mmsType string) string {
+func encodeMediaMeta(directPath string, encHash, fileHash, mediaKey []byte, mediaType, mmsType string, isAnimated bool) string {
 	if directPath == "" && len(mediaKey) == 0 {
 		return ""
 	}
@@ -653,9 +1119,159 @@ func encodeMediaMeta(directPath string, encHash, fileHash, mediaKey []byte, medi
 		MediaKey:    base64.StdEncoding.EncodeToString(mediaKey),
 		MediaType:   mediaType,
 		MmsType:     mmsType,
+		IsAnimated:  isAnimated,
 	}
 	b, _ := json.Marshal(meta)
 	return string(b)
+}
+
+func (c *Client) cacheStickerBytes(raw []byte, mimeType string, animated bool) (*store.Sticker, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	if strings.TrimSpace(mimeType) == "" {
+		mimeType = "image/webp"
+	}
+	sum := sha256.Sum256(raw)
+	sumHex := hex.EncodeToString(sum[:])
+	isAnim := animated || IsAnimatedWebP(raw)
+
+	stickerDir := filepath.Join(c.dataDir, "stickers")
+	_ = os.MkdirAll(stickerDir, 0o755)
+	filePath := filepath.Join(stickerDir, sumHex+".webp")
+	if _, err := os.Stat(filePath); err != nil {
+		_ = os.WriteFile(filePath, raw, 0o600)
+	}
+	st, err := c.msgStore.UpsertSticker(store.Sticker{
+		SHA256:     sumHex,
+		MimeType:   mimeType,
+		Animated:   isAnim,
+		FilePath:   filePath,
+		LastUsedTS: time.Now().Unix(),
+	})
+	if err != nil {
+		return nil, filePath
+	}
+	return st, filePath
+}
+
+func (c *Client) GetStickerFile(ctx context.Context, stickerID string) ([]byte, string, error) {
+	st, err := c.msgStore.GetSticker(stickerID)
+	if err != nil || st == nil {
+		return nil, "", errors.New("sticker_not_found")
+	}
+	if strings.TrimSpace(st.FilePath) == "" {
+		return nil, "", errors.New("sticker_file_missing")
+	}
+	raw, err := os.ReadFile(st.FilePath)
+	if err != nil {
+		return nil, "", errors.New("sticker_file_missing")
+	}
+	mime := st.MimeType
+	if mime == "" {
+		mime = "image/webp"
+	}
+	return raw, mime, nil
+}
+
+func (c *Client) SendSticker(ctx context.Context, chatJID, stickerID string, data []byte, mimeType string, animated bool, replyToID string) (string, int64, error) {
+	if !c.waClient.IsConnected() {
+		return "", 0, errors.New("whatsapp_not_connected")
+	}
+	jid, err := types.ParseJID(chatJID)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid jid: %w", err)
+	}
+
+	if len(data) == 0 && strings.TrimSpace(stickerID) != "" {
+		st, err := c.msgStore.GetSticker(stickerID)
+		if err != nil || st == nil {
+			return "", 0, errors.New("sticker_not_found")
+		}
+		raw, err := os.ReadFile(st.FilePath)
+		if err != nil || len(raw) == 0 {
+			return "", 0, errors.New("sticker_file_missing")
+		}
+		data = raw
+		if mimeType == "" {
+			mimeType = st.MimeType
+		}
+		animated = animated || st.Animated
+	}
+	if len(data) == 0 {
+		return "", 0, errors.New("empty_sticker_data")
+	}
+	if strings.TrimSpace(mimeType) == "" {
+		mimeType = "image/webp"
+	}
+	isAnim := animated || IsAnimatedWebP(data)
+
+	up, err := c.waClient.Upload(ctx, data, whatsmeow.MediaImage)
+	if err != nil {
+		return "", 0, fmt.Errorf("upload sticker: %w", err)
+	}
+
+	var ctxInfo *waE2E.ContextInfo
+	if replyToID != "" {
+		ctxInfo = &waE2E.ContextInfo{StanzaID: proto.String(replyToID)}
+	}
+	waMsg := &waE2E.Message{
+		StickerMessage: &waE2E.StickerMessage{
+			Mimetype:      proto.String(mimeType),
+			IsAnimated:    proto.Bool(isAnim),
+			URL:           &up.URL,
+			DirectPath:    &up.DirectPath,
+			MediaKey:      up.MediaKey,
+			FileEncSHA256: up.FileEncSHA256,
+			FileSHA256:    up.FileSHA256,
+			FileLength:    &up.FileLength,
+			ContextInfo:   ctxInfo,
+		},
+	}
+
+	resp, err := c.waClient.SendMessage(ctx, jid, waMsg)
+	if err != nil {
+		return "", 0, err
+	}
+	ts := resp.Timestamp.Unix()
+	stk, stickerPath := c.cacheStickerBytes(data, mimeType, isAnim)
+	resolvedStickerID := stickerID
+	if stk != nil {
+		resolvedStickerID = stk.ID
+	}
+
+	rec := store.Message{
+		ID:             resp.ID,
+		ChatJID:        chatJID,
+		SenderJID:      c.Status().JID,
+		SenderLID:      c.Status().LID,
+		FromMe:         true,
+		Timestamp:      ts,
+		MsgType:        "sticker",
+		QuotedID:       replyToID,
+		MediaMime:      mimeType,
+		MediaFilename:  resp.ID + ".webp",
+		MediaSize:      int64(len(data)),
+		MediaLocalPath: stickerPath,
+		StickerID:      resolvedStickerID,
+		Status:         "sent",
+		Reactions:      map[string]string{},
+	}
+	_ = c.msgStore.UpsertMessage(rec)
+	c.emit("message", rec)
+	return resp.ID, ts, nil
+}
+
+func (c *Client) ImportExport(ctx context.Context, fileName string, data []byte, chatName, chatJID string) (importer.ImportResult, error) {
+	res, err := importer.ImportBytes(c.msgStore, fileName, data, chatName, chatJID)
+	if err == nil {
+		c.emit("history_synced", map[string]any{
+			"syncType": "LOCAL_EXPORT_IMPORT",
+			"chatJid":  res.ChatJID,
+			"count":    res.ImportedCount,
+		})
+	}
+	return res, err
 }
 
 func (c *Client) SendText(ctx context.Context, chatJID, text, quotedID string) (string, int64, error) {
@@ -714,6 +1330,9 @@ func (c *Client) SendText(ctx context.Context, chatJID, text, quotedID string) (
 }
 
 func (c *Client) SendMedia(ctx context.Context, chatJID string, data []byte, mediaType, mimeType, fileName, caption string, ptt bool, durationSec int, quotedID string) (string, int64, error) {
+	if strings.EqualFold(mediaType, "sticker") {
+		return c.SendSticker(ctx, chatJID, "", data, mimeType, IsAnimatedWebP(data), quotedID)
+	}
 	if !c.waClient.IsConnected() {
 		return "", 0, errors.New("whatsapp_not_connected")
 	}
@@ -751,19 +1370,6 @@ func (c *Client) SendMedia(ctx context.Context, chatJID string, data []byte, med
 		waMsg = &waE2E.Message{
 			ImageMessage: &waE2E.ImageMessage{
 				Caption:       proto.String(caption),
-				Mimetype:      proto.String(mimeType),
-				URL:           &up.URL,
-				DirectPath:    &up.DirectPath,
-				MediaKey:      up.MediaKey,
-				FileEncSHA256: up.FileEncSHA256,
-				FileSHA256:    up.FileSHA256,
-				FileLength:    &up.FileLength,
-				ContextInfo:   ctxInfo,
-			},
-		}
-	case "sticker":
-		waMsg = &waE2E.Message{
-			StickerMessage: &waE2E.StickerMessage{
 				Mimetype:      proto.String(mimeType),
 				URL:           &up.URL,
 				DirectPath:    &up.DirectPath,
@@ -1003,6 +1609,7 @@ func (c *Client) SendTyping(ctx context.Context, chatJID string, typing bool) er
 }
 
 // DownloadMedia performs lazy on-demand download of an attachment only when requested by the user.
+// Stickers are also automatically cached in `<dataDir>/stickers/` and registered as recent stickers.
 func (c *Client) DownloadMedia(ctx context.Context, msgID string) ([]byte, string, string, error) {
 	m, err := c.msgStore.GetMessage(msgID)
 	if err != nil || m == nil {
@@ -1010,14 +1617,27 @@ func (c *Client) DownloadMedia(ctx context.Context, msgID string) ([]byte, strin
 	}
 	mime := m.MediaMime
 	if mime == "" {
-		mime = "application/octet-stream"
+		if m.MsgType == "sticker" {
+			mime = "image/webp"
+		} else {
+			mime = "application/octet-stream"
+		}
 	}
 	fname := m.MediaFilename
 	if fname == "" {
-		fname = msgID + ".bin"
+		if m.MsgType == "sticker" {
+			fname = msgID + ".webp"
+		} else {
+			fname = msgID + ".bin"
+		}
 	}
 	if m.MediaLocalPath != "" {
 		if b, err := os.ReadFile(m.MediaLocalPath); err == nil {
+			if m.MsgType == "sticker" {
+				if stk, stkPath := c.cacheStickerBytes(b, mime, IsAnimatedWebP(b)); stk != nil && m.StickerID != stk.ID {
+					_ = c.msgStore.UpdateMessageSticker(msgID, stkPath, stk.ID)
+				}
+			}
 			return b, mime, fname, nil
 		}
 	}
@@ -1050,6 +1670,16 @@ func (c *Client) DownloadMedia(ctx context.Context, msgID string) ([]byte, strin
 	raw, err := c.waClient.DownloadMediaWithPath(ctx, meta.DirectPath, encHash, fileHash, mediaKey, waMediaType, meta.MmsType, false)
 	if err != nil {
 		return nil, "", "", err
+	}
+
+	if m.MsgType == "sticker" || strings.EqualFold(mime, "image/webp") {
+		stk, stickerPath := c.cacheStickerBytes(raw, mime, meta.IsAnimated || IsAnimatedWebP(raw))
+		stkID := ""
+		if stk != nil {
+			stkID = stk.ID
+		}
+		_ = c.msgStore.UpdateMessageSticker(msgID, stickerPath, stkID)
+		return raw, mime, fname, nil
 	}
 
 	mediaDir := filepath.Join(c.dataDir, "media")

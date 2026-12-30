@@ -1,29 +1,37 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/whatsapp_controller.dart';
 import '../../core/whatsapp_service.dart';
 import '../../widgets/glass_dialog.dart';
+import '../../widgets/undo_toast.dart';
+import 'whatsapp_reveal_swipe_row.dart';
 import 'whatsapp_widgets.dart';
 
-/// 120fps Glass Chat List View:
-/// - Filter chips (`All`, `Unread`, `Groups`, `Pinned`, `Archived`)
-/// - Instant FTS5 search bar (contact names + message contents)
-/// - Swipe actions (Mark Read/Unread, Archive) + long-press quick menu (Pin, Mute, Archive, Read/Unread)
-/// - Header button for Ringkas Semua Unread (Daily Digest + TTS)
+/// 120fps Edge-to-Edge Dark Glass Chat List View (CoreDeck v0.23.1):
+/// - Full-bleed edge-to-edge rows with subtle hairline dividers indented past avatars
+/// - Real circular avatars with LRU + negative cache, monogram fallback & online dot
+/// - Pinned chats always sorted to the top
+/// - Animated sliding filter pill (`All · Unread · Groups · Pinned · Archived`) + unread count badge
+/// - Custom spring-driven 2-button reveal swipe (Left: Mute + Archive, Right: Pin + Read/Unread)
+///   with single-open coordinator and 4-second reversible UndoToast on every swipe action
+/// - Overflow menu (⋮) with Sync Kontak & Grup + Import Chat (.txt/.zip) guide modal
 /// - STRICTLY ZERO `BackdropFilter` inside scrolling `ListView.builder`!
 class WhatsAppChatListView extends StatefulWidget {
   final WhatsAppController controller;
   final ConnectionManager? connectionManager;
   final void Function(WaChat chat) onOpenChat;
+  final WaImportFilePicker? importFilePickerOverride;
 
   const WhatsAppChatListView({
     super.key,
     required this.controller,
     this.connectionManager,
     required this.onOpenChat,
+    this.importFilePickerOverride,
   });
 
   @override
@@ -31,7 +39,16 @@ class WhatsAppChatListView extends StatefulWidget {
 }
 
 class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
+  static const _filters = [
+    (WaChatFilter.all, 'All'),
+    (WaChatFilter.unread, 'Unread'),
+    (WaChatFilter.groups, 'Groups'),
+    (WaChatFilter.pinned, 'Pinned'),
+    (WaChatFilter.archived, 'Archived'),
+  ];
+
   final TextEditingController _searchCtrl = TextEditingController();
+  final WhatsAppSwipeCoordinator _swipeCoordinator = WhatsAppSwipeCoordinator();
   Timer? _debounce;
   bool _loadingDigest = false;
 
@@ -39,22 +56,26 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
   void dispose() {
     _debounce?.cancel();
     _searchCtrl.dispose();
+    _swipeCoordinator.dispose();
     super.dispose();
   }
 
   void _onSearchChanged(String val) {
+    _swipeCoordinator.closeAll();
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 220), () {
       widget.controller.search(val);
     });
+    setState(() {});
   }
 
   Future<void> _openUnreadDigest() async {
+    _swipeCoordinator.closeAll();
     setState(() => _loadingDigest = true);
     try {
       final digest = await widget.controller.fetchUnreadDigest();
       if (!mounted) return;
-      await showDialog<void>(
+      await showGlassDialog<void>(
         context: context,
         builder: (_) => WhatsAppUnreadDigestSheet(digest: digest),
       );
@@ -63,8 +84,92 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     }
   }
 
+  Future<void> _handleSyncMetadata() async {
+    _swipeCoordinator.closeAll();
+    final res = await widget.controller.syncMetadata();
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          res.ok
+              ? 'Sinkronisasi selesai: ${res.updatedContacts} kontak, ${res.updatedGroups} grup, ${res.updatedPinned} sematan.'
+              : (res.error ?? 'Gagal menyinkronkan kontak & grup.'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openImportChatModal() async {
+    _swipeCoordinator.closeAll();
+    await showGlassDialog<void>(
+      context: context,
+      builder: (_) => WhatsAppImportChatDialog(
+        controller: widget.controller,
+        filePickerOverride: widget.importFilePickerOverride,
+      ),
+    );
+  }
+
+  Future<void> _togglePinWithUndo(WaChat chat) async {
+    final nextPinned = !chat.pinned;
+    await widget.controller.toggleChatFlag(chat, pinned: nextPinned);
+    if (!mounted) return;
+    showUndoBar(
+      context,
+      message: nextPinned ? 'Disematkan' : 'Sematan dilepas',
+      actionLabel: 'Batal',
+      icon: nextPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+      onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, pinned: !nextPinned)),
+    );
+  }
+
+  Future<void> _toggleReadWithUndo(WaChat chat) async {
+    final prevUnread = chat.unreadCount;
+    final markAsRead = prevUnread > 0;
+    final nextUnread = markAsRead ? 0 : 1;
+    await widget.controller.toggleChatFlag(chat, unreadCount: nextUnread);
+    if (!mounted) return;
+    showUndoBar(
+      context,
+      message: markAsRead ? 'Ditandai dibaca' : 'Ditandai belum dibaca',
+      actionLabel: 'Batal',
+      icon: markAsRead ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+      onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, unreadCount: prevUnread)),
+    );
+  }
+
+  Future<void> _toggleMuteWithUndo(WaChat chat) async {
+    final nextMuted = !chat.muted;
+    await widget.controller.toggleChatFlag(chat, muted: nextMuted);
+    if (!mounted) return;
+    showUndoBar(
+      context,
+      message: nextMuted ? 'Dibisukan' : 'Notifikasi dibunyikan',
+      actionLabel: 'Batal',
+      icon: nextMuted ? Icons.notifications_off_outlined : Icons.notifications_active_outlined,
+      onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, muted: !nextMuted)),
+    );
+  }
+
+  Future<void> _toggleArchiveWithUndo(WaChat chat) async {
+    final nextArchived = !chat.archived;
+    await widget.controller.toggleChatFlag(chat, archived: nextArchived);
+    if (!mounted) return;
+    showUndoBar(
+      context,
+      message: nextArchived ? 'Diarsipkan' : 'Dikeluarkan dari arsip',
+      actionLabel: 'Batal',
+      icon: nextArchived ? Icons.archive_outlined : Icons.unarchive_outlined,
+      onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, archived: !nextArchived)),
+    );
+  }
+
   Future<void> _showChatActions(WaChat chat) async {
-    await showDialog<void>(
+    _swipeCoordinator.closeAll();
+    await showGlassDialog<void>(
       context: context,
       builder: (ctx) => GlassDialogShell(
         maxWidth: 360,
@@ -76,18 +181,24 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
             children: [
               Text(
                 chat.displayName,
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: GlassDialogTokens.textPrimary,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
               const Divider(height: 16),
               ListTile(
                 dense: true,
-                leading: Icon(chat.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined),
+                leading: Icon(
+                  chat.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
+                ),
                 title: Text(chat.unreadCount > 0 ? 'Tandai sudah dibaca' : 'Tandai belum dibaca'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  widget.controller.toggleChatFlag(chat, unreadCount: chat.unreadCount > 0 ? 0 : 1);
+                  unawaited(_toggleReadWithUndo(chat));
                 },
               ),
               ListTile(
@@ -96,16 +207,18 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 title: Text(chat.pinned ? 'Lepas sematan' : 'Sematkan chat'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  widget.controller.toggleChatFlag(chat, pinned: !chat.pinned);
+                  unawaited(_togglePinWithUndo(chat));
                 },
               ),
               ListTile(
                 dense: true,
-                leading: Icon(chat.muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined),
+                leading: Icon(
+                  chat.muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
+                ),
                 title: Text(chat.muted ? 'Bunyikan notifikasi' : 'Bisukan notifikasi'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  widget.controller.toggleChatFlag(chat, muted: !chat.muted);
+                  unawaited(_toggleMuteWithUndo(chat));
                 },
               ),
               ListTile(
@@ -114,7 +227,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 title: Text(chat.archived ? 'Keluarkan dari arsip' : 'Arsipkan chat'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  widget.controller.toggleChatFlag(chat, archived: !chat.archived);
+                  unawaited(_toggleArchiveWithUndo(chat));
                 },
               ),
               SwitchListTile(
@@ -124,7 +237,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 value: chat.excludeFromNara,
                 onChanged: (v) {
                   Navigator.of(ctx).pop();
-                  widget.controller.toggleChatFlag(chat, excludeFromNara: v);
+                  unawaited(widget.controller.toggleChatFlag(chat, excludeFromNara: v));
                 },
               ),
             ],
@@ -142,83 +255,238 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     return '$h:$m';
   }
 
+  Widget _buildSlidingFilterBar(WhatsAppController ctrl, Color accent) {
+    final activeIdx = _filters.indexWhere((f) => f.$1 == ctrl.filter).clamp(0, _filters.length - 1);
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final unreadCount = ctrl.unreadChatsCount;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Container(
+        key: const ValueKey('wa_sliding_filter_bar'),
+        height: 38,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(19),
+          border: Border.all(color: GlassDialogTokens.hairline, width: 0.9),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const inset = 3.0;
+            final usableWidth = (constraints.maxWidth - inset * 2).clamp(0.0, double.infinity);
+            final slotWidth = usableWidth / _filters.length;
+
+            return Stack(
+              children: [
+                AnimatedPositioned(
+                  key: const ValueKey('wa_sliding_filter_pill'),
+                  duration: disableAnim ? Duration.zero : const Duration(milliseconds: 220),
+                  curve: GlassDialogTokens.enterCurve,
+                  left: inset + activeIdx * slotWidth,
+                  top: inset,
+                  bottom: inset,
+                  width: slotWidth,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.20),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.44),
+                        width: 0.9,
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    for (int i = 0; i < _filters.length; i++)
+                      Expanded(
+                        child: GestureDetector(
+                          key: ValueKey('wa_filter_${_filters[i].$1.name}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            _swipeCoordinator.closeAll();
+                            unawaited(ctrl.setFilter(_filters[i].$1));
+                          },
+                          child: Center(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    _filters[i].$2,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: i == activeIdx ? accent : GlassDialogTokens.textMuted,
+                                    ),
+                                  ),
+                                ),
+                                if (_filters[i].$1 == WaChatFilter.unread && unreadCount > 0) ...[
+                                  const SizedBox(width: 4),
+                                  Container(
+                                    key: const ValueKey('wa_filter_unread_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: i == activeIdx ? accent : Colors.white.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      unreadCount > 99 ? '99+' : '$unreadCount',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: i == activeIdx
+                                            ? const Color(0xFF04150E)
+                                            : GlassDialogTokens.textPrimary,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final accent = Theme.of(context).colorScheme.primary;
     final isSearching = ctrl.searchQuery.isNotEmpty;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('wa_fts_search_field'),
-                  controller: _searchCtrl,
-                  onChanged: _onSearchChanged,
-                  style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Cari kontak atau isi pesan',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            tooltip: 'Bersihkan pencarian',
-                            icon: const Icon(Icons.close, size: 16),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              ctrl.search('');
-                              setState(() {});
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () {
+        if (_swipeCoordinator.hasOpenRow) {
+          _swipeCoordinator.closeAll();
+        }
+      },
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('wa_fts_search_field'),
+                    controller: _searchCtrl,
+                    onTap: _swipeCoordinator.closeAll,
+                    onChanged: _onSearchChanged,
+                    style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'Cari kontak atau isi pesan',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Bersihkan pencarian',
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                ctrl.search('');
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                key: const ValueKey('wa_daily_digest_btn'),
-                onPressed: _loadingDigest ? null : _openUnreadDigest,
-                icon: const Icon(Icons.summarize_outlined, size: 16),
-                label: Text(_loadingDigest ? 'Memuat...' : 'Ringkas Unread'),
-              ),
-            ],
-          ),
-        ),
-        SizedBox(
-          height: 40,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              for (final f in const [
-                (WaChatFilter.all, 'All'),
-                (WaChatFilter.unread, 'Unread'),
-                (WaChatFilter.groups, 'Groups'),
-                (WaChatFilter.pinned, 'Pinned'),
-                (WaChatFilter.archived, 'Archived'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    key: ValueKey('wa_filter_${f.$1.name}'),
-                    label: Text(f.$2),
-                    selected: ctrl.filter == f.$1,
-                    onSelected: (_) => ctrl.setFilter(f.$1),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey('wa_daily_digest_btn'),
+                  onPressed: _loadingDigest ? null : _openUnreadDigest,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
                   ),
+                  icon: const Icon(Icons.summarize_outlined, size: 16),
+                  label: Text(_loadingDigest ? 'Memuat...' : 'Ringkas'),
                 ),
-            ],
+                const SizedBox(width: 2),
+                PopupMenuButton<String>(
+                  key: const ValueKey('wa_chat_list_overflow_btn'),
+                  tooltip: 'Menu lainnya',
+                  icon: ctrl.syncingMetadata
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.more_vert_rounded, size: 20),
+                  onOpened: _swipeCoordinator.closeAll,
+                  onSelected: (value) {
+                    if (value == 'sync') {
+                      unawaited(_handleSyncMetadata());
+                    } else if (value == 'import') {
+                      unawaited(_openImportChatModal());
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem<String>(
+                      key: ValueKey('wa_menu_sync_metadata'),
+                      value: 'sync',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.sync_rounded, size: 18),
+                          SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              'Sync Kontak & Grup',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      key: ValueKey('wa_menu_import_chat'),
+                      value: 'import',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.upload_file_outlined, size: 18),
+                          SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              'Import Chat (.txt/.zip)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: isSearching ? _buildSearchResults(ctrl, accent) : _buildChatList(ctrl, accent),
-        ),
-      ],
+          _buildSlidingFilterBar(ctrl, accent),
+          const SizedBox(height: 8),
+          Container(height: 0.5, color: Colors.white.withValues(alpha: 0.08)),
+          Expanded(
+            child: isSearching ? _buildSearchResults(ctrl, accent) : _buildChatList(ctrl, accent),
+          ),
+        ],
+      ),
     );
   }
 
@@ -239,41 +507,76 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     final total = res.chats.length + res.messages.length;
     return ListView.builder(
       key: const ValueKey('wa_search_results_list'),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+      padding: const EdgeInsets.only(bottom: 24),
       itemCount: total,
       itemBuilder: (context, idx) {
+        final isLast = idx == total - 1;
         if (idx < res.chats.length) {
-          return _buildChatTile(res.chats[idx], accent);
+          final chat = res.chats[idx];
+          return InkWell(
+            onTap: () => widget.onOpenChat(chat),
+            child: _buildChatRowContent(chat, accent, showDivider: !isLast),
+          );
         }
         final m = res.messages[idx - res.chats.length];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Material(
-            color: GlassDialogTokens.cardFill,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: GlassDialogTokens.hairline),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              dense: true,
-              title: Text(
-                m.senderName.isNotEmpty ? m.senderName : m.chatJid,
-                style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                m.body.isNotEmpty ? m.body : m.caption,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: GlassDialogTokens.textMuted, fontSize: 12),
-              ),
-              trailing: Text(_formatTime(m.timestamp), style: const TextStyle(fontSize: 11, color: GlassDialogTokens.textMuted)),
+        return Column(
+          children: [
+            InkWell(
               onTap: () {
-                final existing = ctrl.chatByJid(m.chatJid) ?? WaChat(jid: m.chatJid, displayName: m.senderName.isNotEmpty ? m.senderName : m.chatJid);
+                final existing = ctrl.chatByJid(m.chatJid) ??
+                    WaChat(
+                      jid: m.chatJid,
+                      displayName: m.senderName.isNotEmpty ? m.senderName : m.chatJid,
+                    );
                 widget.onOpenChat(existing);
               },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            m.senderName.isNotEmpty ? m.senderName : m.chatJid,
+                            style: const TextStyle(
+                              color: GlassDialogTokens.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            m.body.isNotEmpty ? m.body : m.caption,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: GlassDialogTokens.textMuted, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _formatTime(m.timestamp),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: GlassDialogTokens.textMuted,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
+            if (!isLast)
+              Container(
+                margin: const EdgeInsets.only(left: 16),
+                height: 0.5,
+                color: Colors.white.withValues(alpha: 0.08),
+              ),
+          ],
         );
       },
     );
@@ -293,145 +596,207 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     }
 
     // STRICTLY ZERO BackdropFilter inside ListView.builder (120fps Glass Rule)
-    return RefreshIndicator(
-      onRefresh: ctrl.loadChats,
-      child: ListView.builder(
-        key: const ValueKey('wa_chat_list_view'),
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-        itemCount: ctrl.chats.length,
-        itemBuilder: (context, index) {
-          final chat = ctrl.chats[index];
-          return Dismissible(
-            key: ValueKey('wa_chat_dismiss_${chat.jid}'),
-            background: Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.22),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                chat.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
-                color: accent,
-              ),
-            ),
-            secondaryBackground: Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              alignment: Alignment.centerRight,
-              decoration: BoxDecoration(
-                color: const Color(0x3394A3B8),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                chat.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
-                color: GlassDialogTokens.textPrimary,
-              ),
-            ),
-            confirmDismiss: (direction) async {
-              if (direction == DismissDirection.startToEnd) {
-                await ctrl.toggleChatFlag(chat, unreadCount: chat.unreadCount > 0 ? 0 : 1);
-              } else {
-                await ctrl.toggleChatFlag(chat, archived: !chat.archived);
-              }
-              return false;
-            },
-            child: _buildChatTile(chat, accent),
-          );
-        },
+    return NotificationListener<ScrollStartNotification>(
+      onNotification: (_) {
+        if (_swipeCoordinator.hasOpenRow) {
+          _swipeCoordinator.closeAll();
+        }
+        return false;
+      },
+      child: RefreshIndicator(
+        onRefresh: ctrl.loadChats,
+        child: ListView.builder(
+          key: const ValueKey('wa_chat_list_view'),
+          padding: const EdgeInsets.only(bottom: 24),
+          itemCount: ctrl.chats.length,
+          itemBuilder: (context, index) {
+            final chat = ctrl.chats[index];
+            final isLast = index == ctrl.chats.length - 1;
+
+            return WhatsAppRevealSwipeRow(
+              key: ValueKey('wa_chat_swipe_${chat.jid}'),
+              rowId: chat.jid,
+              coordinator: _swipeCoordinator,
+              leftActions: [
+                WhatsAppSwipeAction(
+                  key: ValueKey('wa_swipe_pin_${chat.jid}'),
+                  icon: chat.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                  label: chat.pinned ? 'Lepas' : 'Sematkan',
+                  backgroundColor: const Color(0xFF1D4ED8),
+                  onTap: () => unawaited(_togglePinWithUndo(chat)),
+                ),
+                WhatsAppSwipeAction(
+                  key: ValueKey('wa_swipe_read_${chat.jid}'),
+                  icon: chat.unreadCount > 0
+                      ? Icons.mark_chat_read_outlined
+                      : Icons.mark_chat_unread_outlined,
+                  label: chat.unreadCount > 0 ? 'Dibaca' : 'Belum',
+                  backgroundColor: const Color(0xFF0F766E),
+                  onTap: () => unawaited(_toggleReadWithUndo(chat)),
+                ),
+              ],
+              rightActions: [
+                WhatsAppSwipeAction(
+                  key: ValueKey('wa_swipe_mute_${chat.jid}'),
+                  icon: chat.muted
+                      ? Icons.notifications_active_outlined
+                      : Icons.notifications_off_outlined,
+                  label: chat.muted ? 'Bunyikan' : 'Bisukan',
+                  backgroundColor: const Color(0xFF475569),
+                  onTap: () => unawaited(_toggleMuteWithUndo(chat)),
+                ),
+                WhatsAppSwipeAction(
+                  key: ValueKey('wa_swipe_archive_${chat.jid}'),
+                  icon: chat.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+                  label: chat.archived ? 'Buka arsip' : 'Arsipkan',
+                  backgroundColor: const Color(0xFF334155),
+                  onTap: () => unawaited(_toggleArchiveWithUndo(chat)),
+                ),
+              ],
+              onTapForeground: () => widget.onOpenChat(chat),
+              onLongPressForeground: () => _showChatActions(chat),
+              child: _buildChatRowContent(chat, accent, showDivider: !isLast),
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _buildChatTile(WaChat chat, Color accent) {
+  Widget _buildChatRowContent(WaChat chat, Color accent, {required bool showDivider}) {
     final typing = widget.controller.typingStatusFor(chat.jid);
-    final initial = chat.displayName.isNotEmpty ? chat.displayName.characters.first.toUpperCase() : '?';
+    final preview = typing ??
+        (chat.lastMessagePreview.isNotEmpty
+            ? chat.lastMessagePreview
+            : (chat.phone.isNotEmpty ? chat.phone : 'Belum ada pesan'));
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: GlassDialogTokens.cardFill,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: GlassDialogTokens.hairline),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: ListTile(
-          key: ValueKey('wa_chat_tile_${chat.jid}'),
-          onTap: () => widget.onOpenChat(chat),
-          onLongPress: () => _showChatActions(chat),
-          leading: CircleAvatar(
-            backgroundColor: accent.withValues(alpha: 0.18),
-            foregroundColor: accent,
-            child: chat.isGroup ? const Icon(Icons.group_outlined, size: 18) : Text(initial),
-          ),
-          title: Row(
+    return Column(
+      key: ValueKey('wa_chat_tile_${chat.jid}'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              WhatsAppAvatar(
+                controller: widget.controller,
+                chat: chat,
+                size: 48,
+                showOnlineDot: true,
+              ),
+              const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  chat.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: GlassDialogTokens.textPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            chat.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: GlassDialogTokens.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.15,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _formatTime(chat.lastMessageTs),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: chat.unreadCount > 0 ? FontWeight.w600 : FontWeight.w400,
+                            color: chat.unreadCount > 0 ? accent : GlassDialogTokens.textMuted,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            preview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: typing != null ? accent : GlassDialogTokens.textMuted,
+                              fontSize: 13,
+                              height: 1.25,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (chat.excludeFromNara)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: Icon(
+                              Icons.lock_outline_rounded,
+                              size: 14,
+                              color: GlassDialogTokens.textMuted,
+                            ),
+                          ),
+                        if (chat.muted)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: Icon(
+                              Icons.notifications_off_outlined,
+                              size: 14,
+                              color: GlassDialogTokens.textMuted,
+                            ),
+                          ),
+                        if (chat.pinned)
+                          const Padding(
+                            padding: EdgeInsets.only(left: 4),
+                            child: Icon(
+                              Icons.push_pin_rounded,
+                              size: 14,
+                              color: GlassDialogTokens.textMuted,
+                            ),
+                          ),
+                        if (chat.unreadCount > 0)
+                          Container(
+                            margin: const EdgeInsets.only(left: 6),
+                            constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: accent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              chat.unreadCount > 99 ? '99+' : '${chat.unreadCount}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF04150E),
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              if (chat.excludeFromNara)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(Icons.lock_outline, size: 14, color: GlassDialogTokens.textMuted),
-                ),
-              if (chat.pinned)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(Icons.push_pin_outlined, size: 14, color: GlassDialogTokens.textMuted),
-                ),
-              if (chat.muted)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(Icons.notifications_off_outlined, size: 14, color: GlassDialogTokens.textMuted),
-                ),
-            ],
-          ),
-          subtitle: Text(
-            typing ?? (chat.lastMessagePreview.isNotEmpty ? chat.lastMessagePreview : chat.phone),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: typing != null ? accent : GlassDialogTokens.textMuted,
-              fontSize: 12,
-            ),
-          ),
-          trailing: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                _formatTime(chat.lastMessageTs),
-                style: const TextStyle(fontSize: 11, color: GlassDialogTokens.textMuted),
-              ),
-              if (chat.unreadCount > 0) ...[
-                const SizedBox(height: 4),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: accent,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '${chat.unreadCount}',
-                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF04150E)),
-                  ),
-                ),
-              ],
             ],
           ),
         ),
-      ),
+        if (showDivider)
+          Container(
+            key: ValueKey('wa_chat_divider_${chat.jid}'),
+            margin: const EdgeInsets.only(left: 76),
+            height: 0.5,
+            color: Colors.white.withValues(alpha: 0.08),
+          ),
+      ],
     );
   }
 }
