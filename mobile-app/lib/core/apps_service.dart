@@ -8,6 +8,8 @@ class RefrytTrack {
   final String? album;
   final int durationSec;
   final String? thumbnailUrl;
+  final int? playedAtUnix;
+  final int? listenedSec;
 
   const RefrytTrack({
     required this.videoId,
@@ -16,6 +18,8 @@ class RefrytTrack {
     this.album,
     required this.durationSec,
     this.thumbnailUrl,
+    this.playedAtUnix,
+    this.listenedSec,
   });
 
   factory RefrytTrack.fromJson(Map<String, dynamic> j) => RefrytTrack(
@@ -25,6 +29,8 @@ class RefrytTrack {
         album: j['album']?.toString(),
         durationSec: (j['durationSec'] is num) ? (j['durationSec'] as num).toInt() : 0,
         thumbnailUrl: j['thumbnailUrl']?.toString(),
+        playedAtUnix: (j['playedAtUnix'] is num) ? (j['playedAtUnix'] as num).toInt() : null,
+        listenedSec: (j['listenedSec'] is num) ? (j['listenedSec'] as num).toInt() : null,
       );
 }
 
@@ -39,6 +45,20 @@ class RefrytSnapshot {
   final RefrytTrack? nowPlaying;
   final List<RefrytTrack> queue;
   final List<RefrytTrack> liked;
+  final bool isRunning;
+  final bool isPlaying;
+  final String playbackStatus;
+  final double durationSec;
+  final int positionUpdatedAtMs;
+  final int receivedAtMs;
+  final bool smtcConnected;
+  final bool canSeek;
+  final bool perAppVolumeAvailable;
+  final int? processId;
+  final List<RefrytTrack> recent;
+  final int totalQueueCount;
+  final int totalLikedCount;
+  final int totalRecentCount;
 
   const RefrytSnapshot({
     required this.installed,
@@ -51,28 +71,86 @@ class RefrytSnapshot {
     this.nowPlaying,
     required this.queue,
     required this.liked,
+    this.isRunning = false,
+    this.isPlaying = false,
+    this.playbackStatus = 'stopped',
+    this.durationSec = 0,
+    this.positionUpdatedAtMs = 0,
+    this.receivedAtMs = 0,
+    this.smtcConnected = false,
+    this.canSeek = false,
+    this.perAppVolumeAvailable = false,
+    this.processId,
+    this.recent = const [],
+    this.totalQueueCount = 0,
+    this.totalLikedCount = 0,
+    this.totalRecentCount = 0,
   });
 
-  factory RefrytSnapshot.fromJson(Map<String, dynamic> j) => RefrytSnapshot(
-        installed: j['installed'] == true,
-        currentIndex: (j['currentIndex'] is num) ? (j['currentIndex'] as num).toInt() : -1,
-        positionSec: (j['positionSec'] is num) ? (j['positionSec'] as num).toDouble() : 0,
-        volumePercent: (j['volumePercent'] is num) ? (j['volumePercent'] as num).toInt() : 50,
-        muted: j['muted'] == true,
-        shuffle: j['shuffle'] == true,
-        repeat: (j['repeat'] ?? 'off').toString(),
-        nowPlaying: j['nowPlaying'] is Map<String, dynamic>
-            ? RefrytTrack.fromJson(j['nowPlaying'] as Map<String, dynamic>)
-            : null,
-        queue: (j['queue'] is List ? j['queue'] as List : const [])
-            .whereType<Map<String, dynamic>>()
-            .map(RefrytTrack.fromJson)
-            .toList(),
-        liked: (j['liked'] is List ? j['liked'] as List : const [])
-            .whereType<Map<String, dynamic>>()
-            .map(RefrytTrack.fromJson)
-            .toList(),
-      );
+  double get resolvedDurationSec {
+    if (durationSec > 0) return durationSec;
+    final npDur = nowPlaying?.durationSec ?? 0;
+    return npDur > 0 ? npDur.toDouble() : 0.0;
+  }
+
+  double effectivePositionSec(DateTime now) {
+    final base = positionSec < 0 ? 0.0 : positionSec;
+    final dur = resolvedDurationSec;
+    if (!isRunning || !isPlaying) {
+      return dur > 0 ? base.clamp(0.0, dur) : base;
+    }
+    final anchorMs = receivedAtMs > 0 ? receivedAtMs : positionUpdatedAtMs;
+    if (anchorMs <= 0) {
+      return dur > 0 ? base.clamp(0.0, dur) : base;
+    }
+    final elapsedSec = (now.millisecondsSinceEpoch - anchorMs) / 1000.0;
+    final pos = (elapsedSec > 0 && elapsedSec < 86400) ? base + elapsedSec : base;
+    return dur > 0 ? pos.clamp(0.0, dur) : pos;
+  }
+
+  factory RefrytSnapshot.fromJson(Map<String, dynamic> j, {int? receivedAtMs}) {
+    final parsedQueue = (j['queue'] is List ? j['queue'] as List : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(RefrytTrack.fromJson)
+        .toList();
+    final parsedLiked = (j['liked'] is List ? j['liked'] as List : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(RefrytTrack.fromJson)
+        .toList();
+    final parsedRecent = (j['recent'] is List ? j['recent'] as List : const [])
+        .whereType<Map<String, dynamic>>()
+        .map(RefrytTrack.fromJson)
+        .toList();
+    final nowMs = receivedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+    return RefrytSnapshot(
+      installed: j['installed'] == true,
+      currentIndex: (j['currentIndex'] is num) ? (j['currentIndex'] as num).toInt() : -1,
+      positionSec: (j['positionSec'] is num) ? (j['positionSec'] as num).toDouble() : 0,
+      volumePercent: (j['volumePercent'] is num) ? (j['volumePercent'] as num).toInt() : 50,
+      muted: j['muted'] == true,
+      shuffle: j['shuffle'] == true,
+      repeat: (j['repeat'] ?? 'off').toString(),
+      nowPlaying: j['nowPlaying'] is Map<String, dynamic>
+          ? RefrytTrack.fromJson(j['nowPlaying'] as Map<String, dynamic>)
+          : null,
+      queue: parsedQueue,
+      liked: parsedLiked,
+      isRunning: j['isRunning'] == true,
+      isPlaying: j['isPlaying'] == true,
+      playbackStatus: (j['playbackStatus'] ?? (j['isPlaying'] == true ? 'playing' : 'stopped')).toString(),
+      durationSec: (j['durationSec'] is num) ? (j['durationSec'] as num).toDouble() : 0,
+      positionUpdatedAtMs: (j['positionUpdatedAtMs'] is num) ? (j['positionUpdatedAtMs'] as num).toInt() : 0,
+      receivedAtMs: nowMs,
+      smtcConnected: j['smtcConnected'] == true,
+      canSeek: j['canSeek'] == true,
+      perAppVolumeAvailable: j['perAppVolumeAvailable'] == true,
+      processId: (j['processId'] is num) ? (j['processId'] as num).toInt() : null,
+      recent: parsedRecent,
+      totalQueueCount: (j['totalQueueCount'] is num) ? (j['totalQueueCount'] as num).toInt() : parsedQueue.length,
+      totalLikedCount: (j['totalLikedCount'] is num) ? (j['totalLikedCount'] as num).toInt() : parsedLiked.length,
+      totalRecentCount: (j['totalRecentCount'] is num) ? (j['totalRecentCount'] as num).toInt() : parsedRecent.length,
+    );
+  }
 }
 
 class TaskProcessItem {
@@ -262,13 +340,126 @@ class AppsService {
     return (json['message'] ?? 'Berpindah lagu...').toString();
   }
 
-  Future<void> refrytControl(String action) async {
+  Future<({bool ok, String message})> refrytControl(
+    String action, {
+    bool? shuffle,
+    String? repeat,
+  }) async {
     final (baseUrl, creds) = _requireOnline();
-    await connectionManager.apiClient.signedPost(
+    final json = await connectionManager.apiClient.signedPost(
       baseUrl: baseUrl,
       pathAndQuery: '/api/v1/apps/refryt/control',
       creds: creds,
-      payload: {'action': action},
+      payload: {
+        'action': action,
+        if (shuffle != null) 'shuffle': shuffle,
+        if (repeat != null) 'repeat': repeat,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? '').toString(),
+    );
+  }
+
+  Future<({bool ok, String message, double? positionSec, bool fallbackUsed})> refrytSeek({
+    double? positionSec,
+    double? deltaSec,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/refryt/seek',
+      creds: creds,
+      payload: {
+        if (positionSec != null) 'positionSec': positionSec,
+        if (deltaSec != null) 'deltaSec': deltaSec,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? '').toString(),
+      positionSec: (json['positionSec'] is num) ? (json['positionSec'] as num).toDouble() : null,
+      fallbackUsed: json['fallbackUsed'] == true,
+    );
+  }
+
+  Future<({bool ok, String message, int? volumePercent, bool? muted})> refrytSetVolume({
+    int? volumePercent,
+    bool? mute,
+    bool toggleMute = false,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/refryt/volume',
+      creds: creds,
+      payload: {
+        if (volumePercent != null) 'volumePercent': volumePercent,
+        if (mute != null) 'mute': mute,
+        if (toggleMute) 'toggleMute': true,
+      },
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? '').toString(),
+      volumePercent: (json['volumePercent'] is num) ? (json['volumePercent'] as num).toInt() : null,
+      muted: json['muted'] is bool ? json['muted'] as bool : null,
+    );
+  }
+
+  Future<({bool ok, String message})> refrytPlayTrack({
+    String? videoId,
+    String? title,
+    String? artist,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/refryt/play-track',
+      creds: creds,
+      payload: {
+        if (videoId != null && videoId.isNotEmpty) 'videoId': videoId,
+        if (title != null && title.isNotEmpty) 'title': title,
+        if (artist != null && artist.isNotEmpty) 'artist': artist,
+      },
+      timeout: const Duration(seconds: 15),
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Memutar lagu...').toString(),
+    );
+  }
+
+  Future<({bool ok, String message, bool isRunning})> refrytLaunch() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/refryt/launch',
+      creds: creds,
+      payload: const {},
+      timeout: const Duration(seconds: 12),
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Refryt dibuka.').toString(),
+      isRunning: json['isRunning'] == true,
+    );
+  }
+
+  Future<({bool ok, String message, bool isRunning})> refrytClose() async {
+    final (baseUrl, creds) = _requireOnline();
+    final json = await connectionManager.apiClient.signedPost(
+      baseUrl: baseUrl,
+      pathAndQuery: '/api/v1/apps/refryt/close',
+      creds: creds,
+      payload: const {},
+      timeout: const Duration(seconds: 12),
+    );
+    return (
+      ok: json['ok'] == true,
+      message: (json['message'] ?? 'Refryt ditutup.').toString(),
+      isRunning: json['isRunning'] == true,
     );
   }
 

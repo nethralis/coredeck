@@ -44,6 +44,10 @@ public sealed class UdpVideoTransport : IDisposable
     public const int BurstPacingThresholdShards = 8;
     public const int BurstGroupSize = 6;
     public const double BurstPauseMilliseconds = 0.5;
+    public const int KeyframeAdaptiveThresholdShards = 16;
+    public const int KeyframeBurstGroupSize = 4;
+    public const double KeyframeBurstPauseMilliseconds = 0.75;
+    public const double KeyframeMaxTotalPacingMs = 8.0;
 
     public const string TransportUdpFec = "udp_fec";
     public const string TransportWsTcp = "ws_tcp";
@@ -72,6 +76,21 @@ public sealed class UdpVideoTransport : IDisposable
     private const byte Hello2 = 0x50; // 'P'
     private const byte Hello3 = 0x48; // 'H'
 
+    // Lightweight 20-byte UDP Ping/Pong heartbeat on port 51821 (immune to TCP HOL blocking):
+    //   [0..3]   = "UDPP" (client -> PC) or "UDPR" (PC -> client)
+    //   [4..7]   = uint32 LE sessionToken
+    //   [8..11]  = uint32 LE pingSeq
+    //   [12..19] = int64 LE clientTimestampNs (echoed verbatim)
+    public const int PingPacketSize = 20;
+    private const byte Ping0 = 0x55; // 'U'
+    private const byte Ping1 = 0x44; // 'D'
+    private const byte Ping2 = 0x50; // 'P'
+    private const byte Ping3 = 0x50; // 'P'
+    private const byte Pong0 = 0x55; // 'U'
+    private const byte Pong1 = 0x44; // 'D'
+    private const byte Pong2 = 0x50; // 'P'
+    private const byte Pong3 = 0x52; // 'R'
+
     private const int SioUdpConnReset = -1744830452;
 
     private readonly UdpClient _udpClient;
@@ -84,6 +103,7 @@ public sealed class UdpVideoTransport : IDisposable
     private volatile string? _fallbackReason;
     private volatile bool _disposed;
     private uint _frameSeq;
+    private long _udpPongsSent;
     private Task? _listenTask;
 
     public int RequestedPort { get; }
@@ -91,6 +111,7 @@ public sealed class UdpVideoTransport : IDisposable
     public bool UsedPortFallback => RequestedPort > 0 && LocalPort != RequestedPort;
     public bool EnableBurstPacing => _enableBurstPacing;
     public uint SessionToken { get; }
+    public long UdpPongsSent => Interlocked.Read(ref _udpPongsSent);
     public bool IsActive => _udpActive && !_fallbackToTcp && !_disposed && _remoteEndPoint is not null;
     public bool IsFallbackToTcp => _fallbackToTcp;
     public string? FallbackReason => _fallbackReason;
@@ -231,6 +252,39 @@ public sealed class UdpVideoTransport : IDisposable
         return groups;
     }
 
+    /// <summary>
+    /// Adaptive micro-pacing plan for LAN Wi-Fi anti-bufferbloat:
+    /// - Small frames (&lt;= 8 shards): unpaced single burst (0.0ms added latency).
+    /// - Medium P-frames / small IDRs (9..16 shards): standard 6-shard groups @ 0.5ms.
+    /// - Large IDR keyframes (&gt; 16 shards): smoother 4-shard groups with adaptive pause
+    ///   capped at <see cref="KeyframeMaxTotalPacingMs"/> (8.0ms) total spread so 2.4 GHz AP queues
+    ///   never spike without overlapping the next frame interval.
+    /// </summary>
+    public static (IReadOnlyList<(int StartIndex, int Count)> Groups, double PauseMs) PlanAdaptiveBurst(
+        int totalShards,
+        bool isKeyFrame)
+    {
+        if (totalShards <= 0)
+        {
+            return (Array.Empty<(int, int)>(), 0.0);
+        }
+
+        if (!ShouldPaceBurst(totalShards))
+        {
+            return (new[] { (0, totalShards) }, 0.0);
+        }
+
+        if (isKeyFrame && totalShards > KeyframeAdaptiveThresholdShards)
+        {
+            var kfGroups = PlanBurstGroups(totalShards, BurstPacingThresholdShards, KeyframeBurstGroupSize);
+            int pauseCount = Math.Max(1, kfGroups.Count - 1);
+            double pauseMs = Math.Min(KeyframeBurstPauseMilliseconds, KeyframeMaxTotalPacingMs / pauseCount);
+            return (kfGroups, pauseMs);
+        }
+
+        return (PlanBurstGroups(totalShards, BurstPacingThresholdShards, BurstGroupSize), BurstPauseMilliseconds);
+    }
+
     public static bool ShouldOfferUdpVideo(bool wantH264, bool isUsbTransport, IPAddress? remoteIp)
     {
         if (!wantH264 || isUsbTransport)
@@ -290,6 +344,80 @@ public sealed class UdpVideoTransport : IDisposable
         }
 
         sessionToken = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(4, 4));
+        return true;
+    }
+
+    public static byte[] BuildPingPacket(uint sessionToken, uint pingSeq, long clientTimestampNs)
+    {
+        var packet = new byte[PingPacketSize];
+        packet[0] = Ping0;
+        packet[1] = Ping1;
+        packet[2] = Ping2;
+        packet[3] = Ping3;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(4, 4), sessionToken);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8, 4), pingSeq);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(12, 8), clientTimestampNs);
+        return packet;
+    }
+
+    public static bool TryParsePingPacket(
+        ReadOnlySpan<byte> packet,
+        out uint sessionToken,
+        out uint pingSeq,
+        out long clientTimestampNs)
+    {
+        sessionToken = 0;
+        pingSeq = 0;
+        clientTimestampNs = 0;
+        if (packet.Length < PingPacketSize)
+        {
+            return false;
+        }
+        if (packet[0] != Ping0 || packet[1] != Ping1 || packet[2] != Ping2 || packet[3] != Ping3)
+        {
+            return false;
+        }
+
+        sessionToken = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(4, 4));
+        pingSeq = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(8, 4));
+        clientTimestampNs = BinaryPrimitives.ReadInt64LittleEndian(packet.Slice(12, 8));
+        return true;
+    }
+
+    public static byte[] BuildPongPacket(uint sessionToken, uint pingSeq, long clientTimestampNs)
+    {
+        var packet = new byte[PingPacketSize];
+        packet[0] = Pong0;
+        packet[1] = Pong1;
+        packet[2] = Pong2;
+        packet[3] = Pong3;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(4, 4), sessionToken);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8, 4), pingSeq);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(12, 8), clientTimestampNs);
+        return packet;
+    }
+
+    public static bool TryParsePongPacket(
+        ReadOnlySpan<byte> packet,
+        out uint sessionToken,
+        out uint pingSeq,
+        out long clientTimestampNs)
+    {
+        sessionToken = 0;
+        pingSeq = 0;
+        clientTimestampNs = 0;
+        if (packet.Length < PingPacketSize)
+        {
+            return false;
+        }
+        if (packet[0] != Pong0 || packet[1] != Pong1 || packet[2] != Pong2 || packet[3] != Pong3)
+        {
+            return false;
+        }
+
+        sessionToken = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(4, 4));
+        pingSeq = BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(8, 4));
+        clientTimestampNs = BinaryPrimitives.ReadInt64LittleEndian(packet.Slice(12, 8));
         return true;
     }
 
@@ -480,6 +608,30 @@ public sealed class UdpVideoTransport : IDisposable
                         break;
                     }
 
+                    // Echo lightweight "UDPP" heartbeat immediately as "UDPR" without waiting on _sendLock
+                    // so UDP RTT stays immune to TCP head-of-line blocking and video burst pacing!
+                    if (TryParsePingPacket(received.Buffer, out var pingToken, out var pingSeq, out var clientTsNs))
+                    {
+                        if (pingToken == SessionToken)
+                        {
+                            var pong = BuildPongPacket(SessionToken, pingSeq, clientTsNs);
+                            try
+                            {
+                                await _udpClient.SendAsync(pong, received.RemoteEndPoint, ct);
+                                Interlocked.Increment(ref _udpPongsSent);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                            catch
+                            {
+                                // Non-fatal pong send failure; video transport continues cleanly.
+                            }
+                        }
+                        continue;
+                    }
+
                     if (!TryParseHelloPacket(received.Buffer, out var token) || token != SessionToken)
                     {
                         continue;
@@ -606,7 +758,7 @@ public sealed class UdpVideoTransport : IDisposable
             var target = _remoteEndPoint;
             if (_enableBurstPacing && ShouldPaceBurst(datagrams.Count))
             {
-                var groups = PlanBurstGroups(datagrams.Count);
+                var (groups, pauseMs) = PlanAdaptiveBurst(datagrams.Count, isKeyFrame);
                 for (int g = 0; g < groups.Count; g++)
                 {
                     var (startIdx, count) = groups[g];
@@ -614,9 +766,9 @@ public sealed class UdpVideoTransport : IDisposable
                     {
                         await _udpClient.SendAsync(datagrams[startIdx + i], target, ct);
                     }
-                    if (g + 1 < groups.Count)
+                    if (g + 1 < groups.Count && pauseMs > 0)
                     {
-                        MicroPaceBurst(BurstPauseMilliseconds, ct);
+                        MicroPaceBurst(pauseMs, ct);
                     }
                 }
             }

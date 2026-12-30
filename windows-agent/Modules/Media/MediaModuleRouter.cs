@@ -709,7 +709,7 @@ public sealed class MediaModuleRouter
 
             using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
-            using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode);
+            using var h264Queue = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transportMode, fps);
             var perfTracker = new IntelQsvStreamRunner.StreamPerfTracker();
             var autoHideCursor = new MonitorAutoHideCursorController(enabled: initialAutoHideCursor);
             var wsSendLock = new SemaphoreSlim(1, 1);
@@ -772,7 +772,8 @@ public sealed class MediaModuleRouter
                         udpPort = activeUdp.LocalPort,
                         sessionToken = activeUdp.SessionToken,
                         mtuPayload = UdpVideoTransport.MaxShardPayload,
-                        fec = "xor"
+                        fec = "xor",
+                        udpPing = true
                     }), linkedCts.Token);
                 }
                 catch
@@ -1065,8 +1066,13 @@ public sealed class MediaModuleRouter
                     var nowTicks = Stopwatch.GetTimestamp();
                     var queueWaitMs = Stopwatch.GetElapsedTime(packet.Value.EnqueuedTicks, nowTicks).TotalMilliseconds;
 
-                    // If a non-keyframe waited too long in queue, discard and resync cleanly on next IDR
-                    var maxAllowedQueueMs = isUsbTransport ? 90.0 : 160.0;
+                    // If a non-keyframe waited too long in queue, discard and resync cleanly on next IDR.
+                    // Proportional LAN/USB threshold matches LowLatencyH264FrameQueue so 2.4 GHz micro-bursts
+                    // absorb cleanly without triggering 30-75 frame GOP drop storms.
+                    int activeFps;
+                    lock (stateGate) activeFps = fps;
+                    var maxAllowedQueueMs = IntelQsvStreamRunner.LowLatencyH264FrameQueue.ResolveSendStalenessDropMs(
+                        transportMode, activeFps);
                     if (!packet.Value.IsKeyFrame && queueWaitMs > maxAllowedQueueMs)
                     {
                         var dropped = 1 + h264Queue.DropToNextKeyFrame();
@@ -1331,7 +1337,7 @@ public sealed class MediaModuleRouter
                             rumbleSupported = gpStatus.RumbleSupported
                         }), linkedCts.Token);
                     }
-                    else if (type == "client_rtt")
+                    else if (type == "client_rtt" || type == "udp_rtt")
                     {
                         // Auto dynamic RTT step-down is permanently disabled:
                         // strictly lock resolution/FPS/bitrate to user's selection and never restart FFmpeg on ping spikes.

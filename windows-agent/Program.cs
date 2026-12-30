@@ -9,6 +9,7 @@ using CoreDeck.Agent.Modules.Deck;
 using CoreDeck.Agent.Modules.Guard;
 using CoreDeck.Agent.Modules.Media;
 using CoreDeck.Agent.Modules.Monitor;
+using CoreDeck.Agent.Modules.WhatsApp;
 using CoreDeck.Agent.UI;
 
 namespace CoreDeck.Agent;
@@ -91,11 +92,16 @@ internal static class Program
         var mediaRouter = new MediaModuleRouter(
             phoneWebcamService, touchInputService, audioStreamService, phoneMicService, laptopCameraService);
 
-        using var refrytService = new RefrytService();
+        using var refrytService = new RefrytService(audioMixer: audioMixer);
         var taskManagerService = new TaskManagerService();
         var obsControlService = new ObsControlService(phoneWebcamService);
         using var appsRouter = new AppsModuleRouter(
             refrytService, taskManagerService, obsControlService, browserBridgeService, inputService, deckRouter.Nara);
+
+        using var waTransport = new WhatsAppSidecarTransport();
+        using var waService = new WhatsAppService(waTransport, dbStore, deckRouter.Nara, fileBrowserService, fileTransferService);
+        using var waRouter = new WhatsAppModuleRouter(waService);
+        deckRouter.Nara.AttachWhatsAppService(waService);
 
         var naraLiveProxy = new NaraLiveProxyService(
             secretStore, audioMixer, inputService, windowManager, discordIpc,
@@ -248,11 +254,12 @@ internal static class Program
                     isCharging = snap.IsCharging
                 });
             });
+        naraLiveProxy.AttachWhatsAppService(waService);
         deckRouter.AttachNaraLiveProxy(naraLiveProxy);
 
         var apiHost = new LocalApiHost(
             secretStore, pairingService, hmacVerifier, dbStore, port,
-            deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter);
+            deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter, waRouter);
 
         naraLiveProxy.AttachCoreDeckBridge(
             broadcastControl: payload =>

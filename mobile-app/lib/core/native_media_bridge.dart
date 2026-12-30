@@ -28,6 +28,7 @@ class NativeMediaBridge {
   static void Function(double level)? _onMicLevel;
   static void Function(double rms, double zcr)? _onMicVoiceMetrics;
   static VoidCallback? _onOfflineWakeWordDetected;
+  static VoidCallback? _onWaVnDone;
   static bool _handlerRegistered = false;
 
   static void _ensureHandler() {
@@ -64,6 +65,8 @@ class NativeMediaBridge {
         _onMicVoiceMetrics?.call(rms, zcr);
       } else if (call.method == 'offlineWakeWordDetected') {
         _onOfflineWakeWordDetected?.call();
+      } else if (call.method == 'waVnDone') {
+        _onWaVnDone?.call();
       }
     });
     _micPcmChannel.setMessageHandler((ByteData? message) async {
@@ -584,5 +587,127 @@ class NativeMediaBridge {
     } catch (_) {
       return false;
     }
+  }
+
+  // --- WhatsApp Native Android PTT Recording (MediaRecorder OGG/Opus) & Voice Note Player (MediaPlayer) ---
+
+  static void setWaVoiceNoteDoneCallback(VoidCallback? onDone) {
+    _ensureHandler();
+    _onWaVnDone = onDone;
+  }
+
+  static Future<({bool ok, String mimeType, String? error, bool missingPlugin})> startWaPttRecord() async {
+    _ensureHandler();
+    try {
+      final res = await _channel.invokeMethod<dynamic>('waPttStart');
+      if (res is Map) {
+        return (
+          ok: res['ok'] == true,
+          mimeType: (res['mimeType'] ?? 'audio/ogg; codecs=opus').toString(),
+          error: res['error']?.toString(),
+          missingPlugin: false,
+        );
+      }
+      return (ok: false, mimeType: 'audio/ogg; codecs=opus', error: 'invalid_response', missingPlugin: false);
+    } on MissingPluginException {
+      return (ok: false, mimeType: 'audio/ogg; codecs=opus', error: 'missing_plugin', missingPlugin: true);
+    } catch (e) {
+      return (ok: false, mimeType: 'audio/ogg; codecs=opus', error: e.toString(), missingPlugin: false);
+    }
+  }
+
+  static Future<({bool ok, Uint8List bytes, String mimeType, int durationMs, String? error, bool missingPlugin})>
+      stopWaPttRecord() async {
+    try {
+      final res = await _channel.invokeMethod<dynamic>('waPttStop');
+      if (res is Map) {
+        final rawBytes = res['bytes'];
+        final bytes = rawBytes is Uint8List
+            ? rawBytes
+            : (rawBytes is List ? Uint8List.fromList(rawBytes.cast<int>()) : Uint8List(0));
+        return (
+          ok: res['ok'] == true && bytes.isNotEmpty,
+          bytes: bytes,
+          mimeType: (res['mimeType'] ?? 'audio/ogg; codecs=opus').toString(),
+          durationMs: (res['durationMs'] is num) ? (res['durationMs'] as num).toInt() : 0,
+          error: res['error']?.toString(),
+          missingPlugin: false,
+        );
+      }
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        mimeType: 'audio/ogg; codecs=opus',
+        durationMs: 0,
+        error: 'invalid_response',
+        missingPlugin: false,
+      );
+    } on MissingPluginException {
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        mimeType: 'audio/ogg; codecs=opus',
+        durationMs: 0,
+        error: 'missing_plugin',
+        missingPlugin: true,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        mimeType: 'audio/ogg; codecs=opus',
+        durationMs: 0,
+        error: e.toString(),
+        missingPlugin: false,
+      );
+    }
+  }
+
+  static Future<void> cancelWaPttRecord() async {
+    try {
+      await _channel.invokeMethod<bool>('waPttCancel');
+    } catch (_) {}
+  }
+
+  static Future<({bool ok, int durationMs, bool missingPlugin})> playWaVoiceNote({
+    required Uint8List bytes,
+    String mimeType = 'audio/ogg',
+    double speed = 1.0,
+  }) async {
+    _ensureHandler();
+    try {
+      final res = await _channel.invokeMethod<dynamic>('waVnPlay', {
+        'bytes': bytes,
+        'mimeType': mimeType,
+        'speed': speed,
+      });
+      if (res is Map) {
+        return (
+          ok: res['ok'] == true,
+          durationMs: (res['durationMs'] is num) ? (res['durationMs'] as num).toInt() : 0,
+          missingPlugin: false,
+        );
+      }
+      return (ok: false, durationMs: 0, missingPlugin: false);
+    } on MissingPluginException {
+      return (ok: false, durationMs: 0, missingPlugin: true);
+    } catch (_) {
+      return (ok: false, durationMs: 0, missingPlugin: false);
+    }
+  }
+
+  static Future<bool> setWaVoiceNoteSpeed(double speed) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('waVnSetSpeed', {'speed': speed});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopWaVoiceNote() async {
+    try {
+      await _channel.invokeMethod<bool>('waVnStop');
+    } catch (_) {}
   }
 }

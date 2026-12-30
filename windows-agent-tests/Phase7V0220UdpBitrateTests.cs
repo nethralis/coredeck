@@ -254,10 +254,10 @@ public sealed class Phase7V0220UdpBitrateTests
     {
         var resolutions = new[]
         {
-            (Width: 854, Height: 480, Min30: 2000, Max30: 2500, Min60: 3500, Max60: 4500),
-            (Width: 1280, Height: 720, Min30: 3500, Max30: 4500, Min60: 6500, Max60: 8000),
-            (Width: 1600, Height: 900, Min30: 5000, Max30: 6000, Min60: 9000, Max60: 11000),
-            (Width: 1920, Height: 1080, Min30: 7000, Max30: 8500, Min60: 12000, Max60: 16000),
+            (Width: 854, Height: 480, Min30: 1800, Max30: 2500, Min60: 3500, Max60: 4500),
+            (Width: 1280, Height: 720, Min30: 3000, Max30: 4500, Min60: 6500, Max60: 8000),
+            (Width: 1600, Height: 900, Min30: 4500, Max30: 6000, Min60: 9000, Max60: 11000),
+            (Width: 1920, Height: 1080, Min30: 6000, Max30: 8500, Min60: 12000, Max60: 16000),
         };
         var fpsList = new[] { 30, 60 };
         var transports = new[] { IntelQsvStreamRunner.TransportLan, IntelQsvStreamRunner.TransportUsb };
@@ -364,8 +364,10 @@ public sealed class Phase7V0220UdpBitrateTests
         Assert.Equal(32, combinationsChecked);
 
         // Verify safe anti-flicker clamping when caller passes extreme/zero bitrates
-        var zeroBitrate480p = IntelQsvStreamRunner.ResolveEncodingProfile(30, 0, "lan", false, targetWidth: 854);
-        Assert.Equal(2200, zeroBitrate480p.BitrateKbps);
+        var zeroBitrate480pLan = IntelQsvStreamRunner.ResolveEncodingProfile(30, 0, "lan", false, targetWidth: 854);
+        Assert.Equal(1800, zeroBitrate480pLan.BitrateKbps);
+        var zeroBitrate480pUsb = IntelQsvStreamRunner.ResolveEncodingProfile(30, 0, "usb", false, targetWidth: 854);
+        Assert.Equal(2200, zeroBitrate480pUsb.BitrateKbps);
 
         var starved1080p60 = IntelQsvStreamRunner.ResolveEncodingProfile(60, 500, "lan", false, targetWidth: 1920);
         Assert.True(starved1080p60.BitrateKbps >= 9000);

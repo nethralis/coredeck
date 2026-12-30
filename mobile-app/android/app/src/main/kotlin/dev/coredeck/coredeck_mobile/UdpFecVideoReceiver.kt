@@ -8,6 +8,7 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 /**
  * Moonlight-style LAN UDP + XOR FEC receiver for H.264 Annex-B Access Units.
@@ -25,6 +26,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Hello punch (8 bytes, Android -> PC):
  * - [0x55, 0x44, 0x50, 0x48, sessionToken(4B LE)] ("UDPH" + token)
+ *
+ * UDP Ping/Pong heartbeat (20 bytes, port 51821 — immune to TCP head-of-line blocking):
+ * - Ping (Android -> PC): ["UDPP", sessionToken(4B LE), pingSeq(4B LE), clientTimestampNs(8B LE)]
+ * - Pong (PC -> Android): ["UDPR", sessionToken(4B LE), pingSeq(4B LE), clientTimestampNs(8B LE)]
  */
 class UdpFecVideoReceiver(
     private val host: String,
@@ -33,10 +38,12 @@ class UdpFecVideoReceiver(
     private val onFrame: (ByteArray) -> Unit,
     private val onFallbackTcp: (String) -> Unit,
     private val onRequestIdr: (() -> Unit)? = null,
+    private val onUdpPingRtt: ((rttMs: Int, pingSeq: Long) -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "CoreDeckUdpFec"
         const val HEADER_SIZE = 20
+        const val PING_PACKET_SIZE = 20
         const val MAX_SHARD_PAYLOAD = 1360
         const val MAX_DATA_SHARDS = 240
         const val MAX_UDP_FRAME_BYTES = MAX_DATA_SHARDS * MAX_SHARD_PAYLOAD
@@ -51,6 +58,7 @@ class UdpFecVideoReceiver(
         private const val HELLO_PUNCH_INTERVAL_MS = 40L
         private const val HELLO_TIMEOUT_MS = 1500L
         private const val SILENCE_TIMEOUT_MS = 3500L
+        private const val UDP_PING_INTERVAL_MS = 1000L
         private const val REORDER_GRACE_MS = 16L
         private const val IDR_REQUEST_COOLDOWN_MS = 500L
         private const val FRAME_WINDOW_SIZE = 6
@@ -81,6 +89,9 @@ class UdpFecVideoReceiver(
     private var recvThread: Thread? = null
     @Volatile
     private var lastPacketMs: Long = 0L
+    @Volatile
+    var lastUdpRttMs: Int = -1
+        private set
 
     private val buckets = LinkedHashMap<Long, FrameBucket>(12)
     private var hasHighestSeen = false
@@ -89,6 +100,8 @@ class UdpFecVideoReceiver(
     private var lastDeliveredSeq: Long = 0L
     private var waitingForKeyFrame = false
     private var lastIdrRequestMs: Long = 0L
+    private var pingSeqCounter: Long = 0L
+    private var lastPingSentMs: Long = 0L
 
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return false
@@ -173,6 +186,7 @@ class UdpFecVideoReceiver(
 
         val startedMs = nowMs()
         lastPacketMs = startedMs
+        lastPingSentMs = 0L
         var receivedAnyPacket = false
         val rxBuf = ByteArray(HEADER_SIZE + MAX_SHARD_PAYLOAD + 64)
         val packet = DatagramPacket(rxBuf, rxBuf.size)
@@ -188,8 +202,12 @@ class UdpFecVideoReceiver(
                         if (!receivedAnyPacket) {
                             receivedAnyPacket = true
                             Log.i(TAG, "videoTransport=udp_fec port=$udpPort host=$host (UDP+XOR FEC active)")
+                            maybeSendUdpPing(sock, remoteAddr, currentMs, force = true)
                         }
                         lastPacketMs = currentMs
+                    }
+                    if (receivedAnyPacket && !paused.get()) {
+                        maybeSendUdpPing(sock, remoteAddr, currentMs, force = false)
                     }
                     checkReorderGapTimeout(currentMs)
                 } catch (_: SocketTimeoutException) {
@@ -202,6 +220,9 @@ class UdpFecVideoReceiver(
                     if (receivedAnyPacket && !paused.get() && (currentMs - lastPacketMs) >= SILENCE_TIMEOUT_MS) {
                         triggerFallbackOnce("udp_silence_${SILENCE_TIMEOUT_MS}ms")
                         return
+                    }
+                    if (receivedAnyPacket && !paused.get()) {
+                        maybeSendUdpPing(sock, remoteAddr, currentMs, force = false)
                     }
                     checkReorderGapTimeout(currentMs)
                 }
@@ -216,7 +237,42 @@ class UdpFecVideoReceiver(
         }
     }
 
+    private fun maybeSendUdpPing(sock: DatagramSocket, remoteAddr: InetAddress, currentMs: Long, force: Boolean) {
+        if (!force && (currentMs - lastPingSentMs) < UDP_PING_INTERVAL_MS) return
+        lastPingSentMs = currentMs
+        val seq = (++pingSeqCounter) and 0xFFFFFFFFL
+        val pingBytes = buildPingPacket(sessionToken, seq, System.nanoTime())
+        try {
+            sock.send(DatagramPacket(pingBytes, pingBytes.size, remoteAddr, udpPort))
+        } catch (_: Throwable) {
+            // Non-fatal; silence timeout handles true path failure cleanly.
+        }
+    }
+
     private fun handleDatagram(buf: ByteArray, len: Int, currentMs: Long): Boolean {
+        if (len >= PING_PACKET_SIZE &&
+            (buf[0].toInt() and 0xFF) == 0x55 && // 'U'
+            (buf[1].toInt() and 0xFF) == 0x44 && // 'D'
+            (buf[2].toInt() and 0xFF) == 0x50 && // 'P'
+            (buf[3].toInt() and 0xFF) == 0x52    // 'R'
+        ) {
+            val token = readUInt32LE(buf, 4)
+            if (token != (sessionToken and 0xFFFFFFFFL)) {
+                return false
+            }
+            val pingSeq = readUInt32LE(buf, 8)
+            val sentTsNs = readInt64LE(buf, 12)
+            val elapsedNs = System.nanoTime() - sentTsNs
+            if (elapsedNs >= 0L) {
+                val rttMs = (elapsedNs / 1_000_000.0).roundToInt().coerceIn(0, 60_000)
+                lastUdpRttMs = rttMs
+                try {
+                    onUdpPingRtt?.invoke(rttMs, pingSeq)
+                } catch (_: Throwable) {}
+            }
+            return true
+        }
+
         if (len < HEADER_SIZE) return false
         if ((buf[0].toInt() and 0xFF) != MAGIC_0 ||
             (buf[1].toInt() and 0xFF) != MAGIC_1 ||
@@ -470,6 +526,36 @@ class UdpFecVideoReceiver(
             ((t ushr 16) and 0xFFL).toByte(),
             ((t ushr 24) and 0xFFL).toByte(),
         )
+    }
+
+    private fun buildPingPacket(token: Long, pingSeq: Long, timestampNs: Long): ByteArray {
+        val out = ByteArray(PING_PACKET_SIZE)
+        val t = token and 0xFFFFFFFFL
+        val s = pingSeq and 0xFFFFFFFFL
+        out[0] = 0x55.toByte() // 'U'
+        out[1] = 0x44.toByte() // 'D'
+        out[2] = 0x50.toByte() // 'P'
+        out[3] = 0x50.toByte() // 'P'
+        out[4] = (t and 0xFFL).toByte()
+        out[5] = ((t ushr 8) and 0xFFL).toByte()
+        out[6] = ((t ushr 16) and 0xFFL).toByte()
+        out[7] = ((t ushr 24) and 0xFFL).toByte()
+        out[8] = (s and 0xFFL).toByte()
+        out[9] = ((s ushr 8) and 0xFFL).toByte()
+        out[10] = ((s ushr 16) and 0xFFL).toByte()
+        out[11] = ((s ushr 24) and 0xFFL).toByte()
+        for (i in 0 until 8) {
+            out[12 + i] = ((timestampNs ushr (i * 8)) and 0xFFL).toByte()
+        }
+        return out
+    }
+
+    private fun readInt64LE(buf: ByteArray, offset: Int): Long {
+        var result = 0L
+        for (i in 0 until 8) {
+            result = result or ((buf[offset + i].toLong() and 0xFFL) shl (i * 8))
+        }
+        return result
     }
 
     private fun readUInt16LE(buf: ByteArray, offset: Int): Int {

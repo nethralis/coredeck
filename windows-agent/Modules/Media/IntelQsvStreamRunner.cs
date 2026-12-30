@@ -100,35 +100,37 @@ public static class IntelQsvStreamRunner
         string NvencPreset);
 
     /// <summary>
-    /// Smooth zero-flicker recommended H.264 bitrate (kbps) scaled proportionally to resolution and FPS:
-    ///   - 480p (<= 900w):  30fps = 2200k, 60fps = 4000k
-    ///   - 720p (<= 1360w): 30fps = 4000k, 60fps = 7500k
-    ///   - 900p (<= 1680w): 30fps = 5500k, 60fps = 10500k
-    ///   - 1080p (> 1680w): 30fps = 7500k, 60fps = 14000k (LAN) / 16000k (USB)
+    /// Smooth zero-flicker recommended H.264 bitrate (kbps) scaled proportionally to resolution, FPS, and transport:
+    ///   - 480p (<= 900w):  30fps = 1800k (LAN) / 2200k (USB), 60fps = 4000k
+    ///   - 720p (<= 1360w): 30fps = 3200k (LAN) / 4000k (USB), 60fps = 7500k
+    ///   - 900p (<= 1680w): 30fps = 4500k (LAN) / 5500k (USB), 60fps = 10500k
+    ///   - 1080p (> 1680w): 30fps = 6000k (LAN) / 7500k (USB), 60fps = 14000k (LAN) / 16000k (USB)
+    /// LAN 30 FPS targets anti-bufferbloat efficiency on 2.4 GHz Wi-Fi without sacrificing VBV smoothness.
     /// </summary>
     public static int RecommendBitrateKbps(int targetWidth, int fps, string? transport = TransportLan)
     {
         var normTransport = NormalizeTransport(transport);
+        var isUsb = normTransport == TransportUsb;
         var isHighFps = Math.Clamp(fps, 15, 60) >= 45;
         var w = Math.Max(320, targetWidth);
 
         if (w <= 900)
         {
-            return isHighFps ? 4000 : 2200;
+            return isHighFps ? 4000 : (isUsb ? 2200 : 1800);
         }
         if (w <= 1360)
         {
-            return isHighFps ? 7500 : 4000;
+            return isHighFps ? 7500 : (isUsb ? 4000 : 3200);
         }
         if (w <= 1680)
         {
-            return isHighFps ? 10500 : 5500;
+            return isHighFps ? 10500 : (isUsb ? 5500 : 4500);
         }
         if (isHighFps)
         {
-            return normTransport == TransportUsb ? 16000 : 14000;
+            return isUsb ? 16000 : 14000;
         }
-        return 7500;
+        return isUsb ? 7500 : 6000;
     }
 
     private static (int MinKbps, int MaxKbps) ResolveAntiFlickerBitrateBounds(
@@ -678,7 +680,7 @@ public static class IntelQsvStreamRunner
             $"-hide_banner -loglevel info -nostats -fflags nobuffer -flags low_delay " +
             $"-init_hw_device d3d11va=d3d:{intelAdapterIndex} -init_hw_device qsv=qs@d3d -filter_hw_device qs " +
             $"-thread_queue_size 2 -f lavfi -i \"ddagrab=output_idx={ddaOutputIndex}:framerate={fps}:draw_mouse=1,hwdownload,format=bgra\" " +
-            $"-vf \"hwupload=extra_hw_frames=8,vpp_qsv=w={outW}:h={outH}:format=nv12:out_range=tv:out_color_matrix=bt709\" " +
+            $"-vf \"hwupload=extra_hw_frames=4,vpp_qsv=w={outW}:h={outH}:format=nv12:out_range=tv:out_color_matrix=bt709\" " +
             $"-fps_mode passthrough " +
             $"-c:v h264_qsv -preset veryfast -profile:v high -bf 0 -g {gop} -forced_idr 1 -aud 1 " +
             $"-async_depth 1 -look_ahead 0 {lowDelayFlag}" +
@@ -1061,7 +1063,7 @@ public static class IntelQsvStreamRunner
             $"-f gdigrab -framerate {clampedFps} -draw_mouse 1 " +
             $"-offset_x {monitorBounds.Left} -offset_y {monitorBounds.Top} " +
             $"-video_size {monitorBounds.Width}x{monitorBounds.Height} -i desktop " +
-            $"-vf \"scale={targetW}:-2:in_range=full:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=8\" " +
+            $"-vf \"scale={targetW}:-2:in_range=full:out_color_matrix=bt709:out_range=full,format=nv12,hwupload=extra_hw_frames=4\" " +
             $"-c:v mjpeg_qsv -global_quality {clampedQuality} -flush_packets 1 -f mpjpeg pipe:1";
 
         var psi = new ProcessStartInfo
@@ -1490,19 +1492,23 @@ public static class IntelQsvStreamRunner
     public readonly record struct H264FramePacket(byte[] Data, bool IsKeyFrame, long EnqueuedTicks);
 
     /// <summary>
-    /// GOP-aware bounded frame queue for H.264 Access Units (v0.21.0 anti-datamosh fix).
-    /// NEVER uses blind capacity-1 DropOldest overwrites: on any overflow or staleness,
+    /// GOP-aware bounded frame queue for H.264 Access Units (v0.21.0+ anti-datamosh, v0.23.0 anti-drop-storm).
+    /// NEVER uses blind capacity-1 DropOldest overwrites: on any genuine overflow or staleness,
     /// always sets `_droppingUntilKeyFrame = true` and NEVER overwrites an unread IDR keyframe
     /// with a P-frame so Android MediaCodec never receives orphan P-frames mid-GOP.
+    /// LAN uses a 12-frame cushion with FPS-proportional max age (~380ms @ 30fps, ~220ms @ 60fps)
+    /// so normal 2.4 GHz Wi-Fi micro-bursts absorb cleanly without triggering 30-75 frame drop storms,
+    /// while USB keeps a crisp 5-frame ultra-low-latency cushion.
     /// </summary>
     public sealed class LowLatencyH264FrameQueue : IDisposable
     {
-        public const int DefaultTransportMaxBufferedFrames = 5;
+        public const int DefaultTransportMaxBufferedFrames = 12;
+        public const int UsbTransportMaxBufferedFrames = 5;
         private const int IdRFlushFrameThreshold = 3;
         private const double IdRFlushAgeMs = 60.0;
 
         private readonly object _gate = new();
-        private readonly Queue<H264FramePacket> _queue = new(8);
+        private readonly Queue<H264FramePacket> _queue = new(16);
         private readonly SemaphoreSlim _signal = new(0);
         private readonly int _maxBufferedFrames;
         private readonly double _maxFrameAgeMs;
@@ -1515,6 +1521,7 @@ public static class IntelQsvStreamRunner
         /// </summary>
         public bool UsesLatestFrameChannel => false;
         public int Capacity => _maxBufferedFrames;
+        public double MaxFrameAgeMs => _maxFrameAgeMs;
         public bool IsDroppingUntilKeyFrame
         {
             get { lock (_gate) return _droppingUntilKeyFrame; }
@@ -1530,12 +1537,38 @@ public static class IntelQsvStreamRunner
             _maxFrameAgeMs = Math.Max(30.0, maxFrameAgeMs);
         }
 
-        public static LowLatencyH264FrameQueue CreateForTransport(string? transport)
+        public static int ResolveMaxBufferedFrames(string? transport) =>
+            NormalizeTransport(transport) == TransportUsb
+                ? UsbTransportMaxBufferedFrames
+                : DefaultTransportMaxBufferedFrames;
+
+        public static double ResolveMaxFrameAgeMs(string? transport, int fps = 60)
         {
             var norm = NormalizeTransport(transport);
+            var clampedFps = Math.Clamp(fps, 15, 60);
+            if (norm == TransportUsb)
+            {
+                return clampedFps <= 35 ? 150.0 : 120.0;
+            }
+            return clampedFps <= 35 ? 380.0 : 220.0;
+        }
+
+        public static double ResolveSendStalenessDropMs(string? transport, int fps = 60)
+        {
+            var norm = NormalizeTransport(transport);
+            var clampedFps = Math.Clamp(fps, 15, 60);
+            if (norm == TransportUsb)
+            {
+                return clampedFps <= 35 ? 120.0 : 90.0;
+            }
+            return clampedFps <= 35 ? 350.0 : 200.0;
+        }
+
+        public static LowLatencyH264FrameQueue CreateForTransport(string? transport, int fps = 60)
+        {
             return new LowLatencyH264FrameQueue(
-                maxBufferedFrames: DefaultTransportMaxBufferedFrames,
-                maxFrameAgeMs: norm == TransportUsb ? 120.0 : 200.0,
+                maxBufferedFrames: ResolveMaxBufferedFrames(transport),
+                maxFrameAgeMs: ResolveMaxFrameAgeMs(transport, fps),
                 useDropOldestChannel: false);
         }
 

@@ -12,6 +12,7 @@ using CoreDeck.Agent.Modules.Deck;
 using CoreDeck.Agent.Modules.Guard;
 using CoreDeck.Agent.Modules.Media;
 using CoreDeck.Agent.Modules.Monitor;
+using CoreDeck.Agent.Modules.WhatsApp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -26,7 +27,7 @@ public sealed record PairClaimRequest(string? PairCode, string? DeviceName, stri
 public sealed class LocalApiHost : IAsyncDisposable
 {
     public const int DefaultPort = 51820;
-    public const string AgentVersion = "0.22.1";
+    public const string AgentVersion = "0.23.0";
     public const int MaxControlMessageBytes = 64 * 1024;
 
     private readonly DpapiSecretStore _secretStore;
@@ -39,6 +40,7 @@ public sealed class LocalApiHost : IAsyncDisposable
     private readonly GuardModuleRouter? _guardRouter;
     private readonly MediaModuleRouter? _mediaRouter;
     private readonly AppsModuleRouter? _appsRouter;
+    private readonly WhatsAppModuleRouter? _whatsAppRouter;
     private readonly int _port;
     private readonly ConcurrentDictionary<string, WsClientConnection> _wsClients = new();
     private WebApplication? _app;
@@ -60,7 +62,8 @@ public sealed class LocalApiHost : IAsyncDisposable
         MonitorModuleRouter? monitorRouter = null,
         GuardModuleRouter? guardRouter = null,
         MediaModuleRouter? mediaRouter = null,
-        AppsModuleRouter? appsRouter = null)
+        AppsModuleRouter? appsRouter = null,
+        WhatsAppModuleRouter? whatsAppRouter = null)
     {
         _secretStore = secretStore;
         _pairingService = pairingService;
@@ -73,6 +76,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         _guardRouter = guardRouter;
         _mediaRouter = mediaRouter;
         _appsRouter = appsRouter;
+        _whatsAppRouter = whatsAppRouter;
 
         if (_deckRouter is not null)
         {
@@ -83,6 +87,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         _monitorRouter?.AttachApiHost(this);
         _guardRouter?.AttachApiHost(this);
         _appsRouter?.AttachApiHost(this);
+        _whatsAppRouter?.AttachApiHost(this);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -232,6 +237,9 @@ public sealed class LocalApiHost : IAsyncDisposable
 
         // Stage 2 Apps (Refryt + Task Manager + OBS + Browser Extension / WhatsApp Web) endpoints
         _appsRouter?.MapEndpoints(app);
+
+        // v0.23.0 Native WhatsApp Client (whatsmeow Go sidecar + SQLite FTS5 + Nara AI)
+        _whatsAppRouter?.MapEndpoints(app);
     }
 
     private async Task HandleControlWebSocketAsync(HttpContext context)
