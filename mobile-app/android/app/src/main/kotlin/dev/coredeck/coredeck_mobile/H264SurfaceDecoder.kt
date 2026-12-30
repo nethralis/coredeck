@@ -45,6 +45,7 @@ class H264SurfaceDecoder(
         // naturally through MediaCodec without dropping P-frames mid-GOP (prevents datamosh!),
         // and only triggers a clean hard-resync to the next IDR on genuine stalls (> 8 frames or > 350ms).
         const val MAX_QUEUED_FRAMES = 5
+        const val DEFAULT_OPERATING_RATE = 120
         private const val HARD_RESYNC_MAX_FRAMES = 8
         private const val HARD_RESYNC_AGE_NS = 350_000_000L // 350 ms genuine stall
         private const val FIRST_STATS_WINDOW_NS = 1_000_000_000L // 1.0 s fast initial HUD emit
@@ -162,7 +163,7 @@ class H264SurfaceDecoder(
 
     private fun createAndStartCodec(surface: Surface, handler: Handler): MediaCodec {
         val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        mc.setCallback(object : MediaCodec.Callback() {
+        val callback = object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(mcRef: MediaCodec, index: Int) {
                 if (disposed.get() || failed.get() || reconfiguring.get() || mcRef !== codec) return
                 synchronized(queueLock) {
@@ -229,9 +230,9 @@ class H264SurfaceDecoder(
                 ) format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) else -1
                 Log.i(TAG, "MediaCodec output format (std=$std rng=$rng trc=$trc): $format")
             }
-        }, handler)
+        }
 
-        configureCodecWithFallback(mc, surface)
+        configureCodecWithFallback(mc, surface, callback, handler)
         mc.start()
         return mc
     }
@@ -318,8 +319,9 @@ class H264SurfaceDecoder(
     }
 
     private fun buildMediaFormat(
-        includeLowLatencyHints: Boolean,
-        operatingRate: Int = Short.MAX_VALUE.toInt(),
+        includeLowLatency: Boolean,
+        operatingRate: Int? = DEFAULT_OPERATING_RATE,
+        includePriority: Boolean = includeLowLatency || operatingRate != null,
         isMtkCodec: Boolean = false,
         includeMtkVendorKeys: Boolean = false,
     ): MediaFormat {
@@ -332,59 +334,111 @@ class H264SurfaceDecoder(
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
             format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         }
-        if (includeLowLatencyHints) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (includeLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            } catch (_: Throwable) {}
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (includePriority) {
+                try {
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
+                } catch (_: Throwable) {}
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+            if (operatingRate != null && operatingRate > 0) {
+                try {
+                    format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+                } catch (_: Throwable) {}
             }
-            if (isMtkCodec && includeMtkVendorKeys) {
-                try { format.setInteger("vendor.mtk-codec2.low-latency-mode", 1) } catch (_: Throwable) {}
-                try { format.setInteger("vendor.low-latency.enable", 1) } catch (_: Throwable) {}
-            }
+        }
+        if (isMtkCodec && includeMtkVendorKeys) {
+            try { format.setInteger("vendor.mtk-codec2.low-latency-mode", 1) } catch (_: Throwable) {}
+            try { format.setInteger("vendor.low-latency.enable", 1) } catch (_: Throwable) {}
         }
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024)
         return format
     }
 
-    private fun configureCodecWithFallback(mc: MediaCodec, surface: Surface) {
+    private fun configureCodecWithFallback(
+        mc: MediaCodec,
+        surface: Surface,
+        callback: MediaCodec.Callback,
+        handler: Handler,
+    ) {
         val codecName = try { mc.name } catch (_: Throwable) { "" }
         val isMtk = codecName.lowercase().startsWith("c2.mtk")
+
+        // Prefer explicit KEY_LOW_LATENCY=1 (API 30+) + KEY_OPERATING_RATE=120 (API 23+) over
+        // Short.MAX_VALUE (32767) which MediaTek c2.mtk / older HALs can reject or silently clamp.
+        // Re-attach MediaCodec.Callback after every mc.reset() so fallback stages stay async!
+        val attempts = ArrayList<Pair<String, () -> MediaFormat>>(5)
         if (isMtk) {
-            try {
-                mc.configure(
+            attempts.add(
+                "mtk_ull_120" to {
                     buildMediaFormat(
-                        includeLowLatencyHints = true,
-                        operatingRate = Short.MAX_VALUE.toInt(),
+                        includeLowLatency = true,
+                        operatingRate = DEFAULT_OPERATING_RATE,
+                        includePriority = true,
                         isMtkCodec = true,
                         includeMtkVendorKeys = true,
-                    ),
-                    surface,
-                    null,
-                    0,
+                    )
+                },
+            )
+        }
+        attempts.add(
+            "ull_120" to {
+                buildMediaFormat(
+                    includeLowLatency = true,
+                    operatingRate = DEFAULT_OPERATING_RATE,
+                    includePriority = true,
                 )
-                Log.i(TAG, "Configured MediaTek decoder ($codecName) with vendor low-latency hints")
-                return
-            } catch (e0: Throwable) {
-                Log.w(TAG, "MediaTek vendor low-latency configure failed ($codecName: ${e0.message}), falling back")
+            },
+        )
+        attempts.add(
+            "ull_no_oprate" to {
+                buildMediaFormat(
+                    includeLowLatency = true,
+                    operatingRate = null,
+                    includePriority = true,
+                )
+            },
+        )
+        attempts.add(
+            "oprate_120_no_ll" to {
+                buildMediaFormat(
+                    includeLowLatency = false,
+                    operatingRate = DEFAULT_OPERATING_RATE,
+                    includePriority = true,
+                )
+            },
+        )
+        attempts.add(
+            "base_safe" to {
+                buildMediaFormat(
+                    includeLowLatency = false,
+                    operatingRate = null,
+                    includePriority = false,
+                )
+            },
+        )
+
+        var lastError: Throwable? = null
+        for ((idx, entry) in attempts.withIndex()) {
+            val (label, formatBuilder) = entry
+            if (idx > 0) {
                 try { mc.reset() } catch (_: Throwable) {}
             }
-        }
-        try {
-            mc.configure(buildMediaFormat(includeLowLatencyHints = true, operatingRate = Short.MAX_VALUE.toInt()), surface, null, 0)
-        } catch (e1: Throwable) {
-            Log.w(TAG, "Max operating-rate low-latency configure failed (${e1.message}), trying 120fps operating-rate")
             try {
-                mc.reset()
-                mc.configure(buildMediaFormat(includeLowLatencyHints = true, operatingRate = 120), surface, null, 0)
-            } catch (e2: Throwable) {
-                Log.w(TAG, "Low-latency MediaCodec configure failed (${e2.message}), retrying base format")
-                mc.reset()
-                mc.configure(buildMediaFormat(includeLowLatencyHints = false), surface, null, 0)
+                mc.setCallback(callback, handler)
+                mc.configure(formatBuilder(), surface, null, 0)
+                Log.i(TAG, "Configured H.264 decoder ($codecName) profile=$label opRate=${if (label.contains("120")) DEFAULT_OPERATING_RATE else 0}")
+                return
+            } catch (t: Throwable) {
+                lastError = t
+                Log.w(TAG, "MediaCodec configure profile=$label failed ($codecName: ${t.message}), trying fallback")
             }
         }
+        throw lastError ?: IllegalStateException("MediaCodec configure failed for $codecName")
     }
 
     fun recordRxBytes(byteCount: Int) {

@@ -71,6 +71,14 @@ class NativeDisplayWsClient(
     private var udpEligible: Boolean = false
     @Volatile
     private var udpReceiver: UdpFecVideoReceiver? = null
+    @Volatile
+    private var lastUdpRttMs: Int = -1
+
+    /**
+     * Returns the latest UDP Ping RTT in milliseconds when UDP+FEC is active, or -1 on TCP/USB
+     * so callers automatically fall back to WebSocket ping.
+     */
+    fun getActiveUdpPingMs(): Int = if (udpReceiver != null) lastUdpRttMs else -1
 
     /**
      * Synchronously performs the TCP + RFC 6455 HTTP/1.1 Upgrade handshake on a background thread
@@ -469,6 +477,7 @@ class NativeDisplayWsClient(
                         onFallbackTcp = { rawReason ->
                             if (udpReceiver === receiverRef) {
                                 udpReceiver = null
+                                lastUdpRttMs = -1
                             }
                             val mappedReason = if (rawReason.startsWith("hello_timeout") || rawReason.startsWith("udp_silence")) {
                                 "udp_timeout"
@@ -477,9 +486,19 @@ class NativeDisplayWsClient(
                             }
                             Log.i(TAG, "videoTransport=ws_tcp reason=$mappedReason detail=$rawReason")
                             sendText("""{"type":"udp_fallback_tcp","reason":"$mappedReason"}""")
+                            onTextFrame("""{"type":"udp_rtt","pingMs":-1,"source":"ws_fallback"}""")
                         },
                         onRequestIdr = {
                             sendText("""{"type":"request_idr"}""")
+                        },
+                        onUdpPingRtt = { rttMs, pingSeq ->
+                            if (udpReceiver === receiverRef && running.get()) {
+                                lastUdpRttMs = rttMs
+                                if (pingSeq == 1L || pingSeq % 10L == 0L) {
+                                    Log.i(TAG, "udpPingRtt=${rttMs}ms seq=$pingSeq")
+                                }
+                                onTextFrame("""{"type":"udp_rtt","pingMs":$rttMs,"seq":$pingSeq,"source":"udp_ping"}""")
+                            }
                         },
                     )
                     receiverRef = receiver
@@ -492,7 +511,9 @@ class NativeDisplayWsClient(
                 }
                 "display_udp_fallback" -> {
                     val reason = json.optString("reason", "udp_fallback_tcp")
+                    lastUdpRttMs = -1
                     Log.i(TAG, "videoTransport=ws_tcp reason=$reason")
+                    onTextFrame("""{"type":"udp_rtt","pingMs":-1,"source":"ws_fallback"}""")
                 }
                 "display_paused" -> {
                     udpReceiver?.setPaused(true)
@@ -509,6 +530,7 @@ class NativeDisplayWsClient(
     private fun stopUdpReceiver() {
         val rx = udpReceiver
         udpReceiver = null
+        lastUdpRttMs = -1
         try { rx?.stop() } catch (_: Throwable) {}
     }
 

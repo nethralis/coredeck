@@ -18,6 +18,7 @@ import 'hmac_signer.dart';
 import 'jarvis_intent_parser.dart';
 import 'native_media_bridge.dart';
 import 'quick_profiles.dart';
+import 'whatsapp_service.dart';
 
 enum JarvisVisualState {
   idle,
@@ -94,6 +95,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
   String? lastProvider;
   String? lastModel;
   List<({String tool, String value})> lastClientDeckActions = const [];
+  WaPendingSendAction? lastPendingWaSend;
 
   AgentNaraVoiceFallback(this.connectionManager);
 
@@ -172,6 +174,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
     lastProvider = null;
     lastModel = null;
     lastClientDeckActions = const [];
+    lastPendingWaSend = null;
     if (!connectionManager.status.isOnline) return null;
     final deck = DeckService(connectionManager);
     final json = await deck.resolveNaraIntent(
@@ -197,6 +200,16 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
     lastProvider = parsedMeta.provider;
     lastModel = parsedMeta.model;
     lastClientDeckActions = _extractClientDeckActions(json);
+
+    // Mandatory Confirmation Card for WhatsApp draft replies — NEVER auto-send!
+    final rawPending = json['pendingAction'];
+    if (json['requiresConfirmation'] == true &&
+        rawPending is Map &&
+        rawPending['type']?.toString() == 'wa_send') {
+      lastPendingWaSend = WaPendingSendAction.fromJson(
+        Map<String, dynamic>.from(rawPending),
+      );
+    }
 
     if (json['ok'] != true) {
       final serverReply = (json['reply'] ?? '').toString().trim();
@@ -387,6 +400,8 @@ class JarvisController extends ChangeNotifier {
   double _soundLevel = 0.0;
   JarvisIntent? _pendingConfirmIntent;
   int _confirmCountdownSec = 0;
+  WaPendingSendAction? _pendingWaSend;
+  String? _pendingWaPrompt;
 
   // Live provider & model attribution (parsed from REST /api/v1/nara/resolve & WS /ws/nara-live)
   String? _activeProvider;
@@ -749,6 +764,17 @@ class JarvisController extends ChangeNotifier {
       if ((prov != null && prov.isNotEmpty) || (mod != null && mod.isNotEmpty)) {
         _updateActiveProvider(prov, mod, notify: true);
       }
+    } else if (type == 'wa_confirm_send') {
+      final rawPending = event['pendingAction'];
+      if (rawPending is Map) {
+        final action = WaPendingSendAction.fromJson(Map<String, dynamic>.from(rawPending));
+        if (action.jid.isNotEmpty && action.text.isNotEmpty) {
+          setPendingWaSend(
+            action,
+            prompt: event['prompt']?.toString(),
+          );
+        }
+      }
     } else if (type == 'client_action' || type == 'deck_action') {
       final action = (event['action'] ?? event['tool'] ?? '').toString().trim().toLowerCase();
       if (action == 'set_audio_output') {
@@ -868,6 +894,51 @@ class JarvisController extends ChangeNotifier {
   String? get activeProviderLabel => formatProviderBadge(_activeProvider, _activeModel);
   JarvisIntent? get pendingConfirmIntent => _pendingConfirmIntent;
   int get confirmCountdownSec => _confirmCountdownSec;
+  WaPendingSendAction? get pendingWaSend => _pendingWaSend;
+  String? get pendingWaPrompt => _pendingWaPrompt;
+
+  /// Enters explicit Confirmation Card state for a Nara-proposed WhatsApp send. NEVER auto-sends.
+  void setPendingWaSend(WaPendingSendAction action, {String? prompt}) {
+    _pendingWaSend = action;
+    _pendingWaPrompt = prompt ?? 'Kirim pesan WhatsApp ke ${action.contactName}?';
+    _visualState = JarvisVisualState.confirming;
+    _responseText = _pendingWaPrompt!;
+    notifyListeners();
+  }
+
+  /// Explicitly confirms and sends the pending WhatsApp draft (optionally with edited text).
+  Future<({bool ok, String? error})> confirmPendingWaSend({
+    String? editedText,
+    WhatsAppApi? apiOverride,
+  }) async {
+    final pending = _pendingWaSend;
+    if (pending == null) return (ok: false, error: 'Tidak ada draft tertunda.');
+    final finalText = (editedText ?? pending.text).trim();
+    if (finalText.isEmpty) return (ok: false, error: 'Pesan kosong.');
+
+    final api = apiOverride ?? WhatsAppService(connectionManager);
+    final res = await api.sendText(pending.jid, finalText);
+    _pendingWaSend = null;
+    _pendingWaPrompt = null;
+    if (res.ok) {
+      _visualState = JarvisVisualState.success;
+      _responseText = 'Pesan terkirim ke ${pending.contactName}.';
+    } else {
+      _visualState = JarvisVisualState.warning;
+      _responseText = res.error ?? 'Gagal mengirim pesan WhatsApp.';
+    }
+    notifyListeners();
+    return (ok: res.ok, error: res.error);
+  }
+
+  void cancelPendingWaSend() {
+    if (_pendingWaSend == null) return;
+    _pendingWaSend = null;
+    _pendingWaPrompt = null;
+    _visualState = JarvisVisualState.warning;
+    _responseText = 'Pengiriman WhatsApp dibatalkan.';
+    notifyListeners();
+  }
   List<NaraChatMessage> get messages => List.unmodifiable(_messages);
   ({String id, String label, bool canStop})? get activeLiveActivity => _activeLiveActivity;
   bool get isChatSheetOpen => _isChatSheetOpen;
@@ -3102,6 +3173,17 @@ class JarvisController extends ChangeNotifier {
                   _liveTurnModel = mod;
                   _updateActiveProvider(prov, mod, notify: true);
                 }
+              } else if (type == 'wa_confirm_send') {
+                final rawPending = map['pendingAction'];
+                if (rawPending is Map) {
+                  final action = WaPendingSendAction.fromJson(Map<String, dynamic>.from(rawPending));
+                  if (action.jid.isNotEmpty && action.text.isNotEmpty) {
+                    setPendingWaSend(
+                      action,
+                      prompt: map['prompt']?.toString(),
+                    );
+                  }
+                }
               } else if (type == 'client_action' || type == 'deck_action') {
                 final act = (map['action'] ?? map['tool'] ?? '').toString().trim().toLowerCase();
                 if (act == 'set_audio_output') {
@@ -3786,6 +3868,14 @@ class JarvisController extends ChangeNotifier {
         }
         for (final act in cloudFb.lastClientDeckActions) {
           _dispatchClientDeckAction(act.tool, act.value);
+        }
+        if (cloudFb.lastPendingWaSend != null) {
+          _isHandlingCommand = false;
+          setPendingWaSend(
+            cloudFb.lastPendingWaSend!,
+            prompt: resolved?.reply,
+          );
+          return;
         }
       }
 

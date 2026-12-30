@@ -5,9 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../core/audio_routing_controller.dart';
 import '../core/clipdrop_service.dart';
 import '../core/connection_manager.dart';
 import '../core/deck_service.dart';
+import '../core/jarvis_controller.dart';
+import '../core/phone_mic_controller.dart';
 import '../core/quick_access_prefs.dart';
 import '../core/ui_style_prefs.dart';
 import '../screens/deck/audio_mixer_sheet.dart';
@@ -19,11 +22,17 @@ import 'glass_surface.dart';
 class FloatingQuickAccessOverlay extends StatefulWidget {
   final ConnectionManager connectionManager;
   final QuickAccessController controller;
+  final AudioRoutingController? audioRoutingController;
+  final JarvisController? jarvisController;
+  final PhoneMicController? phoneMicController;
 
   const FloatingQuickAccessOverlay({
     super.key,
     required this.connectionManager,
     required this.controller,
+    this.audioRoutingController,
+    this.jarvisController,
+    this.phoneMicController,
   });
 
   @override
@@ -154,7 +163,12 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
         case QuickAccessActionId.secondScreen:
           await Navigator.of(context).push(
             MaterialPageRoute(
-              builder: (_) => SecondScreenPage(connectionManager: widget.connectionManager),
+              builder: (_) => SecondScreenPage(
+                connectionManager: widget.connectionManager,
+                audioRoutingController: widget.audioRoutingController,
+                jarvisController: widget.jarvisController,
+                phoneMicController: widget.phoneMicController,
+              ),
             ),
           );
           break;

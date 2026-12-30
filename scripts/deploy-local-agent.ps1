@@ -66,7 +66,13 @@ if ($isAdmin) {
     }
 }
 
-# Stop existing CoreDeck.Agent gracefully, then force if still alive
+# Stop existing CoreDeck.Agent and coredeck-wa-bridge gracefully, then force if still alive
+$waProcs = Get-Process -Name "coredeck-wa-bridge" -ErrorAction SilentlyContinue
+if ($waProcs) {
+    Write-Host "Menutup coredeck-wa-bridge lama ($($waProcs.Count) proses)..."
+    $waProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+}
 $procs = Get-Process -Name "CoreDeck.Agent" -ErrorAction SilentlyContinue
 if ($procs) {
     Write-Host "Menutup CoreDeck.Agent lama ($($procs.Count) proses)..."
@@ -90,6 +96,13 @@ $dstFull = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 if ($srcFull -ne $dstFull) {
     Write-Host "Menyalin file terbaru dari $srcFull ke $dstFull ..."
     Copy-Item -Path "$srcFull\*" -Destination $dstFull -Recurse -Force
+}
+
+$waSidecarSrc = "C:\Users\lenovo\Documents\Projects\coredeck\wa-bridge\coredeck-wa-bridge.exe"
+$waSidecarDst = Join-Path $dstFull "coredeck-wa-bridge.exe"
+if ((Test-Path $waSidecarSrc) -and (-not (Test-Path $waSidecarDst) -or (Get-Item $waSidecarSrc).LastWriteTimeUtc -gt (Get-Item $waSidecarDst).LastWriteTimeUtc)) {
+    Write-Host "Menyalin coredeck-wa-bridge.exe ke $waSidecarDst ..."
+    Copy-Item -Path $waSidecarSrc -Destination $waSidecarDst -Force
 }
 
 $exe = Join-Path $dstFull "CoreDeck.Agent.exe"

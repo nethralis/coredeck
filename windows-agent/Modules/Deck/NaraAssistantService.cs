@@ -13,6 +13,7 @@ using System.Text.RegularExpressions;
 using CoreDeck.Agent.Core.Security;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
+using CoreDeck.Agent.Modules.WhatsApp;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -233,7 +234,9 @@ public sealed record NaraResolveResult(
     string? Provider,
     IReadOnlyList<NaraActionStep> Actions,
     string? Model = null,
-    bool SuppressRawToolBubble = true);
+    bool SuppressRawToolBubble = true,
+    bool RequiresConfirmation = false,
+    object? PendingAction = null);
 
 public sealed record NaraSttResult(
     bool Ok,
@@ -932,6 +935,7 @@ public sealed class NaraAssistantService
         "showScreenNumbers", "hideScreenNumbers", "clickNumberedElement",
         "runVoiceRoutine", "cancelSleepTimer", "resumeLastWatched",
         "discordSearchGuild", "discordJoinVoice", "discordLeaveVoice",
+        "waSendDraft", "waUnreadDigest", "waSummarizeChat",
         "reply", "chat", "unknown"
     };
 
@@ -968,6 +972,12 @@ public sealed class NaraAssistantService
     private Func<Task<object>>? _bridgeReloadExtension;
     private Func<Task<object>>? _bridgeGetSystemStatus;
     private Func<Task<string?>>? _activeContextProvider;
+    private WhatsAppService? _whatsApp;
+
+    public void AttachWhatsAppService(WhatsAppService whatsApp)
+    {
+        _whatsApp = whatsApp;
+    }
 
     // Provider usage & rate-limit telemetry (strictly in-memory, never leaks keys)
     private readonly object _usageGate = new();
@@ -1633,6 +1643,306 @@ public sealed class NaraAssistantService
             AppendAiLog($"STT_GROQ error type={ex.GetType().Name} msg={ex.Message}");
             return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "groq", GroqWhisperModel, false, SanitizeLogText(ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Handles WhatsApp voice commands directly:
+    /// - "cek WA yang belum dibaca" -> unread digest (skips excludeFromNara chats)
+    /// - "ringkas grup <nama>" -> group/chat summary (respects excludeFromNara)
+    /// - "bales <nama> bilang <pesan>" -> returns Confirmation Card (`RequiresConfirmation = true`, `PendingAction`), NEVER auto-sends!
+    /// </summary>
+    public async Task<NaraResolveResult?> TryHandleWhatsAppVoiceIntentAsync(
+        string transcript,
+        bool isEn,
+        CancellationToken ct = default)
+    {
+        if (_whatsApp is null || string.IsNullOrWhiteSpace(transcript)) return null;
+
+        var trimmed = transcript.Trim();
+        var clean = Regex.Replace(trimmed.ToLowerInvariant(), @"^(?:hey|hai|halo|oke|ok|hi)?\s*(?:nara|jarvis)?\s*", string.Empty).Trim();
+
+        // 1. Check unread WA ("cek WA yang belum dibaca", "ada pesan WA belum dibaca", "check unread whatsapp")
+        if (Regex.IsMatch(clean, @"\b(?:cek|lihat|baca|ringkas|check|read)\b.*\b(?:wa|whatsapp)\b.*\b(?:belum\s+dibaca|unread|baru|masuk)\b") ||
+            Regex.IsMatch(clean, @"\b(?:wa|whatsapp)\b.*\b(?:belum\s+dibaca|unread)\b") ||
+            Regex.IsMatch(clean, @"\b(?:check|read)\s+(?:my\s+)?unread\s+(?:wa|whatsapp)\b"))
+        {
+            var (ok, reply) = await _whatsApp.HandleCheckUnreadVoiceAsync(isEn, ct);
+            return new NaraResolveResult(
+                Ok: ok,
+                Intent: "waUnreadDigest",
+                Target: null,
+                SecondaryTarget: null,
+                NumberValue: null,
+                Reply: reply,
+                Provider: "whatsapp:nara",
+                Actions: Array.Empty<NaraActionStep>(),
+                Model: "wa-digest");
+        }
+
+        // 2. Summarize WA group/chat ("ringkas grup <nama>", "ringkas chat WA <nama>", "summarize whatsapp group <name>")
+        var sumMatch = Regex.Match(
+            trimmed,
+            @"(?:ringkas|rangkum|summarize|summary)\s+(?:(?:chat|pesan)\s+)?(?:(?:wa|whatsapp)\s+)?(?:grup|group|chat)\s+(?:(?:wa|whatsapp)\s+)?(.+)$",
+            RegexOptions.IgnoreCase);
+        if (sumMatch.Success)
+        {
+            var groupName = sumMatch.Groups[1].Value.Trim().TrimEnd('.', '?', '!');
+            if (!string.IsNullOrWhiteSpace(groupName))
+            {
+                var (ok, reply) = await _whatsApp.HandleSummarizeGroupVoiceAsync(groupName, isEn, ct);
+                return new NaraResolveResult(
+                    Ok: ok,
+                    Intent: "waSummarizeChat",
+                    Target: groupName,
+                    SecondaryTarget: null,
+                    NumberValue: null,
+                    Reply: reply,
+                    Provider: "whatsapp:nara",
+                    Actions: Array.Empty<NaraActionStep>(),
+                    Model: "wa-summary");
+            }
+        }
+
+        // 3. Draft reply with MANDATORY Confirmation Card ("bales <nama> bilang <pesan>", "balas WA <nama> bilang <pesan>", "reply whatsapp <name> saying <msg>")
+        var replyMatch = Regex.Match(
+            trimmed,
+            @"(?:bales|balas|kirim\s+(?:wa|whatsapp|pesan\s+wa)|chat\s+(?:wa|whatsapp)|reply(?:\s+(?:wa|whatsapp))?(?:\s+to)?)\s+(?:(?:wa|whatsapp|ke)\s+)?(.+?)\s+(?:bilang|kalau|kalo|isi(?:nya)?|pesan(?:nya)?|saying|that)\s+(.+)$",
+            RegexOptions.IgnoreCase);
+        if (replyMatch.Success)
+        {
+            var contact = replyMatch.Groups[1].Value.Trim();
+            var message = replyMatch.Groups[2].Value.Trim().Trim('"', '\'');
+            var (ok, prompt, pending) = await _whatsApp.PrepareDraftReplyConfirmationAsync(contact, message, isEn, ct);
+            return new NaraResolveResult(
+                Ok: ok,
+                Intent: "waSendDraft",
+                Target: pending?.Jid ?? contact,
+                SecondaryTarget: pending?.Text ?? message,
+                NumberValue: null,
+                Reply: prompt,
+                Provider: "whatsapp:nara",
+                Actions: Array.Empty<NaraActionStep>(),
+                Model: "wa-confirm",
+                SuppressRawToolBubble: true,
+                RequiresConfirmation: pending is not null,
+                PendingAction: pending);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// General-purpose structured text/JSON generation reusing Nara's configured Gemini / Groq / OpenRouter keys.
+    /// Used by WhatsApp AI superpowers (chat summary, unread digest, smart replies).
+    /// </summary>
+    public async Task<string?> GenerateStructuredAiTextAsync(
+        string systemPrompt,
+        string userPrompt,
+        CancellationToken ct = default)
+    {
+        var cfg = GetPublicConfig();
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
+        var groqKey = _secretStore.GetSecret(GroqSecretKey);
+        var openRouterKey = _secretStore.GetSecret(OpenRouterSecretKey);
+
+        var attempts = BuildProviderRoutingOrder(
+            cfg.RoutingMode,
+            cfg.AutoFallback,
+            NaraTaskKind.DirectAnswer,
+            !string.IsNullOrWhiteSpace(geminiKey),
+            !string.IsNullOrWhiteSpace(groqKey),
+            !string.IsNullOrWhiteSpace(openRouterKey));
+
+        foreach (var provider in attempts)
+        {
+            try
+            {
+                if (provider == "gemini" && !string.IsNullOrWhiteSpace(geminiKey))
+                {
+                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(cfg.GeminiModel)}:generateContent?key={Uri.EscapeDataString(geminiKey)}";
+                    var body = JsonSerializer.Serialize(new
+                    {
+                        systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+                        contents = new[] { new { role = "user", parts = new[] { new { text = userPrompt } } } },
+                        generationConfig = new { temperature = 0.2, responseMimeType = "application/json" }
+                    });
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    };
+                    using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tCts.CancelAfter(TimeSpan.FromSeconds(18));
+                    using var resp = await _http.SendAsync(req, tCts.Token);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var raw = await resp.Content.ReadAsStringAsync(tCts.Token);
+                        using var doc = JsonDocument.Parse(raw);
+                        if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                        {
+                            var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                            if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+                        }
+                    }
+                }
+                else if (provider == "groq" && !string.IsNullOrWhiteSpace(groqKey))
+                {
+                    var body = JsonSerializer.Serialize(new
+                    {
+                        model = cfg.GroqModel,
+                        temperature = 0.2,
+                        messages = new[]
+                        {
+                            new { role = "system", content = systemPrompt },
+                            new { role = "user", content = userPrompt }
+                        }
+                    });
+                    using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Add("Authorization", $"Bearer {groqKey}");
+                    using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tCts.CancelAfter(TimeSpan.FromSeconds(15));
+                    using var resp = await _http.SendAsync(req, tCts.Token);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var raw = await resp.Content.ReadAsStringAsync(tCts.Token);
+                        using var doc = JsonDocument.Parse(raw);
+                        var text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+                        if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+                    }
+                }
+                else if (provider == "openrouter" && !string.IsNullOrWhiteSpace(openRouterKey))
+                {
+                    var body = JsonSerializer.Serialize(new
+                    {
+                        model = cfg.OpenRouterModel,
+                        temperature = 0.2,
+                        messages = new[]
+                        {
+                            new { role = "system", content = systemPrompt },
+                            new { role = "user", content = userPrompt }
+                        }
+                    });
+                    using var req = new HttpRequestMessage(HttpMethod.Post, "https://openrouter.ai/api/v1/chat/completions")
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json")
+                    };
+                    req.Headers.Add("Authorization", $"Bearer {openRouterKey}");
+                    using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tCts.CancelAfter(TimeSpan.FromSeconds(18));
+                    using var resp = await _http.SendAsync(req, tCts.Token);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var raw = await resp.Content.ReadAsStringAsync(tCts.Token);
+                        using var doc = JsonDocument.Parse(raw);
+                        var text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+                        if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+                    }
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Transcribes WhatsApp voice notes (OGG/Opus, MP3, M4A, WAV) using Groq Whisper or Gemini audio fallback.
+    /// </summary>
+    public async Task<NaraSttResult> TranscribeVoiceAudioAsync(
+        byte[] audioBytes,
+        string? mimeType,
+        string? locale,
+        CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+        var langHint = (locale ?? "id_ID").Trim().ToLowerInvariant().StartsWith("en") ? "en" : "id";
+        var cleanMime = string.IsNullOrWhiteSpace(mimeType) ? "audio/ogg" : mimeType.Split(';')[0].Trim();
+
+        var groqKey = _secretStore.GetSecret(GroqSecretKey)?.Trim();
+        if (!string.IsNullOrWhiteSpace(groqKey))
+        {
+            try
+            {
+                var ext = cleanMime switch
+                {
+                    "audio/mpeg" or "audio/mp3" => "mp3",
+                    "audio/mp4" or "audio/m4a" => "m4a",
+                    "audio/wav" or "audio/x-wav" => "wav",
+                    _ => "ogg"
+                };
+                using var form = new MultipartFormDataContent();
+                var fileContent = new ByteArrayContent(audioBytes);
+                fileContent.Headers.ContentType = new MediaTypeHeaderValue(cleanMime);
+                form.Add(fileContent, "file", $"voice.{ext}");
+                form.Add(new StringContent(GroqWhisperModel), "model");
+                form.Add(new StringContent(langHint), "language");
+                form.Add(new StringContent("verbose_json"), "response_format");
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, GroqAudioTranscriptionsUrl) { Content = form };
+                req.Headers.Add("Authorization", $"Bearer {groqKey}");
+                using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tCts.CancelAfter(TimeSpan.FromSeconds(20));
+                using var resp = await _http.SendAsync(req, tCts.Token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var raw = await resp.Content.ReadAsStringAsync(tCts.Token);
+                    using var doc = JsonDocument.Parse(raw);
+                    var text = doc.RootElement.TryGetProperty("text", out var tEl) ? tEl.GetString()?.Trim() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        return new NaraSttResult(true, text, langHint, sw.ElapsedMilliseconds, "groq", GroqWhisperModel, false, null);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Fallback to Gemini inline audio transcription
+        var geminiKey = _secretStore.GetSecret(GeminiSecretKey)?.Trim();
+        if (!string.IsNullOrWhiteSpace(geminiKey))
+        {
+            try
+            {
+                var cfg = GetPublicConfig();
+                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(cfg.GeminiModel)}:generateContent?key={Uri.EscapeDataString(geminiKey)}";
+                var payload = JsonSerializer.Serialize(new
+                {
+                    contents = new[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            parts = new object[]
+                            {
+                                new { text = "Transkrip audio voice note WhatsApp ini dengan akurat dalam Bahasa Indonesia (atau bahasa aslinya). Kembalikan hanya teks transkrip tanpa komentar tambahan." },
+                                new { inlineData = new { mimeType = cleanMime, data = Convert.ToBase64String(audioBytes) } }
+                            }
+                        }
+                    }
+                });
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                };
+                using var tCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                tCts.CancelAfter(TimeSpan.FromSeconds(25));
+                using var resp = await _http.SendAsync(req, tCts.Token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var raw = await resp.Content.ReadAsStringAsync(tCts.Token);
+                    using var doc = JsonDocument.Parse(raw);
+                    var text = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString()?.Trim() ?? "";
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        return new NaraSttResult(true, text, langHint, sw.ElapsedMilliseconds, "gemini", cfg.GeminiModel, false, null);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "unconfigured", "", false, "Provider STT (Groq/Gemini) belum dikonfigurasi.");
     }
 
     /// <summary>
@@ -2885,6 +3195,18 @@ public sealed class NaraAssistantService
 
         // Deterministic 0-token (~1ms) local fast-path BEFORE invoking any cloud AI
         var fastSw = Stopwatch.StartNew();
+
+        // WhatsApp voice intents (unread digest, group summary, draft reply with mandatory Confirmation Card — NEVER auto-sends!)
+        if (_whatsApp is not null)
+        {
+            var waResult = await TryHandleWhatsAppVoiceIntentAsync(transcript, isEn, ct);
+            if (waResult is not null)
+            {
+                AppendAiLog($"RESOLVE wa_voice ms={fastSw.ElapsedMilliseconds} intent={waResult.Intent} confirm={waResult.RequiresConfirmation}");
+                return waResult;
+            }
+        }
+
         var fastHit = TryMatchDeterministicFastPath(transcript, isEn);
         if (fastHit is not null)
         {

@@ -12,6 +12,7 @@ using CoreDeck.Agent.Core.Storage;
 using CoreDeck.Agent.Modules.Apps;
 using CoreDeck.Agent.Modules.ClipDrop;
 using CoreDeck.Agent.Modules.Media;
+using CoreDeck.Agent.Modules.WhatsApp;
 
 namespace CoreDeck.Agent.Modules.Deck;
 
@@ -76,6 +77,13 @@ public sealed class NaraLiveProxyService
     private Func<Task<object>>? _bridgeReloadExtension;
     private Func<Task<object>>? _bridgeGetSystemStatus;
     private Func<object, Task>? _bridgeBroadcastControl;
+    private WhatsAppService? _whatsApp;
+
+    public void AttachWhatsAppService(WhatsAppService whatsApp)
+    {
+        _whatsApp = whatsApp;
+        _nara?.AttachWhatsAppService(whatsApp);
+    }
 
     private sealed record UndoActionRecord(
         string Kind,
@@ -571,7 +579,8 @@ public sealed class NaraLiveProxyService
                     hiddenActiveContext: initialActiveContext,
                     includeVadSensitivity: true,
                     personaTone: _nara?.GetPersonaTone() ?? "casual",
-                    rollingMemoryBlock: FormatRollingMemoryBlock());
+                    rollingMemoryBlock: FormatRollingMemoryBlock(),
+                    includeWhatsAppTools: _whatsApp is not null);
                 await candidate.SendAsync(Encoding.UTF8.GetBytes(setupJson), WebSocketMessageType.Text, true, connectCts.Token);
 
                 var firstMsg = await ReceiveFullMessageAsync(candidate, connectCts.Token);
@@ -2674,6 +2683,48 @@ public sealed class NaraLiveProxyService
                     return (joinRes.Ok, joinRes.Message);
                 }
 
+                case "wa_get_unread_digest":
+                {
+                    if (_whatsApp is null)
+                    {
+                        return (false, isEn ? "WhatsApp module is not active." : "Modul WhatsApp belum aktif.");
+                    }
+                    return await _whatsApp.HandleCheckUnreadVoiceAsync(isEn, ct);
+                }
+
+                case "wa_summarize_chat":
+                {
+                    if (_whatsApp is null)
+                    {
+                        return (false, isEn ? "WhatsApp module is not active." : "Modul WhatsApp belum aktif.");
+                    }
+                    var chatQuery = GetStr(args, "chatName") ?? GetStr(args, "groupName") ?? GetStr(args, "query") ?? "";
+                    return await _whatsApp.HandleSummarizeGroupVoiceAsync(chatQuery, isEn, ct);
+                }
+
+                case "wa_prepare_reply":
+                {
+                    if (_whatsApp is null)
+                    {
+                        return (false, isEn ? "WhatsApp module is not active." : "Modul WhatsApp belum aktif.");
+                    }
+                    var contact = GetStr(args, "contactName") ?? GetStr(args, "recipient") ?? "";
+                    var message = GetStr(args, "message") ?? GetStr(args, "text") ?? "";
+                    var (ok, reply, pending) = await _whatsApp.PrepareDraftReplyConfirmationAsync(contact, message, isEn, ct);
+                    // NEVER auto-send! Broadcast Confirmation Card payload to mobile client instead.
+                    if (ok && pending is not null && _bridgeBroadcastControl is not null)
+                    {
+                        await _bridgeBroadcastControl(new
+                        {
+                            type = "wa_confirm_send",
+                            requiresConfirmation = true,
+                            prompt = reply,
+                            pendingAction = pending
+                        });
+                    }
+                    return (ok, reply);
+                }
+
                 default:
                     return (false, isEn ? $"Unknown tool '{name}'." : $"Tool '{name}' tidak dikenali.");
             }
@@ -4098,7 +4149,8 @@ public sealed class NaraLiveProxyService
         string? hiddenActiveContext = null,
         bool includeVadSensitivity = true,
         string personaTone = "casual",
-        string? rollingMemoryBlock = null)
+        string? rollingMemoryBlock = null,
+        bool includeWhatsAppTools = false)
     {
         var isNeutral = string.Equals(personaTone, "neutral", StringComparison.OrdinalIgnoreCase);
         var idPersona = isNeutral
@@ -4236,13 +4288,58 @@ public sealed class NaraLiveProxyService
                 {
                     new
                     {
-                        functionDeclarations = NaraToolRegistry.BuildGeminiLiveFunctionDeclarations()
+                        functionDeclarations = BuildCombinedFunctionDeclarations(includeWhatsAppTools)
                     }
                 }
             }
         };
 
         return JsonSerializer.Serialize(payload);
+    }
+
+    private static object[] BuildCombinedFunctionDeclarations(bool includeWhatsAppTools)
+    {
+        var existing = NaraToolRegistry.BuildGeminiLiveFunctionDeclarations();
+        if (!includeWhatsAppTools) return existing;
+
+        var list = new List<object>(existing.Length + 3);
+        list.AddRange(existing);
+        list.Add(new
+        {
+            name = "wa_get_unread_digest",
+            description = "Get a concise summary of unread WhatsApp chats while strictly skipping any chat marked Exclude from Nara (privacy locked).",
+            parameters = new { type = "OBJECT", properties = new { } }
+        });
+        list.Add(new
+        {
+            name = "wa_summarize_chat",
+            description = "Summarize a specific WhatsApp chat or group by name. Strictly respects Exclude from Nara privacy lock.",
+            parameters = new
+            {
+                type = "OBJECT",
+                properties = new
+                {
+                    chatName = new { type = "STRING", description = "Contact or group name to summarize." }
+                },
+                required = new[] { "chatName" }
+            }
+        });
+        list.Add(new
+        {
+            name = "wa_prepare_reply",
+            description = "Prepare a draft WhatsApp reply Confirmation Card for user approval. NEVER auto-sends without explicit confirmation.",
+            parameters = new
+            {
+                type = "OBJECT",
+                properties = new
+                {
+                    contactName = new { type = "STRING", description = "Contact or group name." },
+                    message = new { type = "STRING", description = "Draft message text." }
+                },
+                required = new[] { "contactName", "message" }
+            }
+        });
+        return list.ToArray();
     }
 
     private static string? GetStr(JsonElement? el, string prop)

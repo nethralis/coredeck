@@ -8,7 +8,10 @@ using Microsoft.AspNetCore.Http;
 namespace CoreDeck.Agent.Modules.Apps;
 
 public sealed record RefrytJumpRequest(int Index);
-public sealed record RefrytControlRequest(string? Action);
+public sealed record RefrytControlRequest(string? Action, bool? Shuffle = null, string? Repeat = null);
+public sealed record RefrytSeekRequest(double? PositionSec = null, double? DeltaSec = null);
+public sealed record RefrytVolumeRequest(int? VolumePercent = null, bool? Mute = null, bool ToggleMute = false);
+public sealed record RefrytPlayTrackRequest(string? VideoId = null, string? Title = null, string? Artist = null);
 public sealed record TaskKillRequest(int Pid);
 public sealed record ObsActionRequest(string? Action);
 public sealed record BrowserCommandRequest(string? Command, JsonElement? Payload = null);
@@ -52,31 +55,73 @@ public sealed class AppsModuleRouter : IDisposable
 
     public void MapEndpoints(WebApplication app)
     {
-        // --- Refryt Music Companion (FileSystemWatcher on %APPDATA%\refryt\config\) ---
-        app.MapGet("/api/v1/apps/refryt", () => Results.Ok(_refryt.GetSnapshot()));
+        // --- Refryt Music Companion (WinRT SMTC + WASAPI Per-App + FileSystemWatcher) ---
+        app.MapGet("/api/v1/apps/refryt", async (CancellationToken ct) =>
+            Results.Ok(await _refryt.GetSnapshotAsync(ct)));
 
-        app.MapPost("/api/v1/apps/refryt/jump", (RefrytJumpRequest req) =>
+        app.MapPost("/api/v1/apps/refryt/jump", async (RefrytJumpRequest req, CancellationToken ct) =>
         {
-            var (ok, msg) = _refryt.JumpToQueueIndex(req.Index, _input);
-            return Results.Ok(new { ok, message = msg });
+            var res = await _refryt.JumpToQueueIndexAsync(req.Index, ct);
+            return Results.Ok(new { ok = res.Ok, message = res.Message, isRunning = res.IsRunning });
         });
 
-        app.MapPost("/api/v1/apps/refryt/control", (RefrytControlRequest req) =>
+        app.MapPost("/api/v1/apps/refryt/control", async (RefrytControlRequest req, CancellationToken ct) =>
         {
             var act = (req.Action ?? string.Empty).Trim().ToLowerInvariant();
-            string? key = act switch
+            var res = await _refryt.ControlAsync(act, req.Shuffle, req.Repeat, ct);
+            return Results.Ok(new
             {
-                "play_pause" or "toggle" => "MEDIA_PLAY_PAUSE",
-                "next" => "MEDIA_NEXT",
-                "prev" or "previous" => "MEDIA_PREV",
-                "vol_up" => "VOLUME_UP",
-                "vol_down" => "VOLUME_DOWN",
-                "mute" => "VOLUME_MUTE",
-                _ => null
-            };
-            if (key is null) return Results.BadRequest(new { ok = false, message = "Aksi Refryt tidak valid." });
-            var ok = _input.SendKeyCombo(new[] { key });
-            return Results.Ok(new { ok, action = act });
+                ok = res.Ok,
+                action = act,
+                message = res.Message,
+                isRunning = res.IsRunning,
+                volumePercent = res.VolumePercent,
+                muted = res.Muted
+            });
+        });
+
+        app.MapPost("/api/v1/apps/refryt/seek", async (RefrytSeekRequest req, CancellationToken ct) =>
+        {
+            var res = await _refryt.SeekAsync(req.PositionSec, req.DeltaSec, ct);
+            return Results.Ok(new
+            {
+                ok = res.Ok,
+                message = res.Message,
+                positionSec = res.PositionSec,
+                fallbackUsed = res.FallbackUsed,
+                isRunning = res.IsRunning
+            });
+        });
+
+        app.MapPost("/api/v1/apps/refryt/volume", async (RefrytVolumeRequest req, CancellationToken ct) =>
+        {
+            var res = await _refryt.SetVolumeAsync(req.VolumePercent, req.Mute, req.ToggleMute, ct);
+            return Results.Ok(new
+            {
+                ok = res.Ok,
+                message = res.Message,
+                volumePercent = res.VolumePercent,
+                muted = res.Muted,
+                isRunning = res.IsRunning
+            });
+        });
+
+        app.MapPost("/api/v1/apps/refryt/play-track", async (RefrytPlayTrackRequest req, CancellationToken ct) =>
+        {
+            var res = await _refryt.PlayTrackAsync(req.VideoId, req.Title, req.Artist, ct);
+            return Results.Ok(new { ok = res.Ok, message = res.Message, isRunning = res.IsRunning });
+        });
+
+        app.MapPost("/api/v1/apps/refryt/launch", async (CancellationToken ct) =>
+        {
+            var res = await _refryt.LaunchAsync(ct);
+            return Results.Ok(new { ok = res.Ok, message = res.Message, isRunning = res.IsRunning });
+        });
+
+        app.MapPost("/api/v1/apps/refryt/close", async (CancellationToken ct) =>
+        {
+            var res = await _refryt.CloseAsync(ct);
+            return Results.Ok(new { ok = res.Ok, message = res.Message, isRunning = res.IsRunning });
         });
 
         // --- Safe Task Manager ---

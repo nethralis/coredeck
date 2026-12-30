@@ -18,36 +18,34 @@ public sealed class Phase6V0210StreamTests
     {
         foreach (var transport in new[] { "lan", "usb" })
         {
+            var expectedCap = transport == "lan"
+                ? IntelQsvStreamRunner.LowLatencyH264FrameQueue.DefaultTransportMaxBufferedFrames
+                : IntelQsvStreamRunner.LowLatencyH264FrameQueue.UsbTransportMaxBufferedFrames;
             using var q = IntelQsvStreamRunner.LowLatencyH264FrameQueue.CreateForTransport(transport);
             Assert.False(q.UsesLatestFrameChannel);
-            Assert.InRange(q.Capacity, 4, 6);
-            Assert.Equal(5, q.Capacity);
+            Assert.Equal(expectedCap, q.Capacity);
 
             var now = Stopwatch.GetTimestamp();
             var idr1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x67, 0x01 };
-            var p1 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x11 };
-            var p2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x12 };
-            var p3 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x13 };
-            var p4 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x14 };
-            var p5Overflow = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x15 };
-            var p6WhileDropping = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x16 };
+            var pOverflow = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x99 };
+            var pWhileDropping = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x9A };
             var idr2 = new byte[] { 0x00, 0x00, 0x00, 0x01, 0x65, 0x02 };
 
-            // Fill 5 frames (IDR + 4 P-frames): absorbed cleanly with zero drops
+            // Fill to capacity (IDR + (cap-1) P-frames): absorbed cleanly with zero drops
             Assert.Equal(0, q.Enqueue(idr1, true, now));
-            Assert.Equal(0, q.Enqueue(p1, false, now));
-            Assert.Equal(0, q.Enqueue(p2, false, now));
-            Assert.Equal(0, q.Enqueue(p3, false, now));
-            Assert.Equal(0, q.Enqueue(p4, false, now));
+            for (int i = 1; i < expectedCap; i++)
+            {
+                Assert.Equal(0, q.Enqueue(new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, (byte)i }, false, now));
+            }
             Assert.False(q.IsDroppingUntilKeyFrame);
 
-            // 6th frame triggers overflow: drops stalled GOP + incoming P-frame and gates until next IDR
-            var droppedOnOverflow = q.Enqueue(p5Overflow, false, now);
-            Assert.Equal(6, droppedOnOverflow);
+            // Next frame triggers overflow: drops stalled GOP + incoming P-frame and gates until next IDR
+            var droppedOnOverflow = q.Enqueue(pOverflow, false, now);
+            Assert.Equal(expectedCap + 1, droppedOnOverflow);
             Assert.True(q.IsDroppingUntilKeyFrame);
 
             // Subsequent P-frames are rejected cleanly (zero datamosh!)
-            Assert.Equal(1, q.Enqueue(p6WhileDropping, false, now));
+            Assert.Equal(1, q.Enqueue(pWhileDropping, false, now));
             Assert.True(q.IsDroppingUntilKeyFrame);
 
             // Next IDR resets GOP gate and is delivered immediately
@@ -468,7 +466,7 @@ public sealed class Phase6V0210StreamTests
             qvbrQuality: usbQsv60.QvbrQuality,
             transport: "usb");
 
-        Assert.Contains("hwupload=extra_hw_frames=8,vpp_qsv=w=1920:h=1080:format=nv12:out_range=tv:out_color_matrix=bt709", args);
+        Assert.Contains("hwupload=extra_hw_frames=4,vpp_qsv=w=1920:h=1080:format=nv12:out_range=tv:out_color_matrix=bt709", args);
         Assert.Contains("-c:v h264_qsv", args);
         Assert.Contains("-g 60", args);
         Assert.DoesNotContain("-low_delay_brc", args, StringComparison.OrdinalIgnoreCase);

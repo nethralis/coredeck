@@ -15,6 +15,8 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -70,6 +72,18 @@ class MainActivity : FlutterActivity() {
     private var micPcmChannel: BasicMessageChannel<ByteBuffer>? = null
     @Volatile
     private var ttsMediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var waMediaRecorder: MediaRecorder? = null
+    @Volatile
+    private var waPttFile: File? = null
+    @Volatile
+    private var waPttMimeType: String = "audio/ogg; codecs=opus"
+    @Volatile
+    private var waPttStartMs: Long = 0L
+    @Volatile
+    private var waMediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var waVnFile: File? = null
     @Volatile
     private var pendingSharedText: String? = null
     @Volatile
@@ -792,6 +806,40 @@ class MainActivity : FlutterActivity() {
                     result.success(shown)
                 }
 
+                "waPttStart" -> {
+                    result.success(startWaPttRecording())
+                }
+
+                "waPttStop" -> {
+                    result.success(stopWaPttRecording())
+                }
+
+                "waPttCancel" -> {
+                    cleanupWaPttRecorder()
+                    result.success(true)
+                }
+
+                "waVnPlay" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val mimeType = call.argument<String>("mimeType") ?: "audio/ogg"
+                    val speed = (call.argument<Double>("speed") ?: 1.0).toFloat().coerceIn(0.5f, 2.5f)
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(mapOf("ok" to false, "error" to "empty_audio"))
+                    } else {
+                        result.success(playWaVoiceNote(bytes, mimeType, speed))
+                    }
+                }
+
+                "waVnSetSpeed" -> {
+                    val speed = (call.argument<Double>("speed") ?: 1.0).toFloat().coerceIn(0.5f, 2.5f)
+                    result.success(setWaVoiceNoteSpeed(speed))
+                }
+
+                "waVnStop" -> {
+                    stopWaVoiceNotePlayer()
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -1055,10 +1103,209 @@ class MainActivity : FlutterActivity() {
         phoneMicStreamer?.stop()
         phoneMicStreamer = null
         stopTtsMediaPlayer()
+        cleanupWaPttRecorder()
+        stopWaVoiceNotePlayer()
         musicAudioPlayer.stop()
         naraAudioPlayer.stop()
         activeDecoder?.dispose()
         activeDecoder = null
         super.onDestroy()
+    }
+
+    private fun startWaPttRecording(): Map<String, Any?> {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
+            return mapOf("ok" to false, "error" to "mic_permission_required")
+        }
+        cleanupWaPttRecorder()
+        return try {
+            val useOggOpus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            val ext = if (useOggOpus) "ogg" else "m4a"
+            val mime = if (useOggOpus) "audio/ogg; codecs=opus" else "audio/mp4"
+            val outFile = File(cacheDir, "wa_ptt_${System.currentTimeMillis()}.$ext")
+
+            @Suppress("DEPRECATION")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                MediaRecorder()
+            }
+
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            if (useOggOpus) {
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                recorder.setAudioSamplingRate(48000)
+                recorder.setAudioEncodingBitRate(32000)
+            } else {
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                recorder.setAudioSamplingRate(44100)
+                recorder.setAudioEncodingBitRate(64000)
+            }
+            recorder.setAudioChannels(1)
+            recorder.setOutputFile(outFile.absolutePath)
+            recorder.prepare()
+            recorder.start()
+
+            waMediaRecorder = recorder
+            waPttFile = outFile
+            waPttMimeType = mime
+            waPttStartMs = System.currentTimeMillis()
+            mapOf("ok" to true, "mimeType" to mime)
+        } catch (t: Throwable) {
+            cleanupWaPttRecorder()
+            mapOf("ok" to false, "error" to (t.message ?: "ptt_start_failed"))
+        }
+    }
+
+    private fun stopWaPttRecording(): Map<String, Any?> {
+        val recorder = waMediaRecorder
+        val outFile = waPttFile
+        val mime = waPttMimeType
+        val durationMs = (System.currentTimeMillis() - waPttStartMs).coerceAtLeast(0L)
+        waMediaRecorder = null
+        waPttFile = null
+
+        if (recorder == null || outFile == null) {
+            return mapOf("ok" to false, "error" to "not_recording")
+        }
+        return try {
+            try {
+                recorder.stop()
+            } catch (_: Throwable) {}
+            try {
+                recorder.release()
+            } catch (_: Throwable) {}
+
+            val bytes = if (outFile.exists()) outFile.readBytes() else ByteArray(0)
+            try {
+                outFile.delete()
+            } catch (_: Throwable) {}
+
+            if (bytes.isEmpty()) {
+                mapOf("ok" to false, "error" to "empty_recording")
+            } else {
+                mapOf(
+                    "ok" to true,
+                    "bytes" to bytes,
+                    "mimeType" to mime,
+                    "durationMs" to durationMs.toInt()
+                )
+            }
+        } catch (t: Throwable) {
+            try {
+                outFile.delete()
+            } catch (_: Throwable) {}
+            mapOf("ok" to false, "error" to (t.message ?: "ptt_stop_failed"))
+        }
+    }
+
+    private fun cleanupWaPttRecorder() {
+        val recorder = waMediaRecorder
+        val outFile = waPttFile
+        waMediaRecorder = null
+        waPttFile = null
+        if (recorder != null) {
+            try {
+                recorder.stop()
+            } catch (_: Throwable) {}
+            try {
+                recorder.release()
+            } catch (_: Throwable) {}
+        }
+        if (outFile != null) {
+            try {
+                outFile.delete()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun playWaVoiceNote(bytes: ByteArray, mimeType: String, speed: Float): Map<String, Any?> {
+        stopWaVoiceNotePlayer()
+        return try {
+            val lower = mimeType.lowercase()
+            val ext = when {
+                lower.contains("mp4") || lower.contains("m4a") || lower.contains("aac") -> "m4a"
+                lower.contains("mpeg") || lower.contains("mp3") -> "mp3"
+                lower.contains("wav") -> "wav"
+                else -> "ogg"
+            }
+            val tmp = File(cacheDir, "wa_vn_${System.currentTimeMillis()}.$ext")
+            FileOutputStream(tmp).use { it.write(bytes) }
+
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(tmp.absolutePath)
+            mp.prepare()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    mp.playbackParams = PlaybackParams().setSpeed(speed)
+                } catch (_: Throwable) {}
+            }
+            mp.setOnCompletionListener {
+                stopWaVoiceNotePlayer()
+                runOnUiThread {
+                    try {
+                        mediaChannel?.invokeMethod("waVnDone", null)
+                    } catch (_: Throwable) {}
+                }
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                stopWaVoiceNotePlayer()
+                runOnUiThread {
+                    try {
+                        mediaChannel?.invokeMethod("waVnDone", null)
+                    } catch (_: Throwable) {}
+                }
+                true
+            }
+            waMediaPlayer = mp
+            waVnFile = tmp
+            mp.start()
+            mapOf("ok" to true, "durationMs" to mp.duration)
+        } catch (t: Throwable) {
+            stopWaVoiceNotePlayer()
+            mapOf("ok" to false, "error" to (t.message ?: "vn_play_failed"))
+        }
+    }
+
+    private fun setWaVoiceNoteSpeed(speed: Float): Boolean {
+        val mp = waMediaPlayer ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    private fun stopWaVoiceNotePlayer() {
+        val mp = waMediaPlayer
+        val tmp = waVnFile
+        waMediaPlayer = null
+        waVnFile = null
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Throwable) {}
+            try {
+                mp.release()
+            } catch (_: Throwable) {}
+        }
+        if (tmp != null) {
+            try {
+                tmp.delete()
+            } catch (_: Throwable) {}
+        }
     }
 }

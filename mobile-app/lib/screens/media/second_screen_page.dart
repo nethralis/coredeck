@@ -666,6 +666,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   bool _miniHudFetching = false;
   Timer? _rttReportTimer;
   bool _appIsResumed = true;
+  int? _udpPingMs;
   double? _emaPingMs;
   int? _lastRawPingSample;
   bool _wifiLockHeld = false;
@@ -783,7 +784,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           });
         }
         unawaited(_recordClientLatencySample(
-          pingMs: widget.connectionManager.status.latencyMs,
+          pingMs: _udpPingMs ?? widget.connectionManager.status.latencyMs,
           decodeMs: decMs,
           queueDepth: qDepth,
           droppedFrames: drop,
@@ -813,6 +814,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         }
       },
       onClosed: (_) {
+        _udpPingMs = null;
         if (!mounted || !_usingNativeDisplayStream) return;
         setState(() {
           if (_hasRenderedFrame) {
@@ -1052,7 +1054,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   void _refreshLatencyNotifier() {
     final connStatus = widget.connectionManager.status;
-    final rawMs = connStatus.latencyMs;
+    final rawMs = _udpPingMs ?? connStatus.latencyMs;
     if (rawMs != _lastRawPingSample) {
       _lastRawPingSample = rawMs;
       if (rawMs == null) {
@@ -1387,7 +1389,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
   void _sendClientRttIfOnline() {
     if (!mounted || !_hasActiveStream) return;
-    final rtt = widget.connectionManager.status.latencyMs;
+    final rtt = _udpPingMs ?? widget.connectionManager.status.latencyMs;
     if (rtt == null || rtt <= 0) return;
     _sendStreamJson({'type': 'client_rtt', 'rttMs': rtt});
   }
@@ -2062,6 +2064,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           _pendingInitH264Frames.clear();
           _pendingDisposeOldH264OnJpeg = _h264TextureId != null;
         }
+      } else if (type == 'udp_rtt') {
+        final rawPing = (map['pingMs'] is num) ? (map['pingMs'] as num).round() : -1;
+        _udpPingMs = rawPing >= 0 ? rawPing : null;
+        _refreshLatencyNotifier();
       } else if (type == 'stream_stats') {
         final capMs = (map['avgCaptureMs'] is num) ? (map['avgCaptureMs'] as num).toDouble() : 0.0;
         final qMs = (map['avgQueueMs'] is num) ? (map['avgQueueMs'] as num).toDouble() : 0.0;

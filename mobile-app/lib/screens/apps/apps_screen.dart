@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
+import '../../core/jarvis_controller.dart';
 import '../../core/phone_mic_controller.dart';
 import '../../widgets/tactile_press.dart';
 import '../deck/discord_sheet.dart';
+import '../whatsapp/whatsapp_screen.dart';
 import 'browser_apps_sheet.dart';
 import 'obs_sheet.dart';
 import 'refryt_sheet.dart';
@@ -15,11 +17,13 @@ import 'task_manager_sheet.dart';
 class AppsScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final PhoneMicController phoneMicController;
+  final JarvisController? jarvisController;
 
   const AppsScreen({
     super.key,
     required this.connectionManager,
     required this.phoneMicController,
+    this.jarvisController,
   });
 
   @override
@@ -31,6 +35,8 @@ class _AppsScreenState extends State<AppsScreen> {
   late final AppsService _appsService = AppsService(widget.connectionManager);
 
   String? _refrytNowPlaying;
+  bool _refrytRunning = false;
+  bool _refrytPlaying = false;
   bool _browserExtConnected = false;
 
   @override
@@ -78,7 +84,9 @@ class _AppsScreenState extends State<AppsScreen> {
       final refryt = results[0] as RefrytSnapshot;
       final br = results[1] as ({bool connected, String browserName, String tokenHint});
       setState(() {
-        _refrytNowPlaying = refryt.nowPlaying?.title;
+        _refrytRunning = refryt.isRunning;
+        _refrytPlaying = refryt.isRunning && refryt.isPlaying;
+        _refrytNowPlaying = refryt.isRunning ? refryt.nowPlaying?.title : null;
         _browserExtConnected = br.connected;
       });
     } catch (_) {}
@@ -147,13 +155,32 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.library_music_rounded,
             title: 'Refryt',
-            subtitle: _refrytNowPlaying != null
-                ? 'Now Playing: $_refrytNowPlaying'
-                : 'Now Playing, Queue, Liked Songs & kontrol media',
-            liveBadge: _refrytNowPlaying != null ? 'Playing' : null,
+            subtitle: _refrytRunning && _refrytNowPlaying != null
+                ? '${_refrytPlaying ? "Playing" : "Paused"}: $_refrytNowPlaying'
+                : 'SMTC live seek, per-app volume, Queue/Liked/Recent & Launch/Close',
+            liveBadge: _refrytRunning ? (_refrytPlaying ? 'Playing' : 'Paused') : null,
             accent: accent,
             enabled: online,
             onTap: () => showRefrytSheet(context, widget.connectionManager),
+          ),
+          const SizedBox(height: 8),
+
+          _AppIntegrationTile(
+            icon: Icons.forum_rounded,
+            title: 'WhatsApp',
+            subtitle: 'Client penuh (QR/Code, FTS5 Search, VN/PTT, ClipDrop & Nara AI)',
+            liveBadge: 'v0.23',
+            accent: accent,
+            enabled: online,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => WhatsAppScreen(
+                  connectionManager: widget.connectionManager,
+                  jarvisController: widget.jarvisController,
+                  showInlineConfirmCard: false,
+                ),
+              ),
+            ),
           ),
           const SizedBox(height: 8),
 

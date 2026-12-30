@@ -28,6 +28,7 @@ import 'screens/nara/nara_chat_sheet.dart';
 import 'screens/nara/nara_memory_sheet.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/whatsapp/whatsapp_widgets.dart';
 import 'theme/coredeck_theme.dart';
 import 'widgets/floating_quick_access.dart';
 import 'widgets/glass_dialog.dart';
@@ -272,6 +273,35 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
                 JarvisOverlay(
                   controller: _jarvisController,
                   navigatorKey: _navigatorKey,
+                ),
+                AnimatedBuilder(
+                  animation: _jarvisController,
+                  builder: (ctx, _) {
+                    final pending = _jarvisController.pendingWaSend;
+                    if (pending == null) return const SizedBox.shrink();
+                    return Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: MediaQuery.paddingOf(ctx).bottom + 84,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 460),
+                            child: WhatsAppNaraConfirmCard(
+                              pending: pending,
+                              onConfirm: (finalText) async {
+                                await _jarvisController.confirmPendingWaSend(
+                                  editedText: finalText,
+                                );
+                              },
+                              onCancel: () => _jarvisController.cancelPendingWaSend(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ],
             );
@@ -552,6 +582,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                       child: AppsScreen(
                         connectionManager: _connectionManager,
                         phoneMicController: widget.phoneMicController,
+                        jarvisController: _jarvisController,
                       ),
                     ),
                     _KeepAliveTab(
@@ -583,6 +614,9 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
               FloatingQuickAccessOverlay(
                 connectionManager: _connectionManager,
                 controller: _quickAccessController,
+                audioRoutingController: _audioRoutingController,
+                jarvisController: _jarvisController,
+                phoneMicController: widget.phoneMicController,
               ),
             ],
           );
