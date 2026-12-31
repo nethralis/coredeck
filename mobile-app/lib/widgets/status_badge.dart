@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/deck_models.dart';
+import '../theme/coredeck_theme.dart';
 
 class StatusBadge extends StatelessWidget {
   final ConnectionStatusSnapshot status;
@@ -15,38 +16,34 @@ class StatusBadge extends StatelessWidget {
   });
 
   static Color latencyColorFor(int ms) {
-    if (ms < 60) return const Color(0xFF10B981); // Green: snappy LAN/USB
-    if (ms <= 150) return const Color(0xFFF59E0B); // Yellow/Amber: moderate
-    return const Color(0xFFEF4444); // Red: high latency
+    if (ms < 60) return QoveSemanticColors.good; // Muted Sage Green (#8FB573)
+    if (ms <= 150) return QoveSemanticColors.moderate; // Warm Sand Amber (#D9A773)
+    return QoveSemanticColors.danger; // Muted Terracotta Red (#D16969)
+  }
+
+  static Color latencyBgFor(int ms) {
+    if (ms < 60) return QoveSemanticColors.goodBg;
+    if (ms <= 150) return QoveSemanticColors.moderateBg;
+    return QoveSemanticColors.dangerBg;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final accent = theme.colorScheme.primary;
     final ms = status.latencyMs;
 
     final Color dotColor;
-    final Color borderColor;
-    final Color bgColor;
     final Color primaryTextColor;
 
     if (isConnecting) {
-      dotColor = const Color(0xFFF59E0B);
-      borderColor = dotColor.withValues(alpha: 0.35);
-      bgColor = dotColor.withValues(alpha: isDark ? 0.12 : 0.10);
-      primaryTextColor = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      dotColor = QoveSemanticColors.moderate;
+      primaryTextColor = QoveSemanticColors.moderate;
     } else if (status.isOnline) {
-      final latColor = ms != null ? latencyColorFor(ms) : accent;
+      final latColor = ms != null ? latencyColorFor(ms) : QoveSemanticColors.good;
       dotColor = latColor;
-      borderColor = latColor.withValues(alpha: 0.42);
-      bgColor = latColor.withValues(alpha: isDark ? 0.14 : 0.10);
-      primaryTextColor = accent;
+      primaryTextColor = latColor;
     } else {
-      dotColor = theme.colorScheme.secondary;
-      borderColor = theme.dividerColor;
-      bgColor = theme.colorScheme.surface;
+      dotColor = QoveSemanticColors.muted;
       primaryTextColor = theme.colorScheme.secondary;
     }
 
@@ -54,20 +51,16 @@ class StatusBadge extends StatelessWidget {
     final showLatency = !isConnecting && status.isOnline && ms != null;
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: borderColor, width: 1),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
-              width: 7,
-              height: 7,
+              width: 6,
+              height: 6,
               decoration: BoxDecoration(
                 color: dotColor,
                 shape: BoxShape.circle,
@@ -81,19 +74,21 @@ class StatusBadge extends StatelessWidget {
                     TextSpan(
                       text: modeText,
                       style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.35,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.2,
                         color: primaryTextColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                     if (showLatency)
                       TextSpan(
                         text: ' · ${ms}ms',
                         style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
                           color: dotColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                   ],

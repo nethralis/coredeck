@@ -98,39 +98,15 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
                 key: const ValueKey('wa_logout_btn'),
                 tooltip: 'Putuskan perangkat',
                 onPressed: () async {
-                  final ok = await showDialog<bool>(
+                  final ok = await showGlassConfirmDialog(
                     context: context,
-                    builder: (ctx) => GlassDialogShell(
-                      maxWidth: 360,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Putuskan WhatsApp',
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Sesi perangkat tertaut di PC akan dihapus dan Anda perlu menautkan ulang.',
-                            style: TextStyle(fontSize: 13, color: GlassDialogTokens.textMuted),
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Batal')),
-                              const SizedBox(width: 8),
-                              FilledButton(
-                                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
-                                onPressed: () => Navigator.of(ctx).pop(true),
-                                child: const Text('Putuskan'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
+                    title: 'Putuskan WhatsApp',
+                    message:
+                        'Sesi perangkat tertaut di PC akan dihapus dan Anda perlu menautkan ulang.',
+                    icon: Icons.link_off_rounded,
+                    cancelLabel: 'Batal',
+                    confirmLabel: 'Putuskan',
+                    danger: true,
                   );
                   if (ok == true) {
                     await _controller.logout();

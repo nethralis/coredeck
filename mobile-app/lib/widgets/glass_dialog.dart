@@ -3,44 +3,49 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/ui_style_prefs.dart';
 import 'tactile_press.dart';
 
-/// Unified dark frosted glass surface tokens for CoreDeck v0.18.0 popups,
-/// dialogs, pickers, and modal sheets.
+/// Unified Warm Charcoal Matte Double-Bezel popup tokens for Qove dialogs,
+/// bottom sheets, options pickers, and floating toast bars.
 class GlassDialogTokens {
-  static const Color surfaceBase = Color.fromRGBO(16, 19, 26, 0.86);
-  static const Color surfaceTop = Color.fromRGBO(24, 29, 40, 0.88);
-  static const Color surfaceBottom = Color.fromRGBO(12, 15, 21, 0.90);
-  static const Color sheetBase = Color.fromRGBO(16, 19, 26, 0.88);
-  static const Color fieldFill = Color.fromRGBO(255, 255, 255, 0.055);
-  static const Color cardFill = Color.fromRGBO(255, 255, 255, 0.048);
-  static const Color textPrimary = Color(0xFFF1F5F9);
-  static const Color textMuted = Color(0xFF94A3B8);
-  static const Color hairline = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color bezelWell = Color(0xFF181716);
+  static const Color surfaceTop = Color(0xFF2D2C29);
+  static const Color surfaceBase = Color(0xFF272624);
+  static const Color surfaceBottom = Color(0xFF232220);
+  static const Color sheetBase = Color(0xFF262523);
+  static const Color fieldFill = Color(0xFF1E1D1B);
+  static const Color cardFill = Color(0xFF2E2D2B);
+  static const Color textPrimary = Color(0xFFEDE6DA);
+  static const Color textMuted = Color(0xFF8F887E);
+  static const Color hairline = Color(0xFF3A3835);
+  static const Color outerRim = Color.fromRGBO(237, 230, 218, 0.07);
+  static const Color catchLight = Color.fromRGBO(255, 247, 235, 0.14);
   static const double radius = 22.0;
-  static const double blurSigma = 20.0;
+  static const double innerRadius = 19.0;
+  static const double bezelInset = 3.0;
+  static const double blurSigma = 18.0;
   static const Cubic enterCurve = Cubic(0.23, 1.0, 0.32, 1.0);
 
-  /// Wraps dialog/sheet children in a dark-contrast theme preserving the active
-  /// app accent & error colors so text, inputs, and buttons stay legible on
-  /// dark frosted glass even when the Clean Light preset is selected.
+  /// Wraps dialog/sheet children in a consistent Warm Charcoal Matte theme
+  /// preserving the active accent so every popup across Qove looks 100% uniform.
   static ThemeData darkOverlayTheme(BuildContext context) {
     final base = Theme.of(context);
     final accent = base.colorScheme.primary;
-    final onPrimary = accent.computeLuminance() > 0.55
-        ? const Color(0xFF0A0D12)
+    final onPrimary = accent.computeLuminance() > 0.45
+        ? const Color(0xFF1C1B1A)
         : Colors.white;
-    const error = Color(0xFFF87171);
+    const error = Color(0xFFD16969);
 
     final cs = ColorScheme(
       brightness: Brightness.dark,
       primary: accent,
       onPrimary: onPrimary,
-      primaryContainer: accent.withValues(alpha: 0.18),
+      primaryContainer: accent.withValues(alpha: 0.16),
       onPrimaryContainer: accent,
       secondary: textMuted,
-      onSecondary: const Color(0xFF0A0D12),
-      secondaryContainer: const Color(0xFF1E2430),
+      onSecondary: const Color(0xFF1C1B1A),
+      secondaryContainer: const Color(0xFF2E2D2B),
       onSecondaryContainer: textPrimary,
       tertiary: base.colorScheme.tertiary,
       onTertiary: onPrimary,
@@ -48,21 +53,21 @@ class GlassDialogTokens {
       onTertiaryContainer: base.colorScheme.tertiary,
       error: error,
       onError: Colors.white,
-      surface: const Color(0xFF141822),
+      surface: sheetBase,
       onSurface: textPrimary,
       onSurfaceVariant: textMuted,
-      surfaceContainerLowest: const Color(0xFF0D1017),
-      surfaceContainerLow: const Color(0xFF11151E),
-      surfaceContainer: const Color(0xFF161B26),
-      surfaceContainerHigh: const Color(0xFF1D2331),
-      surfaceContainerHighest: const Color(0xFF252D3D),
+      surfaceContainerLowest: bezelWell,
+      surfaceContainerLow: const Color(0xFF1C1B1A),
+      surfaceContainer: sheetBase,
+      surfaceContainerHigh: cardFill,
+      surfaceContainerHighest: const Color(0xFF353330),
       surfaceTint: Colors.transparent,
       outline: hairline,
       outlineVariant: hairline,
       shadow: Colors.black,
       scrim: Colors.black,
       inverseSurface: textPrimary,
-      onInverseSurface: const Color(0xFF0A0D12),
+      onInverseSurface: const Color(0xFF1C1B1A),
       inversePrimary: accent,
     );
 
@@ -70,7 +75,7 @@ class GlassDialogTokens {
       brightness: Brightness.dark,
       colorScheme: cs,
       scaffoldBackgroundColor: Colors.transparent,
-      canvasColor: const Color(0xFF141822),
+      canvasColor: sheetBase,
       cardColor: cardFill,
       dividerColor: hairline,
       textTheme: base.textTheme.apply(
@@ -123,7 +128,7 @@ class GlassDialogTokens {
         style: FilledButton.styleFrom(
           backgroundColor: accent,
           foregroundColor: onPrimary,
-          disabledBackgroundColor: Colors.white.withValues(alpha: 0.08),
+          disabledBackgroundColor: const Color(0xFF33312E),
           disabledForegroundColor: textMuted.withValues(alpha: 0.55),
           minimumSize: const Size(0, 42),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -161,30 +166,40 @@ class GlassDialogTokens {
           if (states.contains(WidgetState.disabled)) {
             return textMuted.withValues(alpha: 0.45);
           }
-          if (states.contains(WidgetState.selected)) return accent;
+          if (states.contains(WidgetState.selected)) {
+            return accent.computeLuminance() > 0.65
+                ? const Color(0xFF1C1B1A)
+                : textPrimary;
+          }
           return textMuted;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return accent.withValues(alpha: 0.28);
+          if (states.contains(WidgetState.disabled)) {
+            return const Color(0xFF1E1D1C).withValues(alpha: 0.55);
           }
-          return Colors.white.withValues(alpha: 0.08);
+          if (states.contains(WidgetState.selected)) {
+            return accent;
+          }
+          return const Color(0xFF1E1D1C);
         }),
         trackOutlineColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
-            return accent.withValues(alpha: 0.65);
+            return Colors.transparent;
           }
-          return hairline;
+          if (states.contains(WidgetState.disabled)) {
+            return const Color.fromRGBO(237, 230, 218, 0.08);
+          }
+          return const Color.fromRGBO(237, 230, 218, 0.12);
         }),
-        trackOutlineWidth: const WidgetStatePropertyAll(1.1),
+        trackOutlineWidth: const WidgetStatePropertyAll(1.0),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
         style: ButtonStyle(
           backgroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) {
-              return accent.withValues(alpha: 0.22);
+              return accent.withValues(alpha: 0.20);
             }
-            return Colors.white.withValues(alpha: 0.045);
+            return fieldFill;
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return accent;
@@ -202,9 +217,10 @@ class GlassDialogTokens {
   }
 }
 
-/// 120fps [RepaintBoundary]-wrapped dark frosted glass dialog container with
-/// `BackdropFilter(sigma: 20)`, `rgba(16, 19, 26, 0.86)` fill, 1px directional
-/// top/edge specular white highlight, and rounded `22px` corners.
+/// 120fps Machined Double-Bezel Warm Charcoal Matte dialog shell:
+/// Outer recessed bezel cradle (`#151413`, 24px) + raised lit inner plate
+/// (`#33312E -> #2A2927 -> #22211F`, 19.5px) with physical top catch-light
+/// and soft ambient drop shadow.
 class GlassDialogShell extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -226,6 +242,48 @@ class GlassDialogShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final overlayTheme = GlassDialogTokens.darkOverlayTheme(context);
+    final useBlur = UiStyleController.instance.isGlass;
+    const innerRadius = BorderRadius.all(Radius.circular(GlassDialogTokens.innerRadius));
+
+    Widget innerPlate = CustomPaint(
+      foregroundPainter: _GlassDialogSpecularPainter(
+        borderRadius: innerRadius,
+        highlightColor: highlightColor,
+      ),
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: useBlur
+                ? [
+                    GlassDialogTokens.surfaceTop.withValues(alpha: 0.88),
+                    GlassDialogTokens.surfaceBase.withValues(alpha: 0.86),
+                    GlassDialogTokens.surfaceBottom.withValues(alpha: 0.90),
+                  ]
+                : const [
+                    GlassDialogTokens.surfaceTop,
+                    GlassDialogTokens.surfaceBase,
+                    GlassDialogTokens.surfaceBottom,
+                  ],
+            stops: const [0.0, 0.45, 1.0],
+          ),
+          borderRadius: innerRadius,
+        ),
+        child: child,
+      ),
+    );
+
+    if (useBlur) {
+      innerPlate = ClipRRect(
+        borderRadius: innerRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+          child: innerPlate,
+        ),
+      );
+    }
 
     return Theme(
       data: overlayTheme,
@@ -242,48 +300,29 @@ class GlassDialogShell extends StatelessWidget {
             child: Material(
               type: MaterialType.transparency,
               child: RepaintBoundary(
-                child: DecoratedBox(
+                child: Container(
+                  padding: const EdgeInsets.all(GlassDialogTokens.bezelInset),
                   decoration: BoxDecoration(
+                    color: useBlur
+                        ? GlassDialogTokens.bezelWell.withValues(alpha: 0.86)
+                        : GlassDialogTokens.bezelWell,
                     borderRadius: borderRadius,
+                    border: Border.all(
+                      color: highlightColor != null
+                          ? highlightColor!.withValues(alpha: 0.42)
+                          : GlassDialogTokens.outerRim,
+                      width: 1.0,
+                    ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.52),
-                        blurRadius: 32,
-                        spreadRadius: -4,
-                        offset: const Offset(0, 14),
+                        color: Colors.black.withValues(alpha: 0.28),
+                        blurRadius: 14,
+                        spreadRadius: -2,
+                        offset: const Offset(0, 6),
                       ),
                     ],
                   ),
-                  child: ClipRRect(
-                    borderRadius: borderRadius,
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-                      child: CustomPaint(
-                        foregroundPainter: _GlassDialogSpecularPainter(
-                          borderRadius: borderRadius,
-                          highlightColor: highlightColor,
-                        ),
-                        child: Container(
-                          padding: padding,
-                          decoration: BoxDecoration(
-                            color: GlassDialogTokens.surfaceBase,
-                            gradient: const LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                GlassDialogTokens.surfaceTop,
-                                GlassDialogTokens.surfaceBase,
-                                GlassDialogTokens.surfaceBottom,
-                              ],
-                              stops: [0.0, 0.45, 1.0],
-                            ),
-                            borderRadius: borderRadius,
-                          ),
-                          child: child,
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: innerPlate,
                 ),
               ),
             ),
@@ -294,8 +333,8 @@ class GlassDialogShell extends StatelessWidget {
   }
 }
 
-/// Shows a centered dark frosted glass modal dialog with smooth `easeOutCubic`
-/// scale (`0.95 -> 1.0`) and opacity entrance (under 220ms).
+/// Shows a centered Double-Bezel Warm Charcoal Matte modal dialog with smooth
+/// `easeOutCubic` scale (`0.95 -> 1.0`) and opacity entrance (210ms).
 Future<T?> showGlassDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -306,7 +345,7 @@ Future<T?> showGlassDialog<T>({
     context: context,
     barrierDismissible: barrierDismissible,
     barrierLabel: barrierLabel,
-    barrierColor: Colors.black.withValues(alpha: 0.56),
+    barrierColor: const Color.fromRGBO(12, 11, 10, 0.66),
     transitionDuration: const Duration(milliseconds: 210),
     pageBuilder: (dialogCtx, _, __) => builder(dialogCtx),
     transitionBuilder: (dialogCtx, animation, _, child) {
@@ -331,7 +370,7 @@ Future<T?> showGlassDialog<T>({
   );
 }
 
-/// Standard dark frosted glass confirmation or notice dialog.
+/// Standard Double-Bezel Warm Charcoal Matte confirmation or notice dialog.
 Future<bool?> showGlassConfirmDialog({
   required BuildContext context,
   required String title,
@@ -349,8 +388,9 @@ Future<bool?> showGlassConfirmDialog({
     barrierDismissible: barrierDismissible,
     builder: (ctx) {
       final accent = Theme.of(ctx).colorScheme.primary;
-      const dangerColor = Color(0xFFDC2626);
+      const dangerColor = Color(0xFFD16969);
       return GlassDialogShell(
+        highlightColor: danger ? dangerColor : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -365,14 +405,14 @@ Future<bool?> showGlassConfirmDialog({
                       color: (danger ? dangerColor : accent).withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: (danger ? dangerColor : accent).withValues(alpha: 0.34),
+                        color: (danger ? dangerColor : accent).withValues(alpha: 0.36),
                         width: 0.9,
                       ),
                     ),
                     child: Icon(
                       icon,
                       size: 18,
-                      color: danger ? const Color(0xFFF87171) : accent,
+                      color: danger ? dangerColor : accent,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -419,7 +459,7 @@ Future<bool?> showGlassConfirmDialog({
                 FilledButton(
                   style: danger
                       ? FilledButton.styleFrom(
-                          backgroundColor: dangerColor,
+                          backgroundColor: const Color(0xFFD16969),
                           foregroundColor: Colors.white,
                         )
                       : null,
@@ -438,9 +478,7 @@ Future<bool?> showGlassConfirmDialog({
   );
 }
 
-/// Shows a 120fps [RepaintBoundary]-wrapped dark frosted glass modal bottom
-/// sheet (`BackdropFilter(sigma: 20)`, `rgba(16, 19, 26, 0.88)`, 1px top
-/// specular highlight, `22px` top radius, crisp ease-out curve).
+/// Shows a 120fps Machined Double-Bezel Warm Charcoal Matte modal bottom sheet.
 Future<T?> showGlassBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -450,16 +488,15 @@ Future<T?> showGlassBottomSheet<T>({
   bool showDragHandle = true,
   double maxWidth = 680,
 }) {
-  const sheetRadius = BorderRadius.vertical(
-    top: Radius.circular(GlassDialogTokens.radius),
-  );
+  const outerRadius = BorderRadius.vertical(top: Radius.circular(26.0));
+  const innerRadius = BorderRadius.vertical(top: Radius.circular(21.5));
 
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: isScrollControlled,
     useSafeArea: useSafeArea,
     backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: 0.54),
+    barrierColor: const Color.fromRGBO(12, 11, 10, 0.64),
     sheetAnimationStyle: AnimationStyle(
       duration: const Duration(milliseconds: 240),
       reverseDuration: const Duration(milliseconds: 180),
@@ -468,61 +505,95 @@ Future<T?> showGlassBottomSheet<T>({
     ),
     builder: (sheetCtx) {
       final overlayTheme = GlassDialogTokens.darkOverlayTheme(sheetCtx);
+      final useBlur = UiStyleController.instance.isGlass;
+
+      Widget innerSheet = CustomPaint(
+        foregroundPainter: const _GlassDialogSpecularPainter(
+          borderRadius: innerRadius,
+          topOnly: true,
+        ),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: useBlur
+                  ? [
+                      GlassDialogTokens.surfaceTop.withValues(alpha: 0.90),
+                      GlassDialogTokens.sheetBase.withValues(alpha: 0.88),
+                      GlassDialogTokens.surfaceBottom.withValues(alpha: 0.92),
+                    ]
+                  : const [
+                      GlassDialogTokens.surfaceTop,
+                      GlassDialogTokens.sheetBase,
+                      GlassDialogTokens.surfaceBottom,
+                    ],
+              stops: const [0.0, 0.35, 1.0],
+            ),
+            borderRadius: innerRadius,
+          ),
+          child: Column(
+            mainAxisSize:
+                heightFactor == null ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              if (showDragHandle)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, bottom: 2),
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: GlassDialogTokens.textPrimary.withValues(alpha: 0.20),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+              if (heightFactor != null)
+                Expanded(child: builder(sheetCtx))
+              else
+                Flexible(child: builder(sheetCtx)),
+            ],
+          ),
+        ),
+      );
+
+      if (useBlur) {
+        innerSheet = ClipRRect(
+          borderRadius: innerRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: GlassDialogTokens.blurSigma,
+              sigmaY: GlassDialogTokens.blurSigma,
+            ),
+            child: innerSheet,
+          ),
+        );
+      }
+
       Widget content = Theme(
         data: overlayTheme,
         child: RepaintBoundary(
-          child: ClipRRect(
-            borderRadius: sheetRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: GlassDialogTokens.blurSigma,
-                sigmaY: GlassDialogTokens.blurSigma,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(4.5, 4.5, 4.5, 0),
+            decoration: BoxDecoration(
+              color: useBlur
+                  ? GlassDialogTokens.bezelWell.withValues(alpha: 0.86)
+                  : GlassDialogTokens.bezelWell,
+              borderRadius: outerRadius,
+              border: const Border(
+                top: BorderSide(color: GlassDialogTokens.outerRim, width: 1.0),
+                left: BorderSide(color: GlassDialogTokens.outerRim, width: 1.0),
+                right: BorderSide(color: GlassDialogTokens.outerRim, width: 1.0),
               ),
-              child: CustomPaint(
-                foregroundPainter: const _GlassDialogSpecularPainter(
-                  borderRadius: sheetRadius,
-                  topOnly: true,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.26),
+                  blurRadius: 12,
+                  offset: const Offset(0, -3),
                 ),
-                child: Container(
-                  decoration: const BoxDecoration(
-                    color: GlassDialogTokens.sheetBase,
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        GlassDialogTokens.surfaceTop,
-                        GlassDialogTokens.sheetBase,
-                        GlassDialogTokens.surfaceBottom,
-                      ],
-                      stops: [0.0, 0.35, 1.0],
-                    ),
-                    borderRadius: sheetRadius,
-                  ),
-                  child: Column(
-                    mainAxisSize:
-                        heightFactor == null ? MainAxisSize.min : MainAxisSize.max,
-                    children: [
-                      if (showDragHandle)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10, bottom: 2),
-                          child: Container(
-                            width: 36,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                      if (heightFactor != null)
-                        Expanded(child: builder(sheetCtx))
-                      else
-                        Flexible(child: builder(sheetCtx)),
-                    ],
-                  ),
-                ),
-              ),
+              ],
             ),
+            child: innerSheet,
           ),
         ),
       );
@@ -563,8 +634,8 @@ class GlassOptionItem<T> {
   });
 }
 
-/// Dark frosted glass action / picker sheet replacing legacy `PopupMenuButton`
-/// and unstyled Material dropdown menus.
+/// Double-Bezel Warm Charcoal Matte action / picker sheet replacing ALL legacy
+/// `PopupMenuButton` and Material `DropdownButton` menus.
 Future<T?> showGlassOptionsSheet<T>({
   required BuildContext context,
   String? title,
@@ -576,7 +647,7 @@ Future<T?> showGlassOptionsSheet<T>({
     showDragHandle: true,
     builder: (ctx) {
       final accent = Theme.of(ctx).colorScheme.primary;
-      const dangerColor = Color(0xFFF87171);
+      const dangerColor = Color(0xFFD16969);
 
       return SafeArea(
         top: false,
@@ -636,12 +707,12 @@ Future<T?> showGlassOptionsSheet<T>({
                             ),
                             decoration: BoxDecoration(
                               color: options[i].selected
-                                  ? accent.withValues(alpha: 0.16)
+                                  ? accent.withValues(alpha: 0.15)
                                   : GlassDialogTokens.cardFill,
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: options[i].selected
-                                    ? accent.withValues(alpha: 0.55)
+                                    ? accent.withValues(alpha: 0.58)
                                     : GlassDialogTokens.hairline,
                                 width: options[i].selected ? 1.2 : 0.9,
                               ),
@@ -742,11 +813,11 @@ class _GlassDialogSpecularPainter extends CustomPainter {
         .deflate(strokeWidth * 0.5);
 
     final topColor = highlightColor != null
-        ? highlightColor!.withValues(alpha: 0.60)
-        : Colors.white.withValues(alpha: 0.24);
+        ? highlightColor!.withValues(alpha: 0.62)
+        : const Color(0xFFFFF7EB).withValues(alpha: 0.18);
     final bottomColor = topOnly
         ? Colors.transparent
-        : Colors.white.withValues(alpha: 0.08);
+        : Colors.black.withValues(alpha: 0.36);
 
     final borderPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -770,13 +841,13 @@ class _GlassDialogSpecularPainter extends CustomPainter {
     if (lineRight - lineLeft > 16) {
       final highlightPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9
+        ..strokeWidth = 0.95
         ..shader = LinearGradient(
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
           colors: [
             Colors.transparent,
-            Colors.white.withValues(alpha: 0.28),
+            GlassDialogTokens.catchLight,
             Colors.transparent,
           ],
         ).createShader(Rect.fromLTWH(lineLeft, 0, lineRight - lineLeft, 2));

@@ -220,7 +220,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                   const SizedBox(height: 12),
                   Text(
                     ctrl.error!,
-                    style: const TextStyle(fontSize: 12, color: Color(0xFFF87171)),
+                    style: const TextStyle(fontSize: 12, color: Color(0xFFD16969)),
                   ),
                 ],
               ],

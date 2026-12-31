@@ -401,7 +401,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
             ),
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626),
+                backgroundColor: const Color(0xFFD16969),
                 foregroundColor: Colors.white,
                 minimumSize: const Size.fromHeight(44),
               ),

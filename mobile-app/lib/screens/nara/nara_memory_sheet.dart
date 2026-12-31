@@ -499,7 +499,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                         GlassSurface(
                           padding: const EdgeInsets.all(12),
                           borderRadius: BorderRadius.circular(12),
-                          borderColor: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+                          borderColor: const Color(0xFFD9A773).withValues(alpha: 0.45),
                           child: Text(_error!, style: const TextStyle(fontSize: 12.5)),
                         ),
                         const SizedBox(height: 12),

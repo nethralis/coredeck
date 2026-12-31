@@ -28,6 +28,20 @@ import '../../widgets/status_badge.dart';
 import '../../widgets/tactile_press.dart';
 import '../../widgets/virtual_gamepad_overlay.dart';
 
+// Unified 100% Solid Warm Charcoal Matte tokens for Qove 2nd Monitor Mode
+const Color _kMatteCanvas = Color(0xFF1C1B1A);
+const Color _kMatteSurface = Color(0xFF262523);
+const Color _kMatteElevated = Color(0xFF2E2D2B);
+const Color _kMatteField = Color(0xFF1E1D1C);
+const Color _kMatteText = Color(0xFFEDE6DA);
+const Color _kMatteMuted = Color(0xFF8F887E);
+const Color _kMatteAmber = Color(0xFFD9A773);
+const Color _kMatteSage = Color(0xFF8FB573);
+const Color _kMatteRed = Color(0xFFD16969);
+const Color _kMatteBlue = Color(0xFF7FA1C3);
+const Color _kMatteHairline = Color.fromRGBO(237, 230, 218, 0.08);
+const Color _kMatteHairlineMed = Color.fromRGBO(237, 230, 218, 0.12);
+
 enum DisplayFitMode {
   fit,
   fill,
@@ -350,15 +364,20 @@ class DisplayTouchMapper {
     return prevEma * (1.0 - alpha) + rawPingMs * alpha;
   }
 
-  /// Formats Monitor Mode latency pill strings (`Ping Xms` & `Video Yms`) with ZERO bullet dot.
+  /// Formats Monitor Mode latency pill strings (`Ping Xms` & `Video Yms`, or
+  /// uppercase 3-letter RTSS style `NET Xms` / `VID Yms` when [rtssStyle] is true).
   static ({String pingText, String? videoText, String combinedText}) formatLatencyLabels({
     required int? pingMs,
     required double? videoDecodeMs,
     required String fallbackModeLabel,
+    bool rtssStyle = false,
   }) {
-    final ping = pingMs != null ? 'Ping ${pingMs}ms' : fallbackModeLabel;
-    final video =
-        videoDecodeMs != null ? 'Video ${videoDecodeMs.toStringAsFixed(0)}ms' : null;
+    final pingPrefix = rtssStyle ? 'NET' : 'Ping';
+    final videoPrefix = rtssStyle ? 'VID' : 'Video';
+    final ping = pingMs != null ? '$pingPrefix ${pingMs}ms' : fallbackModeLabel;
+    final video = videoDecodeMs != null
+        ? '$videoPrefix ${videoDecodeMs.toStringAsFixed(0)}ms'
+        : null;
     final combined = video != null ? '$ping  $video' : ping;
     return (pingText: ping, videoText: video, combinedText: combined);
   }
@@ -2266,8 +2285,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  static const Color _frostedGlassFill = Color.fromRGBO(16, 19, 26, 0.86);
-  static const Color _translucentGlassFill = Color.fromRGBO(16, 19, 26, 0.86);
+  static const Color _matteSurfaceFill = _kMatteSurface;
   static const Cubic _emilEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
 
   Future<void> _setFitMode(DisplayFitMode next) async {
@@ -2347,28 +2365,26 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               top: top,
               width: menuWidth,
               child: RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: _translucentGlassFill,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          width: 1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.56),
-                            blurRadius: 24,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: _kMatteSurface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _kMatteHairlineMed,
+                        width: 1,
                       ),
-                      child: Column(
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.48),
+                          blurRadius: 20,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -2385,7 +2401,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 margin: const EdgeInsets.symmetric(vertical: 2),
                                 decoration: BoxDecoration(
                                   color: item.selected
-                                      ? accent.withValues(alpha: 0.15)
+                                      ? _kMatteElevated
                                       : Colors.transparent,
                                   borderRadius: BorderRadius.circular(9),
                                   border: Border.all(
@@ -2407,7 +2423,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              color: item.selected ? accent : Colors.white,
+                                              color: item.selected ? accent : _kMatteText,
                                               fontSize: 12.5,
                                               fontWeight: item.selected
                                                   ? FontWeight.w600
@@ -2422,7 +2438,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
-                                                color: Color(0xFF94A3B8),
+                                                color: _kMatteMuted,
                                                 fontSize: 10.5,
                                               ),
                                             ),
@@ -2440,7 +2456,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             ),
                         ],
                       ),
-                    ),
                   ),
                 ),
               ),
@@ -2912,7 +2927,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 Text(
                   shortTag,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: _kMatteText,
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -2921,7 +2936,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 const Icon(
                   Icons.keyboard_arrow_down_rounded,
                   size: 15,
-                  color: Color(0xFF94A3B8),
+                  color: _kMatteMuted,
                 ),
               ],
             ),
@@ -3109,17 +3124,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             height: btnSize,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
+              color: _kMatteSurface,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.14),
+                color: _kMatteHairlineMed,
                 width: 1,
               ),
             ),
             child: Text(
               symbol,
               style: TextStyle(
-                color: const Color(0xFFCBD5E1),
+                color: _kMatteText,
                 fontSize: (14.0 * scale).clamp(11.0, 18.0),
                 fontFamily: 'monospace',
                 fontWeight: FontWeight.w600,
@@ -3172,14 +3187,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 width: handleW,
                 height: handleH,
                 decoration: BoxDecoration(
-                  color: _rightUtilityOpen
-                      ? accent.withValues(alpha: 0.22)
-                      : const Color(0xFF1C2029),
+                  color: _rightUtilityOpen ? _kMatteElevated : _kMatteSurface,
                   borderRadius: BorderRadius.circular(999),
                   border: Border.all(
                     color: _rightUtilityOpen
                         ? accent.withValues(alpha: 0.72)
-                        : Colors.white.withValues(alpha: 0.16),
+                        : _kMatteHairlineMed,
                     width: 1,
                   ),
                 ),
@@ -3192,7 +3205,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         height: dotSize,
                         margin: EdgeInsets.symmetric(vertical: (2.2 * scale).clamp(1.6, 3.2)),
                         decoration: BoxDecoration(
-                          color: _rightUtilityOpen ? accent : const Color(0xFFCBD5E1),
+                          color: _rightUtilityOpen ? accent : _kMatteText,
                           shape: BoxShape.circle,
                         ),
                       ),
@@ -3229,21 +3242,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 height: btnSize,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: _smartActionsOpen
-                      ? accent.withValues(alpha: 0.22)
-                      : const Color(0xFF1C2029),
+                  color: _smartActionsOpen ? _kMatteElevated : _kMatteSurface,
                   borderRadius: BorderRadius.circular(9),
                   border: Border.all(
                     color: _smartActionsOpen
                         ? accent.withValues(alpha: 0.72)
-                        : Colors.white.withValues(alpha: 0.16),
+                        : _kMatteHairlineMed,
                     width: 1,
                   ),
                 ),
                 child: Icon(
                   Icons.bolt_rounded,
                   size: (15.5 * scale).clamp(12.5, 20.0),
-                  color: _smartActionsOpen ? accent : const Color(0xFFCBD5E1),
+                  color: _smartActionsOpen ? accent : _kMatteText,
                 ),
               ),
             ),
@@ -3264,7 +3275,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       width: 1,
       height: 14,
       margin: const EdgeInsets.symmetric(horizontal: 4),
-      color: Colors.white.withValues(alpha: 0.16),
+      color: _kMatteHairlineMed,
     );
   }
 
@@ -3272,18 +3283,18 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     return switch (style) {
       MonitorIconStyle.plain => const BoxDecoration(color: Colors.transparent),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          color: const Color(0x5C101319),
+          color: _kMatteSurface,
           borderRadius: BorderRadius.circular((size * 0.32).clamp(8.0, 14.0)),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.28),
+            color: _kMatteHairlineMed,
             width: 1,
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: const Color(0xF014161B),
+          color: _kMatteSurface,
           borderRadius: BorderRadius.circular(size / 2),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.14),
+            color: _kMatteHairline,
             width: 1,
           ),
         ),
@@ -3302,26 +3313,26 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final radius = _toolbarBorderRadiusFor(style);
     return switch (style) {
       MonitorIconStyle.plain => BoxDecoration(
-          color: const Color.fromRGBO(16, 19, 26, 0.72),
+          color: _matteSurfaceFill,
           borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
+            color: _kMatteHairline,
             width: 1,
           ),
         ),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          color: _translucentGlassFill,
+          color: _matteSurfaceFill,
           borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
+            color: _kMatteHairlineMed,
             width: 1,
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: _translucentGlassFill,
+          color: _matteSurfaceFill,
           borderRadius: radius,
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
+            color: _kMatteHairline,
             width: 1,
           ),
         ),
@@ -3458,17 +3469,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             child: Container(
               padding: const EdgeInsets.all(11),
               decoration: BoxDecoration(
-                color: _translucentGlassFill,
+                color: _matteSurfaceFill,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.12),
+                  color: _kMatteHairline,
                   width: 1,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.56),
-                    blurRadius: 24,
-                    offset: const Offset(0, 10),
+                    color: Colors.black.withValues(alpha: 0.48),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
                   ),
                 ],
               ),
@@ -3493,7 +3504,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: GlassDialogTokens.textPrimary,
+                            color: _kMatteText,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                             letterSpacing: -0.1,
@@ -3511,14 +3522,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             width: 28,
                             height: 28,
                             decoration: BoxDecoration(
-                              color: GlassDialogTokens.cardFill,
+                              color: _kMatteElevated,
                               borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: GlassDialogTokens.hairline),
+                              border: Border.all(color: _kMatteHairline),
                             ),
                             child: const Icon(
                               Icons.close_rounded,
                               size: 15,
-                              color: GlassDialogTokens.textPrimary,
+                              color: _kMatteText,
                             ),
                           ),
                         ),
@@ -3573,14 +3584,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         height: 36,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: GlassDialogTokens.cardFill,
+          color: _kMatteElevated,
           borderRadius: BorderRadius.circular(11),
-          border: Border.all(color: GlassDialogTokens.hairline),
+          border: Border.all(color: _kMatteHairline),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(action.icon, size: 14.5, color: const Color(0xFFE2E8F0)),
+            Icon(action.icon, size: 14.5, color: _kMatteText),
             const SizedBox(width: 5),
             Flexible(
               child: Text(
@@ -3590,7 +3601,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
-                  color: GlassDialogTokens.textPrimary,
+                  color: _kMatteText,
                   letterSpacing: -0.1,
                 ),
               ),
@@ -3609,10 +3620,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }) {
     final routingCtrl = widget.audioRoutingController ?? _fallbackAudioRouting;
     final phoneMicCtrl = widget.phoneMicController ?? _fallbackPhoneMic;
-    const emerald = Color(0xFF10B981);
-    const cyan = Color(0xFF22D3EE);
-    // Clean minimalist monochrome for muted state (no loud red icons)
-    const mutedMono = Color(0xFF94A3B8);
+    const emerald = _kMatteSage;
+    const cyan = _kMatteBlue;
+    // Clean minimalist muted warm taupe for muted state (no loud red icons)
+    const mutedMono = _kMatteMuted;
 
     final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
     final bool sleepTimerVisible = _sleepTimer.active && _sleepTimer.remainingSeconds > 0;
@@ -3657,17 +3668,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               curve: _emilEaseOut,
               padding: const EdgeInsets.all(11),
               decoration: BoxDecoration(
-                color: _translucentGlassFill,
+                color: _matteSurfaceFill,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.12),
+                  color: _kMatteHairline,
                   width: 1,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.56),
-                    blurRadius: 24,
-                    offset: const Offset(0, 10),
+                    color: Colors.black.withValues(alpha: 0.48),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
                   ),
                 ],
               ),
@@ -3809,7 +3820,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         : const Icon(
                                             Icons.close_rounded,
                                             size: 14,
-                                            color: Color(0xFFCBD5E1),
+                                            color: Color(0xFFEDE6DA),
                                           ),
                                   ),
                                 ),
@@ -3931,12 +3942,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   decoration: BoxDecoration(
                                     color: loopbackOn
                                         ? cyan.withValues(alpha: 0.14)
-                                        : Colors.white.withValues(alpha: 0.05),
+                                        : _kMatteField,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
                                       color: loopbackOn
                                           ? cyan.withValues(alpha: 0.50)
-                                          : Colors.white.withValues(alpha: 0.10),
+                                          : _kMatteHairlineMed,
                                       width: 1,
                                     ),
                                   ),
@@ -3945,7 +3956,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Icon(
                                         Icons.hearing_rounded,
                                         size: 13.5,
-                                        color: loopbackOn ? cyan : const Color(0xFF94A3B8),
+                                        color: loopbackOn ? cyan : _kMatteMuted,
                                       ),
                                       const SizedBox(width: 6),
                                       const Expanded(
@@ -3954,7 +3965,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            color: Color(0xFFE2E8F0),
+                                            color: _kMatteText,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w500,
                                           ),
@@ -3963,7 +3974,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Text(
                                         loopbackOn ? 'On' : 'Off',
                                         style: TextStyle(
-                                          color: loopbackOn ? cyan : const Color(0xFF94A3B8),
+                                          color: loopbackOn ? cyan : _kMatteMuted,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -3991,14 +4002,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 width: 30,
                                 height: 30,
                                 decoration: BoxDecoration(
-                                  color: isEffectiveMuted
-                                      ? Colors.white.withValues(alpha: 0.10)
-                                      : Colors.white.withValues(alpha: 0.06),
+                                  color: isEffectiveMuted ? _kMatteField : _kMatteElevated,
                                   borderRadius: BorderRadius.circular(9),
                                   border: Border.all(
                                     color: isEffectiveMuted
-                                        ? Colors.white.withValues(alpha: 0.24)
-                                        : Colors.white.withValues(alpha: 0.10),
+                                        ? _kMatteHairlineMed
+                                        : _kMatteHairline,
                                     width: 1,
                                   ),
                                 ),
@@ -4008,9 +4017,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         ? Icons.volume_off_rounded
                                         : Icons.volume_up_rounded,
                                     size: 15,
-                                    color: isEffectiveMuted
-                                        ? mutedMono
-                                        : const Color(0xFFE2E8F0),
+                                    color: isEffectiveMuted ? mutedMono : _kMatteText,
                                   ),
                                 ),
                               ),
@@ -4027,9 +4034,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   overlayRadius: 11,
                                 ),
                                 activeTrackColor:
-                                    isEffectiveMuted ? const Color(0xFF475569) : emerald,
-                                inactiveTrackColor: Colors.white.withValues(alpha: 0.10),
-                                thumbColor: isEffectiveMuted ? mutedMono : Colors.white,
+                                    isEffectiveMuted ? const Color(0xFF45423E) : emerald,
+                                inactiveTrackColor: _kMatteField,
+                                thumbColor: isEffectiveMuted ? mutedMono : _kMatteText,
                               ),
                               child: Slider(
                                 value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
@@ -4047,7 +4054,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                               style: TextStyle(
                                 color: isEffectiveMuted
                                     ? mutedMono
-                                    : const Color(0xFFCBD5E1),
+                                    : const Color(0xFFEDE6DA),
                                 fontSize: 10.5,
                                 fontFamily: 'monospace',
                                 fontWeight: FontWeight.w600,
@@ -4064,7 +4071,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       ],
 
                       const SizedBox(height: 8),
-                      Divider(height: 1, color: Colors.white.withValues(alpha: 0.08)),
+                      const Divider(height: 1, color: _kMatteHairline),
                       const SizedBox(height: 8),
 
                       // Row 3: Mini Media Controls (Prev / Play-Pause / Next) + Hold Alt+Tab
@@ -4074,10 +4081,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             height: 36,
                             padding: const EdgeInsets.all(3),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.05),
+                              color: _kMatteField,
                               borderRadius: BorderRadius.circular(11),
                               border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.10),
+                                color: _kMatteHairline,
                                 width: 1,
                               ),
                             ),
@@ -4136,7 +4143,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 decoration: BoxDecoration(
                                   color: _altTabHoldActive
                                       ? emerald.withValues(alpha: 0.22)
-                                      : GlassDialogTokens.cardFill,
+                                      : _kMatteElevated,
                                   borderRadius: BorderRadius.circular(11),
                                   border: Border.all(
                                     color: _altTabHoldActive
@@ -4151,9 +4158,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: _altTabHoldActive
-                                        ? emerald
-                                        : const Color(0xFFE2E8F0),
+                                    color: _altTabHoldActive ? emerald : _kMatteText,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -4203,13 +4208,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   padding: const EdgeInsets.symmetric(horizontal: 10),
                                   decoration: BoxDecoration(
                                     color: autoHideOn
-                                        ? accent.withValues(alpha: 0.12)
-                                        : Colors.white.withValues(alpha: 0.04),
+                                        ? accent.withValues(alpha: 0.14)
+                                        : _kMatteField,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
                                       color: autoHideOn
-                                          ? accent.withValues(alpha: 0.40)
-                                          : Colors.white.withValues(alpha: 0.10),
+                                          ? accent.withValues(alpha: 0.42)
+                                          : _kMatteHairlineMed,
                                       width: 1,
                                     ),
                                   ),
@@ -4218,7 +4223,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Icon(
                                         Icons.near_me_outlined,
                                         size: 13.5,
-                                        color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                        color: autoHideOn ? accent : _kMatteMuted,
                                       ),
                                       const SizedBox(width: 6),
                                       const Expanded(
@@ -4227,7 +4232,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            color: Color(0xFFE2E8F0),
+                                            color: _kMatteText,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w500,
                                           ),
@@ -4236,7 +4241,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Text(
                                         autoHideOn ? 'On' : 'Off',
                                         style: TextStyle(
-                                          color: autoHideOn ? accent : const Color(0xFF94A3B8),
+                                          color: autoHideOn ? accent : _kMatteMuted,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -4258,13 +4263,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   padding: const EdgeInsets.symmetric(horizontal: 10),
                                   decoration: BoxDecoration(
                                     color: gpOn
-                                        ? accent.withValues(alpha: 0.12)
-                                        : Colors.white.withValues(alpha: 0.04),
+                                        ? accent.withValues(alpha: 0.14)
+                                        : _kMatteField,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
                                       color: gpOn
-                                          ? accent.withValues(alpha: 0.40)
-                                          : Colors.white.withValues(alpha: 0.10),
+                                          ? accent.withValues(alpha: 0.42)
+                                          : _kMatteHairlineMed,
                                       width: 1,
                                     ),
                                   ),
@@ -4273,7 +4278,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Icon(
                                         Icons.sports_esports_rounded,
                                         size: 13.5,
-                                        color: gpOn ? accent : const Color(0xFF94A3B8),
+                                        color: gpOn ? accent : _kMatteMuted,
                                       ),
                                       const SizedBox(width: 6),
                                       const Expanded(
@@ -4282,7 +4287,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            color: Color(0xFFE2E8F0),
+                                            color: _kMatteText,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w500,
                                           ),
@@ -4291,7 +4296,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Text(
                                         gpLabel,
                                         style: TextStyle(
-                                          color: gpOn ? accent : const Color(0xFF94A3B8),
+                                          color: gpOn ? accent : _kMatteMuted,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -4317,12 +4322,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         decoration: BoxDecoration(
                                           color: vpadOn
                                               ? accent.withValues(alpha: 0.14)
-                                              : Colors.white.withValues(alpha: 0.04),
+                                              : _kMatteField,
                                           borderRadius: BorderRadius.circular(9),
                                           border: Border.all(
                                             color: vpadOn
                                                 ? accent.withValues(alpha: 0.45)
-                                                : Colors.white.withValues(alpha: 0.10),
+                                                : _kMatteHairlineMed,
                                             width: 1,
                                           ),
                                         ),
@@ -4331,7 +4336,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Icon(
                                               Icons.gamepad_rounded,
                                               size: 13.5,
-                                              color: vpadOn ? accent : const Color(0xFF94A3B8),
+                                              color: vpadOn ? accent : _kMatteMuted,
                                             ),
                                             const SizedBox(width: 6),
                                             const Expanded(
@@ -4340,7 +4345,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  color: Color(0xFFE2E8F0),
+                                                  color: _kMatteText,
                                                   fontSize: 11,
                                                   fontWeight: FontWeight.w500,
                                                 ),
@@ -4349,7 +4354,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Text(
                                               vpadOn ? 'On' : 'Off',
                                               style: TextStyle(
-                                                color: vpadOn ? accent : const Color(0xFF94A3B8),
+                                                color: vpadOn ? accent : _kMatteMuted,
                                                 fontSize: 10.5,
                                                 fontWeight: FontWeight.w600,
                                               ),
@@ -4371,7 +4376,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         padding: const EdgeInsets.symmetric(horizontal: 8),
                                         alignment: Alignment.center,
                                         decoration: BoxDecoration(
-                                          color: Colors.white.withValues(alpha: 0.06),
+                                          color: _kMatteElevated,
                                           borderRadius: BorderRadius.circular(9),
                                           border: Border.all(
                                             color: accent.withValues(alpha: 0.35),
@@ -4406,13 +4411,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   padding: const EdgeInsets.symmetric(horizontal: 10),
                                   decoration: BoxDecoration(
                                     color: gyroOn
-                                        ? accent.withValues(alpha: 0.12)
-                                        : Colors.white.withValues(alpha: 0.04),
+                                        ? accent.withValues(alpha: 0.14)
+                                        : _kMatteField,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
                                       color: gyroOn
-                                          ? accent.withValues(alpha: 0.40)
-                                          : Colors.white.withValues(alpha: 0.10),
+                                          ? accent.withValues(alpha: 0.42)
+                                          : _kMatteHairlineMed,
                                       width: 1,
                                     ),
                                   ),
@@ -4421,7 +4426,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Icon(
                                         Icons.screen_rotation_alt_rounded,
                                         size: 13.5,
-                                        color: gyroOn ? accent : const Color(0xFF94A3B8),
+                                        color: gyroOn ? accent : _kMatteMuted,
                                       ),
                                       const SizedBox(width: 6),
                                       const Expanded(
@@ -4430,7 +4435,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            color: Color(0xFFE2E8F0),
+                                            color: _kMatteText,
                                             fontSize: 11,
                                             fontWeight: FontWeight.w500,
                                           ),
@@ -4439,7 +4444,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       Text(
                                         gyroLabel,
                                         style: TextStyle(
-                                          color: gyroOn ? accent : const Color(0xFF94A3B8),
+                                          color: gyroOn ? accent : _kMatteMuted,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -4464,13 +4469,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         padding: const EdgeInsets.symmetric(horizontal: 8),
                                         decoration: BoxDecoration(
                                           color: rumbleOn
-                                              ? accent.withValues(alpha: 0.12)
-                                              : Colors.white.withValues(alpha: 0.04),
+                                              ? accent.withValues(alpha: 0.14)
+                                              : _kMatteField,
                                           borderRadius: BorderRadius.circular(9),
                                           border: Border.all(
                                             color: rumbleOn
-                                                ? accent.withValues(alpha: 0.40)
-                                                : Colors.white.withValues(alpha: 0.10),
+                                                ? accent.withValues(alpha: 0.42)
+                                                : _kMatteHairlineMed,
                                             width: 1,
                                           ),
                                         ),
@@ -4479,7 +4484,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Icon(
                                               Icons.vibration_rounded,
                                               size: 13,
-                                              color: rumbleOn ? accent : const Color(0xFF94A3B8),
+                                              color: rumbleOn ? accent : _kMatteMuted,
                                             ),
                                             const SizedBox(width: 5),
                                             const Expanded(
@@ -4488,7 +4493,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  color: Color(0xFFE2E8F0),
+                                                  color: _kMatteText,
                                                   fontSize: 10.5,
                                                   fontWeight: FontWeight.w500,
                                                 ),
@@ -4497,7 +4502,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Text(
                                               rumbleOn ? 'On' : 'Off',
                                               style: TextStyle(
-                                                color: rumbleOn ? accent : const Color(0xFF94A3B8),
+                                                color: rumbleOn ? accent : _kMatteMuted,
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.w600,
                                               ),
@@ -4522,12 +4527,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         decoration: BoxDecoration(
                                           color: hudOn
                                               ? emerald.withValues(alpha: 0.15)
-                                              : Colors.white.withValues(alpha: 0.04),
+                                              : _kMatteField,
                                           borderRadius: BorderRadius.circular(9),
                                           border: Border.all(
                                             color: hudOn
                                                 ? emerald.withValues(alpha: 0.45)
-                                                : Colors.white.withValues(alpha: 0.10),
+                                                : _kMatteHairlineMed,
                                             width: 1,
                                           ),
                                         ),
@@ -4536,7 +4541,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Icon(
                                               Icons.monitor_heart_outlined,
                                               size: 13,
-                                              color: hudOn ? emerald : const Color(0xFF94A3B8),
+                                              color: hudOn ? emerald : _kMatteMuted,
                                             ),
                                             const SizedBox(width: 5),
                                             const Expanded(
@@ -4545,7 +4550,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  color: Color(0xFFE2E8F0),
+                                                  color: _kMatteText,
                                                   fontSize: 10.5,
                                                   fontWeight: FontWeight.w500,
                                                 ),
@@ -4554,7 +4559,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             Text(
                                               hudOn ? 'On' : 'Off',
                                               style: TextStyle(
-                                                color: hudOn ? emerald : const Color(0xFF94A3B8),
+                                                color: hudOn ? emerald : _kMatteMuted,
                                                 fontSize: 10,
                                                 fontWeight: FontWeight.w600,
                                               ),
@@ -4595,14 +4600,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           width: 26,
           height: 28,
           decoration: BoxDecoration(
-            color: highlighted ? Colors.white.withValues(alpha: 0.10) : Colors.transparent,
+            color: highlighted ? _kMatteElevated : Colors.transparent,
             borderRadius: BorderRadius.circular(7),
           ),
           child: Center(
             child: Icon(
               icon,
               size: 16,
-              color: highlighted ? Colors.white : const Color(0xFFE2E8F0),
+              color: highlighted ? _kMatteText : _kMatteMuted,
             ),
           ),
         ),
@@ -4623,7 +4628,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final bool enabled = onTap != null;
     final fg = active
         ? activeColor
-        : (enabled ? const Color(0xFFE2E8F0) : const Color(0xFF64748B));
+        : (enabled ? _kMatteText : _kMatteMuted);
     return Tooltip(
       message: tooltip,
       child: TactilePress(
@@ -4681,8 +4686,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: const Color(0xFF151820),
+        color: _kMatteCanvas,
         borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _kMatteHairline, width: 1),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -4696,7 +4702,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: Color(0xFF94A3B8),
+                    color: _kMatteMuted,
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
                   ),
@@ -4720,7 +4726,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       child: Icon(
                         _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
                         size: 13,
-                        color: _pcMicMuted ? mutedRed : const Color(0xFF94A3B8),
+                        color: _pcMicMuted ? mutedRed : _kMatteMuted,
                       ),
                     ),
                   ),
@@ -4732,7 +4738,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     onTap: () => _loadAudioQuickState(showLoading: true),
                     child: const Padding(
                       padding: EdgeInsets.all(2),
-                      child: Icon(Icons.refresh_rounded, size: 13, color: Color(0xFF94A3B8)),
+                      child: Icon(Icons.refresh_rounded, size: 13, color: _kMatteMuted),
                     ),
                   ),
                 ),
@@ -4743,7 +4749,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           if (_audioSessions.isEmpty)
             Text(
               _loadingAudioSessions ? 'Memuat sesi audio...' : 'Tidak ada aplikasi aktif.',
-              style: const TextStyle(color: Color(0xFF64748B), fontSize: 10.5),
+              style: const TextStyle(color: _kMatteMuted, fontSize: 10.5),
             )
           else
             for (final session in _audioSessions)
@@ -4778,7 +4784,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: session.muted ? const Color(0xFF94A3B8) : Colors.white,
+                              color: session.muted ? _kMatteMuted : _kMatteText,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w500,
                             ),
@@ -4788,7 +4794,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         Text(
                           session.muted ? 'Off' : '${session.volumePercent}%',
                           style: TextStyle(
-                            color: session.muted ? mutedRed : const Color(0xFF94A3B8),
+                            color: session.muted ? mutedRed : _kMatteMuted,
                             fontSize: 10,
                             fontWeight: FontWeight.w600,
                             fontFeatures: const [FontFeature.tabularFigures()],
@@ -4804,9 +4810,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
                           overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
                           activeTrackColor:
-                              session.muted ? const Color(0xFF475569) : accent,
-                          inactiveTrackColor: Colors.white.withValues(alpha: 0.1),
-                          thumbColor: session.muted ? const Color(0xFF64748B) : Colors.white,
+                              session.muted ? const Color(0xFF45423E) : accent,
+                          inactiveTrackColor: _kMatteElevated,
+                          thumbColor: session.muted ? _kMatteMuted : _kMatteText,
                         ),
                         child: Slider(
                           value: session.volumePercent.clamp(0, 100).toDouble(),
@@ -5144,8 +5150,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           Icons.close_rounded,
                                           size: (exitSize * 0.52).clamp(15.0, 26.0),
                                           color: exitStyle == MonitorIconStyle.plain
-                                              ? Colors.white.withValues(alpha: 0.92)
-                                              : const Color(0xFFE2E8F0),
+                                              ? _kMatteText.withValues(alpha: 0.92)
+                                              : _kMatteText,
                                         ),
                                       ),
                                     ),
@@ -5188,15 +5194,37 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   pingMs: latStats.pingMs,
                                   videoDecodeMs: latStats.decodeMs,
                                   fallbackModeLabel: latStats.compactModeLabel,
+                                  rtssStyle: true,
                                 );
                                 final pingLabel = latLabels.pingText;
                                 final videoLabel = latLabels.videoText;
+                                final vidColor = latStats.decodeMs == null
+                                    ? _kMatteMuted
+                                    : (latStats.decodeMs! > 33.0
+                                        ? _kMatteRed
+                                        : (latStats.decodeMs! > 16.0
+                                            ? _kMatteAmber
+                                            : _kMatteText));
                                 final miniHud = tabPrefs.showMiniLiveHud
                                     ? DisplayTouchMapper.formatMiniHudMetrics(
                                         snapshot: hudState.snapshot,
                                         fps: hudState.fps,
                                       )
                                     : null;
+                                final double hudFontSize = compactStackedLat ? 8.2 : 8.6;
+                                final double hudLetterSpacing = compactStackedLat ? -0.25 : -0.2;
+                                final BoxDecoration hudBoxDeco = BoxDecoration(
+                                  color: _kMatteSurface,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: _kMatteHairline,
+                                    width: 1,
+                                  ),
+                                );
+                                const EdgeInsets hudBoxPadding = EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 4,
+                                );
                                 return IgnorePointer(
                                   ignoring: !showBadge,
                                   child: AnimatedOpacity(
@@ -5207,142 +5235,160 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       alignment: dockOnLeft
                                           ? Alignment.bottomRight
                                           : Alignment.bottomLeft,
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment: dockOnLeft
-                                            ? CrossAxisAlignment.end
-                                            : CrossAxisAlignment.start,
-                                        children: [
-                                          if (miniHud != null) ...[
-                                            ConstrainedBox(
-                                              constraints: BoxConstraints(
-                                                maxWidth: compactStackedLat ? 84 : 260,
-                                              ),
-                                              child: Container(
-                                                key: const ValueKey('monitor_mini_live_hud'),
-                                                padding: const EdgeInsets.symmetric(
-                                                  horizontal: 7,
-                                                  vertical: 4,
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: compactStackedLat ? 84 : 260,
+                                        ),
+                                        child: IntrinsicWidth(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                                            children: [
+                                              if (miniHud != null) ...[
+                                                Container(
+                                                  key: const ValueKey('monitor_mini_live_hud'),
+                                                  padding: hudBoxPadding,
+                                                  decoration: hudBoxDeco,
+                                                  child: compactStackedLat
+                                                      ? Column(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            for (int i = 0;
+                                                                i < miniHud.compactLines.length;
+                                                                i++) ...[
+                                                              if (i > 0) const SizedBox(height: 1.0),
+                                                              Text(
+                                                                miniHud.compactLines[i],
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  color: i == 0
+                                                                      ? _kMatteText
+                                                                      : (i == 3
+                                                                          ? _kMatteSage
+                                                                          : _kMatteMuted),
+                                                                  fontSize: hudFontSize,
+                                                                  fontFamily: 'monospace',
+                                                                  fontWeight: FontWeight.w600,
+                                                                  letterSpacing: hudLetterSpacing,
+                                                                  fontFeatures: const [
+                                                                    FontFeature.tabularFigures(),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        )
+                                                      : Text(
+                                                          miniHud.inlineText,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow.ellipsis,
+                                                          style: TextStyle(
+                                                            color: _kMatteText,
+                                                            fontSize: hudFontSize,
+                                                            fontFamily: 'monospace',
+                                                            fontWeight: FontWeight.w600,
+                                                            letterSpacing: hudLetterSpacing,
+                                                            fontFeatures: const [
+                                                              FontFeature.tabularFigures(),
+                                                            ],
+                                                          ),
+                                                        ),
                                                 ),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(0xE60B0F14),
-                                                  borderRadius: BorderRadius.circular(10),
-                                                  border: Border.all(
-                                                    color: accent.withValues(alpha: 0.36),
-                                                    width: 1,
-                                                  ),
-                                                ),
-                                                child: compactStackedLat
-                                                    ? Column(
-                                                        mainAxisSize: MainAxisSize.min,
-                                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                                        children: [
-                                                          for (int i = 0;
-                                                              i < miniHud.compactLines.length;
-                                                              i++) ...[
-                                                            if (i > 0) const SizedBox(height: 1.0),
+                                                if (tabPrefs.showLatencyBadge)
+                                                  const SizedBox(height: 4),
+                                              ],
+                                              if (tabPrefs.showLatencyBadge)
+                                                Container(
+                                                  padding: hudBoxPadding,
+                                                  decoration: hudBoxDeco,
+                                                  child: compactStackedLat
+                                                      ? Column(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
                                                             Text(
-                                                              miniHud.compactLines[i],
+                                                              pingLabel,
                                                               maxLines: 1,
                                                               overflow: TextOverflow.ellipsis,
                                                               style: TextStyle(
-                                                                color: i == 0
-                                                                    ? const Color(0xFFE2E8F0)
-                                                                    : (i == 3
-                                                                        ? const Color(0xFF34D399)
-                                                                        : const Color(0xFF94A3B8)),
-                                                                fontSize: 8.2,
+                                                                color: latColor,
+                                                                fontSize: hudFontSize,
                                                                 fontFamily: 'monospace',
                                                                 fontWeight: FontWeight.w600,
-                                                                letterSpacing: -0.25,
+                                                                letterSpacing: hudLetterSpacing,
                                                                 fontFeatures: const [
                                                                   FontFeature.tabularFigures(),
                                                                 ],
                                                               ),
                                                             ),
+                                                            if (videoLabel != null) ...[
+                                                              const SizedBox(height: 1.0),
+                                                              Text(
+                                                                videoLabel,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  color: vidColor,
+                                                                  fontSize: hudFontSize,
+                                                                  fontFamily: 'monospace',
+                                                                  fontWeight: FontWeight.w600,
+                                                                  letterSpacing: hudLetterSpacing,
+                                                                  fontFeatures: const [
+                                                                    FontFeature.tabularFigures(),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ],
                                                           ],
-                                                        ],
-                                                      )
-                                                    : Text(
-                                                        miniHud.inlineText,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow.ellipsis,
-                                                        style: const TextStyle(
-                                                          color: Color(0xFFE2E8F0),
-                                                          fontSize: 8.6,
-                                                          fontFamily: 'monospace',
-                                                          fontWeight: FontWeight.w600,
-                                                          letterSpacing: -0.2,
-                                                          fontFeatures: [
-                                                            FontFeature.tabularFigures(),
-                                                          ],
-                                                        ),
-                                                      ),
-                                              ),
-                                            ),
-                                            if (tabPrefs.showLatencyBadge)
-                                              const SizedBox(height: 4),
-                                          ],
-                                          if (tabPrefs.showLatencyBadge)
-                                            ConstrainedBox(
-                                              constraints: BoxConstraints(
-                                                maxWidth: compactStackedLat ? 84 : 162,
-                                              ),
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(
-                                                  horizontal: 7,
-                                                  vertical: 4,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(0xE60B0F14),
-                                                  borderRadius: BorderRadius.circular(10),
-                                                  border: Border.all(
-                                                    color: latColor.withValues(alpha: 0.42),
-                                                    width: 1,
-                                                  ),
-                                                ),
-                                                child: Column(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      pingLabel,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        color: latColor,
-                                                        fontSize: 9.0,
-                                                        fontFamily: 'monospace',
-                                                        fontWeight: FontWeight.w600,
-                                                        letterSpacing: -0.2,
-                                                        fontFeatures: const [
-                                                          FontFeature.tabularFigures(),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                    if (videoLabel != null) ...[
-                                                      const SizedBox(height: 1.5),
-                                                      Text(
-                                                        videoLabel,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow.ellipsis,
-                                                        style: const TextStyle(
-                                                          color: Color(0xFF94A3B8),
-                                                          fontSize: 8.6,
-                                                          fontFamily: 'monospace',
-                                                          fontWeight: FontWeight.w600,
-                                                          letterSpacing: -0.2,
-                                                          fontFeatures: [
-                                                            FontFeature.tabularFigures(),
+                                                        )
+                                                      : Row(
+                                                          mainAxisSize: MainAxisSize.min,
+                                                          children: [
+                                                            Flexible(
+                                                              child: Text(
+                                                                pingLabel,
+                                                                maxLines: 1,
+                                                                overflow: TextOverflow.ellipsis,
+                                                                style: TextStyle(
+                                                                  color: latColor,
+                                                                  fontSize: hudFontSize,
+                                                                  fontFamily: 'monospace',
+                                                                  fontWeight: FontWeight.w600,
+                                                                  letterSpacing: hudLetterSpacing,
+                                                                  fontFeatures: const [
+                                                                    FontFeature.tabularFigures(),
+                                                                  ],
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            if (videoLabel != null) ...[
+                                                              const SizedBox(width: 8),
+                                                              Flexible(
+                                                                child: Text(
+                                                                  videoLabel,
+                                                                  maxLines: 1,
+                                                                  overflow: TextOverflow.ellipsis,
+                                                                  style: TextStyle(
+                                                                    color: vidColor,
+                                                                    fontSize: hudFontSize,
+                                                                    fontFamily: 'monospace',
+                                                                    fontWeight: FontWeight.w600,
+                                                                    letterSpacing: hudLetterSpacing,
+                                                                    fontFeatures: const [
+                                                                      FontFeature.tabularFigures(),
+                                                                    ],
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            ],
                                                           ],
                                                         ),
-                                                      ),
-                                                    ],
-                                                  ],
                                                 ),
-                                              ),
-                                            ),
-                                        ],
+                                            ],
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -5407,10 +5453,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: _translucentGlassFill,
+                                  color: _matteSurfaceFill,
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.12),
+                                    color: _kMatteHairline,
                                     width: 1,
                                   ),
                                 ),
@@ -5433,7 +5479,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                          color: Color(0xFFE2E8F0),
+                                          color: _kMatteText,
                                           fontSize: 11,
                                           fontWeight: FontWeight.w500,
                                         ),
@@ -5490,7 +5536,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 const SizedBox(height: 10),
                                 Text(
                                   _statusMessage ?? 'Auto-paused untuk gaming.',
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                                  style: const TextStyle(color: _kMatteText, fontWeight: FontWeight.w600),
                                 ),
                               ],
                             ),
@@ -5560,7 +5606,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     width: bubbleSize,
                                     height: bubbleSize,
                                     decoration: BoxDecoration(
-                                      color: _translucentGlassFill,
+                                      color: _matteSurfaceFill,
                                       shape: BoxShape.circle,
                                       border: Border.all(
                                         color: accent.withValues(alpha: 0.72),
@@ -5584,7 +5630,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             width: miniStripW,
                                             height: miniStripH,
                                             decoration: BoxDecoration(
-                                              color: GlassDialogTokens.sheetBase,
+                                              color: _kMatteSurface,
                                               borderRadius: collapsedLeftEdge
                                                   ? BorderRadius.horizontal(
                                                       right: Radius.circular(miniStripW),
@@ -5593,24 +5639,24 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       left: Radius.circular(miniStripW),
                                                     ),
                                               border: Border(
-                                                top: BorderSide(
-                                                  color: Colors.white.withValues(alpha: 0.16),
+                                                top: const BorderSide(
+                                                  color: _kMatteHairlineMed,
                                                   width: 1,
                                                 ),
-                                                bottom: BorderSide(
-                                                  color: Colors.white.withValues(alpha: 0.16),
+                                                bottom: const BorderSide(
+                                                  color: _kMatteHairlineMed,
                                                   width: 1,
                                                 ),
                                                 right: collapsedLeftEdge
-                                                    ? BorderSide(
-                                                        color: Colors.white.withValues(alpha: 0.16),
+                                                    ? const BorderSide(
+                                                        color: _kMatteHairlineMed,
                                                         width: 1,
                                                       )
                                                     : BorderSide.none,
                                                 left: collapsedLeftEdge
                                                     ? BorderSide.none
-                                                    : BorderSide(
-                                                        color: Colors.white.withValues(alpha: 0.16),
+                                                    : const BorderSide(
+                                                        color: _kMatteHairlineMed,
                                                         width: 1,
                                                       ),
                                               ),
@@ -5620,7 +5666,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                 width: (miniStripW * 0.24).clamp(2.2, 3.6),
                                                 height: (miniStripH * 0.44).clamp(14.0, 32.0),
                                                 decoration: BoxDecoration(
-                                                  color: GlassDialogTokens.textPrimary.withValues(alpha: 0.72),
+                                                  color: _kMatteText.withValues(alpha: 0.72),
                                                   borderRadius: BorderRadius.circular(999),
                                                 ),
                                               ),
@@ -5712,7 +5758,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       ? Icons.mouse_rounded
                                                       : Icons.touch_app_rounded,
                                                   color: _inputMode == DisplayInputMode.cursor
-                                                      ? const Color(0xFF38BDF8)
+                                                      ? _kMatteBlue
                                                       : accent,
                                                   highlighted: toolbarStyle != MonitorIconStyle.plain,
                                                   onTap: _toggleInputMode,
@@ -5730,8 +5776,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                         : 'Turbo',
                                                     highlighted: _gpuMode == DisplayGpuMode.turbo,
                                                     accent: _gpuMode == DisplayGpuMode.eco
-                                                        ? accent
-                                                        : const Color(0xFFF59E0B),
+                                                        ? const Color(0xFF8FB573)
+                                                        : const Color(0xFFD9A773),
                                                     onTap: _toggleGpuMode,
                                                   ),
                                                 ),
@@ -5749,7 +5795,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       : Icons.keyboard_rounded,
                                                   color: _showKeyboard
                                                       ? accent
-                                                      : const Color(0xFFCBD5E1),
+                                                      : const Color(0xFFEDE6DA),
                                                   onTap: () {
                                                     HapticFeedback.selectionClick();
                                                     if (_showKeyboard) {
@@ -5800,35 +5846,41 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             ),
           ),
 
-          // Simplified 4-Button Keyboard Overlay — symmetrically centered horizontally on screen!
+          // Ultra-Slim 4-Button Keyboard Overlay — Warm Charcoal Matte, anti-sink in landscape!
           if (_showKeyboard)
-            Positioned(
-              left: math.max(
-                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left,
-                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right,
-                  ) +
-                  12,
-              right: math.max(
-                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).left,
-                    DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(context)).right,
-                  ) +
-                  12,
-              bottom: MediaQuery.of(context).viewInsets.bottom + 8,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
-                  child: RepaintBoundary(
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                      decoration: BoxDecoration(
-                        color: _frostedGlassFill,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          width: 1,
-                        ),
-                      ),
-                      child: Column(
+            Builder(
+              builder: (kbCtx) {
+                final safePad = DisplayTouchMapper.effectiveSafePadding(MediaQuery.of(kbCtx));
+                final horizInset = math.max(safePad.left, safePad.right) + 12.0;
+                final bottomInset = MediaQuery.viewInsetsOf(kbCtx).bottom + 6.0;
+                return Positioned(
+                  left: horizInset,
+                  right: horizInset,
+                  top: safePad.top + 4.0,
+                  bottom: bottomInset,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: RepaintBoundary(
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                          decoration: BoxDecoration(
+                            color: _kMatteSurface,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _kMatteHairlineMed,
+                              width: 1,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.42),
+                                blurRadius: 16,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Row(
@@ -5856,11 +5908,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   ),
                                   const SizedBox(width: 6),
                                   Expanded(
-                                    child: _QuickKeyButton(
-                                      tooltip: 'Backspace',
+                                    child: _HoldRepeatKeyButton(
+                                      label: 'Back',
                                       icon: Icons.backspace_outlined,
-                                      onTap: () {
-                                        HapticFeedback.selectionClick();
+                                      onTrigger: () {
                                         _deckService.sendKeyboardCombo(const ['BACKSPACE']);
                                       },
                                     ),
@@ -5868,7 +5919,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   const SizedBox(width: 6),
                                   Expanded(
                                     child: _QuickKeyButton(
-                                      tooltip: 'Enter',
+                                      label: 'Enter',
                                       icon: Icons.keyboard_return_rounded,
                                       onTap: () {
                                         HapticFeedback.selectionClick();
@@ -5878,8 +5929,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 6),
                               Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
                                   Expanded(
                                     child: TextField(
@@ -5888,23 +5940,29 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       autofocus: true,
                                       maxLength: null,
                                       minLines: 1,
-                                      maxLines: 3,
-                                      style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                                      maxLines: 2,
+                                      expands: false,
+                                      scrollPhysics: const ClampingScrollPhysics(),
+                                      style: const TextStyle(color: _kMatteText, fontSize: 13),
+                                      cursorColor: accent,
                                       textInputAction: TextInputAction.send,
                                       decoration: InputDecoration(
-                                        hintText: 'Ketik di sini (terlihat sebelum dikirim)...',
-                                        hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+                                        hintText: 'Ketik pesan untuk dikirim ke PC...',
+                                        hintStyle: const TextStyle(color: _kMatteMuted, fontSize: 12),
                                         filled: true,
-                                        fillColor: Colors.black.withValues(alpha: 0.45),
+                                        fillColor: _kMatteCanvas,
                                         isDense: true,
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                        contentPadding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 8,
+                                        ),
                                         border: OutlineInputBorder(
                                           borderRadius: BorderRadius.circular(10),
-                                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                                          borderSide: const BorderSide(color: _kMatteHairlineMed),
                                         ),
                                         enabledBorder: OutlineInputBorder(
                                           borderRadius: BorderRadius.circular(10),
-                                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                                          borderSide: const BorderSide(color: _kMatteHairlineMed),
                                         ),
                                         focusedBorder: OutlineInputBorder(
                                           borderRadius: BorderRadius.circular(10),
@@ -5917,17 +5975,34 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   const SizedBox(width: 8),
                                   FilledButton(
                                     style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                      backgroundColor: accent,
+                                      foregroundColor: _kMatteCanvas,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 9,
+                                      ),
                                       minimumSize: Size.zero,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                     ),
-                                    onPressed: () => _sendKeyboardText(withEnter: false),
-                                    child: const Text('Kirim', style: TextStyle(fontSize: 12.5)),
+                                    onPressed: () {
+                                      HapticFeedback.selectionClick();
+                                      _sendKeyboardText(withEnter: true);
+                                    },
+                                    child: const Text(
+                                      'Kirim',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                                   ),
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 2),
                                   IconButton(
                                     tooltip: 'Tutup Keyboard',
                                     visualDensity: VisualDensity.compact,
-                                    color: Colors.white70,
+                                    color: _kMatteMuted,
                                     icon: const Icon(Icons.keyboard_hide_rounded, size: 19),
                                     onPressed: _closeSoftKeyboard,
                                   ),
@@ -5939,7 +6014,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       ),
                     ),
                   ),
-                ),
+                );
+              },
+            ),
               ],
             ),
           ),
@@ -6020,7 +6097,7 @@ class _CompactToolbarChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: highlighted ? accent : const Color(0xFFCBD5E1),
+            color: highlighted ? accent : const Color(0xFFEDE6DA),
             fontSize: 11.5,
             fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
           ),
@@ -6051,9 +6128,9 @@ class _ToolbarPill extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
-          color: const Color(0xFF0A0B0E),
+          color: _kMatteSurface,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: accent.withValues(alpha: 0.4)),
+          border: Border.all(color: accent.withValues(alpha: 0.42)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -6063,7 +6140,7 @@ class _ToolbarPill extends StatelessWidget {
             Text(
               label,
               style: const TextStyle(
-                color: Colors.white,
+                color: _kMatteText,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
@@ -6077,41 +6154,40 @@ class _ToolbarPill extends StatelessWidget {
 
 class _QuickKeyButton extends StatelessWidget {
   final String? label;
-  final String? tooltip;
   final IconData icon;
   final VoidCallback onTap;
 
   const _QuickKeyButton({
     this.label,
-    this.tooltip,
     required this.icon,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final btn = InkWell(
-      borderRadius: BorderRadius.circular(9),
+    return TactilePress(
+      pressedScale: 0.96,
+      haptic: TactileHaptic.none,
       onTap: onTap,
       child: Container(
-        height: 34,
+        height: 30,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: const Color(0xFF0A0B0E),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: const Color(0xFF23262F)),
+          color: _kMatteElevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: _kMatteHairlineMed),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 16, color: Colors.white),
+            Icon(icon, size: 14, color: _kMatteText),
             if (label != null) ...[
               const SizedBox(width: 5),
               Text(
                 label!,
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
+                  color: _kMatteText,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -6120,7 +6196,123 @@ class _QuickKeyButton extends StatelessWidget {
         ),
       ),
     );
-    return tooltip != null ? Tooltip(message: tooltip!, child: btn) : btn;
+  }
+}
+
+class _HoldRepeatKeyButton extends StatefulWidget {
+  final String label;
+  final IconData icon;
+  final VoidCallback onTrigger;
+
+  const _HoldRepeatKeyButton({
+    required this.label,
+    required this.icon,
+    required this.onTrigger,
+  });
+
+  @override
+  State<_HoldRepeatKeyButton> createState() => _HoldRepeatKeyButtonState();
+}
+
+class _HoldRepeatKeyButtonState extends State<_HoldRepeatKeyButton> {
+  static const Duration _initialDelay = Duration(milliseconds: 280);
+  static const Duration _repeatInterval = Duration(milliseconds: 55);
+
+  Timer? _delayTimer;
+  Timer? _repeatTimer;
+  int? _activePointer;
+  bool _pressed = false;
+
+  void _cancelTimers() {
+    _delayTimer?.cancel();
+    _delayTimer = null;
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    if (!_pressed) {
+      setState(() => _pressed = true);
+    }
+    HapticFeedback.selectionClick();
+    widget.onTrigger();
+    _cancelTimers();
+    _delayTimer = Timer(_initialDelay, () {
+      if (!mounted || _activePointer == null) return;
+      _repeatTimer = Timer.periodic(_repeatInterval, (_) {
+        if (!mounted || _activePointer == null) {
+          _cancelTimers();
+          return;
+        }
+        HapticFeedback.selectionClick();
+        widget.onTrigger();
+      });
+    });
+  }
+
+  void _handlePointerRelease(int pointer) {
+    if (_activePointer != pointer) return;
+    _activePointer = null;
+    _cancelTimers();
+    if (mounted && _pressed) {
+      setState(() => _pressed = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _activePointer = null;
+    _cancelTimers();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _handlePointerDown,
+      onPointerUp: (e) => _handlePointerRelease(e.pointer),
+      onPointerCancel: (e) => _handlePointerRelease(e.pointer),
+      child: AnimatedScale(
+        scale: _pressed ? 0.96 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+        child: Container(
+          height: 30,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _pressed ? _kMatteCanvas : _kMatteElevated,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: _pressed
+                  ? _kMatteAmber.withValues(alpha: 0.45)
+                  : _kMatteHairlineMed,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 14,
+                color: _pressed ? _kMatteAmber : _kMatteText,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  color: _pressed ? _kMatteAmber : _kMatteText,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

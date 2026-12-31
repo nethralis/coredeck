@@ -713,8 +713,8 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             : theme.dividerColor.withValues(alpha: 0.65))
         : theme.dividerColor;
     final online = widget.connectionManager?.status.isOnline == true;
-    const emerald = Color(0xFF10B981);
-    const amber = Color(0xFFF59E0B);
+    const emerald = Color(0xFF8FB573);
+    const amber = Color(0xFFD9A773);
 
     final String vigemLabel;
     final Color vigemColor;
@@ -1475,7 +1475,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                         end: Alignment.bottomRight,
                         colors: [
                           Color(0xFF121826),
-                          Color(0xFF0B0F17),
+                          Color(0xFF1C1B1A),
                           Color(0xFF0E131D),
                         ],
                       ),
@@ -1581,7 +1581,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                                       height: 2.2,
                                       margin: const EdgeInsets.symmetric(vertical: 1.1),
                                       decoration: const BoxDecoration(
-                                        color: Color(0xFFCBD5E1),
+                                        color: Color(0xFFEDE6DA),
                                         shape: BoxShape.circle,
                                       ),
                                     ),
@@ -1666,7 +1666,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                               width: tabW,
                               height: tabH,
                               decoration: BoxDecoration(
-                                color: const Color(0xE614161B),
+                                color: const Color(0xFF262523),
                                 borderRadius: orbNorm.dx < 0.5
                                     ? BorderRadius.horizontal(
                                         right: Radius.circular(tabW),
@@ -1718,8 +1718,8 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                                       begin: Alignment.bottomLeft,
                                       end: Alignment.topRight,
                                       colors: [
-                                        Color(0xCC10B981),
-                                        Color(0xCC22D3EE),
+                                        Color(0xCCD9A773),
+                                        Color(0xCCEDE6DA),
                                       ],
                                     ),
                                   ),
@@ -1808,7 +1808,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                             border: Border.all(
                               color: isHighlighted(_HudElement.latency)
                                   ? accent
-                                  : const Color(0xFF10B981).withValues(alpha: 0.45),
+                                  : const Color(0xFF8FB573).withValues(alpha: 0.45),
                               width: 0.85,
                             ),
                           ),
@@ -1819,7 +1819,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                                 width: 4,
                                 height: 4,
                                 decoration: const BoxDecoration(
-                                  color: Color(0xFF10B981),
+                                  color: Color(0xFF8FB573),
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -1827,7 +1827,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
                               Text(
                                 '12ms',
                                 style: TextStyle(
-                                  color: const Color(0xFF10B981),
+                                  color: const Color(0xFF8FB573),
                                   fontSize: (7.5 * tabPrefs.latencyScale).clamp(6.0, 10.5),
                                   fontFamily: 'monospace',
                                   fontWeight: FontWeight.w600,
@@ -1856,7 +1856,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
       return BoxDecoration(
         color: style == MonitorIconStyle.plain
             ? Colors.black.withValues(alpha: 0.25)
-            : const Color(0xCC14161B),
+            : const Color(0xE6262523),
         borderRadius: BorderRadius.circular(
           style == MonitorIconStyle.solidPill ? size / 2 : size * 0.3,
         ),
@@ -1866,7 +1866,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
     return switch (style) {
       MonitorIconStyle.plain => const BoxDecoration(color: Colors.transparent),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          color: const Color(0x5C101319),
+          color: const Color(0x5C262523),
           borderRadius: BorderRadius.circular(size * 0.3),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.28),
@@ -1874,7 +1874,7 @@ class _InteractiveMonitorPreview extends StatelessWidget {
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: const Color(0xF014161B),
+          color: const Color(0xF5262523),
           borderRadius: BorderRadius.circular(size / 2),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.14),
@@ -1906,7 +1906,7 @@ class _PreviewMiniZoomBox extends StatelessWidget {
       child: Text(
         symbol,
         style: TextStyle(
-          color: const Color(0xFFCBD5E1),
+          color: const Color(0xFFEDE6DA),
           fontSize: (8.5 * scale).clamp(7.0, 11.0),
           fontFamily: 'monospace',
           fontWeight: FontWeight.w600,
@@ -1945,7 +1945,7 @@ class _PreviewToolbarWidget extends StatelessWidget {
         width: tabW,
         height: tabH,
         decoration: BoxDecoration(
-          color: const Color(0xE614161B),
+          color: const Color(0xFF262523),
           borderRadius: isLeftEdge
               ? BorderRadius.horizontal(right: Radius.circular(tabW))
               : BorderRadius.horizontal(left: Radius.circular(tabW)),
@@ -1974,7 +1974,7 @@ class _PreviewToolbarWidget extends StatelessWidget {
           border: highlighted ? Border.all(color: accent, width: 1) : null,
         ),
       MonitorIconStyle.glassOutline => BoxDecoration(
-          color: const Color(0xB8101319),
+          color: const Color(0xB8262523),
           borderRadius: BorderRadius.circular(7),
           border: Border.all(
             color: highlighted ? accent : Colors.white.withValues(alpha: 0.22),
@@ -1982,10 +1982,10 @@ class _PreviewToolbarWidget extends StatelessWidget {
           ),
         ),
       MonitorIconStyle.solidPill => BoxDecoration(
-          color: const Color(0xF514161B),
+          color: const Color(0xF5262523),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: highlighted ? accent : const Color(0xFF2A2E38),
+            color: highlighted ? accent : const Color(0xFF3A3835),
             width: 0.9,
           ),
         ),
@@ -2020,15 +2020,15 @@ class _PreviewToolbarWidget extends StatelessWidget {
           divider(),
           const Text(
             'Fit',
-            style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 7.5),
+            style: TextStyle(color: Color(0xFFEDE6DA), fontSize: 7.5),
           ),
           divider(),
           const Text(
             'Eco',
-            style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 7.5),
+            style: TextStyle(color: Color(0xFFEDE6DA), fontSize: 7.5),
           ),
           divider(),
-          const Icon(Icons.keyboard_rounded, size: 9, color: Color(0xFFCBD5E1)),
+          const Icon(Icons.keyboard_rounded, size: 9, color: Color(0xFFEDE6DA)),
         ],
       ),
     );

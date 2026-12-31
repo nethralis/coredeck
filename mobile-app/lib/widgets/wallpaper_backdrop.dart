@@ -51,7 +51,7 @@ class WallpaperBackdrop extends StatelessWidget {
           );
         }
 
-        if (UiStyleController.instance.isGlass) {
+        if (UiStyleController.instance.isMatte || UiStyleController.instance.isGlass) {
           return CoreDeckAmbientBackdrop(preset: preset);
         }
 

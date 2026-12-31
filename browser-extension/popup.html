@@ -2,44 +2,52 @@
 <html lang="id">
 <head>
   <meta charset="utf-8" />
-  <title>CoreDeck Browser Bridge</title>
+  <title>Qove Browser Bridge</title>
   <style>
     :root {
-      --bg: #07080b;
-      --glass: rgba(20, 22, 29, 0.78);
-      --glass-strong: rgba(28, 31, 41, 0.88);
-      --border: rgba(203, 213, 225, 0.12);
-      --border-strong: rgba(16, 185, 129, 0.42);
-      --silver: #cbd5e1;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #10b981;
-      --danger: #f87171;
+      --bg: #1C1B1A;
+      --bezel: #151413;
+      --surface-top: #2C2A28;
+      --surface: #262523;
+      --surface-bot: #22211F;
+      --elevated: #2E2D2B;
+      --field: #1E1D1B;
+      --border: #3A3835;
+      --outer-rim: rgba(237, 230, 218, 0.08);
+      --catch-light: rgba(255, 247, 235, 0.18);
+      --text: #EDE6DA;
+      --muted: #8F887E;
+      --accent: #D9A773;
+      --danger: #D16969;
+      --good: #52B788;
     }
 
     * { box-sizing: border-box; }
 
     body {
       margin: 0;
-      width: 326px;
-      padding: 14px;
+      width: 332px;
+      padding: 12px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      background:
-        radial-gradient(120% 80% at 0% 0%, rgba(16, 185, 129, 0.12), transparent 55%),
-        radial-gradient(100% 70% at 100% 100%, rgba(148, 163, 184, 0.10), transparent 55%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
       -webkit-font-smoothing: antialiased;
     }
 
+    .bezel-outer {
+      background: var(--bezel);
+      border: 1px solid var(--outer-rim);
+      border-radius: 20px;
+      padding: 4px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+    }
+
     .card {
-      background: var(--glass);
-      border: 1px solid var(--border);
+      background: linear-gradient(180deg, var(--surface-top) 0%, var(--surface) 46%, var(--surface-bot) 100%);
+      border: 1px solid rgba(255, 247, 235, 0.12);
       border-radius: 16px;
       padding: 14px;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      box-shadow: inset 0 1px 0 var(--catch-light);
     }
 
     .header {
@@ -60,9 +68,10 @@
     .brand-icon {
       width: 34px;
       height: 34px;
+      padding: 4px;
       border-radius: 10px;
-      border: 1px solid rgba(203, 213, 225, 0.18);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      background: var(--bezel);
+      border: 1px solid var(--border);
       flex-shrink: 0;
     }
 
@@ -90,7 +99,7 @@
       font-size: 11px;
       font-weight: 600;
       border: 1px solid var(--border);
-      background: rgba(10, 11, 15, 0.72);
+      background: var(--field);
       color: var(--muted);
       flex-shrink: 0;
       transition: border-color 180ms ease-out, color 180ms ease-out, background 180ms ease-out;
@@ -101,18 +110,16 @@
       height: 6px;
       border-radius: 999px;
       background: var(--muted);
-      transition: background 180ms ease-out, box-shadow 180ms ease-out;
     }
 
     .pill.online {
-      border-color: var(--border-strong);
-      background: rgba(16, 185, 129, 0.14);
-      color: var(--accent);
+      border-color: rgba(82, 183, 136, 0.45);
+      background: rgba(82, 183, 136, 0.12);
+      color: var(--good);
     }
 
     .pill.online .dot {
-      background: var(--accent);
-      box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+      background: var(--good);
     }
 
     .field {
@@ -123,7 +130,7 @@
       display: block;
       font-size: 11px;
       font-weight: 500;
-      color: var(--silver);
+      color: var(--muted);
       margin-bottom: 5px;
     }
 
@@ -131,18 +138,22 @@
       position: relative;
       display: flex;
       align-items: center;
+      background: var(--bezel);
+      padding: 2.5px;
+      border-radius: 13px;
+      border: 1px solid var(--outer-rim);
     }
 
-    input {
+    input[type="text"], input[type="password"] {
       width: 100%;
-      padding: 9px 11px;
+      padding: 8px 10px;
       border-radius: 10px;
       border: 1px solid var(--border);
-      background: rgba(8, 10, 14, 0.78);
+      background: var(--field);
       color: var(--text);
       font-size: 12px;
       outline: none;
-      transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+      transition: border-color 150ms ease-out;
     }
 
     input.has-toggle {
@@ -150,31 +161,29 @@
     }
 
     input::placeholder {
-      color: #64748b;
+      color: var(--muted);
+      opacity: 0.72;
     }
 
     input:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
     }
 
     .toggle-btn {
       position: absolute;
-      right: 6px;
+      right: 7px;
       padding: 4px 7px;
       border: 1px solid var(--border);
       border-radius: 7px;
-      background: var(--glass-strong);
+      background: var(--elevated);
       color: var(--muted);
       font-size: 10.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: color 140ms ease-out, border-color 140ms ease-out;
     }
 
     .toggle-btn:hover {
       color: var(--text);
-      border-color: rgba(203, 213, 225, 0.25);
     }
 
     .actions {
@@ -187,41 +196,39 @@
       flex: 1;
       height: 36px;
       border: none;
-      border-radius: 10px;
-      background: linear-gradient(135deg, #10b981, #059669);
-      color: #031a12;
+      border-radius: 11px;
+      background: var(--accent);
+      color: #1C1B1A;
       font-weight: 700;
       font-size: 12.5px;
       cursor: pointer;
-      box-shadow: 0 6px 18px rgba(16, 185, 129, 0.22);
       transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 140ms ease-out;
     }
 
-    .btn-primary:hover { opacity: 0.94; }
+    .btn-primary:hover { opacity: 0.92; }
     .btn-primary:active { transform: scale(0.97); }
 
     .btn-ghost {
       height: 36px;
       padding: 0 11px;
-      border-radius: 10px;
+      border-radius: 11px;
       border: 1px solid var(--border);
-      background: rgba(15, 18, 25, 0.72);
-      color: var(--silver);
+      background: var(--elevated);
+      color: var(--text);
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
-      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), border-color 140ms ease-out;
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
     }
 
-    .btn-ghost:hover { border-color: rgba(203, 213, 225, 0.28); }
     .btn-ghost:active { transform: scale(0.97); }
 
     .status-bar {
       margin-top: 10px;
       padding: 8px 10px;
-      border-radius: 10px;
+      border-radius: 11px;
       border: 1px solid var(--border);
-      background: rgba(8, 10, 14, 0.65);
+      background: var(--field);
       font-size: 11px;
       line-height: 1.4;
       color: var(--muted);
@@ -231,13 +238,49 @@
     }
 
     .status-bar.ok {
-      border-color: rgba(16, 185, 129, 0.35);
+      border-color: rgba(217, 167, 115, 0.40);
       color: var(--accent);
     }
 
     .status-bar.err {
-      border-color: rgba(248, 113, 113, 0.35);
+      border-color: rgba(209, 105, 105, 0.40);
       color: var(--danger);
+    }
+
+    .qove-switch {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: #1E1D1C;
+      border: 1px solid rgba(237, 230, 218, 0.12);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 160ms ease-out, border-color 160ms ease-out;
+    }
+
+    .qove-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: #8F887E;
+      transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background 160ms ease-out;
+    }
+
+    .qove-switch:checked {
+      background: #D9A773;
+      border-color: transparent;
+    }
+
+    .qove-switch:checked::after {
+      transform: translateX(16px);
+      background: #EDE6DA;
     }
 
     .footer {
@@ -249,59 +292,63 @@
 
     .footer code {
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-      color: var(--silver);
-      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      background: var(--elevated);
       padding: 1px 5px;
       border-radius: 5px;
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="header">
-      <div class="brand">
-        <img class="brand-icon" src="icons/icon48.png" alt="CoreDeck" />
-        <div>
-          <div class="brand-title">CoreDeck Bridge</div>
-          <div id="brandSub" class="brand-sub">127.0.0.1:51820</div>
+  <div class="bezel-outer">
+    <div class="card">
+      <div class="header">
+        <div class="brand">
+          <img class="brand-icon" src="icons/icon48.png" alt="Qove" />
+          <div>
+            <div class="brand-title">Qove Bridge</div>
+            <div id="brandSub" class="brand-sub">127.0.0.1:51820 · by Qeifry</div>
+          </div>
+        </div>
+        <span id="badge" class="pill">
+          <span class="dot"></span>
+          <span id="badgeText">Offline</span>
+        </span>
+      </div>
+
+      <div class="field">
+        <label for="token">Auth Token</label>
+        <div class="input-wrap">
+          <input id="token" class="has-toggle" type="password" placeholder="Paste token dari System Tray PC" autocomplete="off" />
+          <button id="toggleTokenBtn" type="button" class="toggle-btn">Show</button>
         </div>
       </div>
-      <span id="badge" class="pill">
-        <span class="dot"></span>
-        <span id="badgeText">Offline</span>
-      </span>
-    </div>
 
-    <div class="field">
-      <label for="token">Auth Token</label>
-      <div class="input-wrap">
-        <input id="token" class="has-toggle" type="password" placeholder="Paste token dari System Tray PC" autocomplete="off" />
-        <button id="toggleTokenBtn" type="button" class="toggle-btn">Show</button>
+      <div class="field">
+        <label for="browserName">Nama Browser</label>
+        <div class="input-wrap">
+          <input id="browserName" type="text" placeholder="Helium" />
+        </div>
       </div>
-    </div>
 
-    <div class="field">
-      <label for="browserName">Nama Browser</label>
-      <input id="browserName" type="text" placeholder="Helium" />
-    </div>
-
-    <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,0.03);">
-      <div>
-        <div style="font-size:11.5px;font-weight:600;color:var(--text);">Auto-Pilot Media Guardian</div>
-        <div style="font-size:10px;color:var(--muted);">0-token auto skip iklan/intro &amp; tutup overlay</div>
+      <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border-radius:11px;border:1px solid var(--border);background:var(--field);">
+        <div>
+          <div style="font-size:11.5px;font-weight:600;color:var(--text);">Auto-Pilot Media Guardian</div>
+          <div style="font-size:10px;color:var(--muted);">0-token auto skip iklan/intro &amp; tutup overlay</div>
+        </div>
+        <input id="mediaGuardianToggle" type="checkbox" class="qove-switch" />
       </div>
-      <input id="mediaGuardianToggle" type="checkbox" style="width:16px;height:16px;accent-color:#10b981;cursor:pointer;" />
-    </div>
 
-    <div class="actions">
-      <button id="saveBtn" type="button" class="btn-primary">Simpan &amp; Hubungkan</button>
-      <button id="reconnectBtn" type="button" class="btn-ghost" title="Hubungkan ulang">Sync</button>
-    </div>
+      <div class="actions">
+        <button id="saveBtn" type="button" class="btn-primary">Simpan &amp; Hubungkan</button>
+        <button id="reconnectBtn" type="button" class="btn-ghost" title="Hubungkan ulang">Sync</button>
+      </div>
 
-    <div id="status" class="status-bar">Memeriksa status koneksi...</div>
+      <div id="status" class="status-bar">Memeriksa status koneksi...</div>
 
-    <div class="footer">
-      Klik kanan ikon CoreDeck di System Tray PC &rarr; <code>Copy Browser Extension Token</code>.
+      <div class="footer">
+        Klik kanan ikon Qove di System Tray PC &rarr; <code>Copy Browser Extension Token</code>.
+      </div>
     </div>
   </div>
 

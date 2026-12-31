@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,9 +6,12 @@ import 'package:flutter/services.dart';
 import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
-import '../../core/ui_style_prefs.dart';
+import '../../theme/coredeck_theme.dart';
 import '../../widgets/glass_dialog.dart';
+import '../../widgets/glass_surface.dart';
+import '../../widgets/status_badge.dart';
 import '../../widgets/tactile_press.dart';
+import '../../widgets/usage_monitor_widgets.dart';
 
 class MonitorScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -176,58 +178,58 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
         showDragHandle: true,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSheetState) => Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Pilih Aplikasi untuk Dipantau',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                        ),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Pilih Aplikasi untuk Dipantau',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                       ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
                 ),
-                SwitchListTile(
-                  dense: true,
-                  title: const Text(
-                    'Tidurkan laptop otomatis saat selesai',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                  value: autoSleep,
-                  onChanged: (v) => setSheetState(() => autoSleep = v),
+              ),
+              SwitchListTile(
+                dense: true,
+                title: const Text(
+                  'Tidurkan laptop otomatis saat selesai',
+                  style: TextStyle(fontSize: 13),
                 ),
-                Divider(height: 1, color: Theme.of(ctx).dividerColor),
-                Expanded(
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: procs.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 6),
-                    itemBuilder: (_, i) {
-                      final p = procs[i];
-                      return Card(
-                        child: ListTile(
-                          dense: true,
-                          title: Text(
-                            p.processName,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text('ID ${p.pid} · ${p.memoryMb.toStringAsFixed(0)} MB RAM'),
-                          trailing: const Icon(Icons.visibility_outlined, size: 18),
-                          onTap: () => Navigator.of(ctx).pop(p),
+                value: autoSleep,
+                onChanged: (v) => setSheetState(() => autoSleep = v),
+              ),
+              Divider(height: 1, color: Theme.of(ctx).dividerColor),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: procs.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 6),
+                  itemBuilder: (_, i) {
+                    final p = procs[i];
+                    return Card(
+                      child: ListTile(
+                        dense: true,
+                        title: Text(
+                          p.processName,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                      );
-                    },
-                  ),
+                        subtitle: Text('ID ${p.pid} · ${p.memoryMb.toStringAsFixed(0)} MB RAM'),
+                        trailing: const Icon(Icons.visibility_outlined, size: 18),
+                        onTap: () => Navigator.of(ctx).pop(p),
+                      ),
+                    );
+                  },
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
         ),
       );
 
@@ -263,6 +265,34 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     } catch (_) {}
   }
 
+  static Color _cpuColor(TelemetrySnapshot? snap) {
+    final temp = snap?.cpuTempC ?? 0;
+    if (temp >= 85) return QoveSemanticColors.danger;
+    if (temp >= 72) return QoveSemanticColors.moderate;
+    return QoveSemanticColors.info;
+  }
+
+  static Color _gpuColor(TelemetrySnapshot? snap) {
+    if (snap == null || !snap.gpuPolled) return QoveSemanticColors.muted;
+    final temp = snap.gpuTempC ?? 0;
+    if (temp >= 85) return QoveSemanticColors.danger;
+    return QoveSemanticColors.moderate;
+  }
+
+  static Color _ramColor(TelemetrySnapshot? snap) {
+    final pct = snap?.ramUsedPercent ?? 0;
+    if (pct >= 88) return QoveSemanticColors.danger;
+    if (pct >= 72) return QoveSemanticColors.moderate;
+    return QoveSemanticColors.good;
+  }
+
+  static Color _batColor(TelemetrySnapshot? snap) {
+    final pct = snap?.batteryPercent ?? 100;
+    if (pct <= 20) return QoveSemanticColors.danger;
+    if (pct <= 40) return QoveSemanticColors.moderate;
+    return QoveSemanticColors.good;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -273,166 +303,211 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     final st = _runtimeStatus;
     final topPad = MediaQuery.paddingOf(context).top;
 
+    final cpuPct = snap != null ? (snap.cpuLoadPercent / 100.0).clamp(0.0, 1.0) : 0.0;
+    final gpuActive = snap != null && snap.gpuPolled && snap.gpuLoadPercent != null;
+    final gpuPct = gpuActive ? (snap.gpuLoadPercent! / 100.0).clamp(0.0, 1.0) : 0.0;
+    final ramPct = snap != null ? (snap.ramUsedPercent / 100.0).clamp(0.0, 1.0) : 0.0;
+    final batPct = snap != null ? (snap.batteryPercent / 100.0).clamp(0.0, 1.0) : 0.0;
+
     return ListView(
-      padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
+      padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 124),
       children: [
         if (_alertBanner != null) ...[
-          Card(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: const BorderSide(color: Color(0xFFF59E0B), width: 1.3),
-            ),
-            child: ListTile(
-              dense: true,
-              leading: const Icon(Icons.notifications_active_rounded, color: Color(0xFFF59E0B)),
-              title: Text(
-                _alertBanner!,
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-              trailing: IconButton(
-                icon: const Icon(Icons.close_rounded, size: 18),
-                onPressed: () => setState(() => _alertBanner = null),
-              ),
+          GlassSurface(
+            highlightColor: QoveSemanticColors.moderate,
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.notifications_active_rounded,
+                  size: 18,
+                  color: QoveSemanticColors.moderate,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _alertBanner!,
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () => setState(() => _alertBanner = null),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
         ],
 
-        // Top Control Bar: Gaming GPU Power-Save Toggle + Landscape Mode
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Pantau Kartu Grafis Gaming (GTX)',
-                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _includeGpu
-                                ? 'Aktif saat tab ini dibuka, otomatis istirahat lagi saat pindah tab'
-                                : 'Kartu grafis gaming (GTX) tetap istirahat hemat daya saat tidak dipakai',
-                            style: TextStyle(fontSize: 11.5, color: muted),
-                          ),
-                        ],
+        // Top Control Card: Gaming GPU Power-Save Toggle + Landscape Mode
+        GlassSurface(
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Pantau Kartu Grafis Gaming (GTX)',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _includeGpu
+                              ? 'Aktif saat tab ini dibuka, otomatis istirahat lagi saat pindah tab'
+                              : 'Kartu grafis gaming (GTX) tetap istirahat hemat daya saat tidak dipakai',
+                          style: TextStyle(fontSize: 11.5, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Switch(
+                    value: _includeGpu,
+                    onChanged: online ? _toggleGpuPolling : null,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TactilePress(
+                enabled: online,
+                onTap: _openLandscapeDashboard,
+                pressedScale: 0.97,
+                haptic: TactileHaptic.selection,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: IgnorePointer(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: online ? accent : muted,
+                        backgroundColor: online
+                            ? QoveSemanticColors.moderateBg
+                            : Colors.transparent,
+                        side: BorderSide(
+                          color: online
+                              ? accent.withValues(alpha: 0.36)
+                              : theme.dividerColor.withValues(alpha: 0.72),
+                          width: 0.9,
+                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Switch(
-                      value: _includeGpu,
-                      onChanged: online ? _toggleGpuPolling : null,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TactilePress(
-                  enabled: online,
-                  onTap: _openLandscapeDashboard,
-                  pressedScale: 0.97,
-                  haptic: TactileHaptic.selection,
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: IgnorePointer(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: online ? accent : muted,
-                          backgroundColor: online ? accent.withValues(alpha: 0.08) : Colors.transparent,
-                          side: BorderSide(
-                            color: online
-                                ? accent.withValues(alpha: 0.35)
-                                : theme.dividerColor.withValues(alpha: 0.72),
-                            width: 0.9,
-                          ),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        ),
-                        onPressed: online ? () {} : null,
-                        icon: const Icon(Icons.screen_rotation_rounded, size: 17),
-                        label: const Text(
-                          'Landscape Dashboard',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                        ),
+                      onPressed: online ? () {} : null,
+                      icon: const Icon(Icons.screen_rotation_rounded, size: 17),
+                      label: const Text(
+                        'Landscape Dashboard',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                       ),
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
 
-        // Telemetry 2x2 Grid (with Liquid Animated Gauges for CPU Temp & Battery %, 0% CPU when tab inactive!)
+        // 2x2 Usage Monitor Stat Metric Grid (0% idle CPU, locked 120 FPS)
         GridView.count(
+          padding: EdgeInsets.zero,
           crossAxisCount: 2,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           mainAxisSpacing: 10,
           crossAxisSpacing: 10,
-          childAspectRatio: 1.42,
+          childAspectRatio: 1.32,
           children: [
-            _LiquidMetricCard(
+            UsageStatMetricCard(
               label: 'Prosesor (CPU)',
-              primaryValue: snap != null ? '${snap.cpuLoadPercent.toStringAsFixed(0)}%' : '--',
+              valueText: snap != null ? snap.cpuLoadPercent.toStringAsFixed(0) : '--',
+              unitText: snap != null ? '%' : '',
               secondaryValue: snap?.cpuTempC != null
                   ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
                   : 'Suhu tidak terbaca',
-              fillFraction: snap?.cpuTempC != null
-                  ? ((snap!.cpuTempC! - 25.0) / 70.0).clamp(0.12, 0.96)
-                  : (snap != null ? (snap.cpuLoadPercent / 100.0).clamp(0.10, 0.95) : 0.0),
-              liquidColor: (snap?.cpuTempC ?? 0) >= 85
-                  ? const Color(0xFFEF4444)
-                  : ((snap?.cpuTempC ?? 0) >= 72 ? const Color(0xFFF59E0B) : accent),
-              accent: accent,
-              icon: Icons.memory_rounded,
-              animate: widget.isVisible && online && UiStyleController.instance.isGlass,
+              progress: cpuPct,
+              semanticColor: _cpuColor(snap),
+              barColor: QoveSemanticColors.moderate,
             ),
-            _MetricCard(
+            UsageStatMetricCard(
               label: 'Kartu Grafis',
-              primaryValue: (snap != null && snap.gpuPolled && snap.gpuLoadPercent != null)
-                  ? '${snap.gpuLoadPercent!.toStringAsFixed(0)}%'
-                  : (_includeGpu ? '--' : 'Istirahat'),
+              valueText: gpuActive
+                  ? snap.gpuLoadPercent!.toStringAsFixed(0)
+                  : (_includeGpu ? '--' : 'Idle'),
+              unitText: gpuActive ? '%' : '',
               secondaryValue: (snap != null && snap.gpuPolled)
                   ? '${snap.gpuTempC?.toStringAsFixed(0) ?? "--"}°C · ${snap.vramUsedMb?.toStringAsFixed(0) ?? "--"} MB'
                   : 'Mode hemat daya aktif',
-              accent: accent,
-              icon: Icons.developer_board_rounded,
+              progress: gpuPct,
+              semanticColor: _gpuColor(snap),
+              barColor: QoveSemanticColors.moderate,
             ),
-            _MetricCard(
+            UsageStatMetricCard(
               label: 'Memori (RAM)',
-              primaryValue: snap != null ? '${snap.ramUsedPercent.toStringAsFixed(0)}%' : '--',
+              valueText: snap != null ? snap.ramUsedPercent.toStringAsFixed(0) : '--',
+              unitText: snap != null ? '%' : '',
               secondaryValue: snap != null
                   ? '${snap.ramUsedGb.toStringAsFixed(1)} / ${snap.ramTotalGb.toStringAsFixed(1)} GB'
                   : '-- GB',
-              accent: accent,
-              icon: Icons.storage_rounded,
+              progress: ramPct,
+              semanticColor: _ramColor(snap),
+              barColor: QoveSemanticColors.moderate,
             ),
-            _LiquidMetricCard(
+            UsageStatMetricCard(
               label: 'Baterai',
-              primaryValue: snap != null ? '${snap.batteryPercent}%' : '--',
+              valueText: snap != null ? '${snap.batteryPercent}' : '--',
+              unitText: snap != null ? '%' : '',
               secondaryValue: snap == null
                   ? '--'
                   : (snap.isCharging
                       ? 'Sedang dicas'
                       : (snap.isAcPlugged ? 'Tercolok charger' : 'Pakai baterai')),
-              fillFraction: snap != null ? (snap.batteryPercent / 100.0).clamp(0.06, 1.0) : 0.0,
-              liquidColor: (snap?.batteryPercent ?? 100) <= 20
-                  ? const Color(0xFFEF4444)
-                  : ((snap?.batteryPercent ?? 100) <= 40 ? const Color(0xFFF59E0B) : accent),
-              accent: accent,
-              icon: snap?.isAcPlugged == true
-                  ? Icons.battery_charging_full_rounded
-                  : Icons.battery_std_rounded,
-              animate: widget.isVisible && online && UiStyleController.instance.isGlass,
+              progress: batPct,
+              semanticColor: _batColor(snap),
+              barColor: QoveSemanticColors.moderate,
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 12),
+
+        // Segmented Multi-Metric Resource Breakdown + 2-Column Legend
+        SegmentedResourceBreakdownCard(
+          title: 'Resource Breakdown',
+          trailingSummary: snap != null
+              ? '${snap.ramUsedGb.toStringAsFixed(1)} GB RAM'
+              : 'Menunggu data',
+          entries: [
+            UsageSegmentEntry(
+              label: 'CPU Load',
+              valueText: snap != null ? '${snap.cpuLoadPercent.toStringAsFixed(0)}%' : '--',
+              weight: snap != null ? snap.cpuLoadPercent.clamp(6.0, 100.0) : 25.0,
+              color: QoveSemanticColors.info,
+            ),
+            UsageSegmentEntry(
+              label: 'RAM Used',
+              valueText: snap != null ? '${snap.ramUsedPercent.toStringAsFixed(0)}%' : '--',
+              weight: snap != null ? snap.ramUsedPercent.clamp(6.0, 100.0) : 25.0,
+              color: QoveSemanticColors.good,
+            ),
+            UsageSegmentEntry(
+              label: 'GPU Load',
+              valueText: gpuActive ? '${snap.gpuLoadPercent!.toStringAsFixed(0)}%' : 'Idle',
+              weight: gpuActive ? snap.gpuLoadPercent!.clamp(6.0, 100.0) : 10.0,
+              color: QoveSemanticColors.moderate,
+            ),
+            UsageSegmentEntry(
+              label: 'Battery',
+              valueText: snap != null ? '${snap.batteryPercent}%' : '--',
+              weight: snap != null ? snap.batteryPercent.toDouble().clamp(6.0, 100.0) : 25.0,
+              color: _batColor(snap),
             ),
           ],
         ),
@@ -449,66 +524,65 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           ),
         ),
         const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: st?.watcherEnabled == true
-                ? Row(
-                    children: [
-                      Icon(Icons.visibility_rounded, color: accent),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Memantau: ${st!.watcherProcessName}',
-                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                            ),
-                            Text(
-                              st.watcherAutoSleep
-                                  ? 'Notifikasi + tidur otomatis saat selesai'
-                                  : 'Kirim notifikasi ke HP saat selesai',
-                              style: TextStyle(fontSize: 12, color: muted),
-                            ),
-                          ],
-                        ),
-                      ),
-                      TextButton(onPressed: _stopWatcher, child: const Text('Berhenti')),
-                    ],
-                  )
-                : Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Pantau download, render, atau proses berat lalu beri notifikasi di HP (bisa sekaligus tidurkan laptop).',
-                          style: TextStyle(fontSize: 12.5, color: muted),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: online ? accent : muted,
-                          backgroundColor: online
-                              ? accent.withValues(alpha: 0.14)
-                              : Colors.transparent,
-                          side: BorderSide(
-                            color: online ? accent.withValues(alpha: 0.45) : theme.dividerColor,
+        GlassSurface(
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.all(14),
+          child: st?.watcherEnabled == true
+              ? Row(
+                  children: [
+                    Icon(Icons.visibility_rounded, color: accent),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Memantau: ${st!.watcherProcessName}',
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                           ),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: online ? _openWatcherPicker : null,
-                        child: const Text(
-                          'Pilih',
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                        ),
+                          Text(
+                            st.watcherAutoSleep
+                                ? 'Notifikasi + tidur otomatis saat selesai'
+                                : 'Kirim notifikasi ke HP saat selesai',
+                            style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-          ),
+                    ),
+                    TextButton(onPressed: _stopWatcher, child: const Text('Berhenti')),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Pantau download, render, atau proses berat lalu beri notifikasi di HP (bisa sekaligus tidurkan laptop).',
+                        style: TextStyle(fontSize: 12.5, color: muted),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: online ? accent : muted,
+                        backgroundColor: online
+                            ? QoveSemanticColors.moderateBg
+                            : Colors.transparent,
+                        side: BorderSide(
+                          color: online ? accent.withValues(alpha: 0.45) : theme.dividerColor,
+                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: online ? _openWatcherPicker : null,
+                      child: const Text(
+                        'Pilih',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
         ),
 
         const SizedBox(height: 16),
@@ -523,119 +597,51 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           ),
         ),
         const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Peringatan Suhu Prosesor',
-                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Batas: ${st?.overheatThresholdC ?? 90}°C · mode hemat baterai tetap aktif',
-                            style: TextStyle(fontSize: 11.5, color: muted),
-                          ),
-                        ],
-                      ),
+        GlassSurface(
+          borderRadius: BorderRadius.circular(20),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Peringatan Suhu Prosesor',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Batas: ${st?.overheatThresholdC ?? 90}°C · mode hemat baterai tetap aktif',
+                          style: TextStyle(fontSize: 11.5, color: muted),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Switch(
-                      value: st?.overheatEnabled ?? false,
-                      onChanged: online
-                          ? (v) => _toggleOverheat(v, st?.overheatThresholdC ?? 90)
-                          : null,
-                    ),
-                  ],
-                ),
-                if (st?.overheatEnabled == true)
-                  Slider(
-                    value: (st?.overheatThresholdC ?? 90).toDouble(),
-                    min: 75,
-                    max: 98,
-                    divisions: 23,
-                    label: '${st?.overheatThresholdC ?? 90}°C',
-                    onChanged: (v) => _toggleOverheat(true, v.round()),
                   ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  Switch(
+                    value: st?.overheatEnabled ?? false,
+                    onChanged: online
+                        ? (v) => _toggleOverheat(v, st?.overheatThresholdC ?? 90)
+                        : null,
+                  ),
+                ],
+              ),
+              if (st?.overheatEnabled == true)
+                Slider(
+                  value: (st?.overheatThresholdC ?? 90).toDouble(),
+                  min: 75,
+                  max: 98,
+                  divisions: 23,
+                  label: '${st?.overheatThresholdC ?? 90}°C',
+                  onChanged: (v) => _toggleOverheat(true, v.round()),
+                ),
+            ],
           ),
         ),
       ],
-    );
-  }
-}
-
-class _MetricCard extends StatelessWidget {
-  final String label;
-  final String primaryValue;
-  final String secondaryValue;
-  final Color accent;
-  final IconData icon;
-
-  const _MetricCard({
-    required this.label,
-    required this.primaryValue,
-    required this.secondaryValue,
-    required this.accent,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 16, color: accent),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.5,
-                      color: theme.colorScheme.secondary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            Text(
-              primaryValue,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.4,
-              ),
-            ),
-            Text(
-              secondaryValue,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -689,9 +695,8 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final accent = theme.colorScheme.primary;
     final snap = _snap;
+    final gpuActive = snap != null && snap.gpuPolled && snap.gpuLoadPercent != null;
 
     return Scaffold(
       body: SafeArea(
@@ -702,8 +707,13 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
               Row(
                 children: [
                   Text(
-                    'CoreDeck · ${widget.connectionManager.status.hostName ?? "PC"}',
+                    'Qove · ${widget.connectionManager.status.hostName ?? "PC"}',
                     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 10),
+                  StatusBadge(
+                    status: widget.connectionManager.status,
+                    isConnecting: widget.connectionManager.isConnecting,
                   ),
                   const Spacer(),
                   TextButton.icon(
@@ -713,61 +723,67 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Expanded(
                 child: Row(
                   children: [
                     Expanded(
-                      child: _MetricCard(
-                        label: 'PROSESOR',
-                        primaryValue: snap != null ? '${snap.cpuLoadPercent.toStringAsFixed(0)}%' : '--',
+                      child: UsageStatMetricCard(
+                        label: 'Prosesor',
+                        valueText: snap != null ? snap.cpuLoadPercent.toStringAsFixed(0) : '--',
+                        unitText: snap != null ? '%' : '',
                         secondaryValue: snap?.cpuTempC != null
                             ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
                             : 'Suhu tidak terbaca',
-                        accent: accent,
-                        icon: Icons.memory_rounded,
+                        progress: snap != null ? (snap.cpuLoadPercent / 100.0).clamp(0.0, 1.0) : 0.0,
+                        semanticColor: _MonitorScreenState._cpuColor(snap),
+                        barColor: QoveSemanticColors.moderate,
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: _MetricCard(
-                        label: 'KARTU GRAFIS',
-                        primaryValue: (snap != null && snap.gpuPolled && snap.gpuLoadPercent != null)
-                            ? '${snap.gpuLoadPercent!.toStringAsFixed(0)}%'
-                            : (widget.includeGpu ? '--' : 'Istirahat'),
+                      child: UsageStatMetricCard(
+                        label: 'Kartu Grafis',
+                        valueText: gpuActive
+                            ? snap.gpuLoadPercent!.toStringAsFixed(0)
+                            : (widget.includeGpu ? '--' : 'Idle'),
+                        unitText: gpuActive ? '%' : '',
                         secondaryValue: (snap != null && snap.gpuPolled)
                             ? '${snap.gpuTempC?.toStringAsFixed(0) ?? "--"}°C · ${snap.vramUsedMb?.toStringAsFixed(0) ?? "--"} MB'
                             : 'Mode hemat daya',
-                        accent: accent,
-                        icon: Icons.developer_board_rounded,
+                        progress: gpuActive ? (snap.gpuLoadPercent! / 100.0).clamp(0.0, 1.0) : 0.0,
+                        semanticColor: _MonitorScreenState._gpuColor(snap),
+                        barColor: QoveSemanticColors.moderate,
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: _MetricCard(
-                        label: 'MEMORI',
-                        primaryValue: snap != null ? '${snap.ramUsedPercent.toStringAsFixed(0)}%' : '--',
+                      child: UsageStatMetricCard(
+                        label: 'Memori',
+                        valueText: snap != null ? snap.ramUsedPercent.toStringAsFixed(0) : '--',
+                        unitText: snap != null ? '%' : '',
                         secondaryValue: snap != null
                             ? '${snap.ramUsedGb.toStringAsFixed(1)} / ${snap.ramTotalGb.toStringAsFixed(1)} GB'
                             : '-- GB',
-                        accent: accent,
-                        icon: Icons.storage_rounded,
+                        progress: snap != null ? (snap.ramUsedPercent / 100.0).clamp(0.0, 1.0) : 0.0,
+                        semanticColor: _MonitorScreenState._ramColor(snap),
+                        barColor: QoveSemanticColors.moderate,
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: _MetricCard(
-                        label: 'BATERAI',
-                        primaryValue: snap != null ? '${snap.batteryPercent}%' : '--',
+                      child: UsageStatMetricCard(
+                        label: 'Baterai',
+                        valueText: snap != null ? '${snap.batteryPercent}' : '--',
+                        unitText: snap != null ? '%' : '',
                         secondaryValue: snap == null
                             ? '--'
                             : (snap.isCharging
                                 ? 'Sedang dicas'
                                 : (snap.isAcPlugged ? 'Tercolok charger' : 'Pakai baterai')),
-                        accent: accent,
-                        icon: snap?.isAcPlugged == true
-                            ? Icons.battery_charging_full_rounded
-                            : Icons.battery_std_rounded,
+                        progress: snap != null ? (snap.batteryPercent / 100.0).clamp(0.0, 1.0) : 0.0,
+                        semanticColor: _MonitorScreenState._batColor(snap),
+                        barColor: QoveSemanticColors.moderate,
                       ),
                     ),
                   ],
@@ -778,219 +794,5 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
         ),
       ),
     );
-  }
-}
-
-/// Liquid Animated Gauge Card for CPU Temp and Battery %.
-/// Strictly stops its [AnimationController] whenever [animate] is false (inactive tab / offline / Classic mode)
-/// so idle CPU/GPU overhead is strictly 0%.
-class _LiquidMetricCard extends StatefulWidget {
-  final String label;
-  final String primaryValue;
-  final String secondaryValue;
-  final double fillFraction;
-  final Color liquidColor;
-  final Color accent;
-  final IconData icon;
-  final bool animate;
-
-  const _LiquidMetricCard({
-    required this.label,
-    required this.primaryValue,
-    required this.secondaryValue,
-    required this.fillFraction,
-    required this.liquidColor,
-    required this.accent,
-    required this.icon,
-    required this.animate,
-  });
-
-  @override
-  State<_LiquidMetricCard> createState() => _LiquidMetricCardState();
-}
-
-class _LiquidMetricCardState extends State<_LiquidMetricCard> with SingleTickerProviderStateMixin {
-  late final AnimationController _waveCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _waveCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2800),
-    );
-    _syncAnimation();
-  }
-
-  @override
-  void didUpdateWidget(covariant _LiquidMetricCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.animate != widget.animate) {
-      _syncAnimation();
-    }
-  }
-
-  void _syncAnimation() {
-    if (widget.animate) {
-      if (!_waveCtrl.isAnimating) {
-        _waveCtrl.repeat();
-      }
-    } else {
-      if (_waveCtrl.isAnimating) {
-        _waveCtrl.stop();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _waveCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.colorScheme.secondary;
-    final fill = widget.fillFraction.clamp(0.0, 1.0);
-
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (fill > 0.01)
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: widget.animate
-                    ? AnimatedBuilder(
-                        animation: _waveCtrl,
-                        builder: (_, __) => CustomPaint(
-                          painter: _LiquidWavePainter(
-                            phase: _waveCtrl.value * math.pi * 2.0,
-                            fillFraction: fill,
-                            color: widget.liquidColor,
-                          ),
-                        ),
-                      )
-                    : CustomPaint(
-                        painter: _LiquidWavePainter(
-                          phase: 0.6,
-                          fillFraction: fill,
-                          color: widget.liquidColor,
-                        ),
-                      ),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.all(13),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(widget.icon, size: 15, color: widget.liquidColor),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: muted,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                Text(
-                  widget.primaryValue,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 23,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.6,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                Text(
-                  widget.secondaryValue,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, color: muted),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _LiquidWavePainter extends CustomPainter {
-  final double phase;
-  final double fillFraction;
-  final Color color;
-
-  const _LiquidWavePainter({
-    required this.phase,
-    required this.fillFraction,
-    required this.color,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final baseY = size.height * (1.0 - (fillFraction * 0.78));
-    final amp1 = 4.2;
-    final amp2 = 2.8;
-
-    // Back gentle wave
-    final backPath = Path()..moveTo(0, size.height);
-    for (double x = 0; x <= size.width; x += 6) {
-      final y = baseY - 2.0 + math.sin((x / size.width) * math.pi * 2.0 - phase + 1.2) * amp2;
-      backPath.lineTo(x, y);
-    }
-    backPath
-      ..lineTo(size.width, size.height)
-      ..close();
-
-    canvas.drawPath(
-      backPath,
-      Paint()..color = color.withValues(alpha: 0.10),
-    );
-
-    // Front liquid wave with soft vertical gradient
-    final frontPath = Path()..moveTo(0, size.height);
-    for (double x = 0; x <= size.width; x += 6) {
-      final y = baseY + math.sin((x / size.width) * math.pi * 2.0 + phase) * amp1;
-      frontPath.lineTo(x, y);
-    }
-    frontPath
-      ..lineTo(size.width, size.height)
-      ..close();
-
-    final rect = Rect.fromLTWH(0, baseY - amp1, size.width, size.height - baseY + amp1);
-    final paint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          color.withValues(alpha: 0.22),
-          color.withValues(alpha: 0.08),
-        ],
-      ).createShader(rect);
-    canvas.drawPath(frontPath, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _LiquidWavePainter oldDelegate) {
-    return oldDelegate.phase != phase ||
-        oldDelegate.fillFraction != fillFraction ||
-        oldDelegate.color != color;
   }
 }

@@ -47,6 +47,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   StreamSubscription<Map<String, dynamic>>? _wsSub;
 
   int _subTabIndex = 0; // 0 = Drop, 1 = Files, 2 = Downloads
+  int? _programmaticSubTabTarget;
   String? _pcClipboardText;
   List<ClipboardHistoryItem> _clipboardHistory = const [];
   bool _historyExpanded = false;
@@ -98,13 +99,22 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   void _selectSubTab(int idx) {
     final target = idx.clamp(0, 2);
     if (target == _subTabIndex) return;
+    _programmaticSubTabTarget = target;
     setState(() => _subTabIndex = target);
     if (_subTabPageCtrl.hasClients) {
-      _subTabPageCtrl.animateToPage(
-        target,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      );
+      _subTabPageCtrl
+          .animateToPage(
+            target,
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+        if (_programmaticSubTabTarget == target) {
+          _programmaticSubTabTarget = null;
+        }
+      });
+    } else {
+      _programmaticSubTabTarget = null;
     }
   }
 
@@ -558,7 +568,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                   FilledButton(
                     style: alsoDeleteOnPc
                         ? FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFFDC2626),
+                            backgroundColor: const Color(0xFFD16969),
                             foregroundColor: Colors.white,
                           )
                         : null,
@@ -656,6 +666,13 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             controller: _subTabPageCtrl,
             physics: const BouncingScrollPhysics(),
             onPageChanged: (idx) {
+              if (_programmaticSubTabTarget != null) {
+                if (idx == _programmaticSubTabTarget) {
+                  _programmaticSubTabTarget = null;
+                } else {
+                  return;
+                }
+              }
               if (idx != _subTabIndex) {
                 HapticFeedback.selectionClick();
                 setState(() => _subTabIndex = idx);
@@ -665,7 +682,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               RefreshIndicator(
                 onRefresh: () => _refreshAll(clearHidden: true),
                 child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 112),
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 148),
                   children: [
                       // Incoming Android Share Intent Handoff Banner
                       if (_incomingHandoffText != null && _incomingHandoffText!.isNotEmpty) ...[
@@ -753,7 +770,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             ),
                             onPressed: online ? () => _handoffPasteLinkToPc() : null,
-                            icon: Icon(Icons.link_rounded, size: 16, color: online ? accent : muted),
+                            icon: Icon(Icons.link_rounded, size: 16, color: online ? theme.colorScheme.onPrimary : muted),
                             label: const Text('Paste Link', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                           ),
                           const SizedBox(width: 6),
@@ -781,7 +798,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      Card(
+                      GlassSurface(
+                        borderRadius: BorderRadius.circular(18),
+                        padding: EdgeInsets.zero,
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
@@ -994,7 +1013,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Card(
+          GlassSurface(
+            borderRadius: BorderRadius.circular(18),
+            padding: EdgeInsets.zero,
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -1104,9 +1125,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                     ? SizedBox(
                         width: 14,
                         height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: accent),
+                        child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.onPrimary),
                       )
-                    : Icon(Icons.upload_file_rounded, size: 17, color: online ? accent : muted),
+                    : Icon(Icons.upload_file_rounded, size: 17, color: online ? theme.colorScheme.onPrimary : muted),
                 label: Text(
                   _uploadingFile
                       ? 'Mengirim $_uploadCurrentIndex/$_uploadTotalCount...'
@@ -1154,7 +1175,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           const SizedBox(height: 8),
 
           // Collapsible Folder Dropdown Card
-          Card(
+          GlassSurface(
+            borderRadius: BorderRadius.circular(18),
+            padding: EdgeInsets.zero,
             child: Column(
               children: [
                 InkWell(
@@ -1204,20 +1227,12 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                             ],
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: theme.scaffoldBackgroundColor,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: theme.dividerColor),
-                          ),
-                          child: Text(
-                            '${visibleFiles.length} file',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: muted,
-                            ),
+                        Text(
+                          '${visibleFiles.length} file',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: muted,
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -1588,147 +1603,117 @@ class _FilesSegmentedBarState extends State<_FilesSegmentedBar>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final isGlass = UiStyleController.instance.isGlass;
     final accent = widget.accent;
     final muted = widget.muted;
-    final hairline = isGlass
-        ? (isDark
-            ? Colors.white.withValues(alpha: 0.10)
-            : theme.dividerColor.withValues(alpha: 0.72))
-        : theme.dividerColor;
 
-    return Container(
+    return GlassSurface(
       key: const ValueKey('files_swipeable_segmented_bar'),
-      height: 40,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: isGlass
-            ? (isDark
-                ? Colors.white.withValues(alpha: 0.055)
-                : Colors.white.withValues(alpha: 0.68))
-            : theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: hairline, width: 0.9),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final trackWidth = constraints.maxWidth;
-          final pillWidth = trackWidth / _tabs.length;
+      enableBlur: isGlass,
+      blurSigma: 18.0,
+      borderRadius: BorderRadius.circular(22),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      child: SizedBox(
+        height: 40,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final trackWidth = constraints.maxWidth;
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) => _handleTapUp(d, trackWidth),
-            onHorizontalDragStart: (d) => _handleDragStart(d, trackWidth),
-            onHorizontalDragUpdate: (d) => _handleDragUpdate(d, trackWidth),
-            onHorizontalDragEnd: _handleDragEnd,
-            onHorizontalDragCancel: _handleDragCancel,
-            child: AnimatedBuilder(
-              animation: _pillAnimCtrl,
-              builder: (context, _) {
-                final isDragging = _dragOffset != null;
-                final offset = _indicatorOffset;
-                final activeIdx = offset.round().clamp(0, _tabs.length - 1);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (d) => _handleTapUp(d, trackWidth),
+              onHorizontalDragStart: (d) => _handleDragStart(d, trackWidth),
+              onHorizontalDragUpdate: (d) => _handleDragUpdate(d, trackWidth),
+              onHorizontalDragEnd: _handleDragEnd,
+              onHorizontalDragCancel: _handleDragCancel,
+              child: AnimatedBuilder(
+                animation: _pillAnimCtrl,
+                builder: (context, _) {
+                  final offset = _indicatorOffset;
+                  final activeIdx = offset.round().clamp(0, _tabs.length - 1);
 
-                return Stack(
-                  children: [
-                    // Pure GPU-translated sliding indicator pill
-                    Transform.translate(
-                      offset: Offset(offset * pillWidth, 0),
-                      child: SizedBox(
-                        width: pillWidth,
-                        height: double.infinity,
-                        child: AnimatedScale(
-                          duration: const Duration(milliseconds: 140),
-                          curve: Curves.easeOutCubic,
-                          scale: isDragging ? 1.03 : 1.0,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: accent.withValues(
-                                alpha: isDark
-                                    ? (isDragging ? 0.28 : 0.22)
-                                    : (isDragging ? 0.20 : 0.14),
-                              ),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: accent.withValues(
-                                  alpha: isDragging ? 0.68 : 0.55,
-                                ),
-                                width: isDragging ? 1.1 : 0.9,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        for (int i = 0; i < _tabs.length; i++)
-                          Expanded(
-                            child: Center(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _tabs[i].icon,
-                                      size: 14,
-                                      color: activeIdx == i ? accent : muted,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        _tabs[i].label,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: activeIdx == i
-                                              ? FontWeight.w600
-                                              : FontWeight.w500,
-                                          color: activeIdx == i ? accent : muted,
+                  return Row(
+                    children: [
+                      for (int i = 0; i < _tabs.length; i++)
+                        Expanded(
+                          child: Builder(
+                            builder: (_) {
+                              final proximity =
+                                  (1.0 - (offset - i).abs()).clamp(0.0, 1.0);
+                              final isPrimary = activeIdx == i;
+                              final color =
+                                  Color.lerp(muted, accent, proximity) ?? muted;
+
+                              return Center(
+                                child: AnimatedScale(
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: Curves.easeOutCubic,
+                                  scale: isPrimary ? 1.03 : 1.0,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    child: Row(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          _tabs[i].icon,
+                                          size: 15,
+                                          color: color,
                                         ),
-                                      ),
-                                    ),
-                                    if (i == 2 && widget.activeDownloadCount > 0) ...[
-                                      const SizedBox(width: 4),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
-                                          vertical: 1,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: accent,
-                                          borderRadius: BorderRadius.circular(999),
-                                        ),
-                                        child: Text(
-                                          '${widget.activeDownloadCount}',
-                                          style: TextStyle(
-                                            fontSize: 9.5,
-                                            fontWeight: FontWeight.w700,
-                                            color: theme.colorScheme.onPrimary,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            _tabs[i].label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: isPrimary
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color: color,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                  ],
+                                        if (i == 2 && widget.activeDownloadCount > 0) ...[
+                                          const SizedBox(width: 4),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5,
+                                              vertical: 1,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: accent,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              '${widget.activeDownloadCount}',
+                                              style: TextStyle(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: theme.colorScheme.onPrimary,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                           ),
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
-          );
-        },
+                        ),
+                    ],
+                  );
+                },
+              ),
+            );
+          },
+        ),
       ),
     );
   }

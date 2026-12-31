@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/virtual_gamepad_layout.dart';
+import '../../widgets/glass_dialog.dart';
 
 enum _HudPreviewTile { toolbar, latency, exit }
 
@@ -25,7 +26,7 @@ class VirtualGamepadEditorScreen extends StatefulWidget {
   const VirtualGamepadEditorScreen({
     super.key,
     this.controller,
-    this.accent = const Color(0xFF10B981),
+    this.accent = const Color(0xFFD9A773),
     this.lockLandscape = true,
   });
 
@@ -80,7 +81,7 @@ class _VirtualGamepadEditorScreenState
   /// High-contrast primary button colors so white/bright themes NEVER produce
   /// white-on-white or low-contrast unreadable buttons (WCAG AA >= 4.5:1).
   Color get _primaryBtnBg => widget.accent.computeLuminance() > 0.65
-      ? const Color(0xFF10B981)
+      ? const Color(0xFF8FB573)
       : widget.accent;
 
   Color get _primaryBtnFg => _primaryBtnBg.computeLuminance() > 0.18
@@ -96,45 +97,54 @@ class _VirtualGamepadEditorScreenState
 
   Future<void> _openSaveAsDialog() async {
     final textCtrl = TextEditingController(text: '${_preset.name} Custom');
-    final name = await showDialog<String>(
+    final name = await showGlassDialog<String>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: const Color(0xFF141821),
-          title: const Text(
-            'Save preset as',
-            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+        return GlassDialogShell(
+          maxWidth: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Save preset as',
+                style: TextStyle(
+                  color: GlassDialogTokens.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
+                decoration: const InputDecoration(
+                  labelText: 'Preset name',
+                ),
+                onSubmitted: (v) => Navigator.of(ctx).pop(v),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _primaryBtnBg,
+                      foregroundColor: _primaryBtnFg,
+                    ),
+                    onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
+                    child: const Text('Save'),
+                  ),
+                ],
+              ),
+            ],
           ),
-          content: TextField(
-            controller: textCtrl,
-            autofocus: true,
-            style: const TextStyle(color: Colors.white, fontSize: 14),
-            decoration: InputDecoration(
-              labelText: 'Preset name',
-              labelStyle: TextStyle(color: Colors.white.withValues(alpha: 0.65)),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: widget.accent),
-              ),
-            ),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: _primaryBtnBg,
-                foregroundColor: _primaryBtnFg,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
-              child: const Text('Save'),
-            ),
-          ],
         );
       },
     );
@@ -147,45 +157,54 @@ class _VirtualGamepadEditorScreenState
   Future<void> _openRenameDialog() async {
     if (_preset.isBuiltIn) return;
     final textCtrl = TextEditingController(text: _preset.name);
-    final newName = await showDialog<String>(
+    final newName = await showGlassDialog<String>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: const Color(0xFF141821),
-          title: const Text(
-            'Rename preset',
-            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+        return GlassDialogShell(
+          maxWidth: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Rename preset',
+                style: TextStyle(
+                  color: GlassDialogTokens.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
+                decoration: const InputDecoration(
+                  labelText: 'New name',
+                ),
+                onSubmitted: (v) => Navigator.of(ctx).pop(v),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _primaryBtnBg,
+                      foregroundColor: _primaryBtnFg,
+                    ),
+                    onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
+                    child: const Text('Rename'),
+                  ),
+                ],
+              ),
+            ],
           ),
-          content: TextField(
-            controller: textCtrl,
-            autofocus: true,
-            style: const TextStyle(color: Colors.white, fontSize: 14),
-            decoration: InputDecoration(
-              labelText: 'New name',
-              labelStyle: TextStyle(color: Colors.white.withValues(alpha: 0.65)),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: widget.accent),
-              ),
-            ),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: _primaryBtnBg,
-                foregroundColor: _primaryBtnFg,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
-              child: const Text('Rename'),
-            ),
-          ],
         );
       },
     );
@@ -197,35 +216,14 @@ class _VirtualGamepadEditorScreenState
 
   Future<void> _confirmDeletePreset() async {
     if (_preset.isBuiltIn) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGlassConfirmDialog(
       context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: const Color(0xFF141821),
-          title: const Text(
-            'Delete preset',
-            style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-          ),
-          content: Text(
-            'Delete "${_preset.name}"? This cannot be undone.',
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.78), fontSize: 13),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626),
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
+      title: 'Delete preset',
+      message: 'Delete "${_preset.name}"? This cannot be undone.',
+      icon: Icons.delete_outline_rounded,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      danger: true,
     );
     if (confirmed == true) {
       await _ctrl.deletePreset(_preset.id);
@@ -237,7 +235,7 @@ class _VirtualGamepadEditorScreenState
     var tabIndex = cfg.binding.isXInput ? 0 : 1;
     final labelCtrl = TextEditingController(text: cfg.customLabel ?? '');
 
-    final result = await showDialog<({VirtualControlBinding binding, String? customLabel})>(
+    final result = await showGlassDialog<({VirtualControlBinding binding, String? customLabel})>(
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
@@ -246,132 +244,124 @@ class _VirtualGamepadEditorScreenState
                 ? VirtualControlBinding.xinputOptions
                 : VirtualControlBinding.pcKeyMouseOptions;
 
-            return AlertDialog(
-              backgroundColor: const Color(0xFF121620),
-              contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              title: Row(
+            return GlassDialogShell(
+              maxWidth: 520,
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Remap ${cfg.id.displayName}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Remap ${cfg.id.displayName}',
+                          style: const TextStyle(
+                            color: GlassDialogTokens.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      SegmentedButton<int>(
+                        segments: const [
+                          ButtonSegment<int>(value: 0, label: Text('XInput')),
+                          ButtonSegment<int>(value: 1, label: Text('PC Key / Mouse')),
+                        ],
+                        selected: <int>{tabIndex},
+                        onSelectionChanged: (s) {
+                          setDialogState(() => tabIndex = s.first);
+                        },
+                        style: ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                          textStyle: WidgetStateProperty.all(
+                            const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 170,
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: options.map((opt) {
+                          final isSelected = selectedBinding.type == opt.type &&
+                              selectedBinding.code == opt.code;
+                          return ChoiceChip(
+                            label: Text(
+                              opt.label,
+                              style: TextStyle(
+                                color: isSelected
+                                    ? const Color(0xFF1C1B1A)
+                                    : GlassDialogTokens.textPrimary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            selected: isSelected,
+                            selectedColor: widget.accent,
+                            backgroundColor: GlassDialogTokens.cardFill,
+                            side: BorderSide(
+                              color: isSelected
+                                  ? widget.accent
+                                  : GlassDialogTokens.hairline,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              setDialogState(() => selectedBinding = opt);
+                            },
+                          );
+                        }).toList(),
                       ),
                     ),
                   ),
-                  SegmentedButton<int>(
-                    segments: const [
-                      ButtonSegment<int>(value: 0, label: Text('XInput')),
-                      ButtonSegment<int>(value: 1, label: Text('PC Key / Mouse')),
-                    ],
-                    selected: <int>{tabIndex},
-                    onSelectionChanged: (s) {
-                      setDialogState(() => tabIndex = s.first);
-                    },
-                    style: ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: WidgetStateProperty.all(
-                        const TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 42,
+                    child: TextField(
+                      controller: labelCtrl,
+                      style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 13),
+                      decoration: const InputDecoration(
+                        labelText: 'Custom label (optional)',
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _primaryBtnBg,
+                          foregroundColor: _primaryBtnFg,
+                        ),
+                        onPressed: () {
+                          final raw = labelCtrl.text.trim();
+                          Navigator.of(ctx).pop((
+                            binding: selectedBinding,
+                            customLabel: raw.isEmpty ? null : raw,
+                          ));
+                        },
+                        child: const Text('Apply'),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              content: SizedBox(
-                width: 480,
-                height: 220,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: options.map((opt) {
-                            final isSelected = selectedBinding.type == opt.type &&
-                                selectedBinding.code == opt.code;
-                            return ChoiceChip(
-                              label: Text(
-                                opt.label,
-                                style: TextStyle(
-                                  color: isSelected
-                                      ? Colors.white
-                                      : Colors.white.withValues(alpha: 0.82),
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              selected: isSelected,
-                              selectedColor: widget.accent.withValues(alpha: 0.55),
-                              backgroundColor: const Color(0xFF1B202C),
-                              side: BorderSide(
-                                color: isSelected
-                                    ? widget.accent
-                                    : Colors.white.withValues(alpha: 0.14),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (_) {
-                                setDialogState(() => selectedBinding = opt);
-                              },
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 40,
-                      child: TextField(
-                        controller: labelCtrl,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                        decoration: InputDecoration(
-                          labelText: 'Custom label (optional)',
-                          labelStyle: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.65),
-                            fontSize: 12,
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderSide: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.18),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderSide: BorderSide(color: widget.accent),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _primaryBtnBg,
-                    foregroundColor: _primaryBtnFg,
-                  ),
-                  onPressed: () {
-                    final raw = labelCtrl.text.trim();
-                    Navigator.of(ctx).pop((
-                      binding: selectedBinding,
-                      customLabel: raw.isEmpty ? null : raw,
-                    ));
-                  },
-                  child: const Text('Apply'),
-                ),
-              ],
             );
           },
         );
@@ -459,36 +449,54 @@ class _VirtualGamepadEditorScreenState
           ),
           const SizedBox(width: 6),
 
-          // Preset selector dropdown
-          Container(
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF161B26),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                key: const ValueKey('vpad_editor_preset_dropdown'),
-                value: preset.id,
-                dropdownColor: const Color(0xFF161B26),
-                iconEnabledColor: Colors.white70,
-                isDense: true,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                ),
-                items: _ctrl.presets.map((p) {
-                  return DropdownMenuItem<String>(
-                    value: p.id,
-                    child: Text(p.name),
-                  );
-                }).toList(),
-                onChanged: (id) {
-                  if (id != null) unawaited(_ctrl.selectPreset(id));
-                },
+          // Preset selector (unified Double-Bezel options sheet)
+          GestureDetector(
+            key: const ValueKey('vpad_editor_preset_dropdown'),
+            onTap: () async {
+              final picked = await showGlassOptionsSheet<String>(
+                context: context,
+                title: 'Pilih Preset Virtual Pad',
+                options: _ctrl.presets
+                    .map(
+                      (p) => GlassOptionItem<String>(
+                        value: p.id,
+                        label: p.name,
+                        icon: Icons.sports_esports_rounded,
+                        selected: p.id == preset.id,
+                      ),
+                    )
+                    .toList(),
+              );
+              if (picked != null) {
+                unawaited(_ctrl.selectPreset(picked));
+              }
+            },
+            child: Container(
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: GlassDialogTokens.surfaceBase,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: GlassDialogTokens.hairline),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    preset.name,
+                    style: const TextStyle(
+                      color: GlassDialogTokens.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: GlassDialogTokens.textMuted,
+                  ),
+                ],
               ),
             ),
           ),
@@ -896,7 +904,6 @@ class _VirtualGamepadEditorScreenState
                           child: Switch(
                             key: const ValueKey('vpad_editor_visible_switch'),
                             value: cfg.visible,
-                            activeThumbColor: widget.accent,
                             onChanged: (v) =>
                                 _ctrl.updateControl(cfg.copyWith(visible: v)),
                           ),
@@ -1082,7 +1089,6 @@ class _VirtualGamepadEditorScreenState
               scale: 0.76,
               child: Switch(
                 value: value,
-                activeThumbColor: widget.accent,
                 onChanged: onChanged,
               ),
             ),

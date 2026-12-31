@@ -49,7 +49,7 @@ class WhatsAppSwipeAction {
     required this.icon,
     required this.label,
     required this.backgroundColor,
-    this.foregroundColor = const Color(0xFFF8FAFC),
+    this.foregroundColor = const Color(0xFFEDE6DA),
     required this.onTap,
   });
 }

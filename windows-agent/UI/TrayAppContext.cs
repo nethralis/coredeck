@@ -45,7 +45,7 @@ public sealed class TrayAppContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
 
-        var headerItem = new ToolStripMenuItem($"CoreDeck Agent v{LocalApiHost.AgentVersion}")
+        var headerItem = new ToolStripMenuItem($"Qove Agent v{LocalApiHost.AgentVersion} · by Qeifry")
         {
             Enabled = false
         };
@@ -54,8 +54,8 @@ public sealed class TrayAppContext : ApplicationContext
 
         var pairItem = new ToolStripMenuItem("Pair New Device (QR)...", null, (_, _) => ShowPairingForm());
         var usbItem = new ToolStripMenuItem("Setup USB Bridge (adb reverse)", null, async (_, _) => await RunUsbBridgeAsync());
-        var filesFolderItem = new ToolStripMenuItem("Open CoreDeck Files Folder", null, (_, _) => OpenClipDropFolder());
-        var sendToItem = new ToolStripMenuItem("Enable 'Send to CoreDeck' Right-Click Menu")
+        var filesFolderItem = new ToolStripMenuItem("Open Qove Files Folder", null, (_, _) => OpenClipDropFolder());
+        var sendToItem = new ToolStripMenuItem("Enable 'Send to Qove' Right-Click Menu")
         {
             Checked = WindowsContextMenuService.IsRegistered(),
             CheckOnClick = true
@@ -64,13 +64,13 @@ public sealed class TrayAppContext : ApplicationContext
         {
             var (ok, msg) = WindowsContextMenuService.SetRegistered(sendToItem.Checked);
             if (!ok) sendToItem.Checked = WindowsContextMenuService.IsRegistered();
-            _trayIcon?.ShowBalloonTip(2500, "CoreDeck Explorer Menu", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            _trayIcon?.ShowBalloonTip(2500, "Qove Explorer Menu", msg, ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
         };
         var obsUrlItem = new ToolStripMenuItem("Copy OBS Phone Webcam URL", null, (_, _) => CopyObsWebcamUrl());
         var browserTokenItem = new ToolStripMenuItem("Copy Browser Extension Token", null, (_, _) => CopyBrowserExtensionToken());
         var statusItem = new ToolStripMenuItem("Status & Active IP...", null, (_, _) => ShowStatusDialog());
         var updateItem = new ToolStripMenuItem("Check for Updates...", null, async (_, _) => await CheckForUpdatesAsync());
-        var exitItem = new ToolStripMenuItem("Exit CoreDeck", null, (_, _) => ExitThread());
+        var exitItem = new ToolStripMenuItem("Exit Qove", null, (_, _) => ExitThread());
 
         menu.Items.Add(pairItem);
         menu.Items.Add(usbItem);
@@ -86,7 +86,7 @@ public sealed class TrayAppContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = CreateCoreDeckIcon(),
-            Text = $"CoreDeck v{LocalApiHost.AgentVersion} (Port {_port})",
+            Text = $"Qove v{LocalApiHost.AgentVersion} (Port {_port})",
             ContextMenuStrip = menu,
             Visible = true
         };
@@ -111,7 +111,7 @@ public sealed class TrayAppContext : ApplicationContext
         var result = await UsbAdbBridge.SetupReverseAsync(_port);
         _trayIcon.ShowBalloonTip(
             3000,
-            "CoreDeck USB Bridge",
+            "Qove USB Bridge",
             result.Message,
             result.Success ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
@@ -144,7 +144,7 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon.ShowBalloonTip(
                 2500,
                 "Browser Extension Token Disalin",
-                "Paste token ke popup CoreDeck Browser Extension di Helium/Chrome.",
+                "Paste token ke popup Qove Browser Bridge di Helium/Chrome.",
                 ToolTipIcon.Info);
         }
         catch { }
@@ -157,7 +157,7 @@ public sealed class TrayAppContext : ApplicationContext
         {
             _trayIcon.ShowBalloonTip(
                 2500,
-                "CoreDeck Phone Webcam",
+                "Qove Phone Webcam",
                 "Mulai stream Phone Webcam dari HP dulu untuk mendapatkan URL OBS.",
                 ToolTipIcon.Info);
             return;
@@ -186,7 +186,7 @@ public sealed class TrayAppContext : ApplicationContext
         {
             _trayIcon.ShowBalloonTip(
                 2000,
-                "CoreDeck Updater",
+                "Qove Updater",
                 $"Memeriksa update terbaru (saat ini v{LocalApiHost.AgentVersion})...",
                 ToolTipIcon.Info);
 
@@ -195,7 +195,7 @@ public sealed class TrayAppContext : ApplicationContext
             {
                 MessageBox.Show(
                     "Belum ditemukan paket Windows Agent di GitHub Release terbaru.",
-                    "CoreDeck Updater",
+                    "Qove Updater",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
                 return;
@@ -204,8 +204,8 @@ public sealed class TrayAppContext : ApplicationContext
             if (!release.IsNewerThanCurrent)
             {
                 MessageBox.Show(
-                    $"CoreDeck Agent v{LocalApiHost.AgentVersion} sudah versi terbaru.\n(Release terbaru di GitHub: {release.TagName})",
-                    "CoreDeck Updater",
+                    $"Qove Agent v{LocalApiHost.AgentVersion} sudah versi terbaru.\n(Release terbaru di GitHub: {release.TagName})",
+                    "Qove Updater",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
                 return;
@@ -220,7 +220,7 @@ public sealed class TrayAppContext : ApplicationContext
                 $"Versi saat ini: v{LocalApiHost.AgentVersion}\n" +
                 $"{shaLabel}\n\n" +
                 $"Download, timpa file Agent, dan restart otomatis sekarang?",
-                "Update CoreDeck Agent",
+                "Update Qove Agent",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
 
@@ -228,7 +228,7 @@ public sealed class TrayAppContext : ApplicationContext
 
             _trayIcon.ShowBalloonTip(
                 3000,
-                "CoreDeck Updater",
+                "Qove Updater",
                 $"Mengunduh {release.AssetName} ({release.TagName})...",
                 ToolTipIcon.Info);
 
@@ -245,7 +245,7 @@ public sealed class TrayAppContext : ApplicationContext
 
             _trayIcon.ShowBalloonTip(
                 2500,
-                "CoreDeck Updater",
+                "Qove Updater",
                 result.Message,
                 ToolTipIcon.Info);
 
@@ -256,7 +256,7 @@ public sealed class TrayAppContext : ApplicationContext
         {
             MessageBox.Show(
                 $"Gagal memeriksa update dari GitHub:\n{ex.Message}",
-                "CoreDeck Updater",
+                "Qove Updater",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
         }
@@ -274,13 +274,14 @@ public sealed class TrayAppContext : ApplicationContext
         var wsCount = _apiHost.ConnectedWebSocketCount;
 
         MessageBox.Show(
+            $"Qove Agent · by Qeifry\n" +
             $"Version: v{LocalApiHost.AgentVersion}\n" +
             $"Host: {Environment.MachineName}\n" +
             $"Port: {_port}\n" +
             $"Paired Devices (DPAPI): {pairedCount}\n" +
             $"Active WebSocket: {wsCount}\n\n" +
             $"Active LAN IPv4:\n  • {ipText}",
-            "CoreDeck Status",
+            "Qove Status",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
     }
@@ -313,8 +314,8 @@ public sealed class TrayAppContext : ApplicationContext
         using var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Transparent);
-        using var bgBrush = new SolidBrush(Color.FromArgb(20, 22, 27));
-        using var borderPen = new Pen(Color.FromArgb(16, 185, 129), 2.5f);
+        using var bgBrush = new SolidBrush(Color.FromArgb(28, 27, 26));
+        using var borderPen = new Pen(Color.FromArgb(217, 167, 115), 2.5f);
         g.FillEllipse(bgBrush, 2, 2, 28, 28);
         g.DrawEllipse(borderPen, 2, 2, 28, 28);
         return Icon.FromHandle(bmp.GetHicon());

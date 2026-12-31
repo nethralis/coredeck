@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/connection_manager.dart';
 import '../../core/guard_service.dart';
 import '../../core/native_media_bridge.dart';
+import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 import '../image_preview_screen.dart';
 import '../media/pc_camera_screen.dart';
@@ -218,7 +219,7 @@ class _GuardScreenState extends State<GuardScreen> {
       final dir = await getTemporaryDirectory();
       final file = File('${dir.path}/coredeck_guard_${DateTime.now().millisecondsSinceEpoch}.jpg');
       await file.writeAsBytes(bytes, flush: true);
-      await Share.shareXFiles([XFile(file.path)], text: 'CoreDeck Guard Webcam');
+      await Share.shareXFiles([XFile(file.path)], text: 'Qove Guard Webcam');
     } catch (e) {
       _snack('Gagal share foto: $e');
     }
@@ -251,20 +252,14 @@ class _GuardScreenState extends State<GuardScreen> {
       edgeOffset: topPad,
       onRefresh: _refreshStatus,
       child: ListView(
-        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
+        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 136),
         children: [
           // 1. Hero Guard Mode Card
-          Card(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(
-                color: _config.enabled ? accent : theme.dividerColor,
-                width: _config.enabled ? 1.5 : 1,
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
+          GlassSurface(
+            borderRadius: BorderRadius.circular(18),
+            highlightColor: _config.enabled ? accent : null,
+            padding: const EdgeInsets.all(14),
+            child: Row(
                 children: [
                   Container(
                     width: 44,
@@ -310,7 +305,6 @@ class _GuardScreenState extends State<GuardScreen> {
                   ),
                 ],
               ),
-            ),
           ),
 
           const SizedBox(height: 12),
@@ -342,7 +336,7 @@ class _GuardScreenState extends State<GuardScreen> {
                   child: IgnorePointer(
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(
-                        backgroundColor: _alarmRinging ? const Color(0xFFDC2626) : null,
+                        backgroundColor: _alarmRinging ? const Color(0xFFD16969) : null,
                         foregroundColor: _alarmRinging ? Colors.white : null,
                       ),
                       onPressed: online ? () {} : null,
@@ -367,7 +361,9 @@ class _GuardScreenState extends State<GuardScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Card(
+          GlassSurface(
+            borderRadius: BorderRadius.circular(18),
+            padding: EdgeInsets.zero,
             child: Column(
               children: [
                 SwitchListTile(
@@ -417,13 +413,13 @@ class _GuardScreenState extends State<GuardScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          GlassSurface(
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                     children: [
                       Expanded(
                         child: FilledButton.tonalIcon(
@@ -517,7 +513,6 @@ class _GuardScreenState extends State<GuardScreen> {
                   ],
                 ],
               ),
-            ),
           ),
 
           const SizedBox(height: 16),
@@ -543,21 +538,22 @@ class _GuardScreenState extends State<GuardScreen> {
             ],
           ),
           if (_alerts.isEmpty)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  'Belum ada alert keamanan.',
-                  style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
-                ),
+            GlassSurface(
+              borderRadius: BorderRadius.circular(18),
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'Belum ada alert keamanan.',
+                style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
               ),
             )
           else
             for (final a in _alerts) ...[
-              Card(
+              GlassSurface(
+                borderRadius: BorderRadius.circular(18),
+                padding: EdgeInsets.zero,
                 child: ListTile(
                   dense: true,
-                  leading: Icon(_eventIcon(a.eventType), color: const Color(0xFFF59E0B), size: 20),
+                  leading: Icon(_eventIcon(a.eventType), color: const Color(0xFFD9A773), size: 20),
                   title: Text(a.title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                   subtitle: Text(
                     a.detail,

@@ -6,6 +6,7 @@ import '../../core/connection_manager.dart';
 import '../../core/deck_service.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/phone_mic_controller.dart';
+import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 import '../deck/discord_sheet.dart';
 import '../whatsapp/whatsapp_screen.dart';
@@ -242,20 +243,14 @@ class _AppsScreenState extends State<AppsScreen> {
             builder: (ctx, _) {
               final mic = widget.phoneMicController;
               final active = mic.isActive;
-              return Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(
-                    color: active ? accent : theme.dividerColor,
-                    width: active ? 1.5 : 1,
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+              return GlassSurface(
+                borderRadius: BorderRadius.circular(18),
+                highlightColor: active ? accent : null,
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                         children: [
                           Container(
                             width: 38,
@@ -372,7 +367,7 @@ class _AppsScreenState extends State<AppsScreen> {
                             color: const Color.fromRGBO(18, 22, 32, 0.55),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color: const Color(0xFFF59E0B).withValues(alpha: 0.32),
+                              color: const Color(0xFFD9A773).withValues(alpha: 0.32),
                             ),
                           ),
                           child: Row(
@@ -383,7 +378,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                 child: Icon(
                                   Icons.info_outline_rounded,
                                   size: 14,
-                                  color: Color(0xFFF59E0B),
+                                  color: Color(0xFFD9A773),
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -403,7 +398,6 @@ class _AppsScreenState extends State<AppsScreen> {
                       ],
                     ],
                   ),
-                ),
               );
             },
           ),
@@ -444,10 +438,10 @@ class _AppIntegrationTile extends StatelessWidget {
         onTap: onTap,
         pressedScale: 0.97,
         haptic: TactileHaptic.selection,
-        child: Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            child: Row(
+        child: GlassSurface(
+          borderRadius: BorderRadius.circular(18),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          child: Row(
               children: [
                 Container(
                   width: 36,
@@ -470,20 +464,13 @@ class _AppIntegrationTile extends StatelessWidget {
                             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                           ),
                           if (liveBadge != null) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.13),
-                                borderRadius: BorderRadius.circular(99),
-                              ),
-                              child: Text(
-                                liveBadge!,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: accent,
-                                ),
+                            const SizedBox(width: 7),
+                            Text(
+                              '· ${liveBadge!}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
                               ),
                             ),
                           ],
@@ -503,7 +490,6 @@ class _AppIntegrationTile extends StatelessWidget {
                 Icon(Icons.chevron_right_rounded, size: 20, color: muted),
               ],
             ),
-          ),
         ),
       ),
     );

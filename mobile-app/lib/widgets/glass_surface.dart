@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -6,10 +7,10 @@ import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
 import '../theme/coredeck_theme.dart';
 
-/// Deep obsidian / soft-luminous ambient depth backdrop rendered behind transparent
-/// Scaffolds when Glass UI style is active.
-/// Wrapped in [RepaintBoundary] so the static studio light pools rasterize once and
-/// cost 0% idle/scroll CPU/GPU while giving glass cards and frosted chrome rich depth.
+/// Ambient backdrop rendered behind Scaffolds.
+/// - In Matte mode (default): solid Warm Charcoal Matte with an ultra-subtle overhead
+///   physical studio light falloff (zero neon, 0% scroll cost).
+/// - In Glass mode: deep studio radial light pools wrapped in [RepaintBoundary].
 class CoreDeckAmbientBackdrop extends StatelessWidget {
   final AppThemePreset preset;
 
@@ -21,11 +22,16 @@ class CoreDeckAmbientBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final meta = CoreDeckTheme.metaFor(preset);
+    final isMatte = UiStyleController.instance.isMatte;
     return RepaintBoundary(
       child: CustomPaint(
         isComplex: true,
         willChange: false,
-        painter: _AmbientDepthPainter(preset: preset, meta: meta),
+        painter: _AmbientDepthPainter(
+          preset: preset,
+          meta: meta,
+          isMatte: isMatte,
+        ),
         child: const SizedBox.expand(),
       ),
     );
@@ -35,16 +41,42 @@ class CoreDeckAmbientBackdrop extends StatelessWidget {
 class _AmbientDepthPainter extends CustomPainter {
   final AppThemePreset preset;
   final AppThemeMeta meta;
+  final bool isMatte;
 
   const _AmbientDepthPainter({
     required this.preset,
     required this.meta,
+    required this.isMatte,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final isDark = meta.isDark;
+
+    if (isMatte) {
+      canvas.drawRect(rect, Paint()..color = meta.bg);
+      if (isDark) {
+        final topCenter = Offset(size.width * 0.5, -size.height * 0.08);
+        final topRadius = math.max(size.width, size.height) * 0.72;
+        canvas.drawCircle(
+          topCenter,
+          topRadius,
+          Paint()
+            ..shader = RadialGradient(
+              colors: [
+                meta.primary.withValues(alpha: 0.045),
+                const Color(0xFFFFF7EB).withValues(alpha: 0.015),
+                Colors.transparent,
+              ],
+              stops: const [0.0, 0.55, 1.0],
+            ).createShader(
+              Rect.fromCircle(center: topCenter, radius: topRadius),
+            ),
+        );
+      }
+      return;
+    }
 
     final Color baseTop;
     final Color baseBottom;
@@ -56,12 +88,21 @@ class _AmbientDepthPainter extends CustomPainter {
     final double poolBottomLeftAlpha;
 
     switch (preset) {
+      case AppThemePreset.charcoal:
+        baseTop = const Color(0xFF1A1918);
+        baseBottom = const Color(0xFF121110);
+        poolTopLeft = meta.primary;
+        poolTopLeftAlpha = 0.16;
+        poolMidRight = const Color(0xFF8F887E);
+        poolMidRightAlpha = 0.10;
+        poolBottomLeft = const Color(0xFF5A544B);
+        poolBottomLeftAlpha = 0.08;
       case AppThemePreset.dark:
         baseTop = const Color(0xFF06090E);
         baseBottom = const Color(0xFF04060A);
         poolTopLeft = meta.primary;
         poolTopLeftAlpha = 0.22;
-        poolMidRight = const Color(0xFF38BDF8);
+        poolMidRight = const Color(0xFF7FA1C3);
         poolMidRightAlpha = 0.12;
         poolBottomLeft = const Color(0xFF64748B);
         poolBottomLeftAlpha = 0.10;
@@ -93,14 +134,14 @@ class _AmbientDepthPainter extends CustomPainter {
         poolBottomLeft = const Color(0xFFA1A1AA);
         poolBottomLeftAlpha = 0.06;
       case AppThemePreset.light:
-        baseTop = const Color(0xFFEDF2F8);
-        baseBottom = const Color(0xFFE4EBF5);
+        baseTop = const Color(0xFFF5F4F0);
+        baseBottom = const Color(0xFFEBE8E0);
         poolTopLeft = meta.primary;
-        poolTopLeftAlpha = 0.14;
-        poolMidRight = const Color(0xFF818CF8);
-        poolMidRightAlpha = 0.10;
-        poolBottomLeft = const Color(0xFF38BDF8);
-        poolBottomLeftAlpha = 0.09;
+        poolTopLeftAlpha = 0.12;
+        poolMidRight = const Color(0xFFD9A773);
+        poolMidRightAlpha = 0.08;
+        poolBottomLeft = const Color(0xFF8F887E);
+        poolBottomLeftAlpha = 0.06;
     }
 
     canvas.drawRect(
@@ -185,14 +226,13 @@ class _AmbientDepthPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AmbientDepthPainter oldDelegate) {
-    return oldDelegate.preset != preset;
+    return oldDelegate.preset != preset || oldDelegate.isMatte != isMatte;
   }
 }
 
-/// Static frosted AppBar backdrop wrapped in [RepaintBoundary] for locked 120 FPS scrolling.
-/// When [feathered] is true (default for main Deck header), renders a seamless vertical
-/// [ShaderMask] (`BlendMode.dstIn`) blur curtain (zero hard bottom cut line / zero box)
-/// mirroring the bottom floating pill navigation bar.
+/// Feathered AppBar backdrop wrapped in [RepaintBoundary] for locked 120 FPS scrolling.
+/// - In Matte mode (no wallpaper): zero-boxy feathered Warm Charcoal gradient curtain.
+/// - In Glass / Wallpaper mode: feathered vertical [ShaderMask] (`BlendMode.dstIn`) blur curtain.
 class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   final double blurSigma;
   final bool feathered;
@@ -209,9 +249,42 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final isGlass = UiStyleController.instance.isGlass;
     final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
+    final useBlur = isGlass || hasWallpaper;
+    final curtainTint = theme.scaffoldBackgroundColor;
 
     if (feathered) {
+      if (!useBlur) {
+        return IgnorePointer(
+          child: RepaintBoundary(
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              minHeight: curtainHeight,
+              maxHeight: curtainHeight,
+              child: SizedBox(
+                height: curtainHeight,
+                width: double.infinity,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        curtainTint,
+                        curtainTint.withValues(alpha: 0.98),
+                        curtainTint.withValues(alpha: 0.0),
+                      ],
+                      stops: const [0.0, 0.72, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
       return IgnorePointer(
         child: RepaintBoundary(
           child: OverflowBox(
@@ -243,27 +316,33 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: isDark
-                              ? [
-                                  const Color(0xFF080B12).withValues(
-                                    alpha: hasWallpaper ? 0.90 : 0.94,
-                                  ),
-                                  const Color(0xFF080B12).withValues(
-                                    alpha: hasWallpaper ? 0.66 : 0.74,
-                                  ),
-                                  const Color(0xFF080B12).withValues(alpha: 0.0),
-                                ]
-                              : [
-                                  Colors.white.withValues(alpha: hasWallpaper ? 0.90 : 0.95),
-                                  Colors.white.withValues(alpha: hasWallpaper ? 0.66 : 0.74),
-                                  Colors.white.withValues(alpha: 0.0),
-                                ],
+                          colors: [
+                            curtainTint.withValues(alpha: hasWallpaper ? 0.90 : 0.95),
+                            curtainTint.withValues(alpha: hasWallpaper ? 0.66 : 0.76),
+                            curtainTint.withValues(alpha: 0.0),
+                          ],
                           stops: const [0.0, 0.56, 1.0],
                         ),
                       ),
                     ),
                   ),
                 ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (!useBlur) {
+      return RepaintBoundary(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: curtainTint,
+            border: Border(
+              bottom: BorderSide(
+                color: theme.dividerColor.withValues(alpha: 0.45),
+                width: 0.75,
               ),
             ),
           ),
@@ -280,20 +359,15 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: isDark
-                    ? [
-                        const Color(0xFF070B12).withValues(alpha: hasWallpaper ? 0.52 : 0.72),
-                        const Color(0xFF0A0F18).withValues(alpha: hasWallpaper ? 0.34 : 0.54),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: hasWallpaper ? 0.68 : 0.82),
-                        Colors.white.withValues(alpha: hasWallpaper ? 0.50 : 0.66),
-                      ],
+                colors: [
+                  curtainTint.withValues(alpha: hasWallpaper ? 0.60 : 0.78),
+                  curtainTint.withValues(alpha: hasWallpaper ? 0.42 : 0.60),
+                ],
               ),
               border: Border(
                 bottom: BorderSide(
                   color: isDark
-                      ? Colors.white.withValues(alpha: hasWallpaper ? 0.12 : 0.09)
+                      ? const Color(0xFFEDE6DA).withValues(alpha: 0.10)
                       : Colors.white.withValues(alpha: 0.82),
                   width: 0.8,
                 ),
@@ -306,18 +380,13 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   }
 }
 
-/// Frosted Dark Glass / Classic surface container optimized for locked 120 FPS.
+/// Machined Double-Bezel Matte / Glass / Classic surface container optimized for locked 120 FPS.
 ///
-/// Performance contract:
-/// - [enableBlur] defaults to `false` so scrolling list/grid items NEVER run
-///   per-item [BackdropFilter] passes. Instead, scrolling glass cards render a
-///   multi-stop translucent smoked glass tint + crisp 1px directional specular top/edge
-///   highlight + soft elevation shadow so custom HD wallpapers & ambient depth glow
-///   through smoothly at 120 FPS.
-/// - Set [enableBlur] to `true` ONLY on static chrome (floating navbar, AppBar,
-///   modal sheets, popovers), which automatically wraps the blur in [RepaintBoundary].
-/// - In Classic mode: flat matte solid surface, crisp hairline border, zero sheen,
-///   zero shadow, zero blur — unmistakable architectural contrast vs Glass mode.
+/// - **Matte (Default):** Physical Double-Bezel! Recessed outer shell (`#151413`) + raised inner
+///   matte plate (`#2C2A28 → #262523 → #22211F`) with bright top catch-light, directional rim,
+///   and soft ambient shadow below — zero blur cost, locked 120 FPS.
+/// - **Glass (Optional):** Multi-stop translucent smoked glass + directional specular rim.
+/// - **Classic (Optional):** Flat single-border matte card.
 class GlassSurface extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry? padding;
@@ -330,13 +399,14 @@ class GlassSurface extends StatelessWidget {
   final Color? highlightColor;
   final bool showShadow;
   final double borderWidth;
+  final bool elevated;
 
   const GlassSurface({
     super.key,
     required this.child,
     this.padding,
     this.margin,
-    this.borderRadius = const BorderRadius.all(Radius.circular(18)),
+    this.borderRadius = const BorderRadius.all(Radius.circular(20)),
     this.enableBlur = false,
     this.blurSigma = 16.0,
     this.borderColor,
@@ -344,17 +414,116 @@ class GlassSurface extends StatelessWidget {
     this.highlightColor,
     this.showShadow = true,
     this.borderWidth = 1.0,
+    this.elevated = false,
   });
+
+  BorderRadius _deflateRadius(BorderRadius outer, double delta) {
+    Radius shrink(Radius r) => Radius.elliptical(
+          math.max(4.0, r.x - delta),
+          math.max(4.0, r.y - delta),
+        );
+    return BorderRadius.only(
+      topLeft: shrink(outer.topLeft),
+      topRight: shrink(outer.topRight),
+      bottomLeft: shrink(outer.bottomLeft),
+      bottomRight: shrink(outer.bottomRight),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
+    final uiStyle = UiStyleController.instance.style;
     final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
 
-    if (!isGlass) {
-      final classicRadius = borderRadius == const BorderRadius.all(Radius.circular(18))
+    if (uiStyle == AppUiStyle.matte) {
+      final bezelInset = borderRadius.topLeft.x >= 22 ? 2.5 : 2.0;
+      final innerRadius = _deflateRadius(borderRadius, bezelInset);
+      final wellColor = CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
+      final baseSurface = tintColor ??
+          (elevated ? theme.colorScheme.surfaceContainerHigh : theme.colorScheme.surface);
+      final effectiveMid = hasWallpaper && tintColor == null
+          ? baseSurface.withValues(alpha: isDark ? 0.92 : 0.94)
+          : baseSurface;
+      final plateTop = isDark
+          ? Color.lerp(effectiveMid, const Color(0xFFFFF7EB), 0.032)!
+          : Colors.white;
+      final plateBot = isDark
+          ? Color.lerp(effectiveMid, Colors.black, 0.06)!
+          : Color.lerp(effectiveMid, const Color(0xFFE5E1D8), 0.25)!;
+
+      final outerBorderColor = highlightColor != null
+          ? highlightColor!.withValues(alpha: isDark ? 0.36 : 0.32)
+          : (borderColor != null
+              ? borderColor!.withValues(alpha: 0.42)
+              : (isDark
+                  ? const Color(0xFFEDE6DA).withValues(alpha: 0.06)
+                  : Colors.black.withValues(alpha: 0.06)));
+
+      final innerTopRim = highlightColor != null
+          ? highlightColor!.withValues(alpha: isDark ? 0.55 : 0.48)
+          : (borderColor ??
+              (isDark
+                  ? const Color(0xFFFFF7EB).withValues(alpha: 0.11)
+                  : Colors.white));
+      final innerBotRim = highlightColor != null
+          ? highlightColor!.withValues(alpha: 0.16)
+          : (isDark
+              ? const Color(0xFFEDE6DA).withValues(alpha: 0.035)
+              : Colors.black.withValues(alpha: 0.08));
+      final catchLight = highlightColor != null
+          ? highlightColor!.withValues(alpha: isDark ? 0.30 : 0.26)
+          : (isDark
+              ? const Color(0xFFFFF7EB).withValues(alpha: 0.14)
+              : Colors.white.withValues(alpha: 0.88));
+
+      return Container(
+        margin: margin,
+        padding: EdgeInsets.all(bezelInset),
+        decoration: BoxDecoration(
+          color: hasWallpaper ? wellColor.withValues(alpha: 0.88) : wellColor,
+          borderRadius: borderRadius,
+          border: Border.all(color: outerBorderColor, width: 0.85),
+          boxShadow: showShadow
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.16 : 0.05),
+                    blurRadius: 6,
+                    spreadRadius: -1,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: CustomPaint(
+          foregroundPainter: _GlassSpecularBorderPainter(
+            borderRadius: innerRadius,
+            topColor: innerTopRim,
+            bottomColor: innerBotRim,
+            catchLightColor: catchLight,
+            strokeWidth: highlightColor != null ? 1.15 : borderWidth,
+            isDark: isDark,
+          ),
+          child: Container(
+            padding: padding,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [plateTop, effectiveMid, plateBot],
+                stops: const [0.0, 0.46, 1.0],
+              ),
+              borderRadius: innerRadius,
+            ),
+            child: child,
+          ),
+        ),
+      );
+    }
+
+    if (uiStyle == AppUiStyle.classic) {
+      final classicRadius = borderRadius == const BorderRadius.all(Radius.circular(20))
           ? const BorderRadius.all(Radius.circular(14))
           : borderRadius;
       return Container(
@@ -377,6 +546,7 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
+    // Optional Glass Mode
     final Color baseTop;
     final Color baseMid;
     final Color baseBottom;
@@ -388,8 +558,8 @@ class GlassSurface extends StatelessWidget {
     } else if (isDark) {
       final glassCore = Color.lerp(
         theme.colorScheme.surface,
-        const Color(0xFF141E2D),
-        0.30,
+        const Color(0xFF1A1816),
+        0.28,
       )!;
       final topAlpha = enableBlur
           ? (hasWallpaper ? 0.44 : 0.56)
@@ -400,10 +570,10 @@ class GlassSurface extends StatelessWidget {
       final botAlpha = enableBlur
           ? (hasWallpaper ? 0.44 : 0.54)
           : (hasWallpaper ? 0.52 : 0.70);
-      baseTop = Color.lerp(glassCore, Colors.white, 0.09)!.withValues(alpha: topAlpha);
+      baseTop = Color.lerp(glassCore, const Color(0xFFFFF7EB), 0.08)!.withValues(alpha: topAlpha);
       baseMid = glassCore.withValues(alpha: midAlpha);
       baseBottom =
-          Color.lerp(glassCore, const Color(0xFF06090F), 0.30)!.withValues(alpha: botAlpha);
+          Color.lerp(glassCore, const Color(0xFF0E0D0C), 0.30)!.withValues(alpha: botAlpha);
     } else {
       final topAlpha = enableBlur
           ? (hasWallpaper ? 0.64 : 0.76)
@@ -416,14 +586,14 @@ class GlassSurface extends StatelessWidget {
           : (hasWallpaper ? 0.58 : 0.74);
       baseTop = Colors.white.withValues(alpha: topAlpha);
       baseMid = Colors.white.withValues(alpha: midAlpha);
-      baseBottom = const Color(0xFFF3F6FB).withValues(alpha: botAlpha);
+      baseBottom = const Color(0xFFF5F3EE).withValues(alpha: botAlpha);
     }
 
     final topSpecular = highlightColor != null
         ? highlightColor!.withValues(alpha: isDark ? 0.72 : 0.62)
         : (borderColor ??
             (isDark
-                ? Colors.white.withValues(alpha: hasWallpaper ? 0.30 : 0.25)
+                ? const Color(0xFFFFF7EB).withValues(alpha: hasWallpaper ? 0.28 : 0.22)
                 : Colors.white.withValues(alpha: 0.95)));
 
     final bottomRim = highlightColor != null
@@ -431,7 +601,7 @@ class GlassSurface extends StatelessWidget {
         : (borderColor != null
             ? borderColor!.withValues(alpha: 0.42)
             : (isDark
-                ? Colors.white.withValues(alpha: hasWallpaper ? 0.10 : 0.06)
+                ? const Color(0xFFFFF7EB).withValues(alpha: hasWallpaper ? 0.10 : 0.06)
                 : theme.dividerColor.withValues(alpha: 0.70)));
 
     Widget glassBody = CustomPaint(
@@ -439,6 +609,7 @@ class GlassSurface extends StatelessWidget {
         borderRadius: borderRadius,
         topColor: topSpecular,
         bottomColor: bottomRim,
+        catchLightColor: const Color(0xFFFFF7EB).withValues(alpha: isDark ? 0.24 : 0.78),
         strokeWidth: highlightColor != null ? 1.2 : borderWidth,
         isDark: isDark,
       ),
@@ -478,18 +649,11 @@ class GlassSurface extends StatelessWidget {
               borderRadius: borderRadius,
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.065),
+                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.065),
                   blurRadius: 18,
                   spreadRadius: -4,
                   offset: const Offset(0, 7),
                 ),
-                if (highlightColor != null && isDark)
-                  BoxShadow(
-                    color: highlightColor!.withValues(alpha: 0.14),
-                    blurRadius: 14,
-                    spreadRadius: -4,
-                    offset: const Offset(0, 2),
-                  ),
               ],
             )
           : null,
@@ -498,10 +662,48 @@ class GlassSurface extends StatelessWidget {
   }
 }
 
+/// Reusable recessed double-bezel input bar cradle (outer bezel + inner input child).
+class DoubleBezelInputBar extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry? margin;
+  final double outerRadius;
+
+  const DoubleBezelInputBar({
+    super.key,
+    required this.child,
+    this.margin,
+    this.outerRadius = 15.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final wellColor = CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
+
+    return Container(
+      margin: margin,
+      padding: const EdgeInsets.all(3.0),
+      decoration: BoxDecoration(
+        color: wellColor,
+        borderRadius: BorderRadius.circular(outerRadius),
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFFEDE6DA).withValues(alpha: 0.07)
+              : Colors.black.withValues(alpha: 0.08),
+          width: 0.9,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
 class _GlassSpecularBorderPainter extends CustomPainter {
   final BorderRadius borderRadius;
   final Color topColor;
   final Color bottomColor;
+  final Color catchLightColor;
   final double strokeWidth;
   final bool isDark;
 
@@ -509,6 +711,7 @@ class _GlassSpecularBorderPainter extends CustomPainter {
     required this.borderRadius,
     required this.topColor,
     required this.bottomColor,
+    required this.catchLightColor,
     required this.strokeWidth,
     required this.isDark,
   });
@@ -545,13 +748,13 @@ class _GlassSpecularBorderPainter extends CustomPainter {
     if (lineRight - lineLeft > 12) {
       final highlightPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.85
+        ..strokeWidth = 0.9
         ..shader = LinearGradient(
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
           colors: [
             Colors.transparent,
-            Colors.white.withValues(alpha: isDark ? 0.24 : 0.78),
+            catchLightColor,
             Colors.transparent,
           ],
         ).createShader(Rect.fromLTWH(lineLeft, 0, lineRight - lineLeft, 2));
@@ -569,6 +772,7 @@ class _GlassSpecularBorderPainter extends CustomPainter {
     return oldDelegate.borderRadius != borderRadius ||
         oldDelegate.topColor != topColor ||
         oldDelegate.bottomColor != bottomColor ||
+        oldDelegate.catchLightColor != catchLightColor ||
         oldDelegate.strokeWidth != strokeWidth ||
         oldDelegate.isDark != isDark;
   }
@@ -586,9 +790,10 @@ Future<T?> showSpringModalSheet<T>({
     isScrollControlled: isScrollControlled,
     useSafeArea: useSafeArea,
     backgroundColor: Colors.transparent,
+    barrierColor: const Color.fromRGBO(12, 11, 10, 0.64),
     sheetAnimationStyle: AnimationStyle(
-      duration: const Duration(milliseconds: 260),
-      reverseDuration: const Duration(milliseconds: 190),
+      duration: const Duration(milliseconds: 250),
+      reverseDuration: const Duration(milliseconds: 185),
       curve: const Cubic(0.23, 1.0, 0.32, 1.0),
       reverseCurve: Curves.easeOutCubic,
     ),
