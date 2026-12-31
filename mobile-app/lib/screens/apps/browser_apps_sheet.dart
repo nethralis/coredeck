@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
 import '../../widgets/glass_dialog.dart';
+import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 
 Future<void> showBrowserAppsSheet(
@@ -258,49 +259,42 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
               ),
               IconButton(
                 tooltip: 'Panduan & Token Extension',
-                onPressed: () => setState(() => _showSetup = !_showSetup),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _showSetup = !_showSetup);
+                },
                 icon: Icon(Icons.key_rounded, size: 19, color: _showSetup ? accent : muted),
               ),
-              IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh_rounded, size: 20)),
               IconButton(
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  _refresh();
+                },
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+              ),
+              IconButton(
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                },
                 icon: const Icon(Icons.close_rounded, size: 20),
               ),
             ],
           ),
         ),
 
-        // Segment Switcher: Browser | WhatsApp Web
+        // Double-Bezel plain sub-navbar: Helium / Browser | WhatsApp Web (zero bulky pills)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: _TabPill(
-                  icon: Icons.tab_rounded,
-                  label: 'Helium / Browser',
-                  selected: _segment == 0,
-                  accent: accent,
-                  onTap: () {
-                    setState(() => _segment = 0);
-                    _refresh();
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _TabPill(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  label: 'WhatsApp Web',
-                  selected: _segment == 1,
-                  accent: accent,
-                  onTap: () {
-                    setState(() => _segment = 1);
-                    _refresh();
-                  },
-                ),
-              ),
-            ],
+          child: _BrowserSubNavBar(
+            selectedIndex: _segment,
+            accent: accent,
+            muted: muted,
+            onSelected: (idx) {
+              if (_segment == idx) return;
+              setState(() => _segment = idx);
+              _refresh();
+            },
           ),
         ),
 
@@ -621,51 +615,95 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
   }
 }
 
-class _TabPill extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool selected;
+class _BrowserSubNavBar extends StatelessWidget {
+  final int selectedIndex;
   final Color accent;
-  final VoidCallback onTap;
+  final Color muted;
+  final ValueChanged<int> onSelected;
 
-  const _TabPill({
-    required this.icon,
-    required this.label,
-    required this.selected,
+  const _BrowserSubNavBar({
+    required this.selectedIndex,
     required this.accent,
-    required this.onTap,
+    required this.muted,
+    required this.onSelected,
   });
+
+  static const _tabs = [
+    (icon: Icons.tab_rounded, label: 'Helium / Browser'),
+    (icon: Icons.chat_bubble_outline_rounded, label: 'WhatsApp Web'),
+  ];
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return TactilePress(
-      onTap: onTap,
-      pressedScale: 0.96,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        decoration: BoxDecoration(
-          color: selected ? accent.withValues(alpha: 0.14) : theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: selected ? accent : theme.dividerColor.withValues(alpha: 0.72),
-            width: 0.9,
+    return GlassSurface(
+      enableBlur: false,
+      showShadow: false,
+      borderRadius: BorderRadius.circular(20),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      child: SizedBox(
+        height: 38,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragEnd: (details) {
+            final v = details.primaryVelocity ?? 0.0;
+            if (v < -180 && selectedIndex == 0) {
+              HapticFeedback.selectionClick();
+              onSelected(1);
+            } else if (v > 180 && selectedIndex == 1) {
+              HapticFeedback.selectionClick();
+              onSelected(0);
+            } else {
+              HapticFeedback.selectionClick();
+            }
+          },
+          child: Row(
+            children: [
+              for (int i = 0; i < _tabs.length; i++)
+                Expanded(
+                  child: TactilePress(
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      onSelected(i);
+                    },
+                    pressedScale: 0.96,
+                    haptic: TactileHaptic.none,
+                    child: Center(
+                      child: AnimatedScale(
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOutCubic,
+                        scale: selectedIndex == i ? 1.03 : 1.0,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _tabs[i].icon,
+                              size: 15,
+                              color: selectedIndex == i ? accent : muted,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                _tabs[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: selectedIndex == i
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: selectedIndex == i ? accent : muted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 16, color: selected ? accent : theme.colorScheme.secondary),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected ? accent : theme.colorScheme.secondary,
-              ),
-            ),
-          ],
         ),
       ),
     );

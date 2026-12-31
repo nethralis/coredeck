@@ -19,7 +19,7 @@ import 'whatsapp_widgets.dart';
 /// - Custom spring-driven 2-button reveal swipe (Left: Mute + Archive, Right: Pin + Read/Unread)
 ///   with single-open coordinator and 4-second reversible UndoToast on every swipe action
 /// - Overflow menu (⋮) with Sync Kontak & Grup + Import Chat (.txt/.zip) guide modal
-/// - STRICTLY ZERO `BackdropFilter` inside scrolling `ListView.builder`!
+/// - Solid matte rows inside scrolling `ListView.builder` (120fps)
 class WhatsAppChatListView extends StatefulWidget {
   final WhatsAppController controller;
   final ConnectionManager? connectionManager;
@@ -436,12 +436,14 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                       title: 'Menu WhatsApp',
                       options: const [
                         GlassOptionItem<String>(
+                          itemKey: ValueKey('wa_menu_sync_metadata'),
                           value: 'sync',
                           label: 'Sync Kontak & Grup',
                           subtitle: 'Segarkan daftar kontak dan nama grup terbaru',
                           icon: Icons.sync_rounded,
                         ),
                         GlassOptionItem<String>(
+                          itemKey: ValueKey('wa_menu_import_chat'),
                           value: 'import',
                           label: 'Import Chat (.txt/.zip)',
                           subtitle: 'Impor arsip ekspor WhatsApp ke Qove',
@@ -575,7 +577,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
       );
     }
 
-    // STRICTLY ZERO BackdropFilter inside ListView.builder (120fps Glass Rule)
+    // Solid matte row inside ListView.builder (120fps Matte Rule)
     return NotificationListener<ScrollStartNotification>(
       onNotification: (_) {
         if (_swipeCoordinator.hasOpenRow) {

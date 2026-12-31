@@ -9,6 +9,8 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/media_service.dart';
+import '../../theme/coredeck_theme.dart';
+import '../../widgets/glass_surface.dart';
 
 class PhoneWebcamScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
@@ -93,6 +95,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
 
   Future<void> _flipCamera() async {
     if (_cameras.length < 2) return;
+    HapticFeedback.selectionClick();
     final wasStreaming = _isStreaming;
     if (wasStreaming) await _stopStreaming();
     _cameraIdx = (_cameraIdx + 1) % _cameras.length;
@@ -103,6 +106,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
   Future<void> _startStreaming() async {
     final ctrl = _controller;
     if (ctrl == null || !ctrl.value.isInitialized) return;
+    HapticFeedback.mediumImpact();
 
     try {
       final ws = await _mediaService.connectWebcamIngest();
@@ -228,6 +232,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
   }
 
   Future<void> _launchObsOnPc() async {
+    HapticFeedback.selectionClick();
     try {
       final msg = await _mediaService.launchObsStudio();
       if (!mounted) return;
@@ -245,7 +250,10 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
     final ctrl = _controller;
 
     return Scaffold(
+      backgroundColor: CoreDeckTheme.charcoalBg,
       appBar: AppBar(
+        backgroundColor: CoreDeckTheme.charcoalBg,
+        foregroundColor: CoreDeckTheme.charcoalText,
         title: const Text(
           'Phone Webcam (OBS Bridge)',
           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16.5),
@@ -262,10 +270,10 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
         children: [
           Expanded(
             child: Container(
-              color: Colors.black,
+              color: CoreDeckTheme.charcoalBezelWell,
               width: double.infinity,
               child: _initializing
-                  ? const Center(child: CircularProgressIndicator())
+                  ? Center(child: CircularProgressIndicator(color: accent))
                   : (_error != null || ctrl == null || !ctrl.value.isInitialized)
                       ? Center(
                           child: Padding(
@@ -273,82 +281,104 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                             child: Text(
                               _error ?? 'Kamera belum siap.',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: Colors.white70),
+                              style: const TextStyle(color: CoreDeckTheme.charcoalMuted),
                             ),
                           ),
                         )
                       : Center(child: CameraPreview(ctrl)),
             ),
           ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surface,
-              border: Border(top: BorderSide(color: theme.dividerColor)),
-            ),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_obsViewerUrl != null) ...[
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+              child: GlassSurface(
+                enableBlur: false,
+                borderRadius: BorderRadius.circular(20),
+                padding: const EdgeInsets.all(14),
+                highlightColor: _isStreaming ? QoveSemanticColors.good : null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_obsViewerUrl != null) ...[
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.videocam_rounded,
+                            color: QoveSemanticColors.good,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Streaming aktif ($_framesSent frame) · URL OBS siap (klik kanan Tray > Copy OBS URL)',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: QoveSemanticColors.good,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          Clipboard.setData(ClipboardData(text: _obsViewerUrl!));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('URL OBS disalin ke clipboard HP.')),
+                          );
+                        },
+                        child: Text(
+                          _obsViewerUrl!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: CoreDeckTheme.charcoalMuted,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     Row(
                       children: [
-                        Icon(Icons.videocam_rounded, color: accent, size: 18),
-                        const SizedBox(width: 6),
                         Expanded(
-                          child: Text(
-                            'Streaming aktif ($_framesSent frame) · URL OBS siap (klik kanan Tray > Copy OBS URL)',
-                            style: TextStyle(fontSize: 12, color: accent, fontWeight: FontWeight.w600),
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _isStreaming ? QoveSemanticColors.danger : accent,
+                              foregroundColor: _isStreaming
+                                  ? Colors.white
+                                  : CoreDeckTheme.charcoalBg,
+                              minimumSize: const Size.fromHeight(44),
+                            ),
+                            onPressed: _initializing
+                                ? null
+                                : () {
+                                    if (_isStreaming) {
+                                      HapticFeedback.selectionClick();
+                                      _stopStreaming();
+                                    } else {
+                                      _startStreaming();
+                                    }
+                                  },
+                            icon: Icon(_isStreaming ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                            label: Text(_isStreaming ? 'Stop Stream' : 'Mulai Stream ke PC'),
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+                          onPressed: _launchObsOnPc,
+                          icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                          label: const Text('OBS'),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    GestureDetector(
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: _obsViewerUrl!));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('URL OBS disalin ke clipboard HP.')),
-                        );
-                      },
-                      child: Text(
-                        _obsViewerUrl!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                   ],
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _isStreaming ? const Color(0xFFD16969) : null,
-                            foregroundColor: _isStreaming ? Colors.white : null,
-                            minimumSize: const Size.fromHeight(44),
-                          ),
-                          onPressed: _initializing
-                              ? null
-                              : (_isStreaming ? _stopStreaming : _startStreaming),
-                          icon: Icon(_isStreaming ? Icons.stop_rounded : Icons.play_arrow_rounded),
-                          label: Text(_isStreaming ? 'Stop Stream' : 'Mulai Stream ke PC'),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
-                        onPressed: _launchObsOnPc,
-                        icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                        label: const Text('OBS'),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
             ),
           ),

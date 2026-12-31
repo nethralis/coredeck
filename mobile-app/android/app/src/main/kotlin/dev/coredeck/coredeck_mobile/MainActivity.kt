@@ -683,11 +683,9 @@ class MainActivity : FlutterActivity() {
                 "openVideoStream" -> {
                     val url = call.argument<String>("url")?.trim() ?: ""
                     val title = call.argument<String>("title")?.trim() ?: "Video PC"
-                    if (url.isEmpty()) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
+                    val thumbBytes = call.argument<ByteArray>("thumbnailBytes")
                     try {
+                        VideoStreamActivity.pendingThumbnailBytes = thumbBytes
                         val intent = Intent(this, VideoStreamActivity::class.java).apply {
                             putExtra(VideoStreamActivity.EXTRA_URL, url)
                             putExtra(VideoStreamActivity.EXTRA_TITLE, title)
@@ -695,8 +693,15 @@ class MainActivity : FlutterActivity() {
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
+                        VideoStreamActivity.pendingThumbnailBytes = null
                         result.success(false)
                     }
+                }
+
+                "attachVideoStreamUrl" -> {
+                    val url = call.argument<String>("url")?.trim() ?: ""
+                    VideoStreamActivity.attachStreamUrlIfActive(url)
+                    result.success(true)
                 }
 
                 "micStreamStart" -> {

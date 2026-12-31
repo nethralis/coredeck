@@ -60,7 +60,7 @@ class WhatsAppSwipeAction {
 /// - Interruptible SpringSimulation settle + velocity momentum + rubber-band overscroll damping
 /// - Subtle haptic tick when crossing open threshold
 /// - Enforces single-open row via [WhatsAppSwipeCoordinator]
-/// - ZERO BackdropFilter inside scrolling lists.
+/// - Solid matte rows inside scrolling lists (120fps).
 class WhatsAppRevealSwipeRow extends StatefulWidget {
   final String rowId;
   final WhatsAppSwipeCoordinator coordinator;

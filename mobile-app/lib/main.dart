@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter, lerpDouble;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,7 +52,6 @@ class CoreDeckApp extends StatefulWidget {
 
 class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   static const _prefThemePresetKey = 'qove_theme_preset_v3';
-  static const _prefLegacyThemeKey = 'coredeck_theme_mode';
 
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final ConnectionManager _connectionManager = ConnectionManager();
@@ -358,6 +357,7 @@ class CoreDeckShell extends StatefulWidget {
 class _CoreDeckShellState extends State<CoreDeckShell> {
   int _tabIndex = 0;
   int? _programmaticTargetTab;
+  bool _edgeHapticFired = false;
   late final PageController _pageController;
   DateTime _lastBackPressAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -582,58 +582,82 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                     ),
                   ],
                 ),
-                body: PageView(
-                  controller: _pageController,
-                  physics: const BouncingScrollPhysics(),
-                  onPageChanged: (i) {
-                    if (_programmaticTargetTab != null) {
-                      if (i == _programmaticTargetTab) {
-                        _programmaticTargetTab = null;
-                      } else {
-                        return;
+                body: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.depth != 0) return false;
+                    if (notification is ScrollStartNotification) {
+                      _edgeHapticFired = false;
+                    } else if (notification is ScrollUpdateNotification &&
+                        notification.dragDetails != null) {
+                      final m = notification.metrics;
+                      final overscrolled =
+                          m.pixels < m.minScrollExtent - 18 || m.pixels > m.maxScrollExtent + 18;
+                      if (overscrolled && !_edgeHapticFired) {
+                        _edgeHapticFired = true;
+                        HapticFeedback.selectionClick();
+                      } else if (!overscrolled &&
+                          m.pixels >= m.minScrollExtent &&
+                          m.pixels <= m.maxScrollExtent) {
+                        _edgeHapticFired = false;
                       }
+                    } else if (notification is ScrollEndNotification) {
+                      _edgeHapticFired = false;
                     }
-                    if (i != _tabIndex) {
-                      HapticFeedback.selectionClick();
-                      setState(() => _tabIndex = i);
-                    }
+                    return false;
                   },
-                  children: [
-                    _KeepAliveTab(
-                      child: DeckScreen(
-                        connectionManager: _connectionManager,
-                        audioRoutingController: _audioRoutingController,
-                        phoneMicController: widget.phoneMicController,
-                        jarvisController: _jarvisController,
-                        onScanQr: _openQrPairing,
+                  child: PageView(
+                    controller: _pageController,
+                    physics: const BouncingScrollPhysics(),
+                    onPageChanged: (i) {
+                      if (_programmaticTargetTab != null) {
+                        if (i == _programmaticTargetTab) {
+                          _programmaticTargetTab = null;
+                        } else {
+                          return;
+                        }
+                      }
+                      if (i != _tabIndex) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _tabIndex = i);
+                      }
+                    },
+                    children: [
+                      _KeepAliveTab(
+                        child: DeckScreen(
+                          connectionManager: _connectionManager,
+                          audioRoutingController: _audioRoutingController,
+                          phoneMicController: widget.phoneMicController,
+                          jarvisController: _jarvisController,
+                          onScanQr: _openQrPairing,
+                        ),
                       ),
-                    ),
-                    _KeepAliveTab(
-                      child: AppsScreen(
-                        connectionManager: _connectionManager,
-                        phoneMicController: widget.phoneMicController,
-                        jarvisController: _jarvisController,
+                      _KeepAliveTab(
+                        child: AppsScreen(
+                          connectionManager: _connectionManager,
+                          phoneMicController: widget.phoneMicController,
+                          jarvisController: _jarvisController,
+                        ),
                       ),
-                    ),
-                    _KeepAliveTab(
-                      child: ClipDropScreen(
-                        connectionManager: _connectionManager,
-                        jarvisController: _jarvisController,
-                        sharedTextNotifier: widget.sharedHandoffNotifier,
+                      _KeepAliveTab(
+                        child: ClipDropScreen(
+                          connectionManager: _connectionManager,
+                          jarvisController: _jarvisController,
+                          sharedTextNotifier: widget.sharedHandoffNotifier,
+                        ),
                       ),
-                    ),
-                    _KeepAliveTab(
-                      child: MonitorScreen(
-                        connectionManager: _connectionManager,
-                        isVisible: _tabIndex == 3,
+                      _KeepAliveTab(
+                        child: MonitorScreen(
+                          connectionManager: _connectionManager,
+                          isVisible: _tabIndex == 3,
+                        ),
                       ),
-                    ),
-                    _KeepAliveTab(
-                      child: GuardScreen(
-                        connectionManager: _connectionManager,
+                      _KeepAliveTab(
+                        child: GuardScreen(
+                          connectionManager: _connectionManager,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 bottomNavigationBar: _FloatingPillNavBar(
                   selectedIndex: _tabIndex,
@@ -822,10 +846,6 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
-    final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
-    final useFrostedCurtain = isGlass || hasWallpaper;
     final accent = widget.accent;
     final muted = theme.colorScheme.secondary;
     final fadeBase = theme.scaffoldBackgroundColor;
@@ -834,66 +854,23 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // Feathered vertical curtain — zero hard rectangular box edge!
+          // Feathered vertical matte curtain — zero hard rectangular box edge!
           Positioned.fill(
             child: IgnorePointer(
-              child: useFrostedCurtain
-                  ? ShaderMask(
-                      blendMode: BlendMode.dstIn,
-                      shaderCallback: (Rect bounds) => const LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Color(0x52000000),
-                          Color(0xD8000000),
-                          Colors.black,
-                        ],
-                        stops: [0.0, 0.28, 0.62, 1.0],
-                      ).createShader(bounds),
-                      child: ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 16.0, sigmaY: 16.0),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  fadeBase.withValues(alpha: 0.0),
-                                  fadeBase.withValues(
-                                    alpha: isDark
-                                        ? (hasWallpaper ? 0.28 : 0.40)
-                                        : (hasWallpaper ? 0.20 : 0.28),
-                                  ),
-                                  fadeBase.withValues(
-                                    alpha: isDark
-                                        ? (hasWallpaper ? 0.72 : 0.84)
-                                        : (hasWallpaper ? 0.60 : 0.76),
-                                  ),
-                                ],
-                                stops: const [0.0, 0.48, 1.0],
-                              ),
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
-                      ),
-                    )
-                  : DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            fadeBase.withValues(alpha: 0.0),
-                            fadeBase.withValues(alpha: 0.82),
-                            fadeBase,
-                          ],
-                          stops: const [0.0, 0.44, 0.84],
-                        ),
-                      ),
-                    ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      fadeBase.withValues(alpha: 0.0),
+                      fadeBase.withValues(alpha: 0.82),
+                      fadeBase,
+                    ],
+                    stops: const [0.0, 0.44, 0.84],
+                  ),
+                ),
+              ),
             ),
           ),
           // Machined Double-Bezel Plain Floating NavBar (NO inner pill box!)
@@ -902,8 +879,7 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
               child: GlassSurface(
-                enableBlur: useFrostedCurtain,
-                blurSigma: 20.0,
+                enableBlur: false,
                 borderRadius: BorderRadius.circular(28),
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 child: SizedBox(

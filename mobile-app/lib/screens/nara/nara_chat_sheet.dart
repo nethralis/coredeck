@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/jarvis_controller.dart';
-import '../../core/ui_style_prefs.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/jarvis_overlay.dart';
@@ -29,9 +27,8 @@ Future<void> showNaraChatSheet(BuildContext context, JarvisController controller
   });
 }
 
-/// CoreDeck v0.17.0 Unified Translucent Dark Glass Nara Chat Sheet:
-/// - `RepaintBoundary`-wrapped frosted dark glass chrome & static header (120fps locked;
-///   ZERO `BackdropFilter` inside scrolling message bubbles).
+/// CoreDeck Unified Warm Charcoal Matte Nara Chat Sheet:
+/// - `RepaintBoundary`-wrapped matte chrome & static header (120fps locked).
 /// - Clean header (`Nara`, real-state `USB·Xms`/`LAN·Xms` latency badge, active Provider/Model pill,
 ///   Mute Suara Nara toggle, `ID/EN`, Memory, Clear, `44×44` Close).
 /// - Slim live activity strip directly under the header (spinner + label + Stop, zero chat spam).
@@ -829,79 +826,92 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                           ),
                         ),
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+                          padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
                           child: Row(
                             children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  color: dotColor,
-                                  shape: BoxShape.circle,
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            color: dotColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Text(
+                                          'Nara',
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            color: GlassDialogTokens.textPrimary,
+                                          ),
+                                        ),
+                                        if (online) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: latColor.withValues(alpha: 0.14),
+                                              borderRadius: BorderRadius.circular(999),
+                                              border: Border.all(color: latColor.withValues(alpha: 0.34)),
+                                            ),
+                                            child: Text(
+                                              latencyMs != null ? '$modeLabel·${latencyMs}ms' : modeLabel,
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                                fontFamily: 'monospace',
+                                                color: latColor,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        if (providerLabel != null) ...[
+                                          const SizedBox(width: 5),
+                                          Container(
+                                            key: const ValueKey('nara_header_provider_badge'),
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: isLiveBadge
+                                                  ? cs.primary.withValues(alpha: 0.14)
+                                                  : GlassDialogTokens.cardFill,
+                                              borderRadius: BorderRadius.circular(999),
+                                              border: Border.all(
+                                                color: isLiveBadge
+                                                    ? cs.primary.withValues(alpha: 0.38)
+                                                    : GlassDialogTokens.hairline,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              providerLabel,
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w600,
+                                                color: isLiveBadge
+                                                    ? cs.primary
+                                                    : GlassDialogTokens.textPrimary,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
-                              const SizedBox(width: 7),
-                              const Text(
-                                'Nara',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: GlassDialogTokens.textPrimary,
-                                ),
-                              ),
-                              if (online) ...[
-                                const SizedBox(width: 7),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: latColor.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: latColor.withValues(alpha: 0.34)),
-                                  ),
-                                  child: Text(
-                                    latencyMs != null ? '$modeLabel·${latencyMs}ms' : modeLabel,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                      fontFamily: 'monospace',
-                                      color: latColor,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              if (providerLabel != null) ...[
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Container(
-                                    key: const ValueKey('nara_header_provider_badge'),
-                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: isLiveBadge
-                                          ? cs.primary.withValues(alpha: 0.14)
-                                          : GlassDialogTokens.cardFill,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: isLiveBadge
-                                            ? cs.primary.withValues(alpha: 0.38)
-                                            : GlassDialogTokens.hairline,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      providerLabel,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w600,
-                                        color: isLiveBadge
-                                            ? cs.primary
-                                            : GlassDialogTokens.textPrimary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              const Spacer(),
+                              const SizedBox(width: 4),
                               InkWell(
                                 borderRadius: BorderRadius.circular(8),
                                 onTap: () {
@@ -1205,59 +1215,29 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             : const [0.0, 0.58, 0.86, 1.0],
       ).createShader(bounds),
       child: ClipRect(
-        child: UiStyleController.instance.isGlass
-            ? BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: fromTop ? 22 : 16,
-                  sigmaY: fromTop ? 22 : 16,
-                ),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
-                      end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-                      colors: fromTop
-                          ? [
-                              GlassDialogTokens.surfaceTop.withValues(alpha: 0.98),
-                              GlassDialogTokens.sheetBase.withValues(alpha: 0.92),
-                              GlassDialogTokens.sheetBase.withValues(alpha: 0.62),
-                              GlassDialogTokens.sheetBase.withValues(alpha: 0.0),
-                            ]
-                          : [
-                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.94),
-                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.60),
-                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.0),
-                            ],
-                      stops: fromTop
-                          ? const [0.0, 0.58, 0.84, 1.0]
-                          : const [0.0, 0.56, 1.0],
-                    ),
-                  ),
-                ),
-              )
-            : DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
-                    end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-                    colors: fromTop
-                        ? [
-                            GlassDialogTokens.surfaceTop.withValues(alpha: 0.98),
-                            GlassDialogTokens.sheetBase.withValues(alpha: 0.92),
-                            GlassDialogTokens.sheetBase.withValues(alpha: 0.62),
-                            GlassDialogTokens.sheetBase.withValues(alpha: 0.0),
-                          ]
-                        : [
-                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.94),
-                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.60),
-                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.0),
-                          ],
-                    stops: fromTop
-                        ? const [0.0, 0.58, 0.84, 1.0]
-                        : const [0.0, 0.56, 1.0],
-                  ),
-                ),
-              ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
+              end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+              colors: fromTop
+                  ? [
+                      GlassDialogTokens.surfaceTop.withValues(alpha: 0.98),
+                      GlassDialogTokens.sheetBase.withValues(alpha: 0.92),
+                      GlassDialogTokens.sheetBase.withValues(alpha: 0.62),
+                      GlassDialogTokens.sheetBase.withValues(alpha: 0.0),
+                    ]
+                  : [
+                      GlassDialogTokens.surfaceBottom.withValues(alpha: 0.94),
+                      GlassDialogTokens.surfaceBottom.withValues(alpha: 0.60),
+                      GlassDialogTokens.surfaceBottom.withValues(alpha: 0.0),
+                    ],
+              stops: fromTop
+                  ? const [0.0, 0.58, 0.84, 1.0]
+                  : const [0.0, 0.56, 1.0],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1771,14 +1751,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
     return RepaintBoundary(
       key: const ValueKey('nara_chat_live_activity_bar'),
-      child: UiStyleController.instance.isGlass
-          ? ClipRect(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                child: barChild,
-              ),
-            )
-          : barChild,
+      child: barChild,
     );
   }
 
@@ -2340,7 +2313,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     );
   }
 
-  /// Scrolling message bubble (strictly ZERO `BackdropFilter` inside scrolling list for 120fps!).
+  /// Scrolling message bubble (120fps solid matte surface).
   Widget _buildMessageBubble(
     BuildContext context,
     JarvisController ctrl,

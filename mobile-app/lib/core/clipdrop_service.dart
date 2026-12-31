@@ -55,6 +55,7 @@ class BrowseFileEntry {
   final String modifiedAtUtc;
   final String mimeType;
   final String category;
+  final String? streamUrlPath;
 
   const BrowseFileEntry({
     required this.name,
@@ -64,9 +65,11 @@ class BrowseFileEntry {
     required this.modifiedAtUtc,
     required this.mimeType,
     required this.category,
+    this.streamUrlPath,
   });
 
   factory BrowseFileEntry.fromJson(Map<String, dynamic> json) {
+    final rawStream = json['streamUrlPath']?.toString().trim();
     return BrowseFileEntry(
       name: (json['name'] ?? '').toString(),
       relativePath: (json['relativePath'] ?? '').toString(),
@@ -77,6 +80,7 @@ class BrowseFileEntry {
       modifiedAtUtc: (json['modifiedAtUtc'] ?? '').toString(),
       mimeType: (json['mimeType'] ?? 'application/octet-stream').toString(),
       category: (json['category'] ?? 'other').toString(),
+      streamUrlPath: (rawStream != null && rawStream.isNotEmpty) ? rawStream : null,
     );
   }
 
@@ -300,7 +304,7 @@ class ClipDropService {
   Future<Uint8List?> fetchBrowseThumbnailBytes({
     required String root,
     required String path,
-    int size = 160,
+    int size = 240,
   }) async {
     final key = '$root|$path';
     final cached = _thumbMemCache[key];
@@ -339,6 +343,16 @@ class ClipDropService {
       creds: creds,
       timeout: timeout,
     );
+  }
+
+  /// Resolves a pre-minted video stream URL synchronously (0ms, zero pre-flight round-trip).
+  String? resolveImmediateVideoStreamUrl(BrowseFileEntry entry) {
+    final relPath = entry.streamUrlPath;
+    if (relPath == null || relPath.isEmpty) return null;
+    final baseUrl = connectionManager.status.activeBaseUrl;
+    if (baseUrl == null || baseUrl.isEmpty) return null;
+    final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    return '$cleanBase$relPath';
   }
 
   Future<({String streamUrl, String fileName, String contentType})> createBrowseVideoStreamUrl({

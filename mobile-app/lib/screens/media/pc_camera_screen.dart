@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,7 +7,6 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/phone_mic_controller.dart';
-import '../../core/ui_style_prefs.dart';
 import '../../theme/coredeck_theme.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
@@ -490,7 +488,6 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         : (_streaming
             ? _emerald
             : (_connecting ? _amber : _textMuted));
-    final isGlass = UiStyleController.instance.isGlass;
     final String statusText = _recording
         ? 'REC ${_formatTimer(_recordSeconds)}'
         : (_streaming
@@ -533,7 +530,6 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             right: mq.padding.right + 14,
             child: RepaintBoundary(
               child: _matteChromeBox(
-                isGlass: isGlass,
                 borderRadius: BorderRadius.circular(18),
                 padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
                 child: Row(
@@ -638,7 +634,6 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                       : RepaintBoundary(
                           key: ValueKey<String>(_savedConfirmation!),
                           child: _matteChromeBox(
-                            isGlass: isGlass,
                             borderRadius: BorderRadius.circular(999),
                             borderColor: (_savedIsError ? _recordRed : _emerald)
                                 .withValues(alpha: 0.45),
@@ -688,7 +683,6 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                 constraints: const BoxConstraints(maxWidth: 380),
                 child: RepaintBoundary(
                   child: _matteChromeBox(
-                    isGlass: isGlass,
                     borderRadius: BorderRadius.circular(24),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 18,
@@ -911,7 +905,6 @@ class _PcCameraScreenState extends State<PcCameraScreen>
   }
 
   Widget _matteChromeBox({
-    required bool isGlass,
     required BorderRadius borderRadius,
     required EdgeInsetsGeometry padding,
     required Widget child,
@@ -921,7 +914,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     final plate = Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: isGlass ? _matteFill.withValues(alpha: 0.84) : _matteFill,
+        color: _matteFill,
         borderRadius: borderRadius,
         border: Border.all(
           color: borderColor ?? _matteBorder,
@@ -939,34 +932,23 @@ class _PcCameraScreenState extends State<PcCameraScreen>
       ),
       child: child,
     );
-    if (!isGlass) {
-      return Container(
-        padding: const EdgeInsets.all(2.5),
-        decoration: BoxDecoration(
-          color: GlassDialogTokens.bezelWell,
-          borderRadius: borderRadius,
-          border: Border.all(color: GlassDialogTokens.outerRim, width: 0.85),
-        ),
-        child: plate,
-      );
-    }
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: plate,
+    return Container(
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: GlassDialogTokens.bezelWell,
+        borderRadius: borderRadius,
+        border: Border.all(color: GlassDialogTokens.outerRim, width: 0.85),
       ),
+      child: plate,
     );
   }
 
   Widget _buildEmptyViewportState() {
-    final isGlass = UiStyleController.instance.isGlass;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
         child: RepaintBoundary(
           child: _matteChromeBox(
-            isGlass: isGlass,
             borderRadius: BorderRadius.circular(18),
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
             child: Column(

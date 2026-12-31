@@ -16,8 +16,8 @@ Future<void> showRefrytSheet(BuildContext context, ConnectionManager connectionM
   );
 }
 
-/// Interactive Refryt Companion bottom-sheet content using dark frosted glass
-/// tokens (`GlassDialogTokens`) with zero `BackdropFilter` inside scrolling lists.
+/// Interactive Refryt Companion bottom-sheet content using Warm Charcoal Matte
+/// tokens (`GlassDialogTokens`) for 120fps scrolling lists.
 class RefrytSheetContent extends StatefulWidget {
   final ConnectionManager? connectionManager;
   final AppsService? appsService;
@@ -1142,7 +1142,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       );
     }
 
-    // Zero BackdropFilter inside scrolling track list for smooth 120fps scrolling.
+    // Solid matte track list for smooth 120fps scrolling.
     return ListView.separated(
       key: ValueKey('refryt_track_list_$_tab'),
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),

@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:coredeck_mobile/core/quick_access_prefs.dart';
+import 'package:coredeck_mobile/theme/coredeck_theme.dart';
 import 'package:coredeck_mobile/widgets/status_badge.dart';
 
 void main() {
@@ -31,9 +31,9 @@ void main() {
     expect(ctrl.normY, inInclusiveRange(0.0, 1.0));
   });
 
-  test('StatusBadge latency color thresholds match green/yellow/red', () {
-    expect(StatusBadge.latencyColorFor(12), const Color(0xFF10B981));
-    expect(StatusBadge.latencyColorFor(95), const Color(0xFFF59E0B));
-    expect(StatusBadge.latencyColorFor(220), const Color(0xFFEF4444));
+  test('StatusBadge latency color thresholds match sage/amber/terracotta', () {
+    expect(StatusBadge.latencyColorFor(12), QoveSemanticColors.good);
+    expect(StatusBadge.latencyColorFor(95), QoveSemanticColors.moderate);
+    expect(StatusBadge.latencyColorFor(220), QoveSemanticColors.danger);
   });
 }

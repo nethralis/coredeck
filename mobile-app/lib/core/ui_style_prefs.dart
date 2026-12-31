@@ -18,15 +18,13 @@ class UiStyleController extends ChangeNotifier {
 
   AppUiStyle get style => _style;
   bool get isMatte => _style == AppUiStyle.matte;
-  bool get isGlass => _style == AppUiStyle.glass;
+  bool get isGlass => false;
   bool get isClassic => _style == AppUiStyle.classic;
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_prefKey);
-    if (saved == AppUiStyle.glass.name) {
-      _style = AppUiStyle.glass;
-    } else if (saved == AppUiStyle.classic.name) {
+    if (saved == AppUiStyle.classic.name) {
       _style = AppUiStyle.classic;
     } else {
       _style = AppUiStyle.matte;
@@ -35,10 +33,11 @@ class UiStyleController extends ChangeNotifier {
   }
 
   Future<void> setStyle(AppUiStyle next) async {
-    if (_style == next) return;
-    _style = next;
+    final resolved = next == AppUiStyle.classic ? AppUiStyle.classic : AppUiStyle.matte;
+    if (_style == resolved) return;
+    _style = resolved;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefKey, next.name);
+    await prefs.setString(_prefKey, resolved.name);
   }
 }

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -9,14 +8,11 @@ import 'package:flutter/services.dart';
 
 import '../core/auto_hide_tab_prefs.dart';
 import '../core/jarvis_controller.dart';
-import '../core/ui_style_prefs.dart';
 import '../screens/nara/nara_chat_sheet.dart';
 import 'glass_dialog.dart';
 
-/// Global Nara Floating Orb Overlay (CoreDeck v0.17.0):
-/// - **iPhone-like Translucent Frosted Glass Orb**: subtle `BackdropFilter` + `Colors.white.withOpacity(0.10)`
-///   frosted body + inner specular white top-edge ring `rgba(255,255,255,0.42)` + soft emerald-cyan internal
-///   core glow so the underlying PC Monitor display / HD wallpaper remains faintly visible through the orb.
+/// Global Nara Floating Orb Overlay:
+/// - **Warm Charcoal Matte Orb**: subtle warm parchment specular ring + internal core glow.
 /// - Idle: stops AnimationController completely (0% CPU/GPU), respects `AutoHideTabController.instance.orbOpacity`,
 ///   `orbSize`, and `customOrbNormPos`.
 /// - Stays strictly inside active 16:9 Monitor `displayBounds` / `activeVideoBounds` (BOTH expanded orb AND
@@ -532,16 +528,10 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               ),
             ),
           );
-    final useBlur = enableBackdropBlur && UiStyleController.instance.isGlass;
     return RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(999),
-        child: useBlur
-            ? BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                child: pillBody,
-              )
-            : pillBody,
+        child: pillBody,
       ),
     );
   }
@@ -928,85 +918,52 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                     borderRadius: BorderRadius.circular(
                                       state == JarvisVisualState.confirming ? 18 : 22,
                                     ),
-                                    child: (videoRect == null && UiStyleController.instance.isGlass)
-                                        ? BackdropFilter(
-                                            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                                            child: Material(
-                                              color: Colors.transparent,
-                                              child: AnimatedContainer(
-                                                duration: const Duration(milliseconds: 180),
-                                                curve: _emilEaseOut,
-                                                padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                                                decoration: BoxDecoration(
-                                                  color: GlassDialogTokens.sheetBase,
-                                                  gradient: const LinearGradient(
-                                                    begin: Alignment.topCenter,
-                                                    end: Alignment.bottomCenter,
-                                                    colors: [
-                                                      GlassDialogTokens.surfaceTop,
-                                                      GlassDialogTokens.sheetBase,
-                                                      GlassDialogTokens.surfaceBottom,
-                                                    ],
-                                                    stops: [0.0, 0.45, 1.0],
-                                                  ),
-                                                  borderRadius: BorderRadius.circular(
-                                                    state == JarvisVisualState.confirming ? 18 : 22,
-                                                  ),
-                                                  border: Border.all(
-                                                    color: isAmber
-                                                        ? const Color(0xFFD9A773).withValues(alpha: 0.55)
-                                                        : GlassDialogTokens.hairline,
-                                                    width: 1.0,
-                                                  ),
-                                                  boxShadow: [
-                                                    BoxShadow(
-                                                      color: Colors.black.withValues(alpha: 0.52),
-                                                      blurRadius: 20,
-                                                      offset: const Offset(0, 8),
-                                                    ),
-                                                  ],
-                                                ),
-                                                child: _buildAdaptivePillContent(
-                                                  context: context,
-                                                  ctrl: ctrl,
-                                                  state: state,
-                                                  accent: accent,
-                                                  themePrimary: themePrimary,
-                                                  pillPrimaryText: pillPrimaryText,
-                                                  pillSubHint: pillSubHint,
-                                                ),
-                                              ),
-                                            ),
-                                          )
-                                        : Material(
-                                            color: Colors.transparent,
-                                            child: AnimatedContainer(
-                                              duration: const Duration(milliseconds: 180),
-                                              curve: _emilEaseOut,
-                                              padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                                              decoration: BoxDecoration(
-                                                color: const Color.fromRGBO(16, 19, 26, 0.88),
-                                                borderRadius: BorderRadius.circular(
-                                                  state == JarvisVisualState.confirming ? 18 : 22,
-                                                ),
-                                                border: Border.all(
-                                                  color: isAmber
-                                                      ? const Color(0xFFD9A773).withValues(alpha: 0.55)
-                                                      : Colors.white.withValues(alpha: 0.12),
-                                                  width: 1.0,
-                                                ),
-                                              ),
-                                              child: _buildAdaptivePillContent(
-                                                context: context,
-                                                ctrl: ctrl,
-                                                state: state,
-                                                accent: accent,
-                                                themePrimary: themePrimary,
-                                                pillPrimaryText: pillPrimaryText,
-                                                pillSubHint: pillSubHint,
-                                              ),
-                                            ),
+                                    child: Material(
+                                      color: Colors.transparent,
+                                      child: AnimatedContainer(
+                                        duration: const Duration(milliseconds: 180),
+                                        curve: _emilEaseOut,
+                                        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                                        decoration: BoxDecoration(
+                                          color: GlassDialogTokens.sheetBase,
+                                          gradient: const LinearGradient(
+                                            begin: Alignment.topCenter,
+                                            end: Alignment.bottomCenter,
+                                            colors: [
+                                              GlassDialogTokens.surfaceTop,
+                                              GlassDialogTokens.sheetBase,
+                                              GlassDialogTokens.surfaceBottom,
+                                            ],
+                                            stops: [0.0, 0.45, 1.0],
                                           ),
+                                          borderRadius: BorderRadius.circular(
+                                            state == JarvisVisualState.confirming ? 18 : 22,
+                                          ),
+                                          border: Border.all(
+                                            color: isAmber
+                                                ? const Color(0xFFD9A773).withValues(alpha: 0.55)
+                                                : GlassDialogTokens.hairline,
+                                            width: 1.0,
+                                          ),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Colors.black.withValues(alpha: 0.42),
+                                              blurRadius: 16,
+                                              offset: const Offset(0, 6),
+                                            ),
+                                          ],
+                                        ),
+                                        child: _buildAdaptivePillContent(
+                                          context: context,
+                                          ctrl: ctrl,
+                                          state: state,
+                                          accent: accent,
+                                          themePrimary: themePrimary,
+                                          pillPrimaryText: pillPrimaryText,
+                                          pillSubHint: pillSubHint,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1723,11 +1680,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
   }
 }
 
-/// iPhone-like Translucent Frosted Glass Nara Orb widget (shared by `JarvisOverlay` and `NaraChatSheet`):
-/// - Clipped circular `BackdropFilter` (`sigma: 10`) + `Colors.white.withValues(alpha: 0.10)` frosted body
-///   wrapped in `RepaintBoundary` so underlying PC Monitor content / HD wallpaper stays faintly visible.
-/// - Layered with [NaraOrbPainter] for inner specular white top-edge ring `rgba(255,255,255,0.42)`,
-///   soft emerald-cyan internal core glow, and hold-only liquid wave halo (0% idle animation CPU).
+/// Warm Charcoal Matte Nara Orb widget (shared by `JarvisOverlay` and `NaraChatSheet`):
+/// - Wrapped in `RepaintBoundary` and layered with [NaraOrbPainter] for inner specular
+///   warm parchment top-edge ring, internal core glow, and hold-only liquid wave halo (0% idle CPU).
 class NaraGlassOrb extends StatelessWidget {
   final double t;
   final double ampScale;
@@ -1757,49 +1712,23 @@ class NaraGlassOrb extends StatelessWidget {
     return RepaintBoundary(
       child: Transform.scale(
         scale: speakPulse,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final minSide = math.min(
-              constraints.maxWidth.isFinite ? constraints.maxWidth : 74.0,
-              constraints.maxHeight.isFinite ? constraints.maxHeight : 74.0,
-            );
-            // Matches NaraOrbPainter's core diameter (2 * 41 * s where s = minSide / 128)
-            final coreDiameter = (minSide * (82.0 / 128.0))
-                .clamp(0.0, math.max(0.0, minSide))
-                .toDouble();
-            final useOrbBlur = enableBackdropBlur && UiStyleController.instance.isGlass;
-            return Stack(
-              alignment: Alignment.center,
-              children: [
-                if (useOrbBlur)
-                  SizedBox(
-                    width: coreDiameter,
-                    height: coreDiameter,
-                    child: ClipOval(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
-                        child: ColoredBox(
-                          color: const Color(0xFFEDE6DA).withValues(alpha: 0.10),
-                        ),
-                      ),
-                    ),
-                  ),
-                Positioned.fill(
-                  child: CustomPaint(
-                    painter: NaraOrbPainter(
-                      t: t,
-                      ampScale: ampScale,
-                      holdProgress: holdProgress,
-                      soundLevel: soundLevel,
-                      isIdle: isIdle,
-                      isAmber: isAmber,
-                      primaryColor: primaryColor,
-                    ),
-                  ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: NaraOrbPainter(
+                  t: t,
+                  ampScale: ampScale,
+                  holdProgress: holdProgress,
+                  soundLevel: soundLevel,
+                  isIdle: isIdle,
+                  isAmber: isAmber,
+                  primaryColor: primaryColor,
                 ),
-              ],
-            );
-          },
+              ),
+            ),
+          ],
         ),
       ),
     );

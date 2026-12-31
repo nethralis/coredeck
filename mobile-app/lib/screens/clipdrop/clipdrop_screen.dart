@@ -15,7 +15,6 @@ import '../../core/deck_service.dart';
 import '../../core/download_manager.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
-import '../../core/ui_style_prefs.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
@@ -48,6 +47,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
 
   int _subTabIndex = 0; // 0 = Drop, 1 = Files, 2 = Downloads
   int? _programmaticSubTabTarget;
+  bool _edgeHapticFired = false;
   String? _pcClipboardText;
   List<ClipboardHistoryItem> _clipboardHistory = const [];
   bool _historyExpanded = false;
@@ -662,22 +662,45 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
           ),
         ),
         Expanded(
-          child: PageView(
-            controller: _subTabPageCtrl,
-            physics: const BouncingScrollPhysics(),
-            onPageChanged: (idx) {
-              if (_programmaticSubTabTarget != null) {
-                if (idx == _programmaticSubTabTarget) {
-                  _programmaticSubTabTarget = null;
-                } else {
-                  return;
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.depth != 0) return false;
+              if (notification is ScrollStartNotification) {
+                _edgeHapticFired = false;
+              } else if (notification is ScrollUpdateNotification &&
+                  notification.dragDetails != null) {
+                final m = notification.metrics;
+                final overscrolled =
+                    m.pixels < m.minScrollExtent - 18 || m.pixels > m.maxScrollExtent + 18;
+                if (overscrolled && !_edgeHapticFired) {
+                  _edgeHapticFired = true;
+                  HapticFeedback.selectionClick();
+                } else if (!overscrolled &&
+                    m.pixels >= m.minScrollExtent &&
+                    m.pixels <= m.maxScrollExtent) {
+                  _edgeHapticFired = false;
                 }
+              } else if (notification is ScrollEndNotification) {
+                _edgeHapticFired = false;
               }
-              if (idx != _subTabIndex) {
-                HapticFeedback.selectionClick();
-                setState(() => _subTabIndex = idx);
-              }
+              return false;
             },
+            child: PageView(
+              controller: _subTabPageCtrl,
+              physics: const BouncingScrollPhysics(),
+              onPageChanged: (idx) {
+                if (_programmaticSubTabTarget != null) {
+                  if (idx == _programmaticSubTabTarget) {
+                    _programmaticSubTabTarget = null;
+                  } else {
+                    return;
+                  }
+                }
+                if (idx != _subTabIndex) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _subTabIndex = idx);
+                }
+              },
             children: [
               RefreshIndicator(
                 onRefresh: () => _refreshAll(clearHidden: true),
@@ -822,7 +845,10 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                                   ),
                                   Switch(
                                     value: _autoCopyFromPc,
-                                    onChanged: (v) => setState(() => _autoCopyFromPc = v),
+                                    onChanged: (v) {
+                                      HapticFeedback.selectionClick();
+                                      setState(() => _autoCopyFromPc = v);
+                                    },
                                   ),
                                 ],
                               ),
@@ -1438,6 +1464,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               ),
             ],
           ),
+          ),
         ),
       ],
     ),
@@ -1603,14 +1630,12 @@ class _FilesSegmentedBarState extends State<_FilesSegmentedBar>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isGlass = UiStyleController.instance.isGlass;
     final accent = widget.accent;
     final muted = widget.muted;
 
     return GlassSurface(
       key: const ValueKey('files_swipeable_segmented_bar'),
-      enableBlur: isGlass,
-      blurSigma: 18.0,
+      enableBlur: false,
       borderRadius: BorderRadius.circular(22),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       child: SizedBox(

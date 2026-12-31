@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
@@ -248,43 +247,9 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
-    final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
-    final useBlur = isGlass || hasWallpaper;
     final curtainTint = theme.scaffoldBackgroundColor;
 
     if (feathered) {
-      if (!useBlur) {
-        return IgnorePointer(
-          child: RepaintBoundary(
-            child: OverflowBox(
-              alignment: Alignment.topCenter,
-              minHeight: curtainHeight,
-              maxHeight: curtainHeight,
-              child: SizedBox(
-                height: curtainHeight,
-                width: double.infinity,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        curtainTint,
-                        curtainTint.withValues(alpha: 0.98),
-                        curtainTint.withValues(alpha: 0.0),
-                      ],
-                      stops: const [0.0, 0.72, 1.0],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-
       return IgnorePointer(
         child: RepaintBoundary(
           child: OverflowBox(
@@ -294,37 +259,17 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
             child: SizedBox(
               height: curtainHeight,
               width: double.infinity,
-              child: ShaderMask(
-                key: const ValueKey('coredeck_top_feathered_blur_curtain'),
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (Rect bounds) => const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.white,
-                    Color(0xF5FFFFFF),
-                    Color(0x7AFFFFFF),
-                    Colors.transparent,
-                  ],
-                  stops: [0.0, 0.56, 0.84, 1.0],
-                ).createShader(bounds),
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            curtainTint.withValues(alpha: hasWallpaper ? 0.90 : 0.95),
-                            curtainTint.withValues(alpha: hasWallpaper ? 0.66 : 0.76),
-                            curtainTint.withValues(alpha: 0.0),
-                          ],
-                          stops: const [0.0, 0.56, 1.0],
-                        ),
-                      ),
-                    ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      curtainTint,
+                      curtainTint.withValues(alpha: 0.98),
+                      curtainTint.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.72, 1.0],
                   ),
                 ),
               ),
@@ -334,44 +279,14 @@ class CoreDeckFrostedAppBarBackground extends StatelessWidget {
       );
     }
 
-    if (!useBlur) {
-      return RepaintBoundary(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: curtainTint,
-            border: Border(
-              bottom: BorderSide(
-                color: theme.dividerColor.withValues(alpha: 0.45),
-                width: 0.75,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return RepaintBoundary(
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  curtainTint.withValues(alpha: hasWallpaper ? 0.60 : 0.78),
-                  curtainTint.withValues(alpha: hasWallpaper ? 0.42 : 0.60),
-                ],
-              ),
-              border: Border(
-                bottom: BorderSide(
-                  color: isDark
-                      ? const Color(0xFFEDE6DA).withValues(alpha: 0.10)
-                      : Colors.white.withValues(alpha: 0.82),
-                  width: 0.8,
-                ),
-              ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: curtainTint,
+          border: Border(
+            bottom: BorderSide(
+              color: theme.dividerColor.withValues(alpha: 0.45),
+              width: 0.75,
             ),
           ),
         ),
@@ -437,7 +352,7 @@ class GlassSurface extends StatelessWidget {
     final uiStyle = UiStyleController.instance.style;
     final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
 
-    if (uiStyle == AppUiStyle.matte) {
+    if (uiStyle != AppUiStyle.classic) {
       final bezelInset = borderRadius.topLeft.x >= 22 ? 2.5 : 2.0;
       final innerRadius = _deflateRadius(borderRadius, bezelInset);
       final wellColor = CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
@@ -476,7 +391,7 @@ class GlassSurface extends StatelessWidget {
           ? highlightColor!.withValues(alpha: isDark ? 0.30 : 0.26)
           : (isDark
               ? const Color(0xFFFFF7EB).withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.88));
+              : const Color(0xFFFFF7EB).withValues(alpha: 0.88));
 
       return Container(
         margin: margin,
@@ -516,148 +431,38 @@ class GlassSurface extends StatelessWidget {
               ),
               borderRadius: innerRadius,
             ),
-            child: child,
+            child: Material(
+              type: MaterialType.transparency,
+              child: child,
+            ),
           ),
         ),
       );
     }
 
-    if (uiStyle == AppUiStyle.classic) {
-      final classicRadius = borderRadius == const BorderRadius.all(Radius.circular(20))
-          ? const BorderRadius.all(Radius.circular(14))
-          : borderRadius;
-      return Container(
-        margin: margin,
-        padding: padding,
-        decoration: BoxDecoration(
-          color: tintColor ??
-              (hasWallpaper
-                  ? theme.colorScheme.surface.withValues(alpha: isDark ? 0.86 : 0.90)
-                  : theme.colorScheme.surface),
-          borderRadius: classicRadius,
-          border: Border.all(
-            color: borderColor ??
-                highlightColor ??
-                theme.dividerColor.withValues(alpha: isDark ? 0.88 : 0.92),
-            width: highlightColor != null ? 1.3 : 1.0,
-          ),
-        ),
-        child: child,
-      );
-    }
-
-    // Optional Glass Mode
-    final Color baseTop;
-    final Color baseMid;
-    final Color baseBottom;
-
-    if (tintColor != null) {
-      baseTop = Color.lerp(tintColor!, Colors.white, isDark ? 0.06 : 0.25)!;
-      baseMid = tintColor!;
-      baseBottom = Color.lerp(tintColor!, Colors.black, isDark ? 0.14 : 0.02)!;
-    } else if (isDark) {
-      final glassCore = Color.lerp(
-        theme.colorScheme.surface,
-        const Color(0xFF1A1816),
-        0.28,
-      )!;
-      final topAlpha = enableBlur
-          ? (hasWallpaper ? 0.44 : 0.56)
-          : (hasWallpaper ? 0.50 : 0.68);
-      final midAlpha = enableBlur
-          ? (hasWallpaper ? 0.36 : 0.48)
-          : (hasWallpaper ? 0.43 : 0.60);
-      final botAlpha = enableBlur
-          ? (hasWallpaper ? 0.44 : 0.54)
-          : (hasWallpaper ? 0.52 : 0.70);
-      baseTop = Color.lerp(glassCore, const Color(0xFFFFF7EB), 0.08)!.withValues(alpha: topAlpha);
-      baseMid = glassCore.withValues(alpha: midAlpha);
-      baseBottom =
-          Color.lerp(glassCore, const Color(0xFF0E0D0C), 0.30)!.withValues(alpha: botAlpha);
-    } else {
-      final topAlpha = enableBlur
-          ? (hasWallpaper ? 0.64 : 0.76)
-          : (hasWallpaper ? 0.72 : 0.86);
-      final midAlpha = enableBlur
-          ? (hasWallpaper ? 0.52 : 0.62)
-          : (hasWallpaper ? 0.62 : 0.76);
-      final botAlpha = enableBlur
-          ? (hasWallpaper ? 0.48 : 0.58)
-          : (hasWallpaper ? 0.58 : 0.74);
-      baseTop = Colors.white.withValues(alpha: topAlpha);
-      baseMid = Colors.white.withValues(alpha: midAlpha);
-      baseBottom = const Color(0xFFF5F3EE).withValues(alpha: botAlpha);
-    }
-
-    final topSpecular = highlightColor != null
-        ? highlightColor!.withValues(alpha: isDark ? 0.72 : 0.62)
-        : (borderColor ??
-            (isDark
-                ? const Color(0xFFFFF7EB).withValues(alpha: hasWallpaper ? 0.28 : 0.22)
-                : Colors.white.withValues(alpha: 0.95)));
-
-    final bottomRim = highlightColor != null
-        ? highlightColor!.withValues(alpha: isDark ? 0.22 : 0.22)
-        : (borderColor != null
-            ? borderColor!.withValues(alpha: 0.42)
-            : (isDark
-                ? const Color(0xFFFFF7EB).withValues(alpha: hasWallpaper ? 0.10 : 0.06)
-                : theme.dividerColor.withValues(alpha: 0.70)));
-
-    Widget glassBody = CustomPaint(
-      foregroundPainter: _GlassSpecularBorderPainter(
-        borderRadius: borderRadius,
-        topColor: topSpecular,
-        bottomColor: bottomRim,
-        catchLightColor: const Color(0xFFFFF7EB).withValues(alpha: isDark ? 0.24 : 0.78),
-        strokeWidth: highlightColor != null ? 1.2 : borderWidth,
-        isDark: isDark,
-      ),
-      child: Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [baseTop, baseMid, baseBottom],
-            stops: const [0.0, 0.45, 1.0],
-          ),
-          borderRadius: borderRadius,
-        ),
-        child: child,
-      ),
-    );
-
-    if (enableBlur) {
-      final filter = ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma);
-      glassBody = RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: borderRadius,
-          child: BackdropFilter(filter: filter, child: glassBody),
-        ),
-      );
-    }
-
-    if (!showShadow && margin == null) {
-      return glassBody;
-    }
-
+    final classicRadius = borderRadius == const BorderRadius.all(Radius.circular(20))
+        ? const BorderRadius.all(Radius.circular(14))
+        : borderRadius;
     return Container(
       margin: margin,
-      decoration: showShadow
-          ? BoxDecoration(
-              borderRadius: borderRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.065),
-                  blurRadius: 18,
-                  spreadRadius: -4,
-                  offset: const Offset(0, 7),
-                ),
-              ],
-            )
-          : null,
-      child: glassBody,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: tintColor ??
+            (hasWallpaper
+                ? theme.colorScheme.surface.withValues(alpha: isDark ? 0.86 : 0.90)
+                : theme.colorScheme.surface),
+        borderRadius: classicRadius,
+        border: Border.all(
+          color: borderColor ??
+              highlightColor ??
+              theme.dividerColor.withValues(alpha: isDark ? 0.88 : 0.92),
+          width: highlightColor != null ? 1.3 : 1.0,
+        ),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: child,
+      ),
     );
   }
 }

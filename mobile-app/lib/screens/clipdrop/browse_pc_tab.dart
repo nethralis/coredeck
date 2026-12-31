@@ -247,8 +247,15 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     if (_busyFile) return;
     HapticFeedback.lightImpact();
 
-    // 1 & 2. Photo or Video -> Unified Swipe Gallery (PageView.builder across folder media!)
-    if (entry.category == 'image' || entry.category == 'video') {
+    // 1. Video -> Instant 0ms launch into Netflix-style native player with cached thumbnail placeholder
+    // (zero extra pre-flight API round-trip when streamUrlPath is pre-minted by Windows Agent)
+    if (entry.category == 'video') {
+      await _launchVideoInstant(entry);
+      return;
+    }
+
+    // 2. Photo -> Unified Swipe Gallery (PageView.builder across folder media)
+    if (entry.category == 'image') {
       final mediaItems = _entries
           .where((e) => !e.isDirectory && (e.category == 'image' || e.category == 'video'))
           .toList();
@@ -300,6 +307,34 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
 
     // 4. Other files -> Download & Share sheet
     await _downloadOrShareEntry(entry, share: true);
+  }
+
+  Future<void> _launchVideoInstant(BrowseFileEntry entry) async {
+    final cachedThumb = widget.service.getCachedBrowseThumbnail(_activeRoot, entry.relativePath);
+    final immediateUrl = widget.service.resolveImmediateVideoStreamUrl(entry);
+
+    final launched = await NativeMediaBridge.openVideoStream(
+      url: immediateUrl ?? '',
+      title: entry.name,
+      thumbnailBytes: cachedThumb,
+    );
+    if (!launched) {
+      _snack('Gagal membuka player video.');
+      return;
+    }
+
+    if (immediateUrl == null) {
+      // Fallback for older agent without pre-minted streamUrlPath: player is already open with thumbnail.
+      try {
+        final stream = await widget.service.createBrowseVideoStreamUrl(
+          root: _activeRoot,
+          path: entry.relativePath,
+        );
+        await NativeMediaBridge.attachVideoStreamUrl(stream.streamUrl);
+      } catch (e) {
+        _snack('Gagal memulai stream video: $e');
+      }
+    }
   }
 
   Future<void> _startBackgroundDownload(BrowseFileEntry entry) async {
@@ -639,11 +674,10 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                               ),
                             ],
                           )
-                        : ListView.separated(
+                        : ListView.builder(
                             controller: _scrollCtrl,
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                             itemCount: _entries.length + (_hasMore ? 1 : 0),
-                            separatorBuilder: (_, __) => const SizedBox(height: 6),
                             itemBuilder: (_, i) {
                               if (i >= _entries.length) {
                                 return Padding(
@@ -669,58 +703,61 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                               final item = _entries[i];
                               final hasThumb = !item.isDirectory &&
                                   (item.category == 'image' || item.category == 'video');
-                              return TactilePress(
-                                onTap: () => _openEntry(item),
-                                pressedScale: 0.98,
-                                child: Card(
-                                  margin: EdgeInsets.zero,
-                                  child: ListTile(
-                                    dense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                                    leading: hasThumb
-                                        ? _LazyBrowseThumb(
-                                            key: ValueKey('$_activeRoot|${item.relativePath}'),
-                                            service: widget.service,
-                                            rootId: _activeRoot,
-                                            entry: item,
-                                            fallbackIcon: _iconForEntry(item),
-                                            accent: accent,
-                                            muted: muted,
-                                          )
-                                        : Container(
-                                            width: 40,
-                                            height: 40,
-                                            decoration: BoxDecoration(
-                                              color: (item.isDirectory ? accent : muted)
-                                                  .withValues(alpha: 0.12),
-                                              borderRadius: BorderRadius.circular(9),
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: TactilePress(
+                                  onTap: () => _openEntry(item),
+                                  pressedScale: 0.98,
+                                  child: Card(
+                                    margin: EdgeInsets.zero,
+                                    child: ListTile(
+                                      dense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                      leading: hasThumb
+                                          ? _LazyBrowseThumb(
+                                              key: ValueKey('$_activeRoot|${item.relativePath}'),
+                                              service: widget.service,
+                                              rootId: _activeRoot,
+                                              entry: item,
+                                              fallbackIcon: _iconForEntry(item),
+                                              accent: accent,
+                                              muted: muted,
+                                            )
+                                          : Container(
+                                              width: 40,
+                                              height: 40,
+                                              decoration: BoxDecoration(
+                                                color: (item.isDirectory ? accent : muted)
+                                                    .withValues(alpha: 0.12),
+                                                borderRadius: BorderRadius.circular(9),
+                                              ),
+                                              child: Icon(
+                                                _iconForEntry(item),
+                                                size: 19,
+                                                color: item.isDirectory ? accent : null,
+                                              ),
                                             ),
-                                            child: Icon(
-                                              _iconForEntry(item),
-                                              size: 19,
-                                              color: item.isDirectory ? accent : null,
+                                      title: Text(
+                                        item.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                                      ),
+                                      subtitle: Text(
+                                        item.category == 'video'
+                                            ? '${item.formattedSize} · Stream'
+                                            : item.formattedSize,
+                                        style: TextStyle(fontSize: 11, color: muted),
+                                      ),
+                                      trailing: item.isDirectory
+                                          ? Icon(Icons.chevron_right_rounded, size: 20, color: muted)
+                                          : IconButton(
+                                              tooltip: 'Opsi file',
+                                              visualDensity: VisualDensity.compact,
+                                              icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
+                                              onPressed: () => _openEntryActionsSheet(item),
                                             ),
-                                          ),
-                                    title: Text(
-                                      item.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
                                     ),
-                                    subtitle: Text(
-                                      item.category == 'video'
-                                          ? '${item.formattedSize} · Stream'
-                                          : item.formattedSize,
-                                      style: TextStyle(fontSize: 11, color: muted),
-                                    ),
-                                    trailing: item.isDirectory
-                                        ? Icon(Icons.chevron_right_rounded, size: 20, color: muted)
-                                        : IconButton(
-                                            tooltip: 'Opsi file',
-                                            visualDensity: VisualDensity.compact,
-                                            icon: Icon(Icons.more_vert_rounded, size: 18, color: muted),
-                                            onPressed: () => _openEntryActionsSheet(item),
-                                          ),
                                   ),
                                 ),
                               );
@@ -870,7 +907,7 @@ class _LazyBrowseThumbState extends State<_LazyBrowseThumb> {
     final res = await widget.service.fetchBrowseThumbnailBytes(
       root: widget.rootId,
       path: widget.entry.relativePath,
-      size: 160,
+      size: 240,
     );
     if (mounted && res != null) {
       setState(() => _bytes = res);
@@ -889,7 +926,12 @@ class _LazyBrowseThumbState extends State<_LazyBrowseThumb> {
           fit: StackFit.expand,
           children: [
             if (_bytes != null)
-              Image.memory(_bytes!, fit: BoxFit.cover, gaplessPlayback: true)
+              Image.memory(
+                _bytes!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                cacheWidth: 240,
+              )
             else
               Container(
                 color: (isVideo ? widget.accent : widget.muted).withValues(alpha: 0.13),
@@ -901,9 +943,9 @@ class _LazyBrowseThumbState extends State<_LazyBrowseThumb> {
               ),
             if (isVideo && _bytes != null)
               Container(
-                color: Colors.black.withValues(alpha: 0.28),
+                color: const Color(0x55151413),
                 alignment: Alignment.center,
-                child: const Icon(Icons.play_arrow_rounded, size: 18, color: Colors.white),
+                child: const Icon(Icons.play_arrow_rounded, size: 18, color: Color(0xFFEDE6DA)),
               ),
           ],
         ),
