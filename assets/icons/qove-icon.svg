@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <mask id="backScreenMask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <rect x="148" y="148" width="272" height="256" rx="56" fill="black"/>
+    </mask>
+    <mask id="frontCutMask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <line x1="296" y1="296" x2="466" y2="466" stroke="black" stroke-width="84"/>
+    </mask>
+  </defs>
+
+  <!-- 100% Transparent Background — Bigger, Dead-Center, Tail Tucked Symmetrically -->
+  <!-- Back screen (warm taupe) -->
+  <rect x="74" y="74" width="272" height="232" rx="50" fill="none" stroke="#8F887E" stroke-width="38" mask="url(#backScreenMask)"/>
+
+  <!-- Front screen (warm parchment cream) with clean diagonal cutout gap -->
+  <rect x="148" y="148" width="272" height="256" rx="56" fill="none" stroke="#EDE6DA" stroke-width="42" mask="url(#frontCutMask)"/>
+
+  <!-- Warm champagne-amber Q tail tucked symmetrically inside the cutout gap -->
+  <line x1="322" y1="322" x2="418" y2="418" stroke="#D9A773" stroke-width="48" stroke-linecap="round"/>
+</svg>

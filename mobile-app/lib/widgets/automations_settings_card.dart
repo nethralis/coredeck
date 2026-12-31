@@ -255,8 +255,8 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
             ),
             _AutoTile(
               icon: Icons.mouse_outlined,
-              title: 'Menu Klik Kanan Send to CoreDeck',
-              subtitle: 'Tambahkan pintasan Send to CoreDeck di menu klik kanan Windows Explorer.',
+              title: 'Menu Klik Kanan Send to Qove',
+              subtitle: 'Tambahkan pintasan Send to Qove di menu klik kanan Windows Explorer.',
               value: _config!.contextMenuSendTo,
               onChanged: (v) => _toggle('contextMenuSendTo', v),
             ),

@@ -425,10 +425,10 @@ class _DeckScreenState extends State<DeckScreen> {
                       margin: const EdgeInsets.only(bottom: 10),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF59E0B).withValues(alpha: 0.13),
+                        color: const Color(0xFFD9A773).withValues(alpha: 0.13),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: const Color(0xFFF59E0B).withValues(alpha: 0.42),
+                          color: const Color(0xFFD9A773).withValues(alpha: 0.42),
                         ),
                       ),
                       child: Row(
@@ -439,7 +439,7 @@ class _DeckScreenState extends State<DeckScreen> {
                             child: Icon(
                               Icons.warning_amber_rounded,
                               size: 16,
-                              color: Color(0xFFF59E0B),
+                              color: Color(0xFFD9A773),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -523,7 +523,7 @@ class _DeckScreenState extends State<DeckScreen> {
                         color: const Color.fromRGBO(18, 22, 32, 0.55),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: const Color(0xFFF59E0B).withValues(alpha: 0.32),
+                          color: const Color(0xFFD9A773).withValues(alpha: 0.32),
                         ),
                       ),
                       child: Row(
@@ -534,7 +534,7 @@ class _DeckScreenState extends State<DeckScreen> {
                             child: Icon(
                               Icons.info_outline_rounded,
                               size: 14,
-                              color: Color(0xFFF59E0B),
+                              color: Color(0xFFD9A773),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -2054,10 +2054,10 @@ class _DeckScreenState extends State<DeckScreen> {
             GlassSurface(
               enableBlur: false,
               borderRadius: BorderRadius.circular(18),
-              highlightColor: const Color(0xFFF59E0B),
+              highlightColor: const Color(0xFFD9A773),
               child: ListTile(
                 dense: true,
-                leading: const Icon(Icons.timer_rounded, color: Color(0xFFF59E0B)),
+                leading: const Icon(Icons.timer_rounded, color: Color(0xFFD9A773)),
                 title: Text(
                   'Timer ${_powerStatus.action ?? "shutdown"} aktif',
                   maxLines: 1,
@@ -3684,7 +3684,7 @@ class _CustomizableBentoGrid extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: loopback
                             ? accent.withValues(alpha: 0.18)
-                            : Colors.white.withValues(alpha: isDark ? 0.05 : 0.45),
+                            : theme.colorScheme.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: loopback
@@ -3792,7 +3792,7 @@ class _CustomizableBentoGrid extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: loopback
                           ? accent.withValues(alpha: 0.18)
-                          : Colors.white.withValues(alpha: isDark ? 0.05 : 0.45),
+                          : theme.colorScheme.surfaceContainerHigh,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: loopback
@@ -3877,34 +3877,46 @@ class _AdaptiveBentoCard extends StatelessWidget {
 
     Widget inner;
     if (size == DeckTileSize.compact) {
-      inner = Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: (enabled ? accent : muted)
-                  .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.14 : 0.11)),
-              borderRadius: BorderRadius.circular(11),
+      inner = Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: (enabled ? accent : muted)
+                    .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.14 : 0.11)),
+                borderRadius: BorderRadius.circular(10),
+                border: highlighted
+                    ? Border.all(
+                        color: accent.withValues(alpha: 0.36),
+                        width: 0.9,
+                      )
+                    : null,
+              ),
+              child: Icon(icon, size: 18, color: enabled ? accent : muted),
             ),
-            child: Icon(icon, size: 18, color: enabled ? accent : muted),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: highlighted
-                  ? accent
-                  : (enabled ? theme.colorScheme.onSurface : muted),
+            const SizedBox(height: 5),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: FontWeight.w600,
+                color: highlighted
+                    ? accent
+                    : (enabled ? theme.colorScheme.onSurface : muted),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     } else if (size == DeckTileSize.medium) {
       inner = Column(
@@ -3915,6 +3927,7 @@ class _AdaptiveBentoCard extends StatelessWidget {
               Container(
                 width: 40,
                 height: 40,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: (enabled ? accent : muted)
                       .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.16 : 0.12)),
@@ -3977,10 +3990,12 @@ class _AdaptiveBentoCard extends StatelessWidget {
     } else {
       // Large: 2-column horizontal bar with full metadata
       inner = Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Container(
             width: 40,
             height: 40,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: (enabled ? accent : muted)
                   .withValues(alpha: highlighted ? 0.22 : (isDark ? 0.16 : 0.12)),
@@ -4042,7 +4057,9 @@ class _AdaptiveBentoCard extends StatelessWidget {
         enableBlur: false,
         borderRadius: BorderRadius.circular(size == DeckTileSize.medium ? 24 : 20),
         highlightColor: highlighted ? accent : null,
-        padding: EdgeInsets.all(size == DeckTileSize.compact ? 10 : 14),
+        padding: size == DeckTileSize.compact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+            : const EdgeInsets.all(14),
         child: inner,
       ),
     );

@@ -602,7 +602,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
     final statusLabel = !isRunning ? 'Stopped' : (isPlaying ? 'Playing' : 'Paused');
     final statusColor = !isRunning
         ? GlassDialogTokens.textMuted
-        : (isPlaying ? const Color(0xFF34D399) : accent);
+        : (isPlaying ? const Color(0xFF8FB573) : accent);
 
     return Row(
       children: [
@@ -644,7 +644,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
               visualDensity: VisualDensity.compact,
               minimumSize: const Size(0, 30),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              foregroundColor: const Color(0xFFF87171),
+              foregroundColor: const Color(0xFFD16969),
               side: const BorderSide(color: Color.fromRGBO(248, 113, 113, 0.38)),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
             ),
@@ -951,7 +951,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                       ? Icons.volume_off_rounded
                       : (volVal < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded),
                   size: 19,
-                  color: isMuted ? const Color(0xFFF87171) : (snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted),
+                  color: isMuted ? const Color(0xFFD16969) : (snap.perAppVolumeAvailable ? GlassDialogTokens.textPrimary : muted),
                 ),
               ),
               Expanded(

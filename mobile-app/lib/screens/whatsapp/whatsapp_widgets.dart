@@ -451,7 +451,7 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
             const SizedBox(height: 6),
             const Text(
               'Batas maksimal 5 chat tercapai.',
-              style: TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
+              style: TextStyle(fontSize: 12, color: Color(0xFFD9A773)),
             ),
           ],
           const SizedBox(height: 12),
@@ -628,7 +628,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
               if (widget.message.fromMe)
                 FilledButton(
                   key: const ValueKey('wa_delete_for_everyone_btn'),
-                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD16969)),
                   onPressed: () async {
                     Navigator.of(context).pop();
                     await widget.onDelete(true);
@@ -719,8 +719,8 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
         ListTile(
           key: const ValueKey('wa_action_delete_tile'),
           dense: true,
-          leading: const Icon(Icons.delete_outline, color: Color(0xFFF87171)),
-          title: const Text('Hapus pesan', style: TextStyle(color: Color(0xFFF87171))),
+          leading: const Icon(Icons.delete_outline, color: Color(0xFFD16969)),
+          title: const Text('Hapus pesan', style: TextStyle(color: Color(0xFFD16969))),
           onTap: () => setState(() => _confirmingDelete = true),
         ),
       ],
@@ -993,7 +993,7 @@ class _WhatsAppPcFilePickerSheetState extends State<WhatsAppPcFilePickerSheet> {
               child: Center(child: CircularProgressIndicator()),
             )
           else if (_error != null)
-            Text(_error!, style: const TextStyle(color: Color(0xFFF87171), fontSize: 13))
+            Text(_error!, style: const TextStyle(color: Color(0xFFD16969), fontSize: 13))
           else
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 300),
@@ -1112,21 +1112,24 @@ class _WhatsAppAvatarState extends State<WhatsAppAvatar> {
       decoration: BoxDecoration(
         color: tone,
         shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10), width: 0.8),
+        border: Border.all(
+          color: const Color(0xFFEDE6DA).withValues(alpha: 0.10),
+          width: 0.8,
+        ),
       ),
       alignment: Alignment.center,
       child: widget.chat.isGroup
           ? Icon(
               Icons.group_outlined,
               size: widget.size * 0.44,
-              color: const Color(0xFFE2E8F0),
+              color: const Color(0xFFEDE6DA),
             )
           : Text(
               _initials(widget.chat.displayName),
               style: TextStyle(
                 fontSize: widget.size * 0.34,
                 fontWeight: FontWeight.w600,
-                color: const Color(0xFFF1F5F9),
+                color: const Color(0xFFEDE6DA),
                 letterSpacing: -0.2,
               ),
             ),
@@ -1376,7 +1379,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
             const SizedBox(height: 12),
             Text(
               _error!,
-              style: const TextStyle(fontSize: 12.5, color: Color(0xFFF87171)),
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFFD16969)),
             ),
           ],
           const SizedBox(height: 16),
@@ -1639,7 +1642,7 @@ class _WhatsAppStickerGridTileState extends State<_WhatsAppStickerGridTile> {
               child: Icon(
                 isFav ? Icons.star_rounded : Icons.star_border_rounded,
                 size: 13,
-                color: isFav ? const Color(0xFFFBBF24) : GlassDialogTokens.textMuted,
+                color: isFav ? const Color(0xFFD9A773) : GlassDialogTokens.textMuted,
               ),
             ),
           ),

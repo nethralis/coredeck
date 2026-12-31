@@ -10,6 +10,7 @@ import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/wallpaper_prefs.dart';
+import '../theme/coredeck_theme.dart';
 import 'tactile_press.dart';
 
 /// Opens the gallery picker (`FileType.image`), then presents an interactive
@@ -300,7 +301,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
     final scrimBase = isDark ? Colors.black : const Color(0xFFF4F7FB);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF05070B),
+      backgroundColor: CoreDeckTheme.charcoalBg,
       body: SafeArea(
         child: Column(
           children: [
@@ -335,7 +336,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                         Text(
                           'Cubitan untuk zoom, geser untuk posisikan',
                           style: TextStyle(
-                            color: Color(0xFF94A3B8),
+                            color: CoreDeckTheme.charcoalMuted,
                             fontSize: 11.5,
                           ),
                         ),
@@ -352,7 +353,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       _showGuides
                           ? Icons.grid_on_rounded
                           : Icons.grid_off_rounded,
-                      color: _showGuides ? accent : const Color(0xFF94A3B8),
+                      color: _showGuides ? accent : CoreDeckTheme.charcoalMuted,
                       size: 20,
                     ),
                   ),
@@ -495,11 +496,11 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
             // Bottom scrim slider & action bar
             Container(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0B0F17),
+              decoration: const BoxDecoration(
+                color: CoreDeckTheme.charcoalSurface,
                 border: Border(
                   top: BorderSide(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: CoreDeckTheme.charcoalBorder,
                     width: 0.9,
                   ),
                 ),
@@ -512,13 +513,13 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       const Icon(
                         Icons.contrast_rounded,
                         size: 16,
-                        color: Color(0xFF94A3B8),
+                        color: CoreDeckTheme.charcoalMuted,
                       ),
                       const SizedBox(width: 8),
                       const Text(
                         'Redupkan Wallpaper',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: CoreDeckTheme.charcoalText,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w500,
                         ),
@@ -539,7 +540,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: 3.5,
                       activeTrackColor: accent,
-                      inactiveTrackColor: Colors.white.withValues(alpha: 0.14),
+                      inactiveTrackColor: CoreDeckTheme.charcoalSurfaceElevated,
                       thumbColor: accent,
                       overlayColor: accent.withValues(alpha: 0.16),
                     ),

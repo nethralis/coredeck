@@ -7,6 +7,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/jarvis_controller.dart';
+import '../../core/ui_style_prefs.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/jarvis_overlay.dart';
@@ -508,8 +509,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           final hasLiveBubble = isListening || isThinking || isConfirming || showLiveSpeakingBubble;
 
           final dotColor = switch (state) {
-            JarvisVisualState.warning || JarvisVisualState.confirming => const Color(0xFFF59E0B),
-            JarvisVisualState.speaking || JarvisVisualState.success => const Color(0xFF22D3EE),
+            JarvisVisualState.warning || JarvisVisualState.confirming => const Color(0xFFD9A773),
+            JarvisVisualState.speaking || JarvisVisualState.success => const Color(0xFF7FA1C3),
             JarvisVisualState.listening || JarvisVisualState.thinking => cs.primary,
             _ => online ? cs.primary : cs.secondary,
           };
@@ -517,6 +518,9 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           final sheetRadius = isLandscape
               ? BorderRadius.circular(26)
               : const BorderRadius.vertical(top: Radius.circular(26));
+          final innerSheetRadius = isLandscape
+              ? BorderRadius.circular(21.5)
+              : const BorderRadius.vertical(top: Radius.circular(21.5));
 
           return Padding(
             padding: EdgeInsets.only(
@@ -532,14 +536,22 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                   maxWidth: isLandscape ? 720 : 640,
                   maxHeight: sheetHeight,
                 ),
-                // Unified 100% Dark Frosted Glass Sheet chrome wrapped in RepaintBoundary (120fps)
+                // Unified Double-Bezel Warm Charcoal Matte Sheet wrapped in RepaintBoundary (120fps)
                 child: RepaintBoundary(
-                  child: DecoratedBox(
+                  child: Container(
+                    padding: isLandscape
+                        ? const EdgeInsets.all(4.5)
+                        : const EdgeInsets.fromLTRB(4.5, 4.5, 4.5, 0),
                     decoration: BoxDecoration(
+                      color: GlassDialogTokens.bezelWell,
                       borderRadius: sheetRadius,
+                      border: Border.all(
+                        color: GlassDialogTokens.outerRim,
+                        width: 1.0,
+                      ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.54),
+                          color: Colors.black.withValues(alpha: 0.58),
                           blurRadius: 34,
                           spreadRadius: -4,
                           offset: const Offset(0, -6),
@@ -547,42 +559,37 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                       ],
                     ),
                     child: ClipRRect(
-                      borderRadius: sheetRadius,
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(
-                          sigmaX: GlassDialogTokens.blurSigma,
-                          sigmaY: GlassDialogTokens.blurSigma,
-                        ),
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: GlassDialogTokens.sheetBase,
-                              gradient: const LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  GlassDialogTokens.surfaceTop,
-                                  GlassDialogTokens.sheetBase,
-                                  GlassDialogTokens.surfaceBottom,
-                                ],
-                                stops: [0.0, 0.42, 1.0],
-                              ),
-                              borderRadius: sheetRadius,
-                              border: Border.all(
-                                color: GlassDialogTokens.hairline,
-                                width: 1.0,
-                              ),
+                      borderRadius: innerSheetRadius,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: GlassDialogTokens.sheetBase,
+                            gradient: const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                GlassDialogTokens.surfaceTop,
+                                GlassDialogTokens.sheetBase,
+                                GlassDialogTokens.surfaceBottom,
+                              ],
+                              stops: [0.0, 0.42, 1.0],
                             ),
-                            child: SafeArea(
-                              top: false,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.translucent,
-                                onTap: () {
-                                  if (_selectedReplyId != null) {
-                                    setState(() => _selectedReplyId = null);
-                                  }
-                                },
+                            borderRadius: innerSheetRadius,
+                            border: Border.all(
+                              color: const Color(0xFFFFF7EB).withValues(alpha: 0.14),
+                              width: 1.0,
+                            ),
+                          ),
+                          child: SafeArea(
+                            top: false,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onTap: () {
+                                if (_selectedReplyId != null) {
+                                  setState(() => _selectedReplyId = null);
+                                }
+                              },
                                 child: useSplitLandscape
                                     ? _buildLandscapeSplitLayout(
                                         context,
@@ -627,7 +634,6 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                   ),
                 ),
               ),
-            ),
           );
         },
       ),
@@ -930,12 +936,12 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                   padding: const EdgeInsets.all(5),
                                   decoration: BoxDecoration(
                                     color: mutedVoice
-                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
+                                        ? const Color(0xFFD9A773).withValues(alpha: 0.16)
                                         : GlassDialogTokens.cardFill,
                                     borderRadius: BorderRadius.circular(8),
                                     border: Border.all(
                                       color: mutedVoice
-                                          ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+                                          ? const Color(0xFFD9A773).withValues(alpha: 0.45)
                                           : GlassDialogTokens.hairline,
                                     ),
                                   ),
@@ -943,7 +949,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                     mutedVoice ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                                     size: 14.5,
                                     color: mutedVoice
-                                        ? const Color(0xFFF59E0B)
+                                        ? const Color(0xFFD9A773)
                                         : GlassDialogTokens.textPrimary,
                                   ),
                                 ),
@@ -1107,12 +1113,12 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                           padding: const EdgeInsets.symmetric(vertical: 7),
                           decoration: BoxDecoration(
                             color: ctrl.isHandsFreeMode && ctrl.handsFreeQuickMuted
-                                ? const Color(0xFFF59E0B).withValues(alpha: 0.16)
+                                ? const Color(0xFFD9A773).withValues(alpha: 0.16)
                                 : GlassDialogTokens.cardFill,
                             borderRadius: BorderRadius.circular(11),
                             border: Border.all(
                               color: ctrl.isHandsFreeMode && ctrl.handsFreeQuickMuted
-                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.45)
+                                  ? const Color(0xFFD9A773).withValues(alpha: 0.45)
                                   : GlassDialogTokens.hairline,
                             ),
                           ),
@@ -1199,35 +1205,59 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
             : const [0.0, 0.58, 0.86, 1.0],
       ).createShader(bounds),
       child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: fromTop ? 22 : 16,
-            sigmaY: fromTop ? 22 : 16,
-          ),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
-                end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-                colors: fromTop
-                    ? [
-                        const Color(0xFF080B11).withValues(alpha: 0.98),
-                        const Color(0xFF080B11).withValues(alpha: 0.92),
-                        const Color(0xFF0A0D14).withValues(alpha: 0.62),
-                        const Color(0xFF0A0D14).withValues(alpha: 0.0),
-                      ]
-                    : [
-                        const Color(0xFF0A0D14).withValues(alpha: 0.92),
-                        const Color(0xFF0A0D14).withValues(alpha: 0.58),
-                        const Color(0xFF0A0D14).withValues(alpha: 0.0),
-                      ],
-                stops: fromTop
-                    ? const [0.0, 0.58, 0.84, 1.0]
-                    : const [0.0, 0.56, 1.0],
+        child: UiStyleController.instance.isGlass
+            ? BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: fromTop ? 22 : 16,
+                  sigmaY: fromTop ? 22 : 16,
+                ),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
+                      end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+                      colors: fromTop
+                          ? [
+                              GlassDialogTokens.surfaceTop.withValues(alpha: 0.98),
+                              GlassDialogTokens.sheetBase.withValues(alpha: 0.92),
+                              GlassDialogTokens.sheetBase.withValues(alpha: 0.62),
+                              GlassDialogTokens.sheetBase.withValues(alpha: 0.0),
+                            ]
+                          : [
+                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.94),
+                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.60),
+                              GlassDialogTokens.surfaceBottom.withValues(alpha: 0.0),
+                            ],
+                      stops: fromTop
+                          ? const [0.0, 0.58, 0.84, 1.0]
+                          : const [0.0, 0.56, 1.0],
+                    ),
+                  ),
+                ),
+              )
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
+                    end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
+                    colors: fromTop
+                        ? [
+                            GlassDialogTokens.surfaceTop.withValues(alpha: 0.98),
+                            GlassDialogTokens.sheetBase.withValues(alpha: 0.92),
+                            GlassDialogTokens.sheetBase.withValues(alpha: 0.62),
+                            GlassDialogTokens.sheetBase.withValues(alpha: 0.0),
+                          ]
+                        : [
+                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.94),
+                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.60),
+                            GlassDialogTokens.surfaceBottom.withValues(alpha: 0.0),
+                          ],
+                    stops: fromTop
+                        ? const [0.0, 0.58, 0.84, 1.0]
+                        : const [0.0, 0.56, 1.0],
+                  ),
+                ),
               ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -1374,12 +1404,12 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                   decoration: BoxDecoration(
                     color: ctrl.handsFreeQuickMuted
-                        ? const Color(0xFFF59E0B).withValues(alpha: 0.18)
+                        ? const Color(0xFFD9A773).withValues(alpha: 0.18)
                         : GlassDialogTokens.cardFill,
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
                       color: ctrl.handsFreeQuickMuted
-                          ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                          ? const Color(0xFFD9A773).withValues(alpha: 0.55)
                           : GlassDialogTokens.hairline,
                     ),
                   ),
@@ -1387,7 +1417,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                     ctrl.handsFreeQuickMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
                     size: 13.5,
                     color: ctrl.handsFreeQuickMuted
-                        ? const Color(0xFFF59E0B)
+                        ? const Color(0xFFD9A773)
                         : GlassDialogTokens.textPrimary,
                   ),
                 ),
@@ -1502,9 +1532,9 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                     ? (ctrl.isEnglish ? 'Unmute Nara voice' : 'Aktifkan suara Nara')
                     : (ctrl.isEnglish ? 'Mute Nara voice' : 'Bisukan suara Nara'),
                 icon: mutedVoice ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                color: mutedVoice ? const Color(0xFFF59E0B) : cs.secondary,
+                color: mutedVoice ? const Color(0xFFD9A773) : cs.secondary,
                 highlight: mutedVoice,
-                highlightColor: const Color(0xFFF59E0B),
+                highlightColor: const Color(0xFFD9A773),
                 onPressed: () {
                   HapticFeedback.selectionClick();
                   ctrl.setMuteNaraVoice(!mutedVoice);
@@ -1651,38 +1681,33 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
 
-    return RepaintBoundary(
-      key: const ValueKey('nara_chat_live_activity_bar'),
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
-            decoration: BoxDecoration(
-              color: const Color(0xF00B0F17),
-              gradient: LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                colors: [
-                  Color.alphaBlend(
-                    cs.primary.withValues(alpha: isDark ? 0.14 : 0.10),
-                    const Color(0xF20B0F17),
-                  ),
-                  const Color(0xF00B0F17),
-                ],
-              ),
-              border: Border(
-                top: BorderSide(
-                  color: Colors.white.withValues(alpha: 0.06),
-                  width: 0.8,
-                ),
-                bottom: BorderSide(
-                  color: isDark ? Colors.white.withValues(alpha: 0.10) : theme.dividerColor,
-                  width: 1,
-                ),
-              ),
+    final barChild = Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: GlassDialogTokens.sheetBase,
+        gradient: LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [
+            Color.alphaBlend(
+              cs.primary.withValues(alpha: isDark ? 0.12 : 0.10),
+              GlassDialogTokens.sheetBase,
             ),
+            GlassDialogTokens.sheetBase,
+          ],
+        ),
+        border: const Border(
+          top: BorderSide(
+            color: GlassDialogTokens.outerRim,
+            width: 0.8,
+          ),
+          bottom: BorderSide(
+            color: GlassDialogTokens.hairline,
+            width: 1,
+          ),
+        ),
+      ),
             child: Row(
               children: [
                 SizedBox(
@@ -1717,16 +1742,16 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFEF4444).withValues(alpha: 0.18),
+                        color: const Color(0xFFD16969).withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: const Color(0xFFEF4444).withValues(alpha: 0.52),
+                          color: const Color(0xFFD16969).withValues(alpha: 0.52),
                         ),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                          Icon(Icons.stop_rounded, size: 13, color: Color(0xFFD16969)),
                           SizedBox(width: 4),
                           Text(
                             'Stop',
@@ -1743,9 +1768,17 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                 ],
               ],
             ),
-          ),
-        ),
-      ),
+    );
+    return RepaintBoundary(
+      key: const ValueKey('nara_chat_live_activity_bar'),
+      child: UiStyleController.instance.isGlass
+          ? ClipRect(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: barChild,
+              ),
+            )
+          : barChild,
     );
   }
 
@@ -1763,8 +1796,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final isActive = ctrl.isActive || isHolding || isLocked || _holdFillCtrl.value > 0.001;
 
     final timerColor = ctrl.isRecordingNearLimit
-        ? const Color(0xFFF59E0B)
-        : const Color(0xFF22D3EE);
+        ? const Color(0xFFD9A773)
+        : const Color(0xFF7FA1C3);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1885,14 +1918,14 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                               decoration: BoxDecoration(
                                 color: isLocked
-                                    ? const Color(0xFF22D3EE).withValues(alpha: 0.14)
+                                    ? const Color(0xFF7FA1C3).withValues(alpha: 0.14)
                                     : (isDark
                                         ? Colors.white.withValues(alpha: 0.06)
                                         : Colors.black.withValues(alpha: 0.04)),
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
                                   color: isLocked
-                                      ? const Color(0xFF22D3EE).withValues(alpha: 0.50)
+                                      ? const Color(0xFF7FA1C3).withValues(alpha: 0.50)
                                       : (isDark
                                           ? Colors.white.withValues(alpha: 0.12)
                                           : theme.dividerColor),
@@ -1904,7 +1937,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                   Icon(
                                     isLocked ? Icons.lock_rounded : Icons.fiber_manual_record_rounded,
                                     size: isLocked ? 13 : 9,
-                                    color: isLocked ? const Color(0xFF22D3EE) : timerColor,
+                                    color: isLocked ? const Color(0xFF7FA1C3) : timerColor,
                                   ),
                                   const SizedBox(width: 6),
                                   Text(
@@ -1941,16 +1974,16 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                               width: isTightColumn ? 38 : 44,
                               height: isTightColumn ? 38 : 44,
                               decoration: BoxDecoration(
-                                color: const Color(0xFFEF4444).withValues(alpha: 0.14),
+                                color: const Color(0xFFD16969).withValues(alpha: 0.14),
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                  color: const Color(0xFFEF4444).withValues(alpha: 0.45),
+                                  color: const Color(0xFFD16969).withValues(alpha: 0.45),
                                 ),
                               ),
                               child: const Icon(
                                 Icons.delete_outline_rounded,
                                 size: 19,
-                                color: Color(0xFFF87171),
+                                color: Color(0xFFD16969),
                               ),
                             ),
                           ),
@@ -1967,7 +2000,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                   : Icons.delete_outline_rounded,
                               label: ctrl.isEnglish ? 'Discard' : 'Buang',
                               highlighted: trashHighlighted,
-                              activeColor: const Color(0xFFF87171),
+                              activeColor: const Color(0xFFD16969),
                             ),
                           ),
                         ),
@@ -2021,8 +2054,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                           holdProgress: _holdFillCtrl.value,
                                           isAmber: isAmber && !_crossedDiscardThreshold,
                                           primaryColor: _crossedDiscardThreshold
-                                              ? const Color(0xFFEF4444)
-                                              : (isLocked ? const Color(0xFF22D3EE) : cs.primary),
+                                              ? const Color(0xFFD16969)
+                                              : (isLocked ? const Color(0xFF7FA1C3) : cs.primary),
                                         ),
                                       )
                                     : _buildOrbCanvas(
@@ -2082,7 +2115,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                                   : Icons.lock_open_rounded,
                               label: ctrl.isEnglish ? 'Lock' : 'Kunci',
                               highlighted: lockHighlighted,
-                              activeColor: const Color(0xFF22D3EE),
+                              activeColor: const Color(0xFF7FA1C3),
                             ),
                           ),
                         ),
@@ -2333,7 +2366,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final borderColor = isUser
         ? Colors.transparent
         : (msg.isError
-            ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+            ? const Color(0xFFD9A773).withValues(alpha: 0.55)
             : (isDark ? Colors.white.withValues(alpha: 0.10) : theme.dividerColor));
 
     final isSelected = !isUser && _selectedReplyId == msg.id;
@@ -2544,14 +2577,14 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
               ? Color.lerp(cs.surface, const Color(0xFF1A2230), 0.36)!.withValues(alpha: 0.90)
               : cs.surface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.55)),
+          border: Border.all(color: const Color(0xFFD9A773).withValues(alpha: 0.55)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                const Icon(Icons.warning_amber_rounded, size: 17, color: Color(0xFFF59E0B)),
+                const Icon(Icons.warning_amber_rounded, size: 17, color: Color(0xFFD9A773)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -2578,7 +2611,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                 Expanded(
                   child: FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFF59E0B),
+                      backgroundColor: const Color(0xFFD9A773),
                       foregroundColor: Colors.black,
                     ),
                     onPressed: ctrl.confirmPendingCommand,

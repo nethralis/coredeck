@@ -34,6 +34,7 @@ import 'widgets/floating_quick_access.dart';
 import 'widgets/glass_dialog.dart';
 import 'widgets/glass_surface.dart';
 import 'widgets/jarvis_overlay.dart';
+import 'widgets/qove_parallax_intro.dart';
 import 'widgets/status_badge.dart';
 import 'widgets/wallpaper_backdrop.dart';
 
@@ -50,7 +51,7 @@ class CoreDeckApp extends StatefulWidget {
 }
 
 class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
-  static const _prefThemePresetKey = 'coredeck_theme_preset_v2';
+  static const _prefThemePresetKey = 'qove_theme_preset_v3';
   static const _prefLegacyThemeKey = 'coredeck_theme_mode';
 
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
@@ -65,7 +66,8 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   final QuickAccessController _quickAccessController = QuickAccessController();
   final ValueNotifier<String?> _sharedHandoffNotifier = ValueNotifier<String?>(null);
   StreamSubscription<Map<String, dynamic>>? _globalWsSub;
-  AppThemePreset _themePreset = AppThemePreset.dark;
+  AppThemePreset _themePreset = AppThemePreset.charcoal;
+  bool _showIntro = true;
   bool _wasOnlineForAudioPrewarm = false;
 
   void _onConnectionChangedForPrewarm() {
@@ -137,7 +139,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
             builder: (_) => ImagePreviewScreen(
               imageBytes: bytes,
               title: title,
-              filePrefix: 'CoreDeck_AllScreens',
+              filePrefix: 'Qove_AllScreens',
             ),
           ),
         );
@@ -234,8 +236,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     if (savedPreset != null && savedPreset.isNotEmpty) {
       resolved = CoreDeckTheme.parsePreset(savedPreset);
     } else {
-      final legacy = prefs.getString(_prefLegacyThemeKey);
-      resolved = legacy == 'light' ? AppThemePreset.light : AppThemePreset.dark;
+      resolved = AppThemePreset.charcoal;
     }
     if (!mounted) return;
     setState(() => _themePreset = resolved);
@@ -258,7 +259,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
         );
         return MaterialApp(
           navigatorKey: _navigatorKey,
-          title: 'CoreDeck',
+          title: 'Qove',
           debugShowCheckedModeBanner: false,
           theme: activeTheme,
           darkTheme: activeTheme,
@@ -303,6 +304,12 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
                     );
                   },
                 ),
+                if (_showIntro)
+                  QoveParallaxIntro(
+                    onFinished: () {
+                      if (mounted) setState(() => _showIntro = false);
+                    },
+                  ),
               ],
             );
           },
@@ -467,7 +474,6 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = theme.colorScheme.primary;
-    const titles = ['CoreDeck', 'Apps', 'Files', 'Monitor', 'Guard'];
 
     return PopScope(
       canPop: false,
@@ -482,8 +488,9 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
         ]),
         builder: (context, _) {
           final isGlass = UiStyleController.instance.isGlass;
+          final isMatte = UiStyleController.instance.isMatte;
           final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
-          final transparentScaffold = isGlass || hasWallpaper;
+          final transparentScaffold = isMatte || isGlass || hasWallpaper;
 
           return Stack(
             children: [
@@ -514,13 +521,36 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   titleSpacing: 16,
                   title: Row(
                     children: [
-                      Text(
-                        titles[_tabIndex],
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 18,
-                          letterSpacing: -0.35,
-                        ),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Qove',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 18,
+                              height: 1.05,
+                              letterSpacing: -0.4,
+                            ),
+                          ),
+                          Text(
+                            'by Qeifry',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w500,
+                              fontSize: 10,
+                              height: 1.15,
+                              letterSpacing: 0.1,
+                              color: theme.colorScheme.secondary.withValues(alpha: 0.80),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        width: 1,
+                        height: 14,
+                        color: theme.colorScheme.secondary.withValues(alpha: 0.25),
                       ),
                       const SizedBox(width: 8),
                       Flexible(
@@ -798,13 +828,13 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
     final useFrostedCurtain = isGlass || hasWallpaper;
     final accent = widget.accent;
     final muted = theme.colorScheme.secondary;
-    final fadeBase = isDark ? const Color(0xFF05070C) : const Color(0xFFEDF2F8);
+    final fadeBase = theme.scaffoldBackgroundColor;
 
     return RepaintBoundary(
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // Feathered vertical ShaderMask (dstIn) blur curtain — zero hard rectangular box edge!
+          // Feathered vertical curtain — zero hard rectangular box edge!
           Positioned.fill(
             child: IgnorePointer(
               child: useFrostedCurtain
@@ -833,13 +863,13 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
                                   fadeBase.withValues(alpha: 0.0),
                                   fadeBase.withValues(
                                     alpha: isDark
-                                        ? (hasWallpaper ? 0.24 : 0.34)
-                                        : (hasWallpaper ? 0.18 : 0.24),
+                                        ? (hasWallpaper ? 0.28 : 0.40)
+                                        : (hasWallpaper ? 0.20 : 0.28),
                                   ),
                                   fadeBase.withValues(
                                     alpha: isDark
-                                        ? (hasWallpaper ? 0.64 : 0.78)
-                                        : (hasWallpaper ? 0.56 : 0.72),
+                                        ? (hasWallpaper ? 0.72 : 0.84)
+                                        : (hasWallpaper ? 0.60 : 0.76),
                                   ),
                                 ],
                                 stops: const [0.0, 0.48, 1.0],
@@ -856,32 +886,31 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: [
-                            theme.scaffoldBackgroundColor.withValues(alpha: 0.0),
-                            theme.scaffoldBackgroundColor.withValues(alpha: 0.85),
-                            theme.scaffoldBackgroundColor,
+                            fadeBase.withValues(alpha: 0.0),
+                            fadeBase.withValues(alpha: 0.82),
+                            fadeBase,
                           ],
-                          stops: const [0.0, 0.38, 0.78],
+                          stops: const [0.0, 0.44, 0.84],
                         ),
                       ),
                     ),
             ),
           ),
-          // Floating Pill Dock
+          // Machined Double-Bezel Plain Floating NavBar (NO inner pill box!)
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 22, 14, 12),
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
               child: GlassSurface(
                 enableBlur: useFrostedCurtain,
                 blurSigma: 20.0,
-                borderRadius: BorderRadius.circular(30),
-                padding: const EdgeInsets.all(4),
+                borderRadius: BorderRadius.circular(28),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 child: SizedBox(
-                  height: 52,
+                  height: 50,
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final trackWidth = constraints.maxWidth;
-                      final pillWidth = trackWidth / _items.length;
 
                       return GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -893,90 +922,54 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
                         child: AnimatedBuilder(
                           animation: _pillAnimCtrl,
                           builder: (context, _) {
-                            final isDragging = _dragOffset != null;
                             final offset = _indicatorOffset;
                             final activeIdx = offset.round().clamp(0, _items.length - 1);
 
-                            return Stack(
+                            return Row(
                               children: [
-                                // Pure GPU-translated indicator pill (never fights PageController)
-                                Transform.translate(
-                                  offset: Offset(offset * pillWidth, 0),
-                                  child: SizedBox(
-                                    width: pillWidth,
-                                    height: double.infinity,
-                                    child: AnimatedScale(
-                                      duration: const Duration(milliseconds: 140),
-                                      curve: Curves.easeOutCubic,
-                                      scale: isDragging ? 1.04 : 1.0,
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          color: accent.withValues(
-                                            alpha: useFrostedCurtain
-                                                ? (isDark
-                                                    ? (isDragging ? 0.30 : 0.22)
-                                                    : (isDragging ? 0.22 : 0.15))
-                                                : (isDark ? 0.18 : 0.14),
-                                          ),
-                                          borderRadius: BorderRadius.circular(26),
-                                          border: Border.all(
-                                            color: accent.withValues(
-                                              alpha: useFrostedCurtain
-                                                  ? (isDark
-                                                      ? (isDragging ? 0.64 : 0.44)
-                                                      : (isDragging ? 0.46 : 0.30))
-                                                  : (isDark ? 0.36 : 0.26),
-                                            ),
-                                            width: isDragging ? 1.15 : 0.9,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                // 5 Tab icons + labels with proximity-interpolated highlight
-                                Row(
-                                  children: [
-                                    for (int i = 0; i < _items.length; i++)
-                                      Expanded(
-                                        child: Builder(
-                                          builder: (_) {
-                                            final proximity =
-                                                (1.0 - (offset - i).abs()).clamp(0.0, 1.0);
-                                            final isPrimary = activeIdx == i;
-                                            final color =
-                                                Color.lerp(muted, accent, proximity) ?? muted;
+                                for (int i = 0; i < _items.length; i++)
+                                  Expanded(
+                                    child: Builder(
+                                      builder: (_) {
+                                        final proximity =
+                                            (1.0 - (offset - i).abs()).clamp(0.0, 1.0);
+                                        final isPrimary = activeIdx == i;
+                                        final color =
+                                            Color.lerp(muted, accent, proximity) ?? muted;
 
-                                            return Center(
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    isPrimary ? _items[i].$2 : _items[i].$1,
-                                                    size: 20,
+                                        return Center(
+                                          child: AnimatedScale(
+                                            duration: const Duration(milliseconds: 160),
+                                            curve: Curves.easeOutCubic,
+                                            scale: isPrimary ? 1.05 : 1.0,
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  isPrimary ? _items[i].$2 : _items[i].$1,
+                                                  size: 20,
+                                                  color: color,
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  _items[i].$3,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 10.5,
+                                                    fontWeight: isPrimary
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w500,
                                                     color: color,
                                                   ),
-                                                  const SizedBox(height: 2),
-                                                  Text(
-                                                    _items[i].$3,
-                                                    maxLines: 1,
-                                                    overflow: TextOverflow.ellipsis,
-                                                    style: TextStyle(
-                                                      fontSize: 10.5,
-                                                      fontWeight: isPrimary
-                                                          ? FontWeight.w600
-                                                          : FontWeight.w500,
-                                                      color: color,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                  ],
-                                ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
                               ],
                             );
                           },

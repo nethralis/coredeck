@@ -419,7 +419,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                   label: Text(_loadingDigest ? 'Memuat...' : 'Ringkas'),
                 ),
                 const SizedBox(width: 2),
-                PopupMenuButton<String>(
+                IconButton(
                   key: const ValueKey('wa_chat_list_overflow_btn'),
                   tooltip: 'Menu lainnya',
                   icon: ctrl.syncingMetadata
@@ -429,52 +429,32 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.more_vert_rounded, size: 20),
-                  onOpened: _swipeCoordinator.closeAll,
-                  onSelected: (value) {
+                  onPressed: () async {
+                    _swipeCoordinator.closeAll();
+                    final value = await showGlassOptionsSheet<String>(
+                      context: context,
+                      title: 'Menu WhatsApp',
+                      options: const [
+                        GlassOptionItem<String>(
+                          value: 'sync',
+                          label: 'Sync Kontak & Grup',
+                          subtitle: 'Segarkan daftar kontak dan nama grup terbaru',
+                          icon: Icons.sync_rounded,
+                        ),
+                        GlassOptionItem<String>(
+                          value: 'import',
+                          label: 'Import Chat (.txt/.zip)',
+                          subtitle: 'Impor arsip ekspor WhatsApp ke Qove',
+                          icon: Icons.upload_file_outlined,
+                        ),
+                      ],
+                    );
                     if (value == 'sync') {
                       unawaited(_handleSyncMetadata());
                     } else if (value == 'import') {
                       unawaited(_openImportChatModal());
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem<String>(
-                      key: ValueKey('wa_menu_sync_metadata'),
-                      value: 'sync',
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.sync_rounded, size: 18),
-                          SizedBox(width: 10),
-                          Flexible(
-                            child: Text(
-                              'Sync Kontak & Grup',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    PopupMenuItem<String>(
-                      key: ValueKey('wa_menu_import_chat'),
-                      value: 'import',
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.upload_file_outlined, size: 18),
-                          SizedBox(width: 10),
-                          Flexible(
-                            child: Text(
-                              'Import Chat (.txt/.zip)',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),

@@ -174,7 +174,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           } else {
             setState(() {
               _updateAvailable = false;
-              _updateStatus = 'CoreDeck v$_appVersion sudah versi terbaru ($tag).';
+              _updateStatus = 'Qove v$_appVersion sudah versi terbaru ($tag).';
             });
           }
         }
@@ -389,7 +389,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                   ),
                   Text(
-                    uiCtrl.isGlass ? 'Dark Glass' : 'Classic',
+                    uiCtrl.isMatte
+                        ? 'Warm Matte'
+                        : (uiCtrl.isGlass ? 'Dark Glass' : 'Classic'),
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -404,13 +406,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 child: SegmentedButton<AppUiStyle>(
                   segments: const [
                     ButtonSegment(
+                      value: AppUiStyle.matte,
+                      icon: Icon(Icons.layers_rounded, size: 15),
+                      label: Text('Matte'),
+                    ),
+                    ButtonSegment(
                       value: AppUiStyle.glass,
-                      icon: Icon(Icons.blur_on_rounded, size: 16),
+                      icon: Icon(Icons.blur_on_rounded, size: 15),
                       label: Text('Glass'),
                     ),
                     ButtonSegment(
                       value: AppUiStyle.classic,
-                      icon: Icon(Icons.layers_outlined, size: 16),
+                      icon: Icon(Icons.crop_square_rounded, size: 15),
                       label: Text('Classic'),
                     ),
                   ],
@@ -983,9 +990,9 @@ class _SettingsScreenState extends State<SettingsScreen>
                                           : Icons.hearing_rounded),
                                   size: 15,
                                   color: jarvis.handsFreeQuickMuted
-                                      ? const Color(0xFFF59E0B)
+                                      ? const Color(0xFFD9A773)
                                       : (jarvis.isHandsFreeGateOpen
-                                          ? const Color(0xFF10B981)
+                                          ? const Color(0xFF8FB573)
                                           : accent),
                                 ),
                                 const SizedBox(width: 6),
@@ -1006,7 +1013,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                     fontFamily: 'monospace',
                                     fontFeatures: const [FontFeature.tabularFigures()],
                                     color: jarvis.liveMicDb >= jarvis.handsFreeThresholdDb
-                                        ? const Color(0xFF10B981)
+                                        ? const Color(0xFF8FB573)
                                         : muted,
                                   ),
                                 ),
@@ -1024,12 +1031,12 @@ class _SettingsScreenState extends State<SettingsScreen>
                                     ),
                                     decoration: BoxDecoration(
                                       color: jarvis.handsFreeQuickMuted
-                                          ? const Color(0xFFF59E0B).withValues(alpha: 0.18)
+                                          ? const Color(0xFFD9A773).withValues(alpha: 0.18)
                                           : Colors.white.withValues(alpha: 0.07),
                                       borderRadius: BorderRadius.circular(999),
                                       border: Border.all(
                                         color: jarvis.handsFreeQuickMuted
-                                            ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                            ? const Color(0xFFD9A773).withValues(alpha: 0.55)
                                             : hairline,
                                       ),
                                     ),
@@ -1039,7 +1046,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.w600,
                                         color: jarvis.handsFreeQuickMuted
-                                            ? const Color(0xFFF59E0B)
+                                            ? const Color(0xFFD9A773)
                                             : muted,
                                       ),
                                     ),
@@ -1077,7 +1084,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                             width: (barW * meterFrac).clamp(4.0, barW),
                                             decoration: BoxDecoration(
                                               color: aboveGate
-                                                  ? const Color(0xFF10B981)
+                                                  ? const Color(0xFF8FB573)
                                                   : accent.withValues(alpha: 0.65),
                                               borderRadius: BorderRadius.circular(999),
                                             ),
@@ -1090,7 +1097,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                           width: 3,
                                           height: 12,
                                           decoration: BoxDecoration(
-                                            color: const Color(0xFFF59E0B),
+                                            color: const Color(0xFFD9A773),
                                             borderRadius: BorderRadius.circular(2),
                                           ),
                                         ),
@@ -1155,7 +1162,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                               style: TextStyle(
                                 fontSize: 11,
                                 height: 1.38,
-                                color: const Color(0xFFF59E0B).withValues(alpha: 0.88),
+                                color: const Color(0xFFD9A773).withValues(alpha: 0.88),
                               ),
                             ),
                           ],
@@ -1444,7 +1451,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'CoreDeck v$_appVersion',
+                      'Qove v$_appVersion · by Qeifry',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1591,13 +1598,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       );
       final tempDir = await getTemporaryDirectory();
       final ts = DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
-      final file = File('${tempDir.path}/coredeck-debug-v$_appVersion-$ts.zip');
+      final file = File('${tempDir.path}/qove-debug-v$_appVersion-$ts.zip');
       await file.writeAsBytes(zipBytes, flush: true);
 
       await Share.shareXFiles(
         [XFile(file.path, mimeType: 'application/zip')],
-        subject: 'CoreDeck Debug Log v$_appVersion',
-        text: 'CoreDeck v$_appVersion Debug Logs (200 baris terakhir, semua secret sudah di-redact).',
+        subject: 'Qove Debug Log v$_appVersion',
+        text: 'Qove v$_appVersion (by Qeifry) Debug Logs (200 baris terakhir, semua secret sudah di-redact).',
       );
     } catch (e) {
       if (mounted) {
@@ -1680,8 +1687,8 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
     final accent = widget.accent;
     final muted = widget.muted;
     final hairline = widget.hairline;
-    const amber = Color(0xFFF59E0B);
-    const emerald = Color(0xFF10B981);
+    const amber = Color(0xFFD9A773);
+    const emerald = Color(0xFF8FB573);
 
     return AnimatedBuilder(
       animation: mic,
@@ -1698,7 +1705,7 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
             : 0.0;
         final liveDb = online ? mic.diagnosticDb : -60.0;
         final meterColor = liveLevel > 0.80
-            ? const Color(0xFFEF4444)
+            ? const Color(0xFFD16969)
             : (liveLevel > 0.45 ? amber : emerald);
 
         return GlassSurface(

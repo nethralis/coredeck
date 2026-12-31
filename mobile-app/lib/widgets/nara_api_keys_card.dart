@@ -754,7 +754,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             : (configuredCount > 0 ? '$configuredCount aktif' : 'Belum diatur'));
     final badgeColor = !online
         ? cs.secondary
-        : (configuredCount > 0 ? cs.primary : const Color(0xFFF59E0B));
+        : (configuredCount > 0 ? cs.primary : const Color(0xFFD9A773));
 
     final hairline = isGlass
         ? (isDark
@@ -1354,10 +1354,10 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     // Color thresholds on remaining quota (100% -> 0%):
     // emerald >= 35%, amber 15%-34%, red < 15%
     final Color barColor = remainingPct >= 35.0
-        ? const Color(0xFF10B981)
+        ? const Color(0xFF8FB573)
         : (remainingPct >= 15.0
-            ? const Color(0xFFF59E0B)
-            : const Color(0xFFF87171));
+            ? const Color(0xFFD9A773)
+            : const Color(0xFFD16969));
     final resetSec = _remainingResetSeconds(item);
     final tokenStats = item.limitLabel.isNotEmpty
         ? '${_formatTokens(item.tokensUsed)} tok (${item.requestsUsed} req) / ${item.limitLabel}'

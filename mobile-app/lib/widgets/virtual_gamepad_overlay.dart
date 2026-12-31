@@ -1515,7 +1515,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnY),
                 baseSize: _baseFaceBtnSize,
-                accent: const Color(0xFFF59E0B),
+                accent: const Color(0xFFD9A773),
                 alpha: (preset.control(VirtualControlId.btnY).opacity * globalAlpha)
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'Y',
@@ -1524,7 +1524,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnX),
                 baseSize: _baseFaceBtnSize,
-                accent: const Color(0xFF38BDF8),
+                accent: const Color(0xFF7FA1C3),
                 alpha: (preset.control(VirtualControlId.btnX).opacity * globalAlpha)
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'X',
@@ -1533,7 +1533,7 @@ class _VirtualGamepadOverlayState extends State<VirtualGamepadOverlay> {
               _buildCircleButton(
                 cfg: preset.control(VirtualControlId.btnB),
                 baseSize: _baseFaceBtnSize,
-                accent: const Color(0xFFF87171),
+                accent: const Color(0xFFD16969),
                 alpha: (preset.control(VirtualControlId.btnB).opacity * globalAlpha)
                     .clamp(0.10, 1.0),
                 primaryTextOverride: 'B',

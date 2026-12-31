@@ -8,6 +8,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/phone_mic_controller.dart';
+import '../../core/ui_style_prefs.dart';
+import '../../theme/coredeck_theme.dart';
+import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 
 /// Sleek dark frosted glass Live Laptop Camera Viewer:
@@ -34,10 +37,13 @@ class PcCameraScreen extends StatefulWidget {
 class _PcCameraScreenState extends State<PcCameraScreen>
     with SingleTickerProviderStateMixin {
   static const Cubic _easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const Color _glassFill = Color.fromRGBO(16, 19, 26, 0.88);
-  static const Color _emerald = Color(0xFF10B981);
-  static const Color _recordRed = Color(0xFFEF4444);
-  static const Color _amber = Color(0xFFF59E0B);
+  static const Color _matteFill = CoreDeckTheme.charcoalSurface;
+  static const Color _matteBorder = CoreDeckTheme.charcoalBorder;
+  static const Color _emerald = QoveSemanticColors.good;
+  static const Color _recordRed = QoveSemanticColors.danger;
+  static const Color _amber = CoreDeckTheme.charcoalAccent;
+  static const Color _textPrimary = CoreDeckTheme.charcoalText;
+  static const Color _textMuted = CoreDeckTheme.charcoalMuted;
 
   WebSocketChannel? _ws;
   StreamSubscription<dynamic>? _wsSub;
@@ -483,7 +489,8 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         ? _recordRed
         : (_streaming
             ? _emerald
-            : (_connecting ? _amber : const Color(0xFF64748B)));
+            : (_connecting ? _amber : _textMuted));
+    final isGlass = UiStyleController.instance.isGlass;
     final String statusText = _recording
         ? 'REC ${_formatTimer(_recordSeconds)}'
         : (_streaming
@@ -491,7 +498,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             : (_connecting ? 'Menghubungkan...' : (online ? 'Siap' : 'Offline')));
 
     return Scaffold(
-      backgroundColor: const Color(0xFF05070B),
+      backgroundColor: CoreDeckTheme.charcoalBg,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -519,104 +526,88 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             ),
           ),
 
-          // 3. Top Dark Frosted Status Bar
+          // 3. Top Warm Charcoal Matte Status Bar
           Positioned(
             top: mq.padding.top + 12,
             left: mq.padding.left + 14,
             right: mq.padding.right + 14,
             child: RepaintBoundary(
-              child: ClipRRect(
+              child: _matteChromeBox(
+                isGlass: isGlass,
                 borderRadius: BorderRadius.circular(18),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-                    decoration: BoxDecoration(
-                      color: _glassFill,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.14),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        AnimatedBuilder(
-                          animation: _recordPulseCtrl,
-                          builder: (_, __) {
-                            final pulseAlpha = _recording
-                                ? (0.35 + 0.65 * _recordPulseCtrl.value)
-                                : 1.0;
-                            return Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: statusDotColor.withValues(alpha: pulseAlpha),
-                                shape: BoxShape.circle,
-                              ),
-                            );
-                          },
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _cameraName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFFF8FAFC),
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                statusText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: _recording
-                                      ? const Color(0xFFFCA5A5)
-                                      : const Color(0xFF94A3B8),
-                                  fontSize: 11,
-                                  fontFamily: _recording ? 'monospace' : null,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                            ],
+                padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                child: Row(
+                  children: [
+                    AnimatedBuilder(
+                      animation: _recordPulseCtrl,
+                      builder: (_, __) {
+                        final pulseAlpha = _recording
+                            ? (0.35 + 0.65 * _recordPulseCtrl.value)
+                            : 1.0;
+                        return Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: statusDotColor.withValues(alpha: pulseAlpha),
+                            shape: BoxShape.circle,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Tooltip(
-                          message: 'Tutup',
-                          child: TactilePress(
-                            pressedScale: 0.92,
-                            haptic: TactileHaptic.selection,
-                            onTap: () => Navigator.of(context).pop(),
-                            child: Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.08),
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.12),
-                                ),
-                              ),
-                              child: const Icon(
-                                Icons.close_rounded,
-                                size: 19,
-                                color: Color(0xFFE2E8F0),
-                              ),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _cameraName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        ),
-                      ],
+                          Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _recording ? _recordRed : _textMuted,
+                              fontSize: 11,
+                              fontFamily: _recording ? 'monospace' : null,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Tutup',
+                      child: TactilePress(
+                        pressedScale: 0.92,
+                        haptic: TactileHaptic.selection,
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: CoreDeckTheme.charcoalSurfaceElevated,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: _matteBorder),
+                          ),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            size: 19,
+                            color: _textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -646,50 +637,39 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                       ? const SizedBox.shrink()
                       : RepaintBoundary(
                           key: ValueKey<String>(_savedConfirmation!),
-                          child: ClipRRect(
+                          child: _matteChromeBox(
+                            isGlass: isGlass,
                             borderRadius: BorderRadius.circular(999),
-                            child: BackdropFilter(
-                              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 8,
+                            borderColor: (_savedIsError ? _recordRed : _emerald)
+                                .withValues(alpha: 0.45),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _savedIsError
+                                      ? Icons.error_outline_rounded
+                                      : Icons.check_circle_outline_rounded,
+                                  size: 15,
+                                  color: _savedIsError ? _recordRed : _emerald,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: _glassFill,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: (_savedIsError ? _recordRed : _emerald)
-                                        .withValues(alpha: 0.45),
-                                    width: 1,
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    _savedConfirmation!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                    ),
                                   ),
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _savedIsError
-                                          ? Icons.error_outline_rounded
-                                          : Icons.check_circle_outline_rounded,
-                                      size: 15,
-                                      color: _savedIsError ? _recordRed : _emerald,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        _savedConfirmation!,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Color(0xFFF1F5F9),
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                              ],
                             ),
                           ),
                         ),
@@ -698,7 +678,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             ),
           ),
 
-          // 5. Bottom Dark Frosted Control Dock (Reconnect / Photo Shutter / Record)
+          // 5. Bottom Warm Charcoal Matte Control Dock (Reconnect / Photo Shutter / Record)
           Positioned(
             left: mq.padding.left + 16,
             right: mq.padding.right + 16,
@@ -707,252 +687,218 @@ class _PcCameraScreenState extends State<PcCameraScreen>
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 380),
                 child: RepaintBoundary(
-                  child: ClipRRect(
+                  child: _matteChromeBox(
+                    isGlass: isGlass,
                     borderRadius: BorderRadius.circular(24),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _glassFill,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14),
-                            width: 1,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 12,
+                    ),
+                    showShadow: true,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        // Reconnect button
+                        Tooltip(
+                          message: 'Muat ulang stream',
+                          child: TactilePress(
+                            enabled: online && !_connecting,
+                            pressedScale: 0.92,
+                            haptic: TactileHaptic.selection,
+                            onTap: _initCamera,
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: CoreDeckTheme.charcoalSurfaceElevated,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: _matteBorder),
+                              ),
+                              child: Icon(
+                                Icons.refresh_rounded,
+                                size: 20,
+                                color: online ? _textPrimary : _textMuted,
+                              ),
+                            ),
                           ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.55),
-                              blurRadius: 24,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            // Reconnect button
-                            Tooltip(
-                              message: 'Muat ulang stream',
-                              child: TactilePress(
-                                enabled: online && !_connecting,
-                                pressedScale: 0.92,
-                                haptic: TactileHaptic.selection,
-                                onTap: _initCamera,
-                                child: Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.07),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.12),
-                                    ),
-                                  ),
-                                  child: Icon(
-                                    Icons.refresh_rounded,
-                                    size: 20,
-                                    color: online
-                                        ? const Color(0xFFE2E8F0)
-                                        : const Color(0xFF64748B),
-                                  ),
-                                ),
-                              ),
-                            ),
 
-                            // Push-to-Talk Mic Button (hold to stream phone mic to PC / VB-Cable)
-                            if (widget.phoneMicController != null)
-                              AnimatedBuilder(
-                                animation: widget.phoneMicController!,
-                                builder: (_, __) {
-                                  final mic = widget.phoneMicController!;
-                                  final activePtt = _pttHolding || mic.isActive;
-                                  return Tooltip(
-                                    message: 'Tahan untuk Push-to-Talk Mic',
-                                    child: Listener(
-                                      key: const ValueKey('camera_ptt_mic_button'),
-                                      behavior: HitTestBehavior.opaque,
-                                      onPointerDown: online ? (_) => _startPttMic() : null,
-                                      onPointerUp: (_) => _stopPttMic(),
-                                      onPointerCancel: (_) => _stopPttMic(),
-                                      child: AnimatedContainer(
-                                        duration: const Duration(milliseconds: 140),
-                                        curve: _easeOut,
-                                        width: 46,
-                                        height: 46,
-                                        decoration: BoxDecoration(
-                                          color: activePtt
-                                              ? _emerald.withValues(alpha: 0.24)
-                                              : Colors.white.withValues(alpha: 0.07),
-                                          shape: BoxShape.circle,
-                                          border: Border.all(
-                                            color: activePtt
-                                                ? _emerald.withValues(alpha: 0.85)
-                                                : Colors.white.withValues(alpha: 0.12),
-                                            width: activePtt ? 1.6 : 1.0,
-                                          ),
-                                          boxShadow: activePtt
-                                              ? [
-                                                  BoxShadow(
-                                                    color: _emerald.withValues(alpha: 0.36),
-                                                    blurRadius: 14,
-                                                  ),
-                                                ]
-                                              : null,
-                                        ),
-                                        child: Icon(
-                                          activePtt
-                                              ? Icons.mic_rounded
-                                              : Icons.mic_none_rounded,
-                                          size: 21,
-                                          color: activePtt
-                                              ? _emerald
-                                              : (online
-                                                  ? const Color(0xFFE2E8F0)
-                                                  : const Color(0xFF64748B)),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-
-                            // Primary Photo Shutter Button
-                            Tooltip(
-                              message: 'Ambil Foto',
-                              child: TactilePress(
-                                enabled: online && !_takingPhoto,
-                                pressedScale: 0.92,
-                                haptic: TactileHaptic.none,
-                                onTap: _capturePhoto,
-                                child: Container(
-                                  width: 62,
-                                  height: 62,
-                                  padding: const EdgeInsets.all(4),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white.withValues(
-                                        alpha: online ? 0.92 : 0.35,
-                                      ),
-                                      width: 2.5,
-                                    ),
-                                  ),
-                                  child: Container(
+                        // Push-to-Talk Mic Button (hold to stream phone mic to PC / VB-Cable)
+                        if (widget.phoneMicController != null)
+                          AnimatedBuilder(
+                            animation: widget.phoneMicController!,
+                            builder: (_, __) {
+                              final mic = widget.phoneMicController!;
+                              final activePtt = _pttHolding || mic.isActive;
+                              return Tooltip(
+                                message: 'Tahan untuk Push-to-Talk Mic',
+                                child: Listener(
+                                  key: const ValueKey('camera_ptt_mic_button'),
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerDown: online ? (_) => _startPttMic() : null,
+                                  onPointerUp: (_) => _stopPttMic(),
+                                  onPointerCancel: (_) => _stopPttMic(),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 140),
+                                    curve: _easeOut,
+                                    width: 46,
+                                    height: 46,
                                     decoration: BoxDecoration(
+                                      color: activePtt
+                                          ? _amber.withValues(alpha: 0.22)
+                                          : CoreDeckTheme.charcoalSurfaceElevated,
                                       shape: BoxShape.circle,
-                                      color: _takingPhoto
-                                          ? _emerald.withValues(alpha: 0.75)
-                                          : Colors.white.withValues(
-                                              alpha: online ? 0.95 : 0.25,
-                                            ),
+                                      border: Border.all(
+                                        color: activePtt
+                                            ? _amber.withValues(alpha: 0.85)
+                                            : _matteBorder,
+                                        width: activePtt ? 1.5 : 1.0,
+                                      ),
                                     ),
-                                    child: _takingPhoto
-                                        ? const Center(
-                                            child: SizedBox(
-                                              width: 18,
-                                              height: 18,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: Color(0xFF05070B),
-                                              ),
-                                            ),
-                                          )
-                                        : const Icon(
-                                            Icons.camera_alt_rounded,
-                                            size: 24,
-                                            color: Color(0xFF0A0E16),
-                                          ),
+                                    child: Icon(
+                                      activePtt
+                                          ? Icons.mic_rounded
+                                          : Icons.mic_none_rounded,
+                                      size: 21,
+                                      color: activePtt
+                                          ? _amber
+                                          : (online ? _textPrimary : _textMuted),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
+                          ),
 
-                            // Record Toggle Button with live MM:SS timer & pulsing red dot
-                            TactilePress(
-                              enabled: online && !_recordBusy,
-                              pressedScale: 0.95,
-                              haptic: TactileHaptic.none,
-                              onTap: _toggleRecord,
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                curve: _easeOut,
-                                height: 44,
-                                padding: const EdgeInsets.symmetric(horizontal: 14),
-                                decoration: BoxDecoration(
-                                  color: _recording
-                                      ? _recordRed.withValues(alpha: 0.20)
-                                      : Colors.white.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: _recording
-                                        ? _recordRed.withValues(alpha: 0.72)
-                                        : Colors.white.withValues(alpha: 0.14),
-                                    width: 1,
+                        // Primary Photo Shutter Button
+                        Tooltip(
+                          message: 'Ambil Foto',
+                          child: TactilePress(
+                            enabled: online && !_takingPhoto,
+                            pressedScale: 0.92,
+                            haptic: TactileHaptic.none,
+                            onTap: _capturePhoto,
+                            child: Container(
+                              width: 62,
+                              height: 62,
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _textPrimary.withValues(
+                                    alpha: online ? 0.92 : 0.35,
                                   ),
+                                  width: 2.5,
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (_recordBusy)
-                                      const SizedBox(
-                                        width: 14,
-                                        height: 14,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 1.8,
-                                          color: Colors.white,
+                              ),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _takingPhoto
+                                      ? _amber.withValues(alpha: 0.80)
+                                      : _textPrimary.withValues(
+                                          alpha: online ? 0.95 : 0.25,
                                         ),
-                                      )
-                                    else if (_recording)
-                                      AnimatedBuilder(
-                                        animation: _recordPulseCtrl,
-                                        builder: (_, __) => Container(
-                                          width: 8,
-                                          height: 8,
-                                          decoration: BoxDecoration(
-                                            color: _recordRed.withValues(
-                                              alpha: 0.4 + 0.6 * _recordPulseCtrl.value,
-                                            ),
-                                            shape: BoxShape.circle,
+                                ),
+                                child: _takingPhoto
+                                    ? const Center(
+                                        child: SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: CoreDeckTheme.charcoalBg,
                                           ),
                                         ),
                                       )
-                                    else
-                                      Container(
-                                        width: 9,
-                                        height: 9,
-                                        decoration: const BoxDecoration(
-                                          color: _recordRed,
-                                          shape: BoxShape.circle,
-                                        ),
+                                    : const Icon(
+                                        Icons.camera_alt_rounded,
+                                        size: 24,
+                                        color: CoreDeckTheme.charcoalBg,
                                       ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      _recording
-                                          ? _formatTimer(_recordSeconds)
-                                          : 'Record',
-                                      style: TextStyle(
-                                        color: _recording
-                                            ? const Color(0xFFFCA5A5)
-                                            : const Color(0xFFF1F5F9),
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        fontFamily: _recording ? 'monospace' : null,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
+
+                        // Record Toggle Button with live MM:SS timer & pulsing red dot
+                        TactilePress(
+                          enabled: online && !_recordBusy,
+                          pressedScale: 0.95,
+                          haptic: TactileHaptic.none,
+                          onTap: _toggleRecord,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: _easeOut,
+                            height: 44,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: _recording
+                                  ? _recordRed.withValues(alpha: 0.20)
+                                  : CoreDeckTheme.charcoalSurfaceElevated,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: _recording
+                                    ? _recordRed.withValues(alpha: 0.72)
+                                    : _matteBorder,
+                                width: 1,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_recordBusy)
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: _textPrimary,
+                                    ),
+                                  )
+                                else if (_recording)
+                                  AnimatedBuilder(
+                                    animation: _recordPulseCtrl,
+                                    builder: (_, __) => Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: _recordRed.withValues(
+                                          alpha: 0.4 + 0.6 * _recordPulseCtrl.value,
+                                        ),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Container(
+                                    width: 9,
+                                    height: 9,
+                                    decoration: const BoxDecoration(
+                                      color: _recordRed,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  _recording
+                                      ? _formatTimer(_recordSeconds)
+                                      : 'Record',
+                                  style: TextStyle(
+                                    color: _recording ? _recordRed : _textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFamily: _recording ? 'monospace' : null,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -964,81 +910,120 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     );
   }
 
+  Widget _matteChromeBox({
+    required bool isGlass,
+    required BorderRadius borderRadius,
+    required EdgeInsetsGeometry padding,
+    required Widget child,
+    Color? borderColor,
+    bool showShadow = false,
+  }) {
+    final plate = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: isGlass ? _matteFill.withValues(alpha: 0.84) : _matteFill,
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: borderColor ?? _matteBorder,
+          width: 1,
+        ),
+        boxShadow: showShadow
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.36),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ]
+            : null,
+      ),
+      child: child,
+    );
+    if (!isGlass) {
+      return Container(
+        padding: const EdgeInsets.all(2.5),
+        decoration: BoxDecoration(
+          color: GlassDialogTokens.bezelWell,
+          borderRadius: borderRadius,
+          border: Border.all(color: GlassDialogTokens.outerRim, width: 0.85),
+        ),
+        child: plate,
+      );
+    }
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: plate,
+      ),
+    );
+  }
+
   Widget _buildEmptyViewportState() {
+    final isGlass = UiStyleController.instance.isGlass;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28),
         child: RepaintBoundary(
-          child: ClipRRect(
+          child: _matteChromeBox(
+            isGlass: isGlass,
             borderRadius: BorderRadius.circular(18),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
-                decoration: BoxDecoration(
-                  color: _glassFill,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_connecting) ...[
+                  const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: _amber,
+                    ),
                   ),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_connecting) ...[
-                      const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: _emerald,
-                        ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Membuka kamera laptop...',
+                    style: TextStyle(
+                      color: _textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ] else ...[
+                  const Icon(
+                    Icons.videocam_off_outlined,
+                    size: 30,
+                    color: _textMuted,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _errorMessage ?? 'Kamera laptop tidak tersedia.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: _textPrimary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _amber,
+                      foregroundColor: CoreDeckTheme.charcoalBg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
                       ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Membuka kamera laptop...',
-                        style: TextStyle(
-                          color: Color(0xFFE2E8F0),
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ] else ...[
-                      const Icon(
-                        Icons.videocam_off_outlined,
-                        size: 30,
-                        color: Color(0xFF94A3B8),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        _errorMessage ?? 'Kamera laptop tidak tersedia.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Color(0xFFE2E8F0),
-                          fontSize: 13,
-                          height: 1.4,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: _emerald,
-                          foregroundColor: const Color(0xFF05070B),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 10,
-                          ),
-                        ),
-                        onPressed: _initCamera,
-                        child: const Text(
-                          'Coba lagi',
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+                    ),
+                    onPressed: _initCamera,
+                    child: const Text(
+                      'Coba lagi',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../core/auto_hide_tab_prefs.dart';
 import '../core/jarvis_controller.dart';
+import '../core/ui_style_prefs.dart';
 import '../screens/nara/nara_chat_sheet.dart';
 import 'glass_dialog.dart';
 
@@ -503,16 +504,16 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFEF4444).withValues(alpha: 0.16),
+                          color: const Color(0xFFD16969).withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(999),
                           border: Border.all(
-                            color: const Color(0xFFEF4444).withValues(alpha: 0.50),
+                            color: const Color(0xFFD16969).withValues(alpha: 0.50),
                           ),
                         ),
                         child: const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.stop_rounded, size: 13, color: Color(0xFFF87171)),
+                            Icon(Icons.stop_rounded, size: 13, color: Color(0xFFD16969)),
                             SizedBox(width: 4),
                             Text(
                               'Stop',
@@ -531,10 +532,11 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               ),
             ),
           );
+    final useBlur = enableBackdropBlur && UiStyleController.instance.isGlass;
     return RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(999),
-        child: enableBackdropBlur
+        child: useBlur
             ? BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                 child: pillBody,
@@ -635,9 +637,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
 
         final isAmber = state == JarvisVisualState.warning || state == JarvisVisualState.confirming;
         final accent = isAmber
-            ? const Color(0xFFF59E0B)
+            ? const Color(0xFFD9A773)
             : (state == JarvisVisualState.speaking || state == JarvisVisualState.success
-                ? const Color(0xFF22D3EE)
+                ? const Color(0xFF7FA1C3)
                 : themePrimary);
 
         // Strictly clamp active orb INSIDE 16:9 videoRect (when present) and SafeArea.
@@ -926,7 +928,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                     borderRadius: BorderRadius.circular(
                                       state == JarvisVisualState.confirming ? 18 : 22,
                                     ),
-                                    child: videoRect == null
+                                    child: (videoRect == null && UiStyleController.instance.isGlass)
                                         ? BackdropFilter(
                                             filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                                             child: Material(
@@ -952,7 +954,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                   ),
                                                   border: Border.all(
                                                     color: isAmber
-                                                        ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                                        ? const Color(0xFFD9A773).withValues(alpha: 0.55)
                                                         : GlassDialogTokens.hairline,
                                                     width: 1.0,
                                                   ),
@@ -989,7 +991,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                                 ),
                                                 border: Border.all(
                                                   color: isAmber
-                                                      ? const Color(0xFFF59E0B).withValues(alpha: 0.55)
+                                                      ? const Color(0xFFD9A773).withValues(alpha: 0.55)
                                                       : Colors.white.withValues(alpha: 0.12),
                                                   width: 1.0,
                                                 ),
@@ -1069,7 +1071,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                         gradient: RadialGradient(
                                           colors: [
                                             const Color(0xFF2DD4BF).withValues(alpha: 0.58),
-                                            const Color(0xFF38BDF8).withValues(alpha: 0.22),
+                                            const Color(0xFF7FA1C3).withValues(alpha: 0.22),
                                             Colors.transparent,
                                           ],
                                           stops: const [0.0, 0.58, 1.0],
@@ -1394,7 +1396,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                             begin: Alignment.topCenter,
                                             end: Alignment.bottomCenter,
                                             colors: [
-                                              const Color(0xFF22D3EE).withValues(alpha: 0.92),
+                                              const Color(0xFF7FA1C3).withValues(alpha: 0.92),
                                               themePrimary.withValues(alpha: 0.94),
                                             ],
                                           ),
@@ -1548,7 +1550,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 style: TextStyle(
                                   color: state == JarvisVisualState.listening
                                       ? accent.withValues(alpha: 0.88)
-                                      : const Color(0xFF94A3B8),
+                                      : GlassDialogTokens.textMuted,
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w500,
                                 ),
@@ -1593,7 +1595,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     size: 14,
                     color: ctrl.isHandsFreeMode
                         ? themePrimary
-                        : const Color(0xFF94A3B8),
+                        : GlassDialogTokens.textMuted,
                   ),
                 ),
               ),
@@ -1610,7 +1612,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     child: Icon(
                       Icons.chat_bubble_outline_rounded,
                       size: 17,
-                      color: Color(0xFF94A3B8),
+                      color: GlassDialogTokens.textMuted,
                     ),
                   ),
                 ),
@@ -1631,7 +1633,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     child: Icon(
                       Icons.close_rounded,
                       size: 19,
-                      color: Color(0xFFCBD5E1),
+                      color: GlassDialogTokens.textPrimary,
                     ),
                   ),
                 ),
@@ -1647,8 +1649,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 Expanded(
                   child: OutlinedButton(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      side: const BorderSide(color: Color(0xFF23262F)),
+                      foregroundColor: GlassDialogTokens.textPrimary,
+                      side: const BorderSide(color: GlassDialogTokens.hairline),
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
@@ -1662,7 +1664,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                 Expanded(
                   child: FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFF59E0B),
+                      backgroundColor: const Color(0xFFD9A773),
                       foregroundColor: Colors.black,
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       shape: RoundedRectangleBorder(
@@ -1765,10 +1767,11 @@ class NaraGlassOrb extends StatelessWidget {
             final coreDiameter = (minSide * (82.0 / 128.0))
                 .clamp(0.0, math.max(0.0, minSide))
                 .toDouble();
+            final useOrbBlur = enableBackdropBlur && UiStyleController.instance.isGlass;
             return Stack(
               alignment: Alignment.center,
               children: [
-                if (enableBackdropBlur)
+                if (useOrbBlur)
                   SizedBox(
                     width: coreDiameter,
                     height: coreDiameter,
@@ -1776,7 +1779,7 @@ class NaraGlassOrb extends StatelessWidget {
                       child: BackdropFilter(
                         filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
                         child: ColoredBox(
-                          color: Colors.white.withValues(alpha: 0.10),
+                          color: const Color(0xFFEDE6DA).withValues(alpha: 0.10),
                         ),
                       ),
                     ),
@@ -1842,11 +1845,11 @@ class NaraOrbPainter extends CustomPainter {
 
     // Emerald-cyan internal core palette harmonized with active theme primary (amber for warnings)
     final c1 = isAmber
-        ? const Color(0xFFF59E0B)
-        : Color.lerp(const Color(0xFF10B981), primaryColor, 0.50)!;
+        ? const Color(0xFFD9A773)
+        : Color.lerp(const Color(0xFF8FB573), primaryColor, 0.50)!;
     final c2 = isAmber
-        ? const Color(0xFFFBBF24)
-        : Color.lerp(const Color(0xFF22D3EE), primaryColor, 0.22)!;
+        ? const Color(0xFFD9A773)
+        : Color.lerp(const Color(0xFF7FA1C3), primaryColor, 0.22)!;
     final c3 = isAmber
         ? const Color(0xFFFDE68A)
         : Color.lerp(c2, Colors.white, 0.62)!;

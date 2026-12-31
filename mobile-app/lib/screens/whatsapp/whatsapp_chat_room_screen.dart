@@ -631,7 +631,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     if (!msg.fromMe) return const SizedBox.shrink();
     switch (msg.status) {
       case 'read':
-        return const Icon(Icons.done_all, size: 14, color: Color(0xFF38BDF8));
+        return const Icon(Icons.done_all, size: 14, color: Color(0xFF7FA1C3));
       case 'delivered':
         return const Icon(Icons.done_all, size: 14, color: GlassDialogTokens.textMuted);
       default:
@@ -735,9 +735,38 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
             onPressed: ctrl.loadingSmartReplies ? null : _loadSmartReplies,
             icon: const Icon(Icons.quickreply_outlined, size: 20),
           ),
-          PopupMenuButton<String>(
+          IconButton(
             key: const ValueKey('wa_chat_menu_btn'),
-            onSelected: (value) async {
+            tooltip: 'Opsi chat',
+            icon: const Icon(Icons.more_vert_rounded, size: 20),
+            onPressed: () async {
+              final value = await showGlassOptionsSheet<String>(
+                context: context,
+                title: 'Opsi Chat',
+                options: [
+                  GlassOptionItem<String>(
+                    value: 'privacy',
+                    label: 'Exclude from Nara AI',
+                    subtitle: chat.excludeFromNara
+                        ? 'Aktif — disembunyikan dari Nara'
+                        : 'Nonaktif',
+                    icon: Icons.lock_outline_rounded,
+                    selected: chat.excludeFromNara,
+                  ),
+                  GlassOptionItem<String>(
+                    value: 'pin',
+                    label: 'Sematkan chat',
+                    icon: Icons.push_pin_outlined,
+                    selected: chat.pinned,
+                  ),
+                  GlassOptionItem<String>(
+                    value: 'mute',
+                    label: 'Bisukan notifikasi',
+                    icon: Icons.notifications_off_outlined,
+                    selected: chat.muted,
+                  ),
+                ],
+              );
               if (value == 'privacy') {
                 await ctrl.toggleChatFlag(chat, excludeFromNara: !chat.excludeFromNara);
               } else if (value == 'pin') {
@@ -746,24 +775,6 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 await ctrl.toggleChatFlag(chat, muted: !chat.muted);
               }
             },
-            itemBuilder: (_) => [
-              CheckedPopupMenuItem<String>(
-                key: const ValueKey('wa_privacy_lock_menu_item'),
-                value: 'privacy',
-                checked: chat.excludeFromNara,
-                child: const Text('Exclude from Nara AI'),
-              ),
-              CheckedPopupMenuItem<String>(
-                value: 'pin',
-                checked: chat.pinned,
-                child: const Text('Sematkan chat'),
-              ),
-              CheckedPopupMenuItem<String>(
-                value: 'mute',
-                checked: chat.muted,
-                child: const Text('Bisukan notifikasi'),
-              ),
-            ],
           ),
         ],
       ),
@@ -772,7 +783,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
           if (pinned != null)
             Material(
               key: const ValueKey('wa_pinned_message_banner'),
-              color: const Color(0xFF121722),
+              color: GlassDialogTokens.surfaceBase,
               child: InkWell(
                 onTap: () => _handlePinnedBannerTap(pinned, entries),
                 child: Container(
@@ -1120,7 +1131,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   if (isFav || msg.starred)
                     const Padding(
                       padding: EdgeInsets.only(right: 4),
-                      child: Icon(Icons.star_rounded, size: 11, color: Color(0xFFFBBF24)),
+                      child: Icon(Icons.star_rounded, size: 11, color: Color(0xFFD9A773)),
                     ),
                   Text(
                     _formatClock(msg.timestamp),
@@ -1228,7 +1239,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 if (msg.starred)
                   const Padding(
                     padding: EdgeInsets.only(right: 4),
-                    child: Icon(Icons.star, size: 11, color: Color(0xFFFBBF24)),
+                    child: Icon(Icons.star, size: 11, color: Color(0xFFD9A773)),
                   ),
                 if (msg.edited)
                   const Padding(
@@ -1388,7 +1399,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.mic, size: 16, color: Color(0xFFF87171)),
+                          const Icon(Icons.mic, size: 16, color: Color(0xFFD16969)),
                           const SizedBox(width: 8),
                           Text(
                             'Merekam voice note (${_pttSeconds}s)',
@@ -1432,7 +1443,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    color: _recordingPtt ? const Color(0xFFDC2626) : accent.withValues(alpha: 0.2),
+                    color: _recordingPtt ? const Color(0xFFD16969) : accent.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(21),
                   ),
                   child: Icon(

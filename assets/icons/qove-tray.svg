@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <mask id="backTrayMask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="white"/>
+      <rect x="16" y="16" width="37" height="35" rx="8.5" fill="black"/>
+    </mask>
+    <mask id="frontTrayCut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="white"/>
+      <line x1="39" y1="39" x2="62" y2="62" stroke="black" stroke-width="12.5"/>
+    </mask>
+  </defs>
+  <!-- 100% Transparent Background, Full-Bleed for Windows 11 System Tray -->
+  <rect x="5"  y="5"  width="37" height="31" rx="7.5" fill="none" stroke="#8F887E" stroke-width="6" mask="url(#backTrayMask)"/>
+  <rect x="16" y="16" width="37" height="35" rx="8.5" fill="none" stroke="#EDE6DA" stroke-width="6.5" mask="url(#frontTrayCut)"/>
+  <line x1="43" y1="43" x2="58" y2="58" stroke="#D9A773" stroke-width="7.5" stroke-linecap="round"/>
+</svg>

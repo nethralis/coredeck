@@ -22,20 +22,20 @@ public sealed class QrPairingForm : Form
         _pairingService = pairingService;
         _port = port;
 
-        Text = "CoreDeck — Pair New Device";
+        Text = "Qove — Pair New Device";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(360, 470);
-        BackColor = Color.FromArgb(10, 11, 14);
-        ForeColor = Color.White;
+        BackColor = Color.FromArgb(28, 27, 26);
+        ForeColor = Color.FromArgb(237, 230, 218);
 
         var title = new Label
         {
-            Text = "Scan QR di CoreDeck Android",
+            Text = "Scan QR di Qove Android",
             Font = new Font("Segoe UI", 12, FontStyle.Bold),
-            ForeColor = Color.White,
+            ForeColor = Color.FromArgb(237, 230, 218),
             AutoSize = false,
             TextAlign = ContentAlignment.MiddleCenter,
             Dock = DockStyle.Top,
@@ -56,7 +56,7 @@ public sealed class QrPairingForm : Form
             Size = new Size(320, 26),
             TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI", 10, FontStyle.Bold),
-            ForeColor = Color.FromArgb(16, 185, 129)
+            ForeColor = Color.FromArgb(217, 167, 115)
         };
 
         _infoLabel = new Label
@@ -65,7 +65,7 @@ public sealed class QrPairingForm : Form
             Size = new Size(320, 48),
             TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Segoe UI", 8.5f),
-            ForeColor = Color.FromArgb(148, 163, 184)
+            ForeColor = Color.FromArgb(143, 136, 126)
         };
 
         _refreshButton = new Button
@@ -74,10 +74,10 @@ public sealed class QrPairingForm : Form
             Location = new Point(100, 412),
             Size = new Size(160, 36),
             FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(20, 22, 27),
-            ForeColor = Color.White
+            BackColor = Color.FromArgb(38, 37, 35),
+            ForeColor = Color.FromArgb(237, 230, 218)
         };
-        _refreshButton.FlatAppearance.BorderColor = Color.FromArgb(35, 38, 47);
+        _refreshButton.FlatAppearance.BorderColor = Color.FromArgb(58, 56, 53);
         _refreshButton.Click += (_, _) => GenerateNewQr();
 
         Controls.Add(title);
@@ -122,13 +122,13 @@ public sealed class QrPairingForm : Form
         if (remaining <= TimeSpan.Zero)
         {
             _statusLabel.Text = "QR Expired — klik Generate QR Baru";
-            _statusLabel.ForeColor = Color.FromArgb(248, 113, 113);
+            _statusLabel.ForeColor = Color.FromArgb(209, 105, 105);
             _pairingService.CancelActiveSession();
         }
         else
         {
             _statusLabel.Text = $"Aktif · Expired dalam {(int)Math.Ceiling(remaining.TotalSeconds)} dtk";
-            _statusLabel.ForeColor = Color.FromArgb(16, 185, 129);
+            _statusLabel.ForeColor = Color.FromArgb(217, 167, 115);
         }
     }
 
@@ -143,7 +143,7 @@ public sealed class QrPairingForm : Form
                 MessageBox.Show(
                     this,
                     $"Berhasil pairing dengan {info.DeviceName}!\nCredential tersimpan aman di Windows DPAPI.",
-                    "CoreDeck Pairing",
+                    "Qove Pairing",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
                 Close();

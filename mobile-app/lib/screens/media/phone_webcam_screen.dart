@@ -328,7 +328,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                       Expanded(
                         child: FilledButton.icon(
                           style: FilledButton.styleFrom(
-                            backgroundColor: _isStreaming ? const Color(0xFFDC2626) : null,
+                            backgroundColor: _isStreaming ? const Color(0xFFD16969) : null,
                             foregroundColor: _isStreaming ? Colors.white : null,
                             minimumSize: const Size.fromHeight(44),
                           ),

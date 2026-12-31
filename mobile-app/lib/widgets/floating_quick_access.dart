@@ -151,7 +151,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
             '${dir.path}/coredeck_quick_ss_${DateTime.now().millisecondsSinceEpoch}.jpg',
           );
           await file.writeAsBytes(bytes, flush: true);
-          await Share.shareXFiles([XFile(file.path)], text: 'CoreDeck PC Screenshot');
+          await Share.shareXFiles([XFile(file.path)], text: 'Qove PC Screenshot');
           break;
 
         case QuickAccessActionId.windows:
