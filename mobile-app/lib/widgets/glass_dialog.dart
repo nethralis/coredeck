@@ -1,9 +1,6 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../core/ui_style_prefs.dart';
 import 'tactile_press.dart';
 
 /// Unified Warm Charcoal Matte Double-Bezel popup tokens for Qove dialogs,
@@ -242,48 +239,31 @@ class GlassDialogShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final overlayTheme = GlassDialogTokens.darkOverlayTheme(context);
-    final useBlur = UiStyleController.instance.isGlass;
     const innerRadius = BorderRadius.all(Radius.circular(GlassDialogTokens.innerRadius));
 
-    Widget innerPlate = CustomPaint(
+    final Widget innerPlate = CustomPaint(
       foregroundPainter: _GlassDialogSpecularPainter(
         borderRadius: innerRadius,
         highlightColor: highlightColor,
       ),
       child: Container(
         padding: padding,
-        decoration: BoxDecoration(
+        decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: useBlur
-                ? [
-                    GlassDialogTokens.surfaceTop.withValues(alpha: 0.88),
-                    GlassDialogTokens.surfaceBase.withValues(alpha: 0.86),
-                    GlassDialogTokens.surfaceBottom.withValues(alpha: 0.90),
-                  ]
-                : const [
-                    GlassDialogTokens.surfaceTop,
-                    GlassDialogTokens.surfaceBase,
-                    GlassDialogTokens.surfaceBottom,
-                  ],
-            stops: const [0.0, 0.45, 1.0],
+            colors: [
+              GlassDialogTokens.surfaceTop,
+              GlassDialogTokens.surfaceBase,
+              GlassDialogTokens.surfaceBottom,
+            ],
+            stops: [0.0, 0.45, 1.0],
           ),
           borderRadius: innerRadius,
         ),
         child: child,
       ),
     );
-
-    if (useBlur) {
-      innerPlate = ClipRRect(
-        borderRadius: innerRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-          child: innerPlate,
-        ),
-      );
-    }
 
     return Theme(
       data: overlayTheme,
@@ -303,9 +283,7 @@ class GlassDialogShell extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.all(GlassDialogTokens.bezelInset),
                   decoration: BoxDecoration(
-                    color: useBlur
-                        ? GlassDialogTokens.bezelWell.withValues(alpha: 0.86)
-                        : GlassDialogTokens.bezelWell,
+                    color: GlassDialogTokens.bezelWell,
                     borderRadius: borderRadius,
                     border: Border.all(
                       color: highlightColor != null
@@ -505,30 +483,23 @@ Future<T?> showGlassBottomSheet<T>({
     ),
     builder: (sheetCtx) {
       final overlayTheme = GlassDialogTokens.darkOverlayTheme(sheetCtx);
-      final useBlur = UiStyleController.instance.isGlass;
 
-      Widget innerSheet = CustomPaint(
+      final Widget innerSheet = CustomPaint(
         foregroundPainter: const _GlassDialogSpecularPainter(
           borderRadius: innerRadius,
           topOnly: true,
         ),
         child: Container(
-          decoration: BoxDecoration(
+          decoration: const BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: useBlur
-                  ? [
-                      GlassDialogTokens.surfaceTop.withValues(alpha: 0.90),
-                      GlassDialogTokens.sheetBase.withValues(alpha: 0.88),
-                      GlassDialogTokens.surfaceBottom.withValues(alpha: 0.92),
-                    ]
-                  : const [
-                      GlassDialogTokens.surfaceTop,
-                      GlassDialogTokens.sheetBase,
-                      GlassDialogTokens.surfaceBottom,
-                    ],
-              stops: const [0.0, 0.35, 1.0],
+              colors: [
+                GlassDialogTokens.surfaceTop,
+                GlassDialogTokens.sheetBase,
+                GlassDialogTokens.surfaceBottom,
+              ],
+              stops: [0.0, 0.35, 1.0],
             ),
             borderRadius: innerRadius,
           ),
@@ -557,28 +528,13 @@ Future<T?> showGlassBottomSheet<T>({
         ),
       );
 
-      if (useBlur) {
-        innerSheet = ClipRRect(
-          borderRadius: innerRadius,
-          child: BackdropFilter(
-            filter: ImageFilter.blur(
-              sigmaX: GlassDialogTokens.blurSigma,
-              sigmaY: GlassDialogTokens.blurSigma,
-            ),
-            child: innerSheet,
-          ),
-        );
-      }
-
       Widget content = Theme(
         data: overlayTheme,
         child: RepaintBoundary(
           child: Container(
             padding: const EdgeInsets.fromLTRB(4.5, 4.5, 4.5, 0),
             decoration: BoxDecoration(
-              color: useBlur
-                  ? GlassDialogTokens.bezelWell.withValues(alpha: 0.86)
-                  : GlassDialogTokens.bezelWell,
+              color: GlassDialogTokens.bezelWell,
               borderRadius: outerRadius,
               border: const Border(
                 top: BorderSide(color: GlassDialogTokens.outerRim, width: 1.0),
@@ -617,6 +573,7 @@ Future<T?> showGlassBottomSheet<T>({
 }
 
 class GlassOptionItem<T> {
+  final Key? itemKey;
   final T value;
   final String label;
   final String? subtitle;
@@ -625,6 +582,7 @@ class GlassOptionItem<T> {
   final bool selected;
 
   const GlassOptionItem({
+    this.itemKey,
     required this.value,
     required this.label,
     this.subtitle,
@@ -696,6 +654,7 @@ Future<T?> showGlassOptionsSheet<T>({
                       for (int i = 0; i < options.length; i++) ...[
                         if (i > 0) const SizedBox(height: 6),
                         TactilePress(
+                          key: options[i].itemKey,
                           onTap: () => Navigator.of(ctx).pop(options[i].value),
                           pressedScale: 0.975,
                           haptic: TactileHaptic.selection,

@@ -69,19 +69,21 @@ void main() {
       expect(usage.resetInSeconds, 3600);
     });
 
-    test('UiStyleController defaults to Glass and persists Classic rollback', () async {
+    test('UiStyleController defaults to Matte and persists Classic rollback', () async {
       SharedPreferences.setMockInitialValues({});
       final ui = UiStyleController.instance;
       await ui.load();
-      expect(ui.style, AppUiStyle.glass);
-      expect(ui.isGlass, isTrue);
+      expect(ui.style, AppUiStyle.matte);
+      expect(ui.isMatte, isTrue);
+      expect(ui.isGlass, isFalse);
 
       await ui.setStyle(AppUiStyle.classic);
       expect(ui.isClassic, isTrue);
       await ui.load();
       expect(ui.style, AppUiStyle.classic);
 
-      await ui.setStyle(AppUiStyle.glass);
+      await ui.setStyle(AppUiStyle.matte);
+      expect(ui.isMatte, isTrue);
     });
 
     testWidgets(

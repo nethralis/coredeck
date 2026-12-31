@@ -566,7 +566,37 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               ],
             ),
             if (tabPrefs.showLatencyBadge) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Tampilkan Video Latency',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Tampilkan baris Video ms di bawah Ping',
+                          style: TextStyle(fontSize: 11, color: muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: tabPrefs.showVideoLatency,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      tabPrefs.setShowVideoLatency(v);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               _MonitorSliderRow(
                 label: 'Skala Ukuran',
                 valueLabel: '${(tabPrefs.latencyScale * 100).round()}%',

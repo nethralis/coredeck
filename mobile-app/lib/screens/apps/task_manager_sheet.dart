@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/apps_service.dart';
 import '../../core/connection_manager.dart';
 import '../../widgets/glass_dialog.dart';
+import '../../widgets/glass_surface.dart';
 
 Future<void> showTaskManagerSheet(BuildContext context, ConnectionManager connectionManager) {
   return showGlassBottomSheet<void>(
@@ -115,11 +116,17 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
               ),
               IconButton(
                 tooltip: 'Refresh',
-                onPressed: _load,
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  _load();
+                },
                 icon: const Icon(Icons.refresh_rounded, size: 20),
               ),
               IconButton(
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                },
                 icon: const Icon(Icons.close_rounded, size: 20),
               ),
             ],
@@ -127,19 +134,21 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: TextField(
-            controller: _searchCtrl,
-            decoration: const InputDecoration(
-              hintText: 'Cari nama proses atau aplikasi...',
-              prefixIcon: Icon(Icons.search_rounded, size: 19),
-              isDense: true,
+          child: DoubleBezelInputBar(
+            child: TextField(
+              controller: _searchCtrl,
+              decoration: const InputDecoration(
+                hintText: 'Cari nama proses atau aplikasi...',
+                prefixIcon: Icon(Icons.search_rounded, size: 19),
+                isDense: true,
+              ),
+              onChanged: (_) {
+                _debounce?.cancel();
+                _debounce = Timer(const Duration(milliseconds: 240), () {
+                  if (mounted) _load();
+                });
+              },
             ),
-            onChanged: (_) {
-              _debounce?.cancel();
-              _debounce = Timer(const Duration(milliseconds: 240), () {
-                if (mounted) _load();
-              });
-            },
           ),
         ),
         Divider(height: 1, color: theme.dividerColor),
@@ -156,17 +165,15 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
                   : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
                       itemCount: _tasks.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (_, idx) {
                         final t = _tasks[idx];
-                        return Card(
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(11),
-                            side: BorderSide(
-                              color: t.notResponding ? errorColor : theme.dividerColor,
-                              width: t.notResponding ? 1.4 : 1,
-                            ),
-                          ),
+                        return GlassSurface(
+                          enableBlur: false,
+                          showShadow: false,
+                          borderRadius: BorderRadius.circular(14),
+                          highlightColor: t.notResponding ? errorColor : null,
+                          padding: EdgeInsets.zero,
                           child: ListTile(
                             dense: true,
                             leading: Icon(

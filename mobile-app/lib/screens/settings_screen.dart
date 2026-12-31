@@ -62,6 +62,8 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   late final TabController _tabController;
   late AppThemePreset _selectedPreset;
+  int _lastSettingsTab = 0;
+  bool _settingsEdgeHapticFired = false;
 
   bool _checkingUpdate = false;
   String? _updateStatus;
@@ -74,6 +76,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     _selectedPreset = widget.themePreset;
     _tabController = TabController(length: 4, vsync: this)
       ..addListener(() {
+        if (_tabController.index != _lastSettingsTab) {
+          _lastSettingsTab = _tabController.index;
+          HapticFeedback.selectionClick();
+        }
         if (!_tabController.indexIsChanging && mounted) {
           setState(() {});
         }
@@ -204,17 +210,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       animation: UiStyleController.instance,
       builder: (context, _) {
         final uiCtrl = UiStyleController.instance;
-        final isGlass = uiCtrl.isGlass;
-        final hairline = isGlass
-            ? (isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : theme.dividerColor.withValues(alpha: 0.65))
-            : theme.dividerColor;
+        final hairline = theme.dividerColor;
 
         return ValueListenableBuilder<WallpaperConfig>(
           valueListenable: WallpaperPrefs.notifier,
           builder: (context, wpConfig, _) {
-            final useTranslucentChrome = isGlass || wpConfig.hasActiveWallpaper;
+            final useTranslucentChrome = wpConfig.hasActiveWallpaper;
             return Stack(
               children: [
                 if (useTranslucentChrome)
@@ -229,7 +230,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     backgroundColor:
                         useTranslucentChrome ? Colors.transparent : null,
                     flexibleSpace: useTranslucentChrome
-                        ? const CoreDeckFrostedAppBarBackground(blurSigma: 16.0)
+                        ? const CoreDeckFrostedAppBarBackground()
                         : null,
                 title: const Text(
                   'Pengaturan',
@@ -240,53 +241,74 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                 ),
                 bottom: PreferredSize(
-                  preferredSize: const Size.fromHeight(52),
+                  preferredSize: const Size.fromHeight(54),
                   child: RepaintBoundary(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
                       child: _SettingsSegmentedTabBar(
                         controller: _tabController,
-                        isGlass: isGlass,
-                        isDark: isDark,
                         accent: accent,
                         muted: muted,
-                        hairline: hairline,
                       ),
                     ),
                   ),
                 ),
               ),
-              body: TabBarView(
-                controller: _tabController,
-                children: [
-                  _buildUmumTab(
-                    context,
-                    theme: theme,
-                    isDark: isDark,
-                    isGlass: isGlass,
-                    accent: accent,
-                    muted: muted,
-                    hairline: hairline,
-                    uiCtrl: uiCtrl,
-                  ),
-                  _buildNaraAiTab(
-                    context,
-                    theme: theme,
-                    accent: accent,
-                    muted: muted,
-                    hairline: hairline,
-                  ),
-                  MonitorUiSettingsView(
-                    connectionManager: widget.connectionManager,
-                  ),
-                  _buildSistemTab(
-                    context,
-                    theme: theme,
-                    accent: accent,
-                    muted: muted,
-                    hairline: hairline,
-                  ),
-                ],
+              body: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.depth != 0) return false;
+                  if (notification is ScrollStartNotification) {
+                    _settingsEdgeHapticFired = false;
+                  } else if (notification is ScrollUpdateNotification &&
+                      notification.dragDetails != null) {
+                    final m = notification.metrics;
+                    final overscrolled = m.pixels < m.minScrollExtent - 18 ||
+                        m.pixels > m.maxScrollExtent + 18;
+                    if (overscrolled && !_settingsEdgeHapticFired) {
+                      _settingsEdgeHapticFired = true;
+                      HapticFeedback.selectionClick();
+                    } else if (!overscrolled &&
+                        m.pixels >= m.minScrollExtent &&
+                        m.pixels <= m.maxScrollExtent) {
+                      _settingsEdgeHapticFired = false;
+                    }
+                  } else if (notification is ScrollEndNotification) {
+                    _settingsEdgeHapticFired = false;
+                  }
+                  return false;
+                },
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildUmumTab(
+                      context,
+                      theme: theme,
+                      isDark: isDark,
+                      isGlass: false,
+                      accent: accent,
+                      muted: muted,
+                      hairline: hairline,
+                      uiCtrl: uiCtrl,
+                    ),
+                    _buildNaraAiTab(
+                      context,
+                      theme: theme,
+                      accent: accent,
+                      muted: muted,
+                      hairline: hairline,
+                    ),
+                    MonitorUiSettingsView(
+                      connectionManager: widget.connectionManager,
+                    ),
+                    _buildSistemTab(
+                      context,
+                      theme: theme,
+                      accent: accent,
+                      muted: muted,
+                      hairline: hairline,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -389,9 +411,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                   ),
                   Text(
-                    uiCtrl.isMatte
-                        ? 'Warm Matte'
-                        : (uiCtrl.isGlass ? 'Dark Glass' : 'Classic'),
+                    uiCtrl.isClassic ? 'Classic' : 'Warm Matte',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -411,17 +431,12 @@ class _SettingsScreenState extends State<SettingsScreen>
                       label: Text('Matte'),
                     ),
                     ButtonSegment(
-                      value: AppUiStyle.glass,
-                      icon: Icon(Icons.blur_on_rounded, size: 15),
-                      label: Text('Glass'),
-                    ),
-                    ButtonSegment(
                       value: AppUiStyle.classic,
                       icon: Icon(Icons.crop_square_rounded, size: 15),
                       label: Text('Classic'),
                     ),
                   ],
-                  selected: {uiCtrl.style},
+                  selected: {uiCtrl.isClassic ? AppUiStyle.classic : AppUiStyle.matte},
                   onSelectionChanged: (set) {
                     HapticFeedback.selectionClick();
                     uiCtrl.setStyle(set.first);
@@ -1897,19 +1912,13 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
 
 class _SettingsSegmentedTabBar extends StatelessWidget {
   final TabController controller;
-  final bool isGlass;
-  final bool isDark;
   final Color accent;
   final Color muted;
-  final Color hairline;
 
   const _SettingsSegmentedTabBar({
     required this.controller,
-    required this.isGlass,
-    required this.isDark,
     required this.accent,
     required this.muted,
-    required this.hairline,
   });
 
   static const _tabs = [
@@ -1921,66 +1930,82 @@ class _SettingsSegmentedTabBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: isGlass
-            ? (isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : Colors.white.withValues(alpha: 0.68))
-            : theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: hairline, width: 0.9),
-      ),
-      child: Row(
-        children: [
-          for (int i = 0; i < _tabs.length; i++)
-            Expanded(
-              child: TactilePress(
-                onTap: () {
+    return GlassSurface(
+      enableBlur: false,
+      showShadow: false,
+      borderRadius: BorderRadius.circular(22),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      child: SizedBox(
+        height: 38,
+        child: AnimatedBuilder(
+          animation: controller,
+          builder: (context, _) {
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragEnd: (details) {
+                final v = details.primaryVelocity ?? 0.0;
+                if (v < -180 && controller.index < _tabs.length - 1) {
                   HapticFeedback.selectionClick();
                   controller.animateTo(
-                    i,
+                    controller.index + 1,
                     duration: const Duration(milliseconds: 220),
                     curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                   );
-                },
-                pressedScale: 0.96,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  decoration: BoxDecoration(
-                    color: controller.index == i
-                        ? accent.withValues(alpha: isDark ? 0.22 : 0.14)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: controller.index == i
-                          ? accent.withValues(alpha: 0.55)
-                          : Colors.transparent,
-                      width: 0.9,
+                } else if (v > 180 && controller.index > 0) {
+                  HapticFeedback.selectionClick();
+                  controller.animateTo(
+                    controller.index - 1,
+                    duration: const Duration(milliseconds: 220),
+                    curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                  );
+                } else {
+                  HapticFeedback.selectionClick();
+                }
+              },
+              child: Row(
+                children: [
+                  for (int i = 0; i < _tabs.length; i++)
+                    Expanded(
+                      child: TactilePress(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          controller.animateTo(
+                            i,
+                            duration: const Duration(milliseconds: 220),
+                            curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                          );
+                        },
+                        pressedScale: 0.96,
+                        haptic: TactileHaptic.none,
+                        child: Center(
+                          child: AnimatedScale(
+                            duration: const Duration(milliseconds: 160),
+                            curve: Curves.easeOutCubic,
+                            scale: controller.index == i ? 1.03 : 1.0,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: Text(
+                                _tabs[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: controller.index == i
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: controller.index == i ? accent : muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    _tabs[i].label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: controller.index == i
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      color: controller.index == i ? accent : muted,
-                    ),
-                  ),
-                ),
+                ],
               ),
-            ),
-        ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -2033,7 +2058,6 @@ class _ActionPillButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final isGlass = UiStyleController.instance.isGlass;
 
     return TactilePress(
       onTap: onTap,
@@ -2043,20 +2067,12 @@ class _ActionPillButton extends StatelessWidget {
         decoration: BoxDecoration(
           color: primaryTint
               ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
-              : (isGlass
-                  ? (isDark
-                      ? Colors.white.withValues(alpha: 0.055)
-                      : Colors.white.withValues(alpha: 0.62))
-                  : theme.scaffoldBackgroundColor),
+              : theme.scaffoldBackgroundColor,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: primaryTint
                 ? accent.withValues(alpha: 0.36)
-                : (isGlass
-                    ? (isDark
-                        ? Colors.white.withValues(alpha: 0.11)
-                        : Colors.white.withValues(alpha: 0.80))
-                    : theme.dividerColor),
+                : theme.dividerColor,
             width: 0.9,
           ),
         ),

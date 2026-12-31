@@ -47,7 +47,7 @@ class _LoadOlderEntry extends _ChatListEntry {
 /// - Transparent WebP Stickers (no bubble frame, tap to favorite) + Sticker Picker (Recent/Favorite)
 /// - Dedicated `loadingOlder` spinner & `noMoreHistory` feedback
 /// - Shimmer loading skeleton + isolated `markRead` try/catch
-/// - STRICTLY ZERO `BackdropFilter` inside scrolling `ListView.builder`!
+/// - Solid matte message bubbles inside scrolling `ListView.builder` (120fps)
 class WhatsAppChatRoomScreen extends StatefulWidget {
   final WhatsAppController controller;
   final WaChat chat;
@@ -711,7 +711,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   if (typing != null)
                     Text(typing, style: TextStyle(fontSize: 11.5, color: accent))
                   else if (isOnline)
-                    const Text('Online', style: TextStyle(fontSize: 11.5, color: Color(0xFF22C55E)))
+                    const Text('Online', style: TextStyle(fontSize: 11.5, color: Color(0xFF8FB573)))
                   else if (chat.phone.isNotEmpty)
                     Text(
                       chat.phone,
@@ -745,6 +745,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 title: 'Opsi Chat',
                 options: [
                   GlassOptionItem<String>(
+                    itemKey: const ValueKey('wa_privacy_lock_menu_item'),
                     value: 'privacy',
                     label: 'Exclude from Nara AI',
                     subtitle: chat.excludeFromNara

@@ -47,8 +47,8 @@ class AppThemeMeta {
 
 /// Authoritative Muted Warm Editorial semantic palette for Qove & Quark (Zero Neon).
 class QoveSemanticColors {
-  static const Color good = Color(0xFF52B788); // Crisp Muted Sage-Emerald (matches ref telemetry)
-  static const Color goodBg = Color.fromRGBO(82, 183, 136, 0.12);
+  static const Color good = Color(0xFF8FB573); // Muted Sage
+  static const Color goodBg = Color.fromRGBO(143, 181, 115, 0.12);
   static const Color moderate = Color(0xFFD9A773); // Warm Sand Amber
   static const Color moderateBg = Color.fromRGBO(217, 167, 115, 0.12);
   static const Color danger = Color(0xFFD16969); // Muted Terracotta Red
@@ -71,13 +71,13 @@ class CoreDeckTheme {
   static const charcoalText = Color(0xFFEDE6DA);
   static const charcoalMuted = Color(0xFF8F887E);
 
-  // Obsidian Dark (Legacy Emerald)
-  static const darkBg = Color(0xFF0A0B0E);
-  static const darkSurface = Color(0xFF14161B);
-  static const darkSurfaceElevated = Color(0xFF1C1F26);
-  static const darkBorder = Color(0xFF23262F);
-  static const darkAccent = Color(0xFF10B981);
-  static const darkMuted = Color(0xFF94A3B8);
+  // Deep Charcoal (Dark Sage variant — zero legacy neon/cold hex)
+  static const darkBg = Color(0xFF171615);
+  static const darkSurface = Color(0xFF21201E);
+  static const darkSurfaceElevated = Color(0xFF2A2826);
+  static const darkBorder = Color(0xFF383532);
+  static const darkAccent = Color(0xFF8FB573);
+  static const darkMuted = Color(0xFF8F887E);
 
   // Clean Light
   static const lightBg = Color(0xFFF5F4F0);
@@ -133,18 +133,18 @@ class CoreDeckTheme {
     ),
     AppThemeMeta(
       preset: AppThemePreset.dark,
-      name: 'Obsidian Dark',
-      subtitle: 'Gelap standar dengan aksen emerald',
+      name: 'Charcoal Sage',
+      subtitle: 'Gelap matte dengan aksen sage lembut',
       brightness: Brightness.dark,
       bg: darkBg,
       surface: darkSurface,
       surfaceElevated: darkSurfaceElevated,
       border: darkBorder,
       primary: darkAccent,
-      onPrimary: Color(0xFF04150E),
+      onPrimary: Color(0xFF171615),
       secondary: darkMuted,
       tertiary: darkAccent,
-      onSurface: Color(0xFFF1F5F9),
+      onSurface: charcoalText,
     ),
     AppThemeMeta(
       preset: AppThemePreset.light,
@@ -241,21 +241,12 @@ class CoreDeckTheme {
   }) {
     final m = metaFor(preset);
     final isDark = m.isDark;
-    final isGlass = uiStyle == AppUiStyle.glass;
-    final isMatte = uiStyle == AppUiStyle.matte;
+    final isMatte = uiStyle != AppUiStyle.classic;
     final errorColor = isDark ? QoveSemanticColors.danger : const Color(0xFFB54B4B);
-    final scaffoldBg = isGlass ? glassCanvasColor(preset) : m.bg;
-    final cardSurface = isGlass
-        ? (isDark
-            ? Color.lerp(m.surface, const Color(0xFF1A1816), 0.28)!.withValues(alpha: 0.62)
-            : Colors.white.withValues(alpha: 0.78))
-        : m.surface;
-    final cardBorder = isGlass
-        ? (isDark
-            ? const Color(0xFFEDE6DA).withValues(alpha: 0.14)
-            : Colors.white.withValues(alpha: 0.88))
-        : m.border.withValues(alpha: isDark ? 0.90 : 0.94);
-    final cardRadius = isMatte ? 18.0 : (isGlass ? 18.0 : 14.0);
+    final scaffoldBg = m.bg;
+    final cardSurface = m.surface;
+    final cardBorder = m.border.withValues(alpha: isDark ? 0.90 : 0.94);
+    final cardRadius = isMatte ? 18.0 : 14.0;
     final inputWell = isDark ? Color.lerp(m.bg, m.surface, 0.30)! : m.bg;
 
     final colorScheme = ColorScheme(
@@ -303,9 +294,7 @@ class CoreDeckTheme {
       splashColor: m.primary.withValues(alpha: 0.08),
       highlightColor: m.primary.withValues(alpha: 0.05),
       appBarTheme: AppBarTheme(
-        backgroundColor: isGlass
-            ? (isDark ? scaffoldBg.withValues(alpha: 0.88) : Colors.white.withValues(alpha: 0.86))
-            : (isDark ? m.bg : m.surface),
+        backgroundColor: isDark ? m.bg : m.surface,
         foregroundColor: m.onSurface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -320,7 +309,7 @@ class CoreDeckTheme {
           borderRadius: BorderRadius.circular(cardRadius),
           side: BorderSide(
             color: cardBorder,
-            width: isGlass ? 1.0 : 0.9,
+            width: 0.9,
           ),
         ),
       ),

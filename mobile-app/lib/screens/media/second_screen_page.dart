@@ -5090,11 +5090,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final double exitTop =
                       exitBounds.top + tabPrefs.customExitNormPos.dy * exitAvailH;
 
-                  // Latency pill (Ping vs Dec): auto-flips to the opposite black bar from the dock!
+                  // Latency pill (Ping + optional Video): fits strictly inside the opposite black bar!
                   final double latScale = tabPrefs.latencyScale;
                   final bool compactStackedLat = oppBarW < 118.0;
-                  final double estBadgeW = ((compactStackedLat ? 66.0 : 124.0) * latScale).clamp(48.0, 152.0);
-                  final double estBadgeH = ((compactStackedLat ? 34.0 : 22.0) * latScale).clamp(18.0, 44.0);
+                  final double maxBarFitW = oppBarW > 12.0 ? (oppBarW - 6.0) : 64.0;
+                  final double estBadgeW = ((compactStackedLat ? 54.0 : 96.0) * latScale)
+                      .clamp(42.0, math.min(maxBarFitW, 124.0).clamp(42.0, 124.0));
+                  final double estBadgeH =
+                      ((tabPrefs.showVideoLatency && compactStackedLat ? 26.0 : 18.0) * latScale)
+                          .clamp(16.0, 34.0);
                   final latAvailW = (latencyBounds.width - estBadgeW).clamp(0.0, latencyBounds.width);
                   final latAvailH = (latencyBounds.height - estBadgeH).clamp(0.0, latencyBounds.height);
                   final bool latAtDefault =
@@ -5105,10 +5109,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       ? (dockOnLeft
                           ? (oppBarW >= estBadgeW + 4.0
                               ? rawVideoRect.right + (oppBarW - estBadgeW) / 2.0
-                              : (boxSize.width - estBadgeW - 10.0).clamp(12.0, boxSize.width))
+                              : (boxSize.width - estBadgeW - 4.0).clamp(4.0, boxSize.width))
                           : (oppBarW >= estBadgeW + 4.0
                               ? (oppBarW - estBadgeW) / 2.0
-                              : 12.0))
+                              : 4.0))
                       : latencyBounds.left + tabPrefs.customLatencyNormPos.dx * latAvailW;
                   final double latTop =
                       latencyBounds.top + tabPrefs.customLatencyNormPos.dy * latAvailH;
@@ -5192,12 +5196,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     !_pausedForGame;
                                 final latLabels = DisplayTouchMapper.formatLatencyLabels(
                                   pingMs: latStats.pingMs,
-                                  videoDecodeMs: latStats.decodeMs,
+                                  videoDecodeMs: tabPrefs.showVideoLatency
+                                      ? latStats.decodeMs
+                                      : null,
                                   fallbackModeLabel: latStats.compactModeLabel,
-                                  rtssStyle: true,
+                                  rtssStyle: false,
                                 );
                                 final pingLabel = latLabels.pingText;
-                                final videoLabel = latLabels.videoText;
+                                final videoLabel = tabPrefs.showVideoLatency
+                                    ? latLabels.videoText
+                                    : null;
                                 final vidColor = latStats.decodeMs == null
                                     ? _kMatteMuted
                                     : (latStats.decodeMs! > 33.0
@@ -5211,20 +5219,41 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         fps: hudState.fps,
                                       )
                                     : null;
-                                final double hudFontSize = compactStackedLat ? 8.2 : 8.6;
-                                final double hudLetterSpacing = compactStackedLat ? -0.25 : -0.2;
-                                final BoxDecoration hudBoxDeco = BoxDecoration(
-                                  color: _kMatteSurface,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: _kMatteHairline,
-                                    width: 1,
-                                  ),
-                                );
+                                final double hudFontSize = compactStackedLat ? 7.2 : 7.8;
+                                final double hudLetterSpacing = compactStackedLat ? -0.3 : -0.2;
                                 const EdgeInsets hudBoxPadding = EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 4,
+                                  horizontal: 5.0,
+                                  vertical: 2.5,
                                 );
+                                final double maxHudBoxW = compactStackedLat
+                                    ? (oppBarW > 10.0 ? (oppBarW - 6.0).clamp(44.0, 72.0) : 64.0)
+                                    : 210.0;
+                                Widget wrapDoubleBezelHud({Key? key, required Widget child}) {
+                                  return Container(
+                                    key: key,
+                                    padding: const EdgeInsets.all(1.5),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF151413),
+                                      borderRadius: BorderRadius.circular(7.0),
+                                      border: Border.all(
+                                        color: const Color.fromRGBO(237, 230, 218, 0.08),
+                                        width: 0.7,
+                                      ),
+                                    ),
+                                    child: Container(
+                                      padding: hudBoxPadding,
+                                      decoration: BoxDecoration(
+                                        color: _kMatteSurface,
+                                        borderRadius: BorderRadius.circular(5.5),
+                                        border: Border.all(
+                                          color: _kMatteHairline,
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: child,
+                                    ),
+                                  );
+                                }
                                 return IgnorePointer(
                                   ignoring: !showBadge,
                                   child: AnimatedOpacity(
@@ -5237,7 +5266,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           : Alignment.bottomLeft,
                                       child: ConstrainedBox(
                                         constraints: BoxConstraints(
-                                          maxWidth: compactStackedLat ? 84 : 260,
+                                          maxWidth: maxHudBoxW,
                                         ),
                                         child: IntrinsicWidth(
                                           child: Column(
@@ -5245,10 +5274,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             crossAxisAlignment: CrossAxisAlignment.stretch,
                                             children: [
                                               if (miniHud != null) ...[
-                                                Container(
+                                                wrapDoubleBezelHud(
                                                   key: const ValueKey('monitor_mini_live_hud'),
-                                                  padding: hudBoxPadding,
-                                                  decoration: hudBoxDeco,
                                                   child: compactStackedLat
                                                       ? Column(
                                                           mainAxisSize: MainAxisSize.min,
@@ -5257,7 +5284,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                             for (int i = 0;
                                                                 i < miniHud.compactLines.length;
                                                                 i++) ...[
-                                                              if (i > 0) const SizedBox(height: 1.0),
+                                                              if (i > 0) const SizedBox(height: 0.5),
                                                               Text(
                                                                 miniHud.compactLines[i],
                                                                 maxLines: 1,
@@ -5297,12 +5324,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                         ),
                                                 ),
                                                 if (tabPrefs.showLatencyBadge)
-                                                  const SizedBox(height: 4),
+                                                  const SizedBox(height: 3),
                                               ],
                                               if (tabPrefs.showLatencyBadge)
-                                                Container(
-                                                  padding: hudBoxPadding,
-                                                  decoration: hudBoxDeco,
+                                                wrapDoubleBezelHud(
                                                   child: compactStackedLat
                                                       ? Column(
                                                           mainAxisSize: MainAxisSize.min,
@@ -5324,7 +5349,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                               ),
                                                             ),
                                                             if (videoLabel != null) ...[
-                                                              const SizedBox(height: 1.0),
+                                                              const SizedBox(height: 0.5),
                                                               Text(
                                                                 videoLabel,
                                                                 maxLines: 1,
@@ -5364,7 +5389,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                               ),
                                                             ),
                                                             if (videoLabel != null) ...[
-                                                              const SizedBox(width: 8),
+                                                              const SizedBox(width: 6),
                                                               Flexible(
                                                                 child: Text(
                                                                   videoLabel,

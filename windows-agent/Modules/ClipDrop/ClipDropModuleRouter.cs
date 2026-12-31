@@ -3,6 +3,7 @@ using CoreDeck.Agent.Core.Network;
 using CoreDeck.Agent.Modules.Deck;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Net.Http.Headers;
 
 namespace CoreDeck.Agent.Modules.ClipDrop;
 
@@ -229,7 +230,7 @@ public sealed class ClipDropModuleRouter : IDisposable
 
         app.MapGet("/api/v1/files/browse/thumb", async (HttpContext ctx, string? root, string? path, int? size, CancellationToken ct) =>
         {
-            var bytes = await _browser.GetOrGenerateThumbnailAsync(root, path, size ?? 160, ct);
+            var bytes = await _browser.GetOrGenerateThumbnailAsync(root, path, size ?? FileBrowserService.DefaultThumbSizePx, ct);
             if (bytes is null || bytes.Length == 0)
             {
                 return Results.NotFound();
@@ -294,9 +295,18 @@ public sealed class ClipDropModuleRouter : IDisposable
                 FileMode.Open,
                 FileAccess.Read,
                 FileShare.ReadWrite,
-                bufferSize: 64 * 1024,
-                useAsync: true);
-            return Results.File(stream, contentType: entry.ContentType, enableRangeProcessing: true);
+                bufferSize: 128 * 1024,
+                options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var lastModified = entry.LastWriteTicks > 0
+                ? new DateTimeOffset(entry.LastWriteTicks, TimeSpan.Zero)
+                : (DateTimeOffset?)null;
+            var etag = new EntityTagHeaderValue($"\"{entry.SizeBytes:x}-{entry.LastWriteTicks:x}\"");
+            return Results.File(
+                stream,
+                contentType: entry.ContentType,
+                lastModified: lastModified,
+                entityTag: etag,
+                enableRangeProcessing: true);
         }
 
         app.MapMethods("/api/v1/files/stream/{token}", new[] { "GET", "HEAD" }, ServeStreamToken);

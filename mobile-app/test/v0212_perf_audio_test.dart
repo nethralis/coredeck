@@ -253,7 +253,7 @@ void main() {
       expect(laterFps, isNull);
     });
 
-    testWidgets('NaraGlassOrb disables BackdropFilter when enableBackdropBlur is false (Monitor Mode)', (tester) async {
+    testWidgets('NaraGlassOrb never uses BackdropFilter in Solid Warm Charcoal Matte mode', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -266,7 +266,7 @@ void main() {
                   ampScale: 0.2,
                   isIdle: true,
                   isAmber: false,
-                  primaryColor: Color(0xFF10B981),
+                  primaryColor: Color(0xFFD9A773),
                   enableBackdropBlur: false,
                 ),
               ),
@@ -288,7 +288,7 @@ void main() {
                   ampScale: 0.2,
                   isIdle: true,
                   isAmber: false,
-                  primaryColor: Color(0xFF10B981),
+                  primaryColor: Color(0xFFD9A773),
                   enableBackdropBlur: true,
                 ),
               ),
@@ -296,7 +296,7 @@ void main() {
           ),
         ),
       );
-      expect(find.byType(BackdropFilter), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
     });
 
     testWidgets('MonitorUiSettingsView exposes full Gyro Aiming controls and Virtual Pad editor hook', (tester) async {

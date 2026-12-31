@@ -23,6 +23,7 @@ class AutoHideTabController extends ChangeNotifier {
   static const _prefExitIconStyleKey = 'coredeck_exit_icon_style_v1';
   static const _prefToolbarIconStyleKey = 'coredeck_toolbar_icon_style_v1';
   static const _prefShowLatencyBadgeKey = 'coredeck_show_latency_badge_v1';
+  static const _prefShowVideoLatencyKey = 'coredeck_show_video_latency_v1';
   static const _prefAutoHideCursorKey = 'coredeck_monitor_auto_hide_cursor_v1';
 
   // CoreDeck v0.21.0 Gaming & Remote Play preferences
@@ -123,6 +124,7 @@ class AutoHideTabController extends ChangeNotifier {
   static const MonitorIconStyle defaultToolbarIconStyle =
       MonitorIconStyle.glassOutline;
   static const bool defaultShowLatencyBadge = true;
+  static const bool defaultShowVideoLatency = false;
   static const bool defaultAutoHideCursor = true;
 
   static const String defaultGamepadMode = 'auto';
@@ -170,6 +172,7 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle _exitIconStyle = defaultExitIconStyle;
   MonitorIconStyle _toolbarIconStyle = defaultToolbarIconStyle;
   bool _showLatencyBadge = defaultShowLatencyBadge;
+  bool _showVideoLatency = defaultShowVideoLatency;
   bool _autoHideCursor = defaultAutoHideCursor;
 
   String _gamepadMode = defaultGamepadMode;
@@ -214,6 +217,7 @@ class AutoHideTabController extends ChangeNotifier {
   MonitorIconStyle get exitIconStyle => _exitIconStyle;
   MonitorIconStyle get toolbarIconStyle => _toolbarIconStyle;
   bool get showLatencyBadge => _showLatencyBadge;
+  bool get showVideoLatency => _showVideoLatency;
   bool get autoHideCursor => _autoHideCursor;
 
   String get gamepadMode => _gamepadMode;
@@ -315,6 +319,8 @@ class AutoHideTabController extends ChangeNotifier {
     );
     _showLatencyBadge =
         prefs.getBool(_prefShowLatencyBadgeKey) ?? defaultShowLatencyBadge;
+    _showVideoLatency =
+        prefs.getBool(_prefShowVideoLatencyKey) ?? defaultShowVideoLatency;
     _autoHideCursor =
         prefs.getBool(_prefAutoHideCursorKey) ?? defaultAutoHideCursor;
 
@@ -485,6 +491,14 @@ class AutoHideTabController extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefShowLatencyBadgeKey, value);
+  }
+
+  Future<void> setShowVideoLatency(bool value) async {
+    if (_showVideoLatency == value) return;
+    _showVideoLatency = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefShowVideoLatencyKey, value);
   }
 
   Future<void> setAutoHideCursor(bool value) async {
@@ -750,6 +764,7 @@ class AutoHideTabController extends ChangeNotifier {
     _exitIconStyle = defaultExitIconStyle;
     _toolbarIconStyle = defaultToolbarIconStyle;
     _showLatencyBadge = defaultShowLatencyBadge;
+    _showVideoLatency = defaultShowVideoLatency;
     _autoHideCursor = defaultAutoHideCursor;
     _gamepadMode = defaultGamepadMode;
     _rumbleEnabled = defaultRumbleEnabled;
@@ -788,6 +803,7 @@ class AutoHideTabController extends ChangeNotifier {
       defaultToolbarIconStyle.name,
     );
     await prefs.setBool(_prefShowLatencyBadgeKey, defaultShowLatencyBadge);
+    await prefs.setBool(_prefShowVideoLatencyKey, defaultShowVideoLatency);
     await prefs.setBool(_prefAutoHideCursorKey, defaultAutoHideCursor);
     await prefs.setString(_prefGamepadModeKey, defaultGamepadMode);
     await prefs.setBool(_prefRumbleEnabledKey, defaultRumbleEnabled);

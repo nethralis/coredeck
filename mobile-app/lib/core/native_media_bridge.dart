@@ -96,16 +96,27 @@ class NativeMediaBridge {
   static Future<bool> openVideoStream({
     required String url,
     required String title,
+    Uint8List? thumbnailBytes,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('openVideoStream', {
         'url': url,
         'title': title,
+        if (thumbnailBytes != null && thumbnailBytes.isNotEmpty)
+          'thumbnailBytes': thumbnailBytes,
       });
       return ok == true;
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<void> attachVideoStreamUrl(String url) async {
+    try {
+      await _channel.invokeMethod<bool>('attachVideoStreamUrl', {
+        'url': url,
+      });
+    } catch (_) {}
   }
 
   static void setCallbacks({

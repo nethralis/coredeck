@@ -32,14 +32,16 @@ public sealed record BrowseEntryInfo(
     long SizeBytes,
     DateTimeOffset ModifiedAtUtc,
     string MimeType,
-    string Category);
+    string Category,
+    string? StreamUrlPath = null);
 
 public sealed record EphemeralStreamEntry(
     string FullPath,
     string ContentType,
     string FileName,
     long SizeBytes,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    long LastWriteTicks = 0);
 
 /// <summary>
 /// Safe PC folder browser exposing user personal folders (Videos, Music, Pictures, Documents, Downloads, Desktop, CoreDeck)
@@ -49,10 +51,12 @@ public sealed record EphemeralStreamEntry(
 public sealed class FileBrowserService
 {
     private static readonly TimeSpan StreamTokenTtl = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan ListingCacheTtl = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ListingCacheTtl = TimeSpan.FromSeconds(20);
     private const int MaxListEntries = 500;
     private const int MaxSearchEntries = 160;
-    private const int MaxMemThumbs = 180;
+    private const int MaxMemThumbs = 220;
+    private const int MaxCachedFolders = 64;
+    public const int DefaultThumbSizePx = 240;
 
     private static readonly string[] BlockedTopLevelDirectoryNames =
     {
@@ -73,13 +77,13 @@ public sealed class FileBrowserService
 
     private readonly Dictionary<string, (string Label, string FullPath)> _roots;
     private readonly ConcurrentDictionary<string, EphemeralStreamEntry> _streamTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _pathToToken = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAtUtc, string CurrentPath, IReadOnlyList<BrowseEntryInfo> AllEntries)> _listingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte[]> _thumbMemCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _videoThumbGate = new(2, 2);
     private readonly string _thumbCacheDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
-        "cache",
+        "Qove",
         "thumbs");
 
     private static string[] BuildBlockedSpecialDirectories()
@@ -373,6 +377,20 @@ public sealed class FileBrowserService
         {
             try
             {
+                if (_listingCache.Count >= MaxCachedFolders)
+                {
+                    foreach (var kv in _listingCache)
+                    {
+                        if (now - kv.Value.CachedAtUtc > ListingCacheTtl)
+                        {
+                            _listingCache.TryRemove(kv.Key, out _);
+                        }
+                    }
+                    if (_listingCache.Count >= MaxCachedFolders)
+                    {
+                        _listingCache.Clear();
+                    }
+                }
                 allEntries = string.IsNullOrEmpty(cleanQuery)
                     ? ListDirectoryDirect(fullDir, rootFull)
                     : SearchDirectory(fullDir, rootFull, cleanQuery);
@@ -385,7 +403,11 @@ public sealed class FileBrowserService
             }
         }
 
-        var slice = allEntries.Skip(safeOffset).Take(safeLimit).ToList();
+        var slice = allEntries
+            .Skip(safeOffset)
+            .Take(safeLimit)
+            .Select(e => AttachStreamUrlIfVideo(e, rootFull))
+            .ToList();
         var hasMore = safeOffset + slice.Count < allEntries.Count;
         return new BrowsePageResult(true, currentRel, slice, allEntries.Count, safeOffset, safeLimit, hasMore, null);
     }
@@ -393,7 +415,7 @@ public sealed class FileBrowserService
     public async Task<byte[]?> GetOrGenerateThumbnailAsync(
         string? rootId,
         string? relativePath,
-        int maxSize = 160,
+        int maxSize = DefaultThumbSizePx,
         CancellationToken ct = default)
     {
         var fullPath = ResolveSafePath(rootId, relativePath, out _);
@@ -547,6 +569,63 @@ public sealed class FileBrowserService
         }
     }
 
+    private BrowseEntryInfo AttachStreamUrlIfVideo(BrowseEntryInfo entry, string rootFull)
+    {
+        if (entry.IsDirectory || !string.Equals(entry.Category, "video", StringComparison.OrdinalIgnoreCase))
+        {
+            return entry;
+        }
+        try
+        {
+            var relOs = entry.RelativePath.Replace('/', Path.DirectorySeparatorChar);
+            var fullPath = Path.GetFullPath(Path.Combine(rootFull, relOs));
+            var created = GetOrCreateStreamTokenForPath(fullPath, entry.Name, entry.MimeType, entry.SizeBytes, entry.ModifiedAtUtc.UtcTicks);
+            if (created is null) return entry;
+            var safeUrlFile = Uri.EscapeDataString(entry.Name);
+            return entry with { StreamUrlPath = $"/api/v1/files/stream/{created.Value.Token}/{safeUrlFile}" };
+        }
+        catch
+        {
+            return entry;
+        }
+    }
+
+    private (string Token, EphemeralStreamEntry Entry)? GetOrCreateStreamTokenForPath(
+        string fullPath,
+        string fileName,
+        string mime,
+        long sizeBytes,
+        long lastWriteTicks)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_pathToToken.TryGetValue(fullPath, out var existingToken) &&
+            _streamTokens.TryGetValue(existingToken, out var existingEntry) &&
+            existingEntry.ExpiresAtUtc > now.AddMinutes(10) &&
+            existingEntry.SizeBytes == sizeBytes &&
+            existingEntry.LastWriteTicks == lastWriteTicks)
+        {
+            return (existingToken, existingEntry);
+        }
+
+        if (_streamTokens.Count > 512)
+        {
+            CleanupExpiredTokens();
+        }
+
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        var entry = new EphemeralStreamEntry(
+            fullPath,
+            mime,
+            fileName,
+            sizeBytes,
+            now.Add(StreamTokenTtl),
+            lastWriteTicks);
+
+        _streamTokens[token] = entry;
+        _pathToToken[fullPath] = token;
+        return (token, entry);
+    }
+
     public (string Token, EphemeralStreamEntry Entry)? CreateStreamToken(string? rootId, string? relativePath)
     {
         var fullPath = ResolveSafePath(rootId, relativePath, out _);
@@ -555,16 +634,7 @@ public sealed class FileBrowserService
         CleanupExpiredTokens();
         var info = new FileInfo(fullPath);
         var mime = GetMimeType(info.Name);
-        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-        var entry = new EphemeralStreamEntry(
-            info.FullName,
-            mime,
-            info.Name,
-            info.Length,
-            DateTimeOffset.UtcNow.Add(StreamTokenTtl));
-
-        _streamTokens[token] = entry;
-        return (token, entry);
+        return GetOrCreateStreamTokenForPath(info.FullName, info.Name, mime, info.Length, info.LastWriteTimeUtc.Ticks);
     }
 
     public EphemeralStreamEntry? ValidateStreamToken(string? token)
@@ -574,6 +644,7 @@ public sealed class FileBrowserService
         if (entry.ExpiresAtUtc < DateTimeOffset.UtcNow || !File.Exists(entry.FullPath))
         {
             _streamTokens.TryRemove(token, out _);
+            _pathToToken.TryRemove(entry.FullPath, out _);
             return null;
         }
         return entry;
@@ -587,6 +658,7 @@ public sealed class FileBrowserService
             if (kv.Value.ExpiresAtUtc < now)
             {
                 _streamTokens.TryRemove(kv.Key, out _);
+                _pathToToken.TryRemove(kv.Value.FullPath, out _);
             }
         }
     }

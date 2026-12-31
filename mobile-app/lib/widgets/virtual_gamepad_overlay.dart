@@ -123,7 +123,7 @@ class _TurboSlot {
 ///
 /// - **Zero 120Hz `setState`:** Joystick knobs, button highlights, radial D-Pad ring,
 ///   and idle auto-dim run entirely on isolated [ValueNotifier] builders inside [RepaintBoundary]s.
-/// - **Zero `BackdropFilter`:** Translucent dark glass fill + hairline borders keep Impeller
+/// - **Solid Matte Controls:** Matte dark fill + hairline borders keep Impeller
 ///   Vulkan / MediaTek compositing at full 60fps.
 /// - Supports Fixed & Floating Left Stick, optional Right Stick, Right-Side Camera Touch-Look
 ///   Zone (`0x4D` mouse delta or RS), Standalone D-Pad, Center Hold-and-Drag Radial D-Pad

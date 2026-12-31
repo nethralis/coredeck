@@ -1175,9 +1175,9 @@ class _WhatsAppAvatarState extends State<WhatsAppAvatar> {
               width: dotSize,
               height: dotSize,
               decoration: BoxDecoration(
-                color: const Color(0xFF22C55E),
+                color: const Color(0xFF8FB573),
                 shape: BoxShape.circle,
-                border: Border.all(color: const Color(0xFF0A0D12), width: 2),
+                border: Border.all(color: const Color(0xFF1C1B1A), width: 2),
               ),
             ),
           ),
@@ -1417,7 +1417,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
 }
 
 /// Sticker picker panel (Recent & Favorite tabs) for the WhatsApp chat composer.
-/// STRICTLY ZERO BackdropFilter inside scrolling GridView.builder.
+/// Solid matte surface inside scrolling GridView.builder.
 class WhatsAppStickerPickerPanel extends StatefulWidget {
   final WhatsAppController controller;
   final Future<void> Function(WaStickerItem sticker) onSelectSticker;
@@ -1653,7 +1653,7 @@ class _WhatsAppStickerGridTileState extends State<_WhatsAppStickerGridTile> {
 }
 
 /// Lightweight shimmer loading skeleton shaped like alternating chat bubbles.
-/// Zero BackdropFilter; respects platform reduced-motion setting.
+/// Respects platform reduced-motion setting.
 class WhatsAppChatShimmerSkeleton extends StatefulWidget {
   const WhatsAppChatShimmerSkeleton({super.key});
 

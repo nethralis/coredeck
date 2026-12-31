@@ -246,8 +246,9 @@ class _VirtualGamepadEditorScreenState
 
             return GlassDialogShell(
               maxWidth: 520,
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-              child: Column(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+              child: SingleChildScrollView(
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -281,9 +282,9 @@ class _VirtualGamepadEditorScreenState
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   SizedBox(
-                    height: 170,
+                    height: 120,
                     child: SingleChildScrollView(
                       child: Wrap(
                         spacing: 6,
@@ -361,6 +362,7 @@ class _VirtualGamepadEditorScreenState
                     ],
                   ),
                 ],
+              ),
               ),
             );
           },

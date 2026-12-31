@@ -108,18 +108,27 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     HapticFeedback.lightImpact();
     setState(() => _launchingVideo = true);
     try {
-      final stream = await widget.service.createBrowseVideoStreamUrl(
-        root: widget.rootId,
-        path: entry.relativePath,
-      );
+      final cachedThumb = widget.service.getCachedBrowseThumbnail(widget.rootId, entry.relativePath);
+      final immediateUrl = widget.service.resolveImmediateVideoStreamUrl(entry);
       final ok = await NativeMediaBridge.openVideoStream(
-        url: stream.streamUrl,
-        title: stream.fileName,
+        url: immediateUrl ?? '',
+        title: entry.name,
+        thumbnailBytes: cachedThumb,
       );
-      if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Gagal membuka player video.')),
+      if (!ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Gagal membuka player video.')),
+          );
+        }
+        return;
+      }
+      if (immediateUrl == null) {
+        final stream = await widget.service.createBrowseVideoStreamUrl(
+          root: widget.rootId,
+          path: entry.relativePath,
         );
+        await NativeMediaBridge.attachVideoStreamUrl(stream.streamUrl);
       }
     } catch (e) {
       if (mounted) {
@@ -411,9 +420,9 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                           Expanded(
                             child: OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
-                                backgroundColor: Colors.black.withValues(alpha: 0.55),
-                                foregroundColor: Colors.white,
-                                side: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
+                                backgroundColor: const Color(0xFF262523),
+                                foregroundColor: const Color(0xFFEDE6DA),
+                                side: const BorderSide(color: Color(0xFF3A3835)),
                               ),
                               onPressed: _shareCurrent,
                               icon: const Icon(Icons.share_rounded, size: 18),
@@ -580,7 +589,7 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
     _thumb = widget.service.getCachedBrowseThumbnail(widget.rootId, widget.entry.relativePath);
     if (_thumb == null) {
       widget.service
-          .fetchBrowseThumbnailBytes(root: widget.rootId, path: widget.entry.relativePath, size: 320)
+          .fetchBrowseThumbnailBytes(root: widget.rootId, path: widget.entry.relativePath, size: 240)
           .then((bytes) {
         if (mounted && bytes != null) setState(() => _thumb = bytes);
       });
@@ -589,7 +598,6 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.onTapBackground,
@@ -601,7 +609,11 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
             Positioned.fill(
               child: Opacity(
                 opacity: 0.55,
-                child: Image.memory(_thumb!, fit: BoxFit.contain),
+                child: Image.memory(
+                  _thumb!,
+                  fit: BoxFit.contain,
+                  cacheWidth: 240,
+                ),
               ),
             ),
           Center(
@@ -611,25 +623,35 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                 GestureDetector(
                   onTap: widget.launching ? null : widget.onPlay,
                   child: Container(
-                    width: 74,
-                    height: 74,
+                    width: 76,
+                    height: 76,
+                    padding: const EdgeInsets.all(2.5),
                     decoration: BoxDecoration(
-                      color: accent.withValues(alpha: 0.92),
+                      color: const Color(0xFF151413),
                       shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          blurRadius: 18,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
+                      border: Border.all(color: const Color(0xFFD9A773), width: 1.2),
                     ),
-                    child: widget.launching
-                        ? const Padding(
-                            padding: EdgeInsets.all(22),
-                            child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.black),
-                          )
-                        : const Icon(Icons.play_arrow_rounded, size: 42, color: Colors.black),
+                    child: Container(
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF262523),
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: widget.launching
+                          ? const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.4,
+                                color: Color(0xFFD9A773),
+                              ),
+                            )
+                          : const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 40,
+                              color: Color(0xFFD9A773),
+                            ),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -641,7 +663,7 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                      color: Colors.white,
+                      color: Color(0xFFEDE6DA),
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                     ),
@@ -649,8 +671,8 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${widget.entry.formattedSize} · Stream langsung via HTTP Range',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  widget.entry.formattedSize,
+                  style: const TextStyle(color: Color(0xFF8F887E), fontSize: 12),
                 ),
               ],
             ),

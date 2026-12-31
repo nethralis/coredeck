@@ -105,6 +105,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         {
             options.ListenAnyIP(_port);
             options.Limits.MaxRequestBodySize = FileTransferService.MaxTransferFileBytes;
+            options.Limits.MinResponseDataRate = null;
         });
 
         var app = builder.Build();
