@@ -112,6 +112,43 @@ public sealed class ClipDropModulesTests : IDisposable
     }
 
     [Fact]
+    public async Task FileBrowserService_GeneratesResizedPreview_AndAllowsDoubleDotInFileName()
+    {
+        var rootDir = Path.Combine(_tempDir, "PreviewRoot");
+        Directory.CreateDirectory(rootDir);
+        var largePhoto = Path.Combine(rootDir, "camera..50mp.png");
+
+        using (var bmp = new System.Drawing.Bitmap(2800, 1400))
+        {
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            g.Clear(System.Drawing.Color.FromArgb(38, 37, 35));
+            bmp.Save(largePhoto, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        var browser = new FileBrowserService(new Dictionary<string, (string Label, string FullPath)>
+        {
+            ["pictures"] = ("Pictures", rootDir)
+        });
+
+        Assert.NotNull(browser.ResolveSafePath("pictures", "camera..50mp.png", out _));
+        Assert.Null(browser.ResolveSafePath("pictures", "../outside.png", out _));
+
+        var previewBytes = await browser.GetOrGeneratePreviewAsync("pictures", "camera..50mp.png", maxSize: 1920, quality: 82);
+        Assert.NotNull(previewBytes);
+        Assert.NotEmpty(previewBytes!);
+
+        using var ms = new MemoryStream(previewBytes);
+        using var decoded = System.Drawing.Image.FromStream(ms);
+        Assert.Equal(1920, decoded.Width);
+        Assert.Equal(960, decoded.Height);
+
+        // Second call hits cache and returns identical bytes
+        var cachedBytes = await browser.GetOrGeneratePreviewAsync("pictures", "camera..50mp.png", maxSize: 1920, quality: 82);
+        Assert.NotNull(cachedBytes);
+        Assert.Equal(previewBytes.Length, cachedBytes!.Length);
+    }
+
+    [Fact]
     public void FileBrowserService_ExposesExpandedUserPersonalFolders_AndStrictlyBlocksAllSystemPaths()
     {
         var defaultBrowser = new FileBrowserService();

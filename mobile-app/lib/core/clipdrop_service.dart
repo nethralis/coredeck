@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import '../models/deck_models.dart';
@@ -170,6 +172,42 @@ class ClipDropService {
     );
   }
 
+  Future<Map<String, dynamic>> pushClipboardImage({
+    required Uint8List bytes,
+    String? fileName,
+    bool saveToDrop = false,
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final q = StringBuffer('/api/v1/clipdrop/clipboard/image');
+    if (saveToDrop) {
+      q.write('?saveToDrop=true');
+      if (fileName != null && fileName.trim().isNotEmpty) {
+        q.write('&filename=${Uri.encodeQueryComponent(fileName.trim())}');
+      }
+    }
+    return connectionManager.apiClient.signedPostBytes(
+      baseUrl: baseUrl,
+      pathAndQuery: q.toString(),
+      creds: creds,
+      bytes: bytes,
+    );
+  }
+
+  Future<Uint8List?> pullClipboardImage() async {
+    final (baseUrl, creds) = _requireOnline();
+    try {
+      final bytes = await connectionManager.apiClient.signedGetBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: '/api/v1/clipdrop/clipboard/image',
+        creds: creds,
+        timeout: const Duration(seconds: 15),
+      );
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Uint8List> captureScreenshot({
     int maxWidth = 1920,
     int quality = 82,
@@ -258,12 +296,35 @@ class ClipDropService {
       baseUrl: baseUrl,
       pathAndQuery: '/api/v1/files/browse/roots',
       creds: creds,
+      timeout: const Duration(seconds: 8),
     );
     final raw = json['roots'] is List ? json['roots'] as List : const [];
     return raw.whereType<Map<String, dynamic>>().map(BrowseRootItem.fromJson).toList();
   }
 
   static final Map<String, Uint8List> _thumbMemCache = <String, Uint8List>{};
+  static int _inFlightThumbs = 0;
+  static const int _maxConcurrentThumbs = 3;
+  static final Queue<Completer<void>> _thumbWaiters = Queue<Completer<void>>();
+
+  static Future<void> _acquireThumbSlot() async {
+    if (_inFlightThumbs < _maxConcurrentThumbs) {
+      _inFlightThumbs++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _thumbWaiters.addLast(waiter);
+    await waiter.future;
+  }
+
+  static void _releaseThumbSlot() {
+    if (_thumbWaiters.isNotEmpty) {
+      final next = _thumbWaiters.removeFirst();
+      if (!next.isCompleted) next.complete();
+    } else if (_inFlightThumbs > 0) {
+      _inFlightThumbs--;
+    }
+  }
 
   Future<({String currentPath, List<BrowseFileEntry> entries, int totalCount, bool hasMore})>
       browsePcFolder({
@@ -281,11 +342,24 @@ class ClipDropService {
     if (path.isNotEmpty) qBuf.write('&path=${Uri.encodeQueryComponent(path)}');
     if (query.trim().isNotEmpty) qBuf.write('&q=${Uri.encodeQueryComponent(query.trim())}');
     if (refresh) qBuf.write('&refresh=true');
-    final json = await connectionManager.apiClient.signedGet(
-      baseUrl: baseUrl,
-      pathAndQuery: qBuf.toString(),
-      creds: creds,
-    );
+
+    Map<String, dynamic> json;
+    try {
+      json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: qBuf.toString(),
+        creds: creds,
+        timeout: const Duration(seconds: 12),
+      );
+    } on TimeoutException {
+      // Single automatic retry on transient timeout (e.g. cold disk spin-up / large folder scan)
+      json = await connectionManager.apiClient.signedGet(
+        baseUrl: baseUrl,
+        pathAndQuery: qBuf.toString(),
+        creds: creds,
+        timeout: const Duration(seconds: 15),
+      );
+    }
     final raw = json['entries'] is List ? json['entries'] as List : const [];
     final entries = raw.whereType<Map<String, dynamic>>().map(BrowseFileEntry.fromJson).toList();
     final total = json['totalCount'] is int ? json['totalCount'] as int : entries.length;
@@ -309,7 +383,10 @@ class ClipDropService {
     final key = '$root|$path';
     final cached = _thumbMemCache[key];
     if (cached != null) return cached;
+    await _acquireThumbSlot();
     try {
+      final secondCheck = _thumbMemCache[key];
+      if (secondCheck != null) return secondCheck;
       final (baseUrl, creds) = _requireOnline();
       final q =
           '/api/v1/files/browse/thumb?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}&size=$size';
@@ -317,7 +394,7 @@ class ClipDropService {
         baseUrl: baseUrl,
         pathAndQuery: q,
         creds: creds,
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 10),
       );
       if (bytes.isEmpty) return null;
       if (_thumbMemCache.length >= 140) {
@@ -327,6 +404,35 @@ class ClipDropService {
       return bytes;
     } catch (_) {
       return null;
+    } finally {
+      _releaseThumbSlot();
+    }
+  }
+
+  /// Fetches a fast server-resized JPEG preview (max 1920px, ~150-250KB, cached on PC)
+  /// for instant photo gallery viewing & swiping. Falls back to full content on older agents.
+  Future<Uint8List> fetchBrowseImagePreviewBytes({
+    required String root,
+    required String path,
+    int maxWidth = 1920,
+    int quality = 82,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final (baseUrl, creds) = _requireOnline();
+    final q =
+        '/api/v1/files/browse/preview?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}&maxWidth=$maxWidth&quality=$quality';
+    try {
+      return await connectionManager.apiClient.signedGetBytes(
+        baseUrl: baseUrl,
+        pathAndQuery: q,
+        creds: creds,
+        timeout: timeout,
+      );
+    } on CoreDeckApiException catch (e) {
+      if (e.statusCode == 404) {
+        return fetchBrowseFileBytes(root: root, path: path, timeout: timeout);
+      }
+      rethrow;
     }
   }
 

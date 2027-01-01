@@ -21,6 +21,7 @@ import '../widgets/automations_settings_card.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/glass_surface.dart';
 import '../widgets/nara_api_keys_card.dart';
+import '../widgets/sync_utils_settings_card.dart';
 import '../widgets/tactile_press.dart';
 import '../widgets/wallpaper_backdrop.dart';
 import '../widgets/wallpaper_crop_sheet.dart';
@@ -1442,6 +1443,12 @@ class _SettingsScreenState extends State<SettingsScreen>
             hairline: hairline,
           ),
         ],
+
+        // 2b. Clipboard Sync & Daily Utilities (2-Way Image, OTP, Shizuku, Ring Phone)
+        const SizedBox(height: 20),
+        _SettingsSectionTitle(title: 'Sync & Utilitas Harian', muted: muted),
+        const SizedBox(height: 10),
+        const SyncUtilsSettingsCard(),
 
         // 3. Automations PC
         const SizedBox(height: 20),

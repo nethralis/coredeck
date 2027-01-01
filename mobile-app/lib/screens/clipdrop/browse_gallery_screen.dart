@@ -74,21 +74,16 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
   Future<void> _ensureImageLoaded(BrowseFileEntry entry) async {
     final key = entry.relativePath;
     if (_imageCache.containsKey(key) || _loadingPaths.contains(key)) return;
-    if (entry.sizeBytes > 30 * 1024 * 1024) {
-      if (mounted) {
-        setState(() => _imageErrors[key] = 'Ukuran gambar >30 MB, gunakan Download.');
-      }
-      return;
-    }
     _loadingPaths.add(key);
     try {
-      final bytes = await widget.service.fetchBrowseFileBytes(
+      final bytes = await widget.service.fetchBrowseImagePreviewBytes(
         root: widget.rootId,
         path: key,
+        maxWidth: 1920,
       );
       if (!mounted) return;
       // Keep memory tidy when swiping through large folders
-      if (_imageCache.length >= 8) {
+      if (_imageCache.length >= 12) {
         _imageCache.remove(_imageCache.keys.first);
       }
       setState(() {
@@ -144,11 +139,15 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
   Future<void> _saveCurrentImage() async {
     final entry = _activeEntry;
     if (entry.category != 'image' || _saving) return;
-    final bytes = _imageCache[entry.relativePath];
-    if (bytes == null) return;
     setState(() => _saving = true);
     try {
       HapticFeedback.lightImpact();
+      // Always fetch the original full-resolution file for Save to Gallery
+      final bytes = await widget.service.fetchBrowseFileBytes(
+        root: widget.rootId,
+        path: entry.relativePath,
+        timeout: const Duration(seconds: 60),
+      );
       final saved = await NativeMediaBridge.saveJpegToGallery(
         bytes: bytes,
         fileName: entry.name,
@@ -206,12 +205,12 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     final entry = _activeEntry;
     try {
       HapticFeedback.selectionClick();
-      final bytes = _imageCache[entry.relativePath] ??
-          await widget.service.fetchBrowseFileBytes(
-            root: widget.rootId,
-            path: entry.relativePath,
-            timeout: const Duration(seconds: 60),
-          );
+      // Always share the original full-resolution file (never the downscaled gallery preview)
+      final bytes = await widget.service.fetchBrowseFileBytes(
+        root: widget.rootId,
+        path: entry.relativePath,
+        timeout: const Duration(seconds: 60),
+      );
       final dir = await getTemporaryDirectory();
       final safeName = entry.name.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_');
       final file = File('${dir.path}/$safeName');
@@ -521,12 +520,20 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
           if (widget.placeholderThumb != null)
             Opacity(
               opacity: 0.45,
-              child: Image.memory(widget.placeholderThumb!, fit: BoxFit.contain),
+              child: Image.memory(
+                widget.placeholderThumb!,
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+              ),
             ),
           const CircularProgressIndicator(color: Colors.white),
         ],
       );
     }
+
+    final logicalWidth = MediaQuery.sizeOf(context).width;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final decodeCacheWidth = (logicalWidth * dpr).round().clamp(1080, 2160);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -550,6 +557,8 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
                 fit: BoxFit.contain,
                 width: viewport.width,
                 height: viewport.height,
+                cacheWidth: decodeCacheWidth,
+                gaplessPlayback: true,
               ),
             ),
           ),

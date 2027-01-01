@@ -721,4 +721,138 @@ class NativeMediaBridge {
       await _channel.invokeMethod<bool>('waVnStop');
     } catch (_) {}
   }
+
+  // --- 2-Way Image Clipboard, Screenshot Auto-Sync, OTP Listener, Shizuku & Ring My Phone ---
+
+  static Future<void> updateNativeBridgeConfig({
+    String? baseUrl,
+    String? clientId,
+    String? clientSecret,
+  }) async {
+    try {
+      await _channel.invokeMethod<bool>('updateNativeBridgeConfig', {
+        'baseUrl': baseUrl,
+        'clientId': clientId,
+        'clientSecret': clientSecret,
+      });
+    } catch (_) {}
+  }
+
+  static Future<bool> copyImageToClipboard({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('copyImageToClipboard', {
+        'bytes': bytes,
+        'fileName': fileName,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> showClipboardImageNotification({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('showClipboardImageNotification', {
+        'bytes': bytes,
+        'fileName': fileName,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> getSyncUtilsNativeStatus() async {
+    try {
+      final res = await _channel.invokeMethod<dynamic>('getSyncUtilsNativeStatus');
+      if (res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+      return const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<void> setImageSyncPcToHpEnabled(bool enabled) async {
+    try {
+      await _channel.invokeMethod<bool>('setImageSyncPcToHpEnabled', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  static Future<({bool ok, bool permissionRequired})> setAutoSyncScreenshotEnabled(
+    bool enabled,
+  ) async {
+    try {
+      final res = await _channel.invokeMethod<dynamic>('setAutoSyncScreenshotEnabled', {
+        'enabled': enabled,
+      });
+      if (res is Map) {
+        return (
+          ok: res['ok'] == true,
+          permissionRequired: res['permissionRequired'] == true,
+        );
+      }
+      return (ok: false, permissionRequired: false);
+    } catch (_) {
+      return (ok: false, permissionRequired: false);
+    }
+  }
+
+  static Future<({bool ok, bool notificationListenerEnabled})> setAutoCopyOtpEnabled(
+    bool enabled,
+  ) async {
+    try {
+      final res = await _channel.invokeMethod<dynamic>('setAutoCopyOtpEnabled', {
+        'enabled': enabled,
+      });
+      if (res is Map) {
+        return (
+          ok: res['ok'] == true,
+          notificationListenerEnabled: res['notificationListenerEnabled'] == true,
+        );
+      }
+      return (ok: false, notificationListenerEnabled: false);
+    } catch (_) {
+      return (ok: false, notificationListenerEnabled: false);
+    }
+  }
+
+  static Future<bool> openNotificationListenerSettings() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openNotificationListenerSettings');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> setShizukuBgClipEnabled(bool enabled) async {
+    try {
+      await _channel.invokeMethod<bool>('setShizukuBgClipEnabled', {'enabled': enabled});
+    } catch (_) {}
+  }
+
+  static Future<bool> startRingPhone({String fromHost = 'PC'}) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('startRingPhone', {
+        'fromHost': fromHost,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopRingPhone() async {
+    try {
+      await _channel.invokeMethod<bool>('stopRingPhone');
+    } catch (_) {}
+  }
 }

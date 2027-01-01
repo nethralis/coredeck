@@ -655,9 +655,28 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
                     ? ListView(
-                        padding: const EdgeInsets.all(20),
+                        padding: const EdgeInsets.all(24),
                         children: [
-                          Text(_error!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12.5)),
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.folder_off_outlined, size: 32, color: muted),
+                                const SizedBox(height: 10),
+                                Text(
+                                  _error!,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: theme.colorScheme.error, fontSize: 12.5),
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton.icon(
+                                  onPressed: () => _loadFolder(forceRefresh: true),
+                                  icon: const Icon(Icons.refresh_rounded, size: 17),
+                                  label: const Text('Coba Lagi'),
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
                       )
                     : _entries.isEmpty

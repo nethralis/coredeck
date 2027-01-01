@@ -17,9 +17,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
-import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -46,6 +44,19 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.cos
@@ -57,7 +68,7 @@ import kotlin.math.sin
 /**
  * Qove Netflix-Style Cinema Video Stream Player (Warm Charcoal Matte + Double-Bezel + Champagne Amber).
  * - 0ms perceived latency: renders cached thumbnail immediately, crossfading to hardware video on first frame.
- * - HTTP Range streaming (206 Partial Content) via MediaPlayer + TextureView for instant Fit/Fill scaling.
+ * - HTTP Range streaming (206 Partial Content) via AndroidX Media3 ExoPlayer + TextureView for MP4/MKV/HEVC & instant Fit/Fill scaling.
  * - Auto-hide cinema chrome (3s), playback speed (1x/1.25x/1.5x/2x), lock screen toggle.
  * - Center Netflix controls (-10s · Play/Pause · +10s) + double-tap left/right skip zones with ripple + haptics.
  * - Cinema vertical drag gestures: left side = Brightness, right side = Volume.
@@ -67,16 +78,25 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         const val EXTRA_URL = "stream_url"
         const val EXTRA_TITLE = "stream_title"
 
+        @Volatile
+        private var pendingDeferredUrl: String? = null
+
         // Static handoff avoids Binder 1MB TransactionTooLargeException while guaranteeing 0ms launch.
         @Volatile
         var pendingThumbnailBytes: ByteArray? = null
+            set(value) {
+                field = value
+                pendingDeferredUrl = null
+            }
 
         @Volatile
         private var activeInstanceRef: WeakReference<VideoStreamActivity>? = null
 
         fun attachStreamUrlIfActive(url: String) {
+            val clean = url.trim()
+            pendingDeferredUrl = clean
             val act = activeInstanceRef?.get() ?: return
-            act.runOnUiThread { act.attachDeferredStreamUrl(url) }
+            act.runOnUiThread { act.attachDeferredStreamUrl(clean) }
         }
 
         private const val AUTO_HIDE_MS = 3000L
@@ -126,7 +146,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var gestureHudBar: VerticalMeterView
     private lateinit var gestureHudValue: TextView
 
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var videoSurface: Surface? = null
     private var currentStreamUrl: String = ""
     private var videoWidth = 0
@@ -144,7 +164,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private var isLandscapeLocked = false
     private var speedIndex = 0
     private var bufferedPercent = 0
-    private var pendingSeekMs = -1
+    private var pendingSeekMs = -1L
 
     // Accumulated double-tap seek feedback
     private var leftAccumSec = 0
@@ -192,12 +212,20 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private val progressPollRunnable = object : Runnable {
         override fun run() {
-            val mp = mediaPlayer
-            if (isPrepared && mp != null && !isUserSeeking) {
+            val player = exoPlayer
+            if (isPrepared && player != null && !isUserSeeking) {
                 try {
-                    val dur = mp.duration.coerceAtLeast(0)
-                    val pos = mp.currentPosition.coerceIn(0, dur.coerceAtLeast(1))
-                    isPlayingState = mp.isPlaying
+                    val rawDur = player.duration
+                    val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) {
+                        rawDur.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    } else {
+                        0
+                    }
+                    val pos = player.currentPosition
+                        .coerceIn(0L, dur.toLong().coerceAtLeast(1L))
+                        .toInt()
+                    bufferedPercent = player.bufferedPercentage.coerceIn(0, 100)
+                    isPlayingState = player.isPlaying
                     if (dur > 0) {
                         scrubber.setState(
                             positionMs = pos,
@@ -397,36 +425,34 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun applyPlaybackSpeed(speed: Float) {
-        val mp = mediaPlayer ?: return
-        if (!isPrepared) return
+        val player = exoPlayer ?: return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val wasPlaying = mp.isPlaying
-                val params = mp.playbackParams
-                params.speed = speed
-                mp.playbackParams = params
-                if (!wasPlaying && mp.isPlaying) {
-                    mp.pause()
-                }
-            }
+            player.playbackParameters = PlaybackParameters(speed)
         } catch (_: Exception) {}
     }
 
     private fun seekByDelta(deltaMs: Int, showSideFeedback: Boolean = false) {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         if (!isPrepared) return
         try {
-            val dur = mp.duration.coerceAtLeast(0)
-            val cur = mp.currentPosition.coerceAtLeast(0)
-            val target = (cur + deltaMs).coerceIn(0, dur)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                mp.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
+            val rawDur = player.duration
+            val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
+            val cur = player.currentPosition.coerceAtLeast(0L)
+            val target = if (dur > 0L) {
+                (cur + deltaMs).coerceIn(0L, dur)
             } else {
-                mp.seekTo(target)
+                (cur + deltaMs).coerceAtLeast(0L)
             }
-            if (dur > 0) {
-                scrubber.setState(target, dur, (bufferedPercent / 100f).coerceIn(0f, 1f))
-                elapsedText.text = formatMs(target)
+            player.seekTo(target)
+            if (dur > 0L) {
+                val durInt = dur.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val targetInt = target.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                scrubber.setState(
+                    targetInt,
+                    durInt,
+                    (player.bufferedPercentage / 100f).coerceIn(0f, 1f),
+                )
+                elapsedText.text = formatMs(targetInt)
             }
             tickHaptic(rootLayout)
             if (showSideFeedback) {
@@ -462,16 +488,21 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         if (!isPrepared) return
         tickHaptic(playPauseBtn, strong = true)
         try {
-            if (mp.isPlaying) {
-                mp.pause()
+            if (player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0L)
+                player.play()
+                isPlayingState = true
+                scheduleAutoHide()
+            } else if (player.isPlaying) {
+                player.pause()
                 isPlayingState = false
                 uiHandler.removeCallbacks(hideControlsRunnable)
             } else {
-                mp.start()
+                player.play()
                 isPlayingState = true
                 scheduleAutoHide()
             }
@@ -601,7 +632,10 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         activeInstanceRef = WeakReference(this)
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
-        currentStreamUrl = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
+        val initialIntentUrl = intent.getStringExtra(EXTRA_URL)?.trim().orEmpty()
+        val deferred = pendingDeferredUrl?.trim().orEmpty()
+        pendingDeferredUrl = null
+        currentStreamUrl = initialIntentUrl.ifEmpty { deferred }
         val title = intent.getStringExtra(EXTRA_TITLE)?.trim().orEmpty().ifEmpty { "Video PC" }
         val thumbBytes = pendingThumbnailBytes
         pendingThumbnailBytes = null
@@ -969,14 +1003,10 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
                 override fun onStopScrub(positionMs: Int) {
                     isUserSeeking = false
-                    val mp = mediaPlayer
-                    if (isPrepared && mp != null) {
+                    val player = exoPlayer
+                    if (isPrepared && player != null) {
                         try {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                mp.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
-                            } else {
-                                mp.seekTo(positionMs)
-                            }
+                            player.seekTo(positionMs.toLong())
                         } catch (_: Exception) {}
                     }
                     tickHaptic(this@apply)
@@ -1101,6 +1131,11 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
         setContentView(rootLayout)
         enterImmersiveDark()
+
+        // Start preparing ExoPlayer immediately when URL is known (even before TextureView surface arrives)
+        if (currentStreamUrl.isNotEmpty()) {
+            prepareExoPlayer(currentStreamUrl)
+        }
     }
 
     private fun setupGestureHandling(target: View) {
@@ -1197,109 +1232,127 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private fun attachDeferredStreamUrl(url: String) {
         val clean = url.trim()
+        pendingDeferredUrl = null
         if (clean.isEmpty()) {
             bufferingPill.visibility = View.GONE
             Toast.makeText(this, "Gagal menyiapkan stream video.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (currentStreamUrl == clean && mediaPlayer != null) return
+        if (currentStreamUrl == clean && exoPlayer != null) return
         currentStreamUrl = clean
-        if (videoSurface != null) {
-            prepareMediaPlayer(clean)
-        }
+        prepareExoPlayer(clean)
     }
 
-    private fun prepareMediaPlayer(url: String) {
+    @OptIn(UnstableApi::class)
+    private fun prepareExoPlayer(url: String) {
         if (url.isEmpty()) return
-        val surface = videoSurface ?: return
         releasePlayer()
         isPrepared = false
         bufferingPill.visibility = View.VISIBLE
 
-        val mp = MediaPlayer()
-        mediaPlayer = mp
         try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build(),
-            )
-            mp.setSurface(surface)
-            val headers = mapOf(
-                "Connection" to "keep-alive",
-                "Accept" to "*/*",
-            )
-            mp.setDataSource(this, Uri.parse(url), headers)
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(15_000)
+                .setDefaultRequestProperties(
+                    mapOf(
+                        "Connection" to "keep-alive",
+                        "Accept" to "*/*",
+                    ),
+                )
 
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                if (w > 0 && h > 0) {
-                    videoWidth = w
-                    videoHeight = h
-                    updateVideoTransform()
-                }
-            }
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 50_000,
+                    /* bufferForPlaybackMs = */ 500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                )
+                .build()
 
-            mp.setOnBufferingUpdateListener { _, percent ->
-                bufferedPercent = percent.coerceIn(0, 100)
-            }
+            val audioAttrs = Media3AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
 
-            mp.setOnInfoListener { _, what, _ ->
-                when (what) {
-                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
-                        bufferingPill.visibility = View.VISIBLE
+            val player = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+                .build()
+
+            exoPlayer = player
+            videoSurface?.let { player.setVideoSurface(it) }
+
+            player.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        videoWidth = videoSize.width
+                        videoHeight = videoSize.height
+                        updateVideoTransform()
                     }
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
-                        bufferingPill.visibility = View.GONE
+                }
+
+                override fun onRenderedFirstFrame() {
+                    bufferingPill.visibility = View.GONE
+                    fadeOutThumbnailPlaceholder()
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            bufferingPill.visibility = View.VISIBLE
+                        }
+                        Player.STATE_READY -> {
+                            isPrepared = true
+                            bufferingPill.visibility = View.GONE
+                            if (pendingSeekMs > 0L) {
+                                player.seekTo(pendingSeekMs)
+                                pendingSeekMs = -1L
+                            }
+                            if (speedIndex != 0) {
+                                applyPlaybackSpeed(SPEED_STEPS[speedIndex])
+                            }
+                            isPlayingState = player.isPlaying || player.playWhenReady
+                            syncPlayPauseIcon()
+                            uiHandler.removeCallbacks(progressPollRunnable)
+                            uiHandler.post(progressPollRunnable)
+                            scheduleAutoHide()
+                        }
+                        Player.STATE_ENDED -> {
+                            isPlayingState = false
+                            syncPlayPauseIcon()
+                            setControlsVisible(true)
+                        }
+                        Player.STATE_IDLE -> {}
                     }
-                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
-                        bufferingPill.visibility = View.GONE
-                        fadeOutThumbnailPlaceholder()
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    isPlayingState = isPlaying
+                    syncPlayPauseIcon()
+                    if (isPlaying) {
+                        scheduleAutoHide()
+                    } else {
+                        uiHandler.removeCallbacks(hideControlsRunnable)
                     }
                 }
-                false
-            }
 
-            mp.setOnPreparedListener { player ->
-                isPrepared = true
-                videoWidth = player.videoWidth
-                videoHeight = player.videoHeight
-                updateVideoTransform()
-                bufferingPill.visibility = View.GONE
-                player.isLooping = false
-                if (pendingSeekMs > 0) {
-                    player.seekTo(pendingSeekMs)
-                    pendingSeekMs = -1
+                override fun onPlayerError(error: PlaybackException) {
+                    bufferingPill.visibility = View.GONE
+                    Toast.makeText(
+                        this@VideoStreamActivity,
+                        "Gagal memutar stream (${error.errorCodeName}). Coba unduh untuk diputar lokal.",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
-                if (speedIndex != 0) {
-                    applyPlaybackSpeed(SPEED_STEPS[speedIndex])
-                }
-                player.start()
-                isPlayingState = true
-                syncPlayPauseIcon()
-                fadeOutThumbnailPlaceholder()
-                uiHandler.removeCallbacks(progressPollRunnable)
-                uiHandler.post(progressPollRunnable)
-                scheduleAutoHide()
-            }
+            })
 
-            mp.setOnCompletionListener {
-                isPlayingState = false
-                syncPlayPauseIcon()
-                setControlsVisible(true)
-            }
-
-            mp.setOnErrorListener { _, what, extra ->
-                bufferingPill.visibility = View.GONE
-                Toast.makeText(
-                    this,
-                    "Gagal memutar stream ($what/$extra). Coba unduh untuk diputar lokal.",
-                    Toast.LENGTH_LONG,
-                ).show()
-                true
-            }
-
-            mp.prepareAsync()
+            player.repeatMode = Player.REPEAT_MODE_OFF
+            player.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
+            player.playWhenReady = true
+            player.prepare()
         } catch (e: Exception) {
             bufferingPill.visibility = View.GONE
             Toast.makeText(this, "Stream error: ${e.message}", Toast.LENGTH_LONG).show()
@@ -1316,25 +1369,38 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun releasePlayer() {
         uiHandler.removeCallbacks(progressPollRunnable)
         try {
-            mediaPlayer?.let {
+            exoPlayer?.let {
                 if (isPrepared) {
-                    pendingSeekMs = it.currentPosition
+                    pendingSeekMs = it.currentPosition.coerceAtLeast(0L)
                 }
-                it.setSurface(null)
-                it.reset()
+                it.clearVideoSurface()
                 it.release()
             }
         } catch (_: Exception) {}
-        mediaPlayer = null
+        exoPlayer = null
         isPrepared = false
         isPlayingState = false
     }
 
     override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
         videoSurface?.release()
-        videoSurface = Surface(surfaceTexture)
+        val surface = Surface(surfaceTexture)
+        videoSurface = surface
+        val existingPlayer = exoPlayer
+        if (existingPlayer != null) {
+            existingPlayer.setVideoSurface(surface)
+            updateVideoTransform()
+            return
+        }
+        if (currentStreamUrl.isEmpty()) {
+            val deferred = pendingDeferredUrl?.trim().orEmpty()
+            pendingDeferredUrl = null
+            if (deferred.isNotEmpty()) {
+                currentStreamUrl = deferred
+            }
+        }
         if (currentStreamUrl.isNotEmpty()) {
-            prepareMediaPlayer(currentStreamUrl)
+            prepareExoPlayer(currentStreamUrl)
         }
     }
 
@@ -1343,7 +1409,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-        releasePlayer()
+        exoPlayer?.clearVideoSurface(videoSurface)
         videoSurface?.release()
         videoSurface = null
         return true
@@ -1361,7 +1427,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         uiHandler.removeCallbacks(hideControlsRunnable)
         uiHandler.removeCallbacks(progressPollRunnable)
         try {
-            mediaPlayer?.let {
+            exoPlayer?.let {
                 if (isPrepared && it.isPlaying) {
                     it.pause()
                     isPlayingState = false

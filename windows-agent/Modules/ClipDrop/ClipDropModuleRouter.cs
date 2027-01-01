@@ -78,7 +78,8 @@ public sealed class ClipDropModuleRouter : IDisposable
                 {
                     type = "auto_clip_screenshot",
                     fileName = saved.Name,
-                    sizeBytes = saved.SizeBytes
+                    sizeBytes = saved.SizeBytes,
+                    capturedAtUtc = DateTimeOffset.UtcNow
                 });
                 _apiHost?.BroadcastState(payload);
             }
@@ -105,6 +106,72 @@ public sealed class ClipDropModuleRouter : IDisposable
             return ok
                 ? Results.Ok(new { ok = true, entry })
                 : Results.BadRequest(new { ok = false, error = err });
+        });
+
+        app.MapGet("/api/v1/clipdrop/clipboard/image", () =>
+        {
+            var jpeg = _clipboard.GetLatestImageJpeg();
+            if (jpeg is null || jpeg.Length == 0)
+            {
+                return Results.NotFound(new { ok = false, error = "no_clipboard_image" });
+            }
+            return Results.File(jpeg, contentType: "image/jpeg", fileDownloadName: "pc-clipboard.jpg");
+        });
+
+        app.MapPost("/api/v1/clipdrop/clipboard/image", async (HttpContext ctx) =>
+        {
+            if (ctx.Request.ContentLength is > ClipboardSyncService.MaxClipboardImageBytes)
+            {
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            }
+
+            using var ms = new MemoryStream();
+            await ctx.Request.Body.CopyToAsync(ms, ctx.RequestAborted);
+            var bytes = ms.ToArray();
+            if (bytes.Length > ClipboardSyncService.MaxClipboardImageBytes)
+            {
+                return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            }
+
+            var (ok, width, height, sizeBytes, err) = _clipboard.PushImageFromRemote(bytes);
+            if (!ok)
+            {
+                return Results.BadRequest(new { ok = false, error = err });
+            }
+
+            if (string.Equals(ctx.Request.Query["saveToDrop"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var autoSort = _automations?.GetConfig().AutoSortFiles ?? true;
+                    var rawName = ctx.Request.Query["filename"].FirstOrDefault();
+                    var fileName = string.IsNullOrWhiteSpace(rawName)
+                        ? $"PhoneClip_{DateTimeOffset.Now:yyyyMMdd_HHmmss}.jpg"
+                        : rawName;
+                    using var saveStream = new MemoryStream(bytes, writable: false);
+                    await _files.SaveIncomingFileAsync(fileName, saveStream, ctx.RequestAborted, autoSort: autoSort);
+                }
+                catch { }
+            }
+
+            return Results.Ok(new { ok = true, width, height, sizeBytes });
+        });
+
+        app.MapPost("/api/v1/clipdrop/ring-phone", () =>
+        {
+            var payload = JsonSerializer.Serialize(new
+            {
+                type = "ring_phone",
+                action = "start",
+                fromHost = Environment.MachineName,
+                timestampUtc = DateTimeOffset.UtcNow
+            });
+            _apiHost?.BroadcastState(payload);
+            return Results.Ok(new
+            {
+                ok = true,
+                connectedClients = _apiHost?.ConnectedWebSocketCount ?? 0
+            });
         });
 
         // --- 1-Tap Screenshot (PC -> Phone, supports primary or all screens + optional ClipDrop save) ---
@@ -239,8 +306,39 @@ public sealed class ClipDropModuleRouter : IDisposable
             return Results.File(bytes, contentType: "image/jpeg");
         });
 
-        app.MapGet("/api/v1/files/browse/content", (string? root, string? path) =>
+        app.MapGet("/api/v1/files/browse/preview", async (HttpContext ctx, string? root, string? path, int? maxWidth, int? quality, CancellationToken ct) =>
         {
+            var bytes = await _browser.GetOrGeneratePreviewAsync(
+                root,
+                path,
+                maxWidth ?? FileBrowserService.DefaultPreviewMaxWidthPx,
+                quality ?? 82,
+                ct);
+            if (bytes is null || bytes.Length == 0)
+            {
+                return Results.NotFound(new { error = "preview_unavailable" });
+            }
+            ctx.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.File(bytes, contentType: "image/jpeg");
+        });
+
+        app.MapGet("/api/v1/files/browse/content", async (HttpContext ctx, string? root, string? path, bool? preview, int? maxWidth, int? quality, CancellationToken ct) =>
+        {
+            if (preview == true)
+            {
+                var previewBytes = await _browser.GetOrGeneratePreviewAsync(
+                    root,
+                    path,
+                    maxWidth ?? FileBrowserService.DefaultPreviewMaxWidthPx,
+                    quality ?? 82,
+                    ct);
+                if (previewBytes is { Length: > 0 })
+                {
+                    ctx.Response.Headers.CacheControl = "private, max-age=3600";
+                    return Results.File(previewBytes, contentType: "image/jpeg");
+                }
+            }
+
             var fullPath = _browser.ResolveSafePath(root, path, out _);
             if (fullPath is null || !File.Exists(fullPath))
             {
@@ -290,13 +388,25 @@ public sealed class ClipDropModuleRouter : IDisposable
                 return Results.StatusCode(StatusCodes.Status200OK);
             }
 
-            var stream = new FileStream(
-                entry.FullPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite,
-                bufferSize: 128 * 1024,
-                options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            FileStream stream;
+            try
+            {
+                stream = new FileStream(
+                    entry.FullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite,
+                    bufferSize: 128 * 1024,
+                    options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            }
+            catch (FileNotFoundException)
+            {
+                return Results.NotFound(new { error = "file_not_found" });
+            }
+            catch (Exception)
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
             var lastModified = entry.LastWriteTicks > 0
                 ? new DateTimeOffset(entry.LastWriteTicks, TimeSpan.Zero)
                 : (DateTimeOffset?)null;
