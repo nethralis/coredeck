@@ -18,6 +18,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
 
   final TextEditingController _textController = TextEditingController();
   double _sensitivity = 1.6;
+  int _lastSensHapticStep = 16;
   bool _showKeyboard = false;
   int _pointerCount = 0;
   DateTime _lastSend = DateTime.fromMillisecondsSinceEpoch(0);
@@ -88,7 +89,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: _showKeyboard ? 'Sembunyikan Keyboard' : 'Buka Keyboard',
+            tooltip: _showKeyboard ? 'Hide Keyboard' : 'Show Keyboard',
             icon: Icon(
               _showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
               color: _showKeyboard ? accent : null,
@@ -145,7 +146,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                             ),
                             const SizedBox(height: 8),
                             Text(
-                              '1 jari: kursor / tap klik  ·  2 jari: scroll  ·  tahan: klik kanan',
+                              '1 finger: cursor / tap click  ·  2 fingers: scroll  ·  hold: right click',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12,
@@ -198,7 +199,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
               Row(
                 children: [
                   Text(
-                    'Sensitivitas',
+                    'Sensitivity',
                     style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
                   ),
                   Expanded(
@@ -206,7 +207,18 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       value: _sensitivity,
                       min: 0.6,
                       max: 3.5,
-                      onChanged: (v) => setState(() => _sensitivity = v),
+                      onChangeStart: (v) {
+                        _lastSensHapticStep = (v * 10).round();
+                        HapticFeedback.selectionClick();
+                      },
+                      onChanged: (v) {
+                        final step = (v * 10).round();
+                        if (step != _lastSensHapticStep) {
+                          _lastSensHapticStep = step;
+                          HapticFeedback.selectionClick();
+                        }
+                        setState(() => _sensitivity = v);
+                      },
                       onChangeEnd: (v) => _saveSensitivity(v),
                     ),
                   ),
@@ -226,7 +238,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       child: TextField(
                         controller: _textController,
                         decoration: const InputDecoration(
-                          hintText: 'Ketik teks ke PC...',
+                          hintText: 'Type text to send to PC...',
                           isDense: true,
                           contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         ),
@@ -236,7 +248,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                     const SizedBox(width: 8),
                     FilledButton(
                       onPressed: _sendTypedText,
-                      child: const Text('Kirim'),
+                      child: const Text('Send'),
                     ),
                   ],
                 ),
@@ -254,7 +266,10 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                     ])
                       ActionChip(
                         label: Text(entry.$1, style: const TextStyle(fontSize: 12)),
-                        onPressed: () => widget.deckService.sendKeyboardCombo(entry.$2),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          widget.deckService.sendKeyboardCombo(entry.$2);
+                        },
                       ),
                     for (final arrow in const [
                       (Icons.keyboard_arrow_up_rounded, 'Up', ['UP']),
@@ -265,7 +280,10 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       ActionChip(
                         tooltip: arrow.$2,
                         label: Icon(arrow.$1, size: 17),
-                        onPressed: () => widget.deckService.sendKeyboardCombo(arrow.$3),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          widget.deckService.sendKeyboardCombo(arrow.$3);
+                        },
                       ),
                   ],
                 ),

@@ -124,7 +124,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
     HapticFeedback.selectionClick();
 
     if (!widget.connectionManager.status.isOnline) {
-      _snack('PC sedang offline. Hubungkan via USB atau LAN dulu.');
+      _snack('PC is offline. Connect via USB or LAN first.');
       return;
     }
 
@@ -139,11 +139,11 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
 
         case QuickAccessActionId.micMute:
           final muted = await deckService.toggleMicMute(toggle: true);
-          _snack(muted ? 'Mikrofon PC di-mute' : 'Mikrofon PC aktif');
+          _snack(muted ? 'PC microphone muted' : 'PC microphone active');
           break;
 
         case QuickAccessActionId.screenshot:
-          _snack('Mengambil screenshot PC...');
+          _snack('Capturing PC screenshot...');
           final clipService = ClipDropService(widget.connectionManager);
           final bytes = await clipService.captureScreenshot();
           final dir = await getTemporaryDirectory();
@@ -160,7 +160,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
 
         case QuickAccessActionId.lockPc:
           await deckService.sendPowerAction('lock');
-          _snack('Windows dikunci.');
+          _snack('Windows locked.');
           break;
 
         case QuickAccessActionId.audioMixer:
@@ -194,18 +194,18 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           if (refrytSnap != null && refrytSnap.isRunning) {
             final res = await appsService.refrytControl('play_pause');
             if (res.ok) {
-              _snack(refrytSnap.isPlaying ? 'Refryt Dijeda' : 'Refryt Diputar');
+              _snack(refrytSnap.isPlaying ? 'Refryt paused' : 'Refryt playing');
             } else {
               _snack(res.message.isNotEmpty ? res.message : 'Refryt Play/Pause');
             }
           } else {
             deckService.sendKeyboardCombo(const ['MEDIA_PLAY_PAUSE']);
-            _snack('Media Play/Pause dikirim');
+            _snack('Media Play/Pause sent');
           }
           break;
       }
     } catch (e) {
-      _snack('Gagal: $e');
+      _snack('Failed: $e');
     }
   }
 

@@ -92,10 +92,10 @@ class ScreenshotSyncService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Auto-Sync Screenshot HP",
+                "Phone Screenshot Auto-Sync",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Otomatis mengirim screenshot baru dari HP ke Clipboard PC."
+                description = "Automatically sends new phone screenshots to the PC clipboard."
             }
             nm?.createNotificationChannel(ch)
         }
@@ -126,13 +126,13 @@ class ScreenshotSyncService : Service() {
         val notif = builder
             .setSmallIcon(applicationInfo.icon)
             .setContentTitle("Qove Auto-Sync Screenshot")
-            .setContentText("Aktif · Screenshot baru otomatis ke Clipboard PC")
+            .setContentText("Active · New screenshots auto-sync to PC clipboard")
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_menu_close_clear_cancel,
-                    "Matikan",
+                    "Turn Off",
                     stopPi,
                 ).build(),
             )
@@ -262,7 +262,7 @@ class ScreenshotSyncService : Service() {
                         Handler(Looper.getMainLooper()).post {
                             Toast.makeText(
                                 applicationContext,
-                                "Screenshot HP disalin ke Clipboard PC!",
+                                "Screenshot copied to PC clipboard.",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }

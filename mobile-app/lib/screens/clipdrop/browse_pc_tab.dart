@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -34,12 +35,18 @@ enum _BrowseSortMode {
 class BrowsePcTab extends StatefulWidget {
   final ConnectionManager connectionManager;
   final ClipDropService service;
+  final bool isActive;
+  final ValueChanged<bool>? onCanGoUpChanged;
+  final VoidCallback? onSubfolderBackHandled;
   final VoidCallback? onOpenDownloads;
 
   const BrowsePcTab({
     super.key,
     required this.connectionManager,
     required this.service,
+    this.isActive = true,
+    this.onCanGoUpChanged,
+    this.onSubfolderBackHandled,
     this.onOpenDownloads,
   });
 
@@ -97,18 +104,32 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
   String? _error;
   bool _initializedOnline = false;
 
+  void _notifyCanGoUp() {
+    widget.onCanGoUpChanged?.call(widget.isActive && _currentPath.isNotEmpty);
+  }
+
   @override
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScroll);
     widget.connectionManager.addListener(_onConnChanged);
+    _notifyCanGoUp();
     if (widget.connectionManager.status.isOnline) {
       _initBrowse();
     }
   }
 
   @override
+  void didUpdateWidget(covariant BrowsePcTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      _notifyCanGoUp();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.onCanGoUpChanged?.call(false);
     _searchDebounce?.cancel();
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
@@ -233,6 +254,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         _loading = false;
         _error = null;
       });
+      _notifyCanGoUp();
       return;
     }
 
@@ -259,10 +281,11 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         _hasMore = res.hasMore;
         _loading = false;
       });
+      _notifyCanGoUp();
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'Gagal memuat isi folder PC: $e';
+        _error = 'Failed to load PC folder: $e';
         _loading = false;
       });
     }
@@ -318,6 +341,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
       _currentPath = '';
       _query = '';
     });
+    _notifyCanGoUp();
     _loadFolder();
   }
 
@@ -328,6 +352,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     setState(() {
       _currentPath = idx > 0 ? _currentPath.substring(0, idx) : '';
     });
+    _notifyCanGoUp();
     _loadFolder();
   }
 
@@ -354,6 +379,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         _currentPath = entry.relativePath;
         _query = '';
       });
+      _notifyCanGoUp();
       await _loadFolder();
       return;
     }
@@ -395,7 +421,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     // 3. Document (.pdf / .txt / .md / .json / .log / ...) -> Clean Reader
     if (entry.category == 'document') {
       if (entry.sizeBytes > 20 * 1024 * 1024) {
-        _snack('Ukuran dokumen >20 MB, gunakan Download.');
+        _snack('Document exceeds 20 MB. Use Download instead.');
         return;
       }
       setState(() => _busyFile = true);
@@ -415,7 +441,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
           ),
         );
       } catch (e) {
-        _snack('Gagal membuka dokumen: $e');
+        _snack('Failed to open document: $e');
       } finally {
         if (mounted) setState(() => _busyFile = false);
       }
@@ -467,7 +493,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
       currentIndex: tappedIdx >= 0 ? tappedIdx : 0,
     );
     if (!launched) {
-      _snack('Gagal membuka player video.');
+      _snack('Failed to open video player.');
       return;
     }
 
@@ -480,7 +506,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         );
         await NativeMediaBridge.attachVideoStreamUrl(stream.streamUrl);
       } catch (e) {
-        _snack('Gagal memulai stream video: $e');
+        _snack('Failed to start video stream: $e');
       }
     }
   }
@@ -489,7 +515,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     HapticFeedback.lightImpact();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Mengunduh ${entry.name}...'),
+        content: Text('Downloading ${entry.name}...'),
         duration: const Duration(milliseconds: 2200),
         action: widget.onOpenDownloads != null
             ? SnackBarAction(
@@ -513,12 +539,12 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${record.fileName} tersimpan di ${DownloadManager.instance.shortFolderName}',
+              'Saved ${record.fileName} to ${DownloadManager.instance.shortFolderName}',
             ),
             duration: const Duration(milliseconds: 2400),
             action: widget.onOpenDownloads != null
                 ? SnackBarAction(
-                    label: 'Lihat',
+                    label: 'View',
                     onPressed: widget.onOpenDownloads!,
                   )
                 : null,
@@ -526,11 +552,11 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         );
       } else {
         _snack(
-          'Gagal mengunduh ${entry.name}. Cek tab Downloads untuk detail.',
+          'Failed to download ${entry.name}. Check Downloads for details.',
         );
       }
     } catch (e) {
-      _snack('Gagal mengunduh: $e');
+      _snack('Download failed: $e');
     }
   }
 
@@ -542,19 +568,19 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
       options: [
         const GlassOptionItem<String>(
           value: 'download',
-          label: 'Download ke HP',
-          subtitle: 'Simpan ke folder Downloads dengan progres live',
+          label: 'Download to Phone',
+          subtitle: 'Save to Downloads folder with live progress',
           icon: Icons.download_rounded,
         ),
         const GlassOptionItem<String>(
           value: 'share',
-          label: 'Share / Buka di App Lain',
+          label: 'Share or Open With',
           icon: Icons.share_rounded,
         ),
         if (item.category == 'image')
           const GlassOptionItem<String>(
             value: 'gallery',
-            label: 'Simpan ke Galeri',
+            label: 'Save to Gallery',
             icon: Icons.photo_library_outlined,
           ),
       ],
@@ -580,7 +606,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     if (_busyFile) return;
     setState(() => _busyFile = true);
     try {
-      _snack('Menyiapkan ${entry.name}...');
+      _snack('Preparing ${entry.name}...');
       final bytes = await widget.service.fetchBrowseFileBytes(
         root: _activeRoot,
         path: entry.relativePath,
@@ -592,7 +618,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
       await file.writeAsBytes(bytes, flush: true);
       await Share.shareXFiles([XFile(file.path)], text: entry.name);
     } catch (e) {
-      _snack('Gagal memproses file: $e');
+      _snack('Failed to process file: $e');
     } finally {
       if (mounted) setState(() => _busyFile = false);
     }
@@ -610,9 +636,9 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         bytes: bytes,
         fileName: entry.name,
       );
-      _snack('Disimpan ke Galeri ($saved)');
+      _snack('Saved to Gallery ($saved)');
     } catch (e) {
-      _snack('Gagal simpan ke Galeri: $e');
+      _snack('Failed to save to Gallery: $e');
     } finally {
       if (mounted) setState(() => _busyFile = false);
     }
@@ -681,7 +707,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
               child: Row(
                 children: [
                   _SortSegment(
-                    label: 'Terbaru',
+                    label: 'Newest',
                     selected: _sortMode == _BrowseSortMode.newest,
                     accent: accent,
                     muted: muted,
@@ -689,7 +715,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                   ),
                   const SizedBox(width: 2),
                   _SortSegment(
-                    label: 'Nama',
+                    label: 'Name',
                     selected: _sortMode == _BrowseSortMode.name,
                     accent: accent,
                     muted: muted,
@@ -697,7 +723,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                   ),
                   const SizedBox(width: 2),
                   _SortSegment(
-                    label: 'Ukuran',
+                    label: 'Size',
                     selected: _sortMode == _BrowseSortMode.size,
                     accent: accent,
                     muted: muted,
@@ -710,7 +736,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
           if (_isMediaRoot) ...[
             const SizedBox(width: 8),
             Tooltip(
-              message: _isGridViewActive ? 'Tampilan Daftar' : 'Tampilan Grid',
+              message: _isGridViewActive ? 'List view' : 'Grid view',
               child: TactilePress(
                 onTap: _toggleGridView,
                 pressedScale: 0.94,
@@ -747,6 +773,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     ThemeData theme,
     Color accent,
     Color muted,
+    double contentBottomPadding,
   ) {
     final isVideoRoot = _activeRoot == 'videos';
     final aspectRatio = isVideoRoot ? 1.06 : 0.88;
@@ -790,7 +817,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
         if (_hasMore)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 112),
+              padding: EdgeInsets.only(top: 4, bottom: contentBottomPadding),
               child: Center(
                 child: _loadingMore
                     ? const SizedBox(
@@ -801,7 +828,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                     : TextButton(
                         onPressed: _loadMore,
                         child: Text(
-                          'Muat lebih banyak (${_entries.length}/$_totalCount)',
+                          'Load more (${_entries.length}/$_totalCount)',
                           style: const TextStyle(
                             fontSize: 12.5,
                             fontFeatures: [FontFeature.tabularFigures()],
@@ -812,7 +839,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
             ),
           )
         else
-          const SliverToBoxAdapter(child: SizedBox(height: 104)),
+          SliverToBoxAdapter(child: SizedBox(height: contentBottomPadding)),
       ],
     );
   }
@@ -822,10 +849,11 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     ThemeData theme,
     Color accent,
     Color muted,
+    double contentBottomPadding,
   ) {
     return ListView.builder(
       controller: _scrollCtrl,
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+      padding: EdgeInsets.fromLTRB(16, 4, 16, contentBottomPadding),
       itemCount: items.length + (_hasMore ? 1 : 0),
       itemBuilder: (_, i) {
         if (i >= items.length) {
@@ -841,7 +869,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                   : TextButton(
                       onPressed: _loadMore,
                       child: Text(
-                        'Muat lebih banyak (${_entries.length}/$_totalCount)',
+                        'Load more (${_entries.length}/$_totalCount)',
                         style: const TextStyle(
                           fontSize: 12.5,
                           fontFeatures: [FontFeature.tabularFigures()],
@@ -954,7 +982,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                       Icon(Icons.chevron_right_rounded, size: 20, color: muted)
                     else
                       IconButton(
-                        tooltip: 'Opsi file',
+                        tooltip: 'File options',
                         visualDensity: VisualDensity.compact,
                         icon: Icon(
                           Icons.more_vert_rounded,
@@ -979,20 +1007,44 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     final accent = theme.colorScheme.primary;
     final muted = theme.colorScheme.secondary;
     final online = widget.connectionManager.status.isOnline;
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final contentBottomPadding = math.max(156.0, bottomPad + 56.0);
+    final canPop = !(widget.isActive && _currentPath.isNotEmpty);
 
-    if (!online) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'Hubungkan HP ke laptop (USB atau LAN) untuk menjelajahi folder PC.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: muted),
-          ),
-        ),
-      );
-    }
+    return PopScope(
+      canPop: canPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && widget.isActive && _currentPath.isNotEmpty) {
+          widget.onSubfolderBackHandled?.call();
+          _goUpDirectory();
+        }
+      },
+      child: !online
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  'Connect phone to PC (USB or LAN) to browse PC folders.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: muted),
+                ),
+              ),
+            )
+          : _buildOnlineContent(
+              theme,
+              accent,
+              muted,
+              contentBottomPadding,
+            ),
+    );
+  }
 
+  Widget _buildOnlineContent(
+    ThemeData theme,
+    Color accent,
+    Color muted,
+    double contentBottomPadding,
+  ) {
     final sortedItems = _sortedEntries;
 
     return Column(
@@ -1068,7 +1120,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Tooltip(
-                    message: 'Folder Sebelumnya',
+                    message: 'Parent folder',
                     child: TactilePress(
                       onTap: _goUpDirectory,
                       pressedScale: 0.94,
@@ -1097,11 +1149,11 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                     controller: _searchCtrl,
                     onChanged: _onSearchChanged,
                     decoration: InputDecoration(
-                      hintText: 'Cari file di $_activeRootLabel...',
+                      hintText: 'Search in $_activeRootLabel...',
                       prefixIcon: const Icon(Icons.search_rounded, size: 18),
                       suffixIcon: _searchCtrl.text.isNotEmpty
                           ? IconButton(
-                              tooltip: 'Bersihkan pencarian',
+                              tooltip: 'Clear search',
                               icon: const Icon(Icons.close_rounded, size: 17),
                               onPressed: () {
                                 _searchCtrl.clear();
@@ -1195,7 +1247,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                                     Icons.refresh_rounded,
                                     size: 17,
                                   ),
-                                  label: const Text('Coba Lagi'),
+                                  label: const Text('Retry'),
                                 ),
                               ],
                             ),
@@ -1209,16 +1261,28 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
                               Center(
                                 child: Text(
                                   _query.isNotEmpty
-                                      ? 'Tidak ada file cocok dengan "$_query".'
-                                      : 'Folder ini kosong.',
+                                      ? 'No files match "$_query".'
+                                      : 'This folder is empty.',
                                   style: TextStyle(fontSize: 13, color: muted),
                                 ),
                               ),
                             ],
                           )
                         : _isGridViewActive
-                            ? _buildGridView(sortedItems, theme, accent, muted)
-                            : _buildListView(sortedItems, theme, accent, muted),
+                            ? _buildGridView(
+                                sortedItems,
+                                theme,
+                                accent,
+                                muted,
+                                contentBottomPadding,
+                              )
+                            : _buildListView(
+                                sortedItems,
+                                theme,
+                                accent,
+                                muted,
+                                contentBottomPadding,
+                              ),
           ),
         ),
       ],
@@ -1462,7 +1526,7 @@ class _BrowseMediaGridCard extends StatelessWidget {
                       width: 28,
                       height: 28,
                       child: IconButton(
-                        tooltip: 'Opsi file',
+                        tooltip: 'File options',
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                         icon: Icon(
@@ -1594,7 +1658,7 @@ class _CompactDownloadsButton extends StatelessWidget {
         final progress = dm.overallProgress;
 
         return Tooltip(
-          message: active > 0 ? 'Downloads ($active aktif)' : 'Downloads',
+          message: active > 0 ? 'Downloads ($active active)' : 'Downloads',
           child: TactilePress(
             onTap: onTap,
             pressedScale: 0.92,

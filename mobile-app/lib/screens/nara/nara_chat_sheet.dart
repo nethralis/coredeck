@@ -1060,13 +1060,13 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                           Text(
                             ctrl.isHandsFreeMode
                                 ? (ctrl.handsFreeQuickMuted
-                                    ? 'Mic Hands-Free muted'
+                                    ? 'Hands-Free mic muted'
                                     : (ctrl.isHandsFreeActiveTurn
-                                        ? 'Mendengarkan...'
-                                        : 'Hands-Free siaga'))
+                                        ? 'Listening...'
+                                        : 'Hands-Free standby'))
                                 : (ctrl.isHoldRecording
-                                    ? 'Lepas untuk kirim'
-                                    : 'Tahan orb untuk bicara'),
+                                    ? 'Release to send'
+                                    : 'Hold orb to speak'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -1078,7 +1078,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                           if (ctrl.isHandsFreeMode) ...[
                             const SizedBox(height: 3),
                             Text(
-                              'Barge-in aktif · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
+                              'Barge-in active · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
                               style: const TextStyle(
                                 fontSize: 10,
                                 color: GlassDialogTokens.textMuted,
@@ -1320,12 +1320,15 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
         ? (compact
             ? 'Hands-Free'
             : 'Hands-Free · ${ctrl.liveMicDb.toStringAsFixed(0)} dB (Tap -> Hold)')
-        : (compact ? 'Hold Mode' : 'Mode Hold · Tap -> Hands-Free');
+        : (compact ? 'Hold Mode' : 'Hold Mode · Tap -> Hands-Free');
 
     return InkWell(
       key: const ValueKey('nara_chat_mode_toggle_pill'),
       borderRadius: BorderRadius.circular(999),
-      onTap: () => ctrl.toggleHandsFreeQuick(),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        ctrl.toggleHandsFreeQuick();
+      },
       child: Container(
         padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 5),
         decoration: BoxDecoration(
@@ -1372,7 +1375,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           if (ctrl.isHandsFreeMode) ...[
             const SizedBox(width: 6),
             Tooltip(
-              message: ctrl.handsFreeQuickMuted ? 'Unmute Mic' : 'Mute Mic Cepat',
+              message: ctrl.handsFreeQuickMuted ? 'Unmute Mic' : 'Quick Mute Mic',
               child: InkWell(
                 key: const ValueKey('nara_chat_hf_mute_btn'),
                 borderRadius: BorderRadius.circular(999),
@@ -1508,9 +1511,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
 
               // Mute Suara Nara quick toggle
               _HeaderIconButton(
-                tooltip: mutedVoice
-                    ? (ctrl.isEnglish ? 'Unmute Nara voice' : 'Aktifkan suara Nara')
-                    : (ctrl.isEnglish ? 'Mute Nara voice' : 'Bisukan suara Nara'),
+                tooltip: mutedVoice ? 'Unmute Nara voice' : 'Mute Nara voice',
                 icon: mutedVoice ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                 color: mutedVoice ? const Color(0xFFD9A773) : cs.secondary,
                 highlight: mutedVoice,
@@ -1568,7 +1569,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
 
               // Clear chat history
               _HeaderIconButton(
-                tooltip: ctrl.isEnglish ? 'Clear chat' : 'Hapus riwayat',
+                tooltip: 'Clear chat',
                 icon: Icons.delete_outline_rounded,
                 color: hasMessages ? cs.secondary : cs.secondary.withValues(alpha: 0.35),
                 onPressed: !hasMessages
@@ -1585,7 +1586,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                 width: 44,
                 height: 44,
                 child: IconButton(
-                  tooltip: ctrl.isEnglish ? 'Close' : 'Tutup',
+                  tooltip: 'Close',
                   onPressed: widget.onClose,
                   icon: const Icon(Icons.close_rounded, size: 20),
                 ),
@@ -1939,7 +1940,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                     children: [
                       if (isLocked) ...[
                         Tooltip(
-                          message: ctrl.isEnglish ? 'Discard' : 'Buang',
+                          message: 'Discard',
                           child: InkWell(
                             borderRadius: BorderRadius.circular(22),
                             onTap: _triggerTrashDiscardAnimation,
@@ -1971,7 +1972,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                               icon: trashHighlighted
                                   ? Icons.delete_rounded
                                   : Icons.delete_outline_rounded,
-                              label: ctrl.isEnglish ? 'Discard' : 'Buang',
+                              label: 'Discard',
                               highlighted: trashHighlighted,
                               activeColor: const Color(0xFFD16969),
                             ),
@@ -2048,7 +2049,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                       if (isLocked) ...[
                         SizedBox(width: isTightColumn ? 10 : 22),
                         Tooltip(
-                          message: ctrl.isEnglish ? 'Send' : 'Kirim',
+                          message: 'Send',
                           child: InkWell(
                             borderRadius: BorderRadius.circular(22),
                             onTap: () {
@@ -2086,7 +2087,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                               icon: lockHighlighted
                                   ? Icons.lock_rounded
                                   : Icons.lock_open_rounded,
-                              label: ctrl.isEnglish ? 'Lock' : 'Kunci',
+                              label: 'Lock',
                               highlighted: lockHighlighted,
                               activeColor: const Color(0xFF7FA1C3),
                             ),
@@ -2149,12 +2150,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     final bool centeredHint = !hasText && !_inputFocus.hasFocus && !compact;
 
     final String hint = isHolding
-        ? (ctrl.isEnglish
-            ? 'Listening... release to send'
-            : 'Mendengarkan... lepas untuk kirim')
-        : (ctrl.isEnglish
-            ? 'Type a command for Nara...'
-            : 'Ketik perintah buat Nara...');
+        ? 'Listening... release to send'
+        : 'Type a command for Nara...';
 
     final borderIdle = isDark ? GlassDialogTokens.hairline : theme.dividerColor;
 
@@ -2240,8 +2237,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     const quickChips = [
       ('Mute Mic', Icons.mic_off_rounded, 'mute mic'),
       ('F11', Icons.fullscreen_rounded, 'F11'),
-      ('Mode Gaming', Icons.sports_esports_rounded, 'mode gaming'),
-      ('Scan Layar', Icons.document_scanner_rounded, 'scan layar'),
+      ('Gaming Mode', Icons.sports_esports_rounded, 'gaming mode'),
+      ('Scan Screen', Icons.document_scanner_rounded, 'scan screen'),
     ];
 
     return Center(
@@ -2251,9 +2248,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              ctrl.isEnglish
-                  ? 'Hold Nara to speak or type below'
-                  : 'Tahan Nara untuk bicara atau ketik di bawah',
+              'Hold Nara to speak or type below',
               textAlign: TextAlign.center,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: cs.secondary,
@@ -2511,9 +2506,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                         children: [
                           _QuickReplyActionChip(
                             icon: isCopied ? Icons.check_rounded : Icons.copy_rounded,
-                            label: isCopied
-                                ? (ctrl.isEnglish ? 'Copied' : 'Tersalin')
-                                : (ctrl.isEnglish ? 'Copy' : 'Salin'),
+                            label: isCopied ? 'Copied' : 'Copy',
                             highlight: isCopied,
                             onTap: () => _copyReply(msg),
                           ),
@@ -2521,7 +2514,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                             const SizedBox(width: 6),
                             _QuickReplyActionChip(
                               icon: Icons.refresh_rounded,
-                              label: ctrl.isEnglish ? 'Retry' : 'Ulangi',
+                              label: 'Retry',
                               onTap: () => _retryPrompt(precedingPrompt),
                             ),
                           ],
@@ -2577,7 +2570,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                 Expanded(
                   child: OutlinedButton(
                     onPressed: ctrl.cancelPendingCommand,
-                    child: const Text('Batal'),
+                    child: const Text('Cancel'),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -2588,7 +2581,7 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
                       foregroundColor: Colors.black,
                     ),
                     onPressed: ctrl.confirmPendingCommand,
-                    child: Text('Ya (${ctrl.confirmCountdownSec}s)'),
+                    child: Text('Yes (${ctrl.confirmCountdownSec}s)'),
                   ),
                 ),
               ],
@@ -2605,10 +2598,8 @@ class _NaraChatSheetState extends State<NaraChatSheet> with TickerProviderStateM
     // 1. Clean compact left Thinking/Scanning pill (Bug #5: NEVER echoes user transcript!)
     if (!isListening && !isSpeaking) {
       final thinkingLabel = isScanning && ctrl.scanningAppName.isNotEmpty
-          ? (ctrl.isEnglish
-              ? 'Scanning ${ctrl.scanningAppName}...'
-              : 'Memindai ${ctrl.scanningAppName}...')
-          : (ctrl.isEnglish ? 'Thinking...' : 'Memproses...');
+          ? 'Scanning ${ctrl.scanningAppName}...'
+          : 'Thinking...';
 
       return Align(
         alignment: Alignment.centerLeft,

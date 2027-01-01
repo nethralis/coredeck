@@ -25,16 +25,16 @@ public sealed class AudioOutputSwitcher : IDisposable
     }
 
     public Task<(bool Success, string Message)> SetDefaultOutputAsync(string deviceId)
-        => SetDefaultEndpointAsync(deviceId, "output audio");
+        => SetDefaultEndpointAsync(deviceId, "audio output");
 
     public Task<(bool Success, string Message)> SetDefaultRecordingDeviceAsync(string deviceId)
-        => SetDefaultEndpointAsync(deviceId, "mikrofon default");
+        => SetDefaultEndpointAsync(deviceId, "default microphone");
 
     public bool TrySetDefaultEndpointSync(string deviceId, int timeoutMs = 1500)
     {
         try
         {
-            var task = SetDefaultEndpointAsync(deviceId, "perangkat audio");
+            var task = SetDefaultEndpointAsync(deviceId, "audio device");
             return task.Wait(timeoutMs) && task.Result.Success;
         }
         catch
@@ -43,17 +43,17 @@ public sealed class AudioOutputSwitcher : IDisposable
         }
     }
 
-    public Task<(bool Success, string Message)> SetDefaultEndpointAsync(string deviceId, string label = "output audio")
+    public Task<(bool Success, string Message)> SetDefaultEndpointAsync(string deviceId, string label = "audio output")
     {
         if (string.IsNullOrWhiteSpace(deviceId))
         {
-            return Task.FromResult((false, "Device ID kosong."));
+            return Task.FromResult((false, "Device ID is empty."));
         }
 
         var tcs = new TaskCompletionSource<(bool, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (_disposed)
         {
-            tcs.SetResult((false, "AudioOutputSwitcher sudah dihentikan."));
+            tcs.SetResult((false, "AudioOutputSwitcher has already stopped."));
             return tcs.Task;
         }
 
@@ -68,7 +68,7 @@ public sealed class AudioOutputSwitcher : IDisposable
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eConsole));
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eMultimedia));
                     Marshal.ThrowExceptionForHR(policyConfig.SetDefaultEndpoint(deviceId, ERole.eCommunications));
-                    tcs.SetResult((true, $"Perangkat {label} berhasil diganti (Console, Multimedia, Communications)."));
+                    tcs.SetResult((true, $"Switched {label} (Console, Multimedia, Communications)."));
                 }
                 finally
                 {
@@ -77,7 +77,7 @@ public sealed class AudioOutputSwitcher : IDisposable
             }
             catch (Exception ex)
             {
-                tcs.SetResult((false, $"Gagal mengganti {label}: {ex.Message}"));
+                tcs.SetResult((false, $"Failed to switch {label}: {ex.Message}"));
             }
         });
 

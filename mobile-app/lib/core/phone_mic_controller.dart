@@ -14,7 +14,7 @@ import 'native_media_bridge.dart';
 class PhoneMicController extends ChangeNotifier {
   static const int phoneMicSampleRate = 48000;
   static const String loopbackFeedbackWarning =
-      'Jauhkan mic HP dari speaker laptop agar tidak feedback/gema.';
+      'Keep your phone mic away from PC speakers to avoid feedback.';
 
   static String buildMicIngestPath(int sampleRate) {
     final safeRate = sampleRate >= 8000 ? sampleRate : phoneMicSampleRate;
@@ -213,7 +213,7 @@ class PhoneMicController extends ChangeNotifier {
     final prev = _loopbackEnabled;
 
     if (!connectionManager.status.isOnline || baseUrl == null || creds == null) {
-      _error = 'PC harus online untuk mengubah loopback mikrofon.';
+      _error = 'PC must be online to toggle mic loopback.';
       notifyListeners();
       return false;
     }
@@ -254,7 +254,7 @@ class PhoneMicController extends ChangeNotifier {
     _loopbackBusy = false;
     if (!wsSent && !restOk) {
       _loopbackEnabled = prev;
-      _error = 'Gagal mengubah loopback mikrofon.';
+      _error = 'Failed to toggle mic loopback.';
       notifyListeners();
       return false;
     }
@@ -276,7 +276,7 @@ class PhoneMicController extends ChangeNotifier {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      _error = 'PC harus online untuk mengaktifkan Phone-as-Mic.';
+      _error = 'PC must be online to start Phone-as-Mic.';
       notifyListeners();
       return false;
     }
@@ -308,7 +308,7 @@ class PhoneMicController extends ChangeNotifier {
         sampleRate: phoneMicSampleRate,
       );
       if (!started) {
-        _error = 'Izin mikrofon diperlukan. Beri izin lalu tap lagi.';
+        _error = 'Microphone permission required. Allow mic access and tap again.';
         await stop(clearError: false);
         return false;
       }
@@ -393,7 +393,7 @@ class PhoneMicController extends ChangeNotifier {
       unawaited(refreshStatus());
       return true;
     } catch (e) {
-      _error = 'Gagal memulai Phone-as-Mic: $e';
+      _error = 'Failed to start Phone-as-Mic: $e';
       await stop(clearError: false);
       return false;
     }

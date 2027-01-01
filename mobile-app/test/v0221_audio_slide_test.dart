@@ -294,7 +294,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Scroll down to Phone-as-Mic card
-      final loopbackLabel = find.text('Loopback ke Speaker PC');
+      final loopbackLabel = find.text('Loopback to PC speaker');
       await tester.scrollUntilVisible(
         loopbackLabel,
         240,

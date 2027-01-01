@@ -91,7 +91,7 @@ public sealed class TaskManagerService
     {
         if (pid <= 4 || pid == Environment.ProcessId)
         {
-            return (false, "Proses sistem/CoreDeck dilindungi whitelist.");
+            return (false, "System and Qove processes are protected by the allowlist.");
         }
 
         try
@@ -100,15 +100,15 @@ public sealed class TaskManagerService
             var name = proc.ProcessName;
             if (IsProtectedTask(pid, name))
             {
-                return (false, $"Proses sistem '{name}' dilindungi whitelist dan tidak boleh dimatikan.");
+                return (false, $"System process '{name}' is protected and cannot be terminated.");
             }
 
             proc.Kill(entireProcessTree: false);
-            return (true, $"Proses '{name}' (PID {pid}) berhasil ditutup.");
+            return (true, $"Process '{name}' (PID {pid}) closed.");
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal menutup proses: {ex.Message}");
+            return (false, $"Failed to close process: {ex.Message}");
         }
     }
 }

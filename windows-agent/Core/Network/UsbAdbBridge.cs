@@ -23,7 +23,7 @@ public static class UsbAdbBridge
             using var proc = Process.Start(psi);
             if (proc is null)
             {
-                return new AdbBridgeResult(false, "Gagal menjalankan adb.");
+                return new AdbBridgeResult(false, "Failed to start adb.");
             }
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -35,17 +35,17 @@ public static class UsbAdbBridge
 
             if (proc.ExitCode == 0)
             {
-                return new AdbBridgeResult(true, $"USB bridge aktif (127.0.0.1:{port} -> PC:{port}).");
+                return new AdbBridgeResult(true, $"USB bridge active (127.0.0.1:{port} -> PC:{port}).");
             }
 
             var detail = string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim();
             return new AdbBridgeResult(false, string.IsNullOrWhiteSpace(detail)
-                ? "Tidak ada HP Android terdeteksi lewat USB Debugging."
+                ? "No Android device detected over USB Debugging."
                 : detail);
         }
         catch (Exception ex)
         {
-            return new AdbBridgeResult(false, $"ADB tidak tersedia atau timeout: {ex.Message}");
+            return new AdbBridgeResult(false, $"ADB unavailable or timed out: {ex.Message}");
         }
     }
 }

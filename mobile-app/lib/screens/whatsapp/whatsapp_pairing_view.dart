@@ -67,7 +67,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(
           duration: Duration(seconds: 2),
-          content: Text('Kode pairing disalin.'),
+          content: Text('Pairing code copied.'),
         ),
       );
     }
@@ -140,7 +140,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Hubungkan WhatsApp',
+                  'Link WhatsApp',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
@@ -161,7 +161,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Mode aman anti-ban',
+                          'Anti-ban safety mode',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -170,7 +170,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Klien ini memakai protokol perangkat tertaut resmi tanpa auto-reply dan tanpa broadcast massal. Batas kirim 15 pesan per menit dan forward maksimal 5 chat.',
+                          'Uses the official linked-device protocol with no auto-replies or bulk broadcasts. Rate-limited to 15 messages/min and forwarding up to 5 chats.',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
@@ -184,9 +184,12 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                           dense: true,
                           controlAffinity: ListTileControlAffinity.leading,
                           value: accepted,
-                          onChanged: (v) => ctrl.setDisclaimerAccepted(v == true),
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            ctrl.setDisclaimerAccepted(v == true);
+                          },
                           title: const Text(
-                            'Saya paham dan akan memakai akun secara wajar.',
+                            'I understand and will use this account responsibly.',
                             style: TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
                           ),
                         ),
@@ -204,12 +207,15 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                     ),
                     ButtonSegment(
                       value: _PairMethod.phoneCode,
-                      label: Text('Kode 8 digit'),
+                      label: Text('8-digit code'),
                       icon: Icon(Icons.pin_outlined, size: 18),
                     ),
                   ],
                   selected: {_method},
-                  onSelectionChanged: (s) => setState(() => _method = s.first),
+                  onSelectionChanged: (s) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _method = s.first);
+                  },
                 ),
                 const SizedBox(height: 16),
                 if (_method == _PairMethod.qr)
@@ -263,7 +269,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
               border: Border.all(color: GlassDialogTokens.hairline),
             ),
             child: Text(
-              accepted ? 'Tekan tombol di bawah untuk membuat QR.' : 'Centang persetujuan terlebih dahulu.',
+              accepted ? 'Tap below to generate a QR code.' : 'Accept the notice above first.',
               style: const TextStyle(fontSize: 13, color: GlassDialogTokens.textMuted),
             ),
           ),
@@ -271,7 +277,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
         FilledButton(
           key: const ValueKey('wa_generate_qr_btn'),
           onPressed: (!accepted || _busy) ? null : _requestQr,
-          child: Text(_busy ? 'Membuat QR...' : (qr != null ? 'Buat ulang QR' : 'Tampilkan QR Code')),
+          child: Text(_busy ? 'Generating QR...' : (qr != null ? 'Regenerate QR' : 'Show QR code')),
         ),
       ],
     );
@@ -294,7 +300,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
           keyboardType: TextInputType.phone,
           style: const TextStyle(color: GlassDialogTokens.textPrimary),
           decoration: const InputDecoration(
-            labelText: 'Nomor WhatsApp',
+            labelText: 'WhatsApp number',
             hintText: '6281234567890',
           ),
         ),
@@ -325,7 +331,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
                   key: const ValueKey('wa_copy_pair_code_btn'),
                   onPressed: () => _copyCode(code),
                   icon: Icon(_copied ? Icons.check_rounded : Icons.copy_rounded, size: 16),
-                  label: Text(_copied ? 'Tersalin' : 'Salin Kode'),
+                  label: Text(_copied ? 'Copied' : 'Copy code'),
                 ),
               ],
             ),
@@ -335,7 +341,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
         FilledButton(
           key: const ValueKey('wa_request_code_btn'),
           onPressed: (!accepted || _busy) ? null : _requestCode,
-          child: Text(_busy ? 'Meminta kode...' : 'Minta kode 8 digit'),
+          child: Text(_busy ? 'Requesting code...' : 'Request 8-digit code'),
         ),
         const SizedBox(height: 16),
         Container(
@@ -350,7 +356,7 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Cara menautkan dengan kode 8 digit',
+                'How to link with an 8-digit code',
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -359,24 +365,24 @@ class _WhatsAppPairingViewState extends State<WhatsAppPairingView> {
               ),
               const SizedBox(height: 10),
               _buildGuideStep(1, const [
-                TextSpan(text: 'Buka '),
+                TextSpan(text: 'Open '),
                 TextSpan(text: 'WhatsApp', style: boldStyle),
-                TextSpan(text: ' di HP utama'),
+                TextSpan(text: ' on your primary phone'),
               ]),
               _buildGuideStep(2, const [
-                TextSpan(text: 'Ketuk menu '),
+                TextSpan(text: 'Tap menu '),
                 TextSpan(text: '⋮', style: boldStyle),
-                TextSpan(text: ' → '),
-                TextSpan(text: 'Perangkat tertaut', style: boldStyle),
+                TextSpan(text: ' -> '),
+                TextSpan(text: 'Linked devices', style: boldStyle),
               ]),
               _buildGuideStep(3, const [
-                TextSpan(text: 'Ketuk '),
-                TextSpan(text: 'Tautkan perangkat', style: boldStyle),
+                TextSpan(text: 'Tap '),
+                TextSpan(text: 'Link a device', style: boldStyle),
               ]),
               _buildGuideStep(4, const [
-                TextSpan(text: 'Pilih '),
-                TextSpan(text: '"Tautkan dengan nomor telepon saja"', style: boldStyle),
-                TextSpan(text: ' lalu masukkan kode di atas.'),
+                TextSpan(text: 'Choose '),
+                TextSpan(text: '"Link with phone number instead"', style: boldStyle),
+                TextSpan(text: ' and enter the code above.'),
               ]),
             ],
           ),

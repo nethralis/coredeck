@@ -24,7 +24,7 @@ void main() {
       'isVirtualLikely': true,
     });
 
-    expect(d1.displayLabel, 'Monitor 1 (Utama · 1920x1080)');
+    expect(d1.displayLabel, 'Monitor 1 (Primary · 1920x1080)');
     expect(d2.displayLabel, 'Monitor 2 (2nd / Virtual · 1280x720)');
   });
 
@@ -385,7 +385,7 @@ void main() {
     expect(AudioRoutingModeExt.parse('phone'), AudioRoutingMode.phone);
     expect(AudioRoutingModeExt.parse('both'), AudioRoutingMode.both);
     expect(AudioRoutingMode.phone.wireValue, 'phone');
-    expect(AudioRoutingMode.both.shortLabel, 'Keduanya');
+    expect(AudioRoutingMode.both.shortLabel, 'Both');
   });
 
   test('DisplayTouchMapper.computeSafeVideoBounds respects punch-hole padding in both landscapeLeft and landscapeRight', () {

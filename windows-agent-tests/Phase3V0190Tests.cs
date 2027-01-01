@@ -131,7 +131,7 @@ public sealed class Phase3V0190Tests
                 isEn: false,
                 personaTone: "casual",
                 rollingMemoryBlock: memBlock);
-            Assert.Contains("gue/lo", casualSetup);
+            Assert.Contains("casual Windows PC companion", casualSetup);
             Assert.Contains("ACTION-FIRST", casualSetup);
             Assert.Contains("SCREEN SUMMARY RULE", casualSetup);
             Assert.Contains("Miruro", casualSetup);
@@ -140,7 +140,7 @@ public sealed class Phase3V0190Tests
                 "models/gemini-2.5-flash-native-audio-preview-12-2025",
                 isEn: false,
                 personaTone: "neutral");
-            Assert.Contains("saya/kamu", neutralSetup);
+            Assert.Contains("calm, polite", neutralSetup);
         }
         finally
         {

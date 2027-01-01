@@ -95,7 +95,7 @@ class _CropEncodeRequest {
 Uint8List _cropAndEncodeWallpaper(_CropEncodeRequest req) {
   final decoded = img.decodeImage(req.sourceBytes);
   if (decoded == null) {
-    throw StateError('Format gambar tidak didukung.');
+    throw StateError('Unsupported image format.');
   }
 
   final oriented = img.bakeOrientation(decoded);
@@ -184,7 +184,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'Gambar tidak dapat dibaca.';
+        _error = 'Unable to read image.';
         _loadingImage = false;
       });
     }
@@ -283,7 +283,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Gagal menyimpan wallpaper: $e'),
+          content: Text('Failed to save wallpaper: $e'),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -311,7 +311,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
               child: Row(
                 children: [
                   IconButton(
-                    tooltip: 'Tutup',
+                    tooltip: 'Close',
                     onPressed: _saving ? null : () => Navigator.of(context).pop(false),
                     icon: const Icon(
                       Icons.close_rounded,
@@ -325,7 +325,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Atur Wallpaper',
+                          'Set Wallpaper',
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: 16,
@@ -334,7 +334,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                           ),
                         ),
                         Text(
-                          'Cubitan untuk zoom, geser untuk posisikan',
+                          'Pinch to zoom, drag to position',
                           style: TextStyle(
                             color: CoreDeckTheme.charcoalMuted,
                             fontSize: 11.5,
@@ -344,7 +344,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                     ),
                   ),
                   IconButton(
-                    tooltip: _showGuides ? 'Sembunyikan panduan Bento' : 'Tampilkan panduan Bento',
+                    tooltip: _showGuides ? 'Hide Bento guide' : 'Show Bento guide',
                     onPressed: () {
                       HapticFeedback.selectionClick();
                       setState(() => _showGuides = !_showGuides);
@@ -358,7 +358,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Reset posisi',
+                    tooltip: 'Reset position',
                     onPressed: _saving ? null : _resetCrop,
                     icon: const Icon(
                       Icons.center_focus_strong_rounded,
@@ -517,7 +517,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       ),
                       const SizedBox(width: 8),
                       const Text(
-                        'Redupkan Wallpaper',
+                        'Dim wallpaper',
                         style: TextStyle(
                           color: CoreDeckTheme.charcoalText,
                           fontSize: 12.5,
@@ -549,9 +549,15 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       min: 0.0,
                       max: 0.75,
                       divisions: 15,
+                      onChangeStart: _saving ? null : (_) => HapticFeedback.selectionClick(),
                       onChanged: _saving
                           ? null
-                          : (v) => setState(() => _scrimOpacity = v),
+                          : (v) {
+                              if ((v * 20).round() != (_scrimOpacity * 20).round()) {
+                                HapticFeedback.selectionClick();
+                              }
+                              setState(() => _scrimOpacity = v);
+                            },
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -583,7 +589,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                                 ),
                                 SizedBox(width: 6),
                                 Text(
-                                  'Ganti Foto',
+                                  'Change photo',
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 13,
@@ -629,7 +635,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                                       ),
                                       const SizedBox(width: 6),
                                       Text(
-                                        'Terapkan Wallpaper',
+                                        'Apply wallpaper',
                                         style: TextStyle(
                                           color: theme.colorScheme.onPrimary,
                                           fontSize: 13,

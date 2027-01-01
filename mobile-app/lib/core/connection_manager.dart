@@ -25,7 +25,7 @@ class ConnectionManager extends ChangeNotifier {
   String? _tailscaleHost;
   ConnectionStatusSnapshot _status = const ConnectionStatusSnapshot(
     mode: TransportMode.offline,
-    message: 'Belum dipasangkan dengan PC.',
+    message: 'Not paired with a PC.',
   );
   bool _isConnecting = false;
   bool _appInForeground = true;
@@ -196,7 +196,7 @@ class ConnectionManager extends ChangeNotifier {
       _closeSocket();
       _status = const ConnectionStatusSnapshot(
         mode: TransportMode.offline,
-        message: 'Scan QR di Windows Agent untuk mulai.',
+        message: 'Scan QR on Windows Agent to start.',
       );
       notifyListeners();
       return;
@@ -277,8 +277,8 @@ class ConnectionManager extends ChangeNotifier {
       mode: TransportMode.offline,
       hostName: creds.hostName,
       message: _tailscaleHost != null
-          ? 'Mencari PC via USB / LAN / Tailscale...'
-          : 'Mencari PC via USB / LAN...',
+          ? 'Searching PC via USB / LAN / Tailscale...'
+          : 'Searching PC via USB / LAN...',
     );
     notifyListeners();
   }
@@ -394,7 +394,7 @@ class ConnectionManager extends ChangeNotifier {
         activeBaseUrl: baseUrl,
         hostName: hostName,
         agentVersion: agentVersion,
-        message: 'Terhubung aman (HMAC-SHA256)',
+        message: 'Connected securely (HMAC-SHA256)',
       );
       notifyListeners();
 
@@ -410,8 +410,8 @@ class ConnectionManager extends ChangeNotifier {
         mode: TransportMode.offline,
         hostName: hostName,
         message: e.statusCode == 401
-            ? 'Autentikasi ditolak/dicabut oleh PC. Silakan Pair ulang.'
-            : 'Gagal verifikasi koneksi (${e.statusCode}).',
+            ? 'Authentication revoked by PC. Please pair again.'
+            : 'Connection check failed (${e.statusCode}).',
       );
       notifyListeners();
     } catch (_) {
@@ -419,7 +419,7 @@ class ConnectionManager extends ChangeNotifier {
       _status = ConnectionStatusSnapshot(
         mode: TransportMode.offline,
         hostName: hostName,
-        message: 'Koneksi terputus. Menyambung ulang otomatis...',
+        message: 'Connection lost. Reconnecting...',
       );
       notifyListeners();
     }
@@ -432,8 +432,8 @@ class ConnectionManager extends ChangeNotifier {
       mode: TransportMode.offline,
       hostName: hostName,
       message: prevMode == TransportMode.usb
-          ? 'USB terlepas, beralih ke LAN...'
-          : 'Koneksi terputus, menyambung ulang...',
+          ? 'USB disconnected, switching to LAN...'
+          : 'Connection lost, reconnecting...',
     );
     notifyListeners();
 
@@ -473,7 +473,7 @@ class ConnectionManager extends ChangeNotifier {
     _authRevoked = false;
     _status = const ConnectionStatusSnapshot(
       mode: TransportMode.offline,
-      message: 'Perangkat dilepas. Scan QR untuk pairing baru.',
+      message: 'Device unpaired. Scan QR to pair again.',
     );
     notifyListeners();
   }

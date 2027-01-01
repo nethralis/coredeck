@@ -119,7 +119,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.charcoal,
       name: 'Warm Charcoal',
-      subtitle: 'Matte hangat dengan Champagne Amber',
+      subtitle: 'Warm matte with Champagne Amber',
       brightness: Brightness.dark,
       bg: charcoalBg,
       surface: charcoalSurface,
@@ -134,7 +134,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.dark,
       name: 'Charcoal Sage',
-      subtitle: 'Gelap matte dengan aksen sage lembut',
+      subtitle: 'Matte dark with muted sage accents',
       brightness: Brightness.dark,
       bg: darkBg,
       surface: darkSurface,
@@ -149,7 +149,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.light,
       name: 'Clean Light',
-      subtitle: 'Terang bersih dengan aksen amber hangat',
+      subtitle: 'Clean light with warm amber accents',
       brightness: Brightness.light,
       bg: lightBg,
       surface: lightSurface,
@@ -164,7 +164,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.monochrome,
       name: 'Monochrome',
-      subtitle: 'Hitam pekat & putih kontras tinggi',
+      subtitle: 'True black & high-contrast white',
       brightness: Brightness.dark,
       bg: monoBg,
       surface: monoSurface,
@@ -179,7 +179,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.slate,
       name: 'Slate',
-      subtitle: 'Abu-abu modern dengan aksen putih lembut',
+      subtitle: 'Modern slate with soft white accents',
       brightness: Brightness.dark,
       bg: slateBg,
       surface: slateSurface,
@@ -194,7 +194,7 @@ class CoreDeckTheme {
     AppThemeMeta(
       preset: AppThemePreset.galaxy,
       name: 'Galaxy',
-      subtitle: 'Gelap kosmik dengan aksen violet & biru',
+      subtitle: 'Cosmic dark with violet & blue accents',
       brightness: Brightness.dark,
       bg: galaxyBg,
       surface: galaxySurface,

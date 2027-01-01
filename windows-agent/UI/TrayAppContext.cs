@@ -102,7 +102,7 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon.ShowBalloonTip(
                 2800,
                 "Qove Ring Phone",
-                "HP tidak terhubung (WebSocket offline). Pastikan Qove aktif di jaringan yang sama.",
+                "Phone not connected (WebSocket offline). Ensure Qove is active on the same network.",
                 ToolTipIcon.Warning);
             return;
         }
@@ -118,7 +118,7 @@ public sealed class TrayAppContext : ApplicationContext
         _trayIcon.ShowBalloonTip(
             3000,
             "Qove Ring Phone",
-            "Membunyikan alarm di HP... Tekan Stop di HP untuk mematikan.",
+            "Ringing phone alarm... Tap Stop on your phone to dismiss.",
             ToolTipIcon.Info);
     }
 
@@ -172,8 +172,8 @@ public sealed class TrayAppContext : ApplicationContext
             Clipboard.SetText(token);
             _trayIcon.ShowBalloonTip(
                 2500,
-                "Browser Extension Token Disalin",
-                "Paste token ke popup Qove Browser Bridge di Helium/Chrome.",
+                "Browser Extension Token Copied",
+                "Paste this token into the Qove Browser Bridge popup in Helium or Chrome.",
                 ToolTipIcon.Info);
         }
         catch { }
@@ -187,7 +187,7 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon.ShowBalloonTip(
                 2500,
                 "Qove Phone Webcam",
-                "Mulai stream Phone Webcam dari HP dulu untuk mendapatkan URL OBS.",
+                "Start the Phone Webcam stream from your phone first to get the OBS URL.",
                 ToolTipIcon.Info);
             return;
         }
@@ -197,8 +197,8 @@ public sealed class TrayAppContext : ApplicationContext
             Clipboard.SetText(st.LocalViewerUrl);
             _trayIcon.ShowBalloonTip(
                 2500,
-                "OBS Browser Source URL Disalin",
-                "Paste URL ke OBS Browser Source lalu aktifkan OBS Virtual Camera.",
+                "OBS Browser Source URL Copied",
+                "Paste this URL into an OBS Browser Source, then start OBS Virtual Camera.",
                 ToolTipIcon.Info);
         }
         catch
@@ -216,14 +216,14 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon.ShowBalloonTip(
                 2000,
                 "Qove Updater",
-                $"Memeriksa update terbaru (saat ini v{LocalApiHost.AgentVersion})...",
+                $"Checking for updates (current v{LocalApiHost.AgentVersion})...",
                 ToolTipIcon.Info);
 
             var release = await _updaterService.CheckLatestReleaseAsync();
             if (release is null)
             {
                 MessageBox.Show(
-                    "Belum ditemukan paket Windows Agent di GitHub Release terbaru.",
+                    "No Windows Agent package found in the latest GitHub Release.",
                     "Qove Updater",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -233,7 +233,7 @@ public sealed class TrayAppContext : ApplicationContext
             if (!release.IsNewerThanCurrent)
             {
                 MessageBox.Show(
-                    $"Qove Agent v{LocalApiHost.AgentVersion} sudah versi terbaru.\n(Release terbaru di GitHub: {release.TagName})",
+                    $"Qove Agent v{LocalApiHost.AgentVersion} is up to date.\n(Latest GitHub release: {release.TagName})",
                     "Qove Updater",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -241,14 +241,14 @@ public sealed class TrayAppContext : ApplicationContext
             }
 
             var shaLabel = !string.IsNullOrWhiteSpace(release.ExpectedSha256)
-                ? "SHA-256: Tersedia (akan diverifikasi otomatis)"
-                : "SHA-256: Tidak tercantum di release ini";
+                ? "SHA-256: Available (verified automatically)"
+                : "SHA-256: Not listed in this release";
 
             var confirm = MessageBox.Show(
-                $"Versi baru tersedia: {release.TagName}\n" +
-                $"Versi saat ini: v{LocalApiHost.AgentVersion}\n" +
+                $"New version available: {release.TagName}\n" +
+                $"Current version: v{LocalApiHost.AgentVersion}\n" +
                 $"{shaLabel}\n\n" +
-                $"Download, timpa file Agent, dan restart otomatis sekarang?",
+                $"Download, replace Agent files, and restart now?",
                 "Update Qove Agent",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
@@ -258,7 +258,7 @@ public sealed class TrayAppContext : ApplicationContext
             _trayIcon.ShowBalloonTip(
                 3000,
                 "Qove Updater",
-                $"Mengunduh {release.AssetName} ({release.TagName})...",
+                $"Downloading {release.AssetName} ({release.TagName})...",
                 ToolTipIcon.Info);
 
             var result = await _updaterService.DownloadAndStageUpdateAsync(release);
@@ -266,7 +266,7 @@ public sealed class TrayAppContext : ApplicationContext
             {
                 MessageBox.Show(
                     result.Message,
-                    "Update Gagal",
+                    "Update Failed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
                 return;
@@ -284,7 +284,7 @@ public sealed class TrayAppContext : ApplicationContext
         catch (Exception ex)
         {
             MessageBox.Show(
-                $"Gagal memeriksa update dari GitHub:\n{ex.Message}",
+                $"Failed to check GitHub updates:\n{ex.Message}",
                 "Qove Updater",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
@@ -298,7 +298,7 @@ public sealed class TrayAppContext : ApplicationContext
     private void ShowStatusDialog()
     {
         var ips = NetworkInterfaceHelper.GetActiveIpv4Addresses();
-        var ipText = ips.Count > 0 ? string.Join("\n  • ", ips) : "(Tidak ada IPv4 LAN aktif)";
+        var ipText = ips.Count > 0 ? string.Join("\n  • ", ips) : "(No active LAN IPv4)";
         var pairedCount = _secretStore.Count;
         var wsCount = _apiHost.ConnectedWebSocketCount;
 

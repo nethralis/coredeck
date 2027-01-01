@@ -113,13 +113,13 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
       final snap = TelemetrySnapshot.fromJson(event['data'] as Map<String, dynamic>);
       if (mounted) setState(() => _snapshot = snap);
     } else if (type == 'watcher_finished') {
-      final proc = event['processName']?.toString() ?? 'Aplikasi';
+      final proc = event['processName']?.toString() ?? 'App';
       final slept = event['autoSleepTriggered'] == true;
       if (mounted) {
         setState(() {
           _alertBanner = slept
-              ? 'Selesai: "$proc" sudah beres — laptop ditidurkan otomatis.'
-              : 'Selesai: "$proc" sudah beres.';
+              ? 'Finished: "$proc" completed. Putting PC to sleep.'
+              : 'Finished: "$proc" completed.';
         });
         _refreshRuntimeStatus();
       }
@@ -128,7 +128,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
       final threshold = event['thresholdC'];
       if (mounted) {
         setState(() {
-          _alertBanner = 'Peringatan Panas: Suhu prosesor mencapai $temp°C (batas $threshold°C)!';
+          _alertBanner = 'Thermal Warning: CPU temperature reached $temp°C (limit $threshold°C).';
         });
       }
     }
@@ -185,7 +185,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   children: [
                     const Expanded(
                       child: Text(
-                        'Pilih Aplikasi untuk Dipantau',
+                        'Select App to Watch',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -199,11 +199,14 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               SwitchListTile(
                 dense: true,
                 title: const Text(
-                  'Tidurkan laptop otomatis saat selesai',
+                  'Sleep PC automatically when finished',
                   style: TextStyle(fontSize: 13),
                 ),
                 value: autoSleep,
-                onChanged: (v) => setSheetState(() => autoSleep = v),
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  setSheetState(() => autoSleep = v);
+                },
               ),
               Divider(height: 1, color: Theme.of(ctx).dividerColor),
               Expanded(
@@ -246,7 +249,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memuat daftar aplikasi: $e')),
+        SnackBar(content: Text('Failed to load app list: $e')),
       );
     }
   }
@@ -354,14 +357,14 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Pantau Kartu Grafis Gaming (GTX)',
+                          'Monitor Dedicated GPU (GTX)',
                           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           _includeGpu
-                              ? 'Aktif saat tab ini dibuka, otomatis istirahat lagi saat pindah tab'
-                              : 'Kartu grafis gaming (GTX) tetap istirahat hemat daya saat tidak dipakai',
+                              ? 'Active while viewing this tab; sleeps when you switch away'
+                              : 'Dedicated GPU (GTX) stays asleep in power-save mode',
                           style: TextStyle(fontSize: 11.5, color: muted),
                         ),
                       ],
@@ -370,7 +373,12 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   const SizedBox(width: 8),
                   Switch(
                     value: _includeGpu,
-                    onChanged: online ? _toggleGpuPolling : null,
+                    onChanged: online
+                        ? (v) {
+                            HapticFeedback.selectionClick();
+                            _toggleGpuPolling(v);
+                          }
+                        : null,
                   ),
                 ],
               ),
@@ -426,31 +434,31 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           childAspectRatio: 1.32,
           children: [
             UsageStatMetricCard(
-              label: 'Prosesor (CPU)',
+              label: 'Processor (CPU)',
               valueText: snap != null ? snap.cpuLoadPercent.toStringAsFixed(0) : '--',
               unitText: snap != null ? '%' : '',
               secondaryValue: snap?.cpuTempC != null
                   ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
-                  : 'Suhu tidak terbaca',
+                  : 'Temp unavailable',
               progress: cpuPct,
               semanticColor: _cpuColor(snap),
               barColor: QoveSemanticColors.moderate,
             ),
             UsageStatMetricCard(
-              label: 'Kartu Grafis',
+              label: 'Graphics (GPU)',
               valueText: gpuActive
                   ? snap.gpuLoadPercent!.toStringAsFixed(0)
                   : (_includeGpu ? '--' : 'Idle'),
               unitText: gpuActive ? '%' : '',
               secondaryValue: (snap != null && snap.gpuPolled)
                   ? '${snap.gpuTempC?.toStringAsFixed(0) ?? "--"}°C · ${snap.vramUsedMb?.toStringAsFixed(0) ?? "--"} MB'
-                  : 'Mode hemat daya aktif',
+                  : 'Power-save active',
               progress: gpuPct,
               semanticColor: _gpuColor(snap),
               barColor: QoveSemanticColors.moderate,
             ),
             UsageStatMetricCard(
-              label: 'Memori (RAM)',
+              label: 'Memory (RAM)',
               valueText: snap != null ? snap.ramUsedPercent.toStringAsFixed(0) : '--',
               unitText: snap != null ? '%' : '',
               secondaryValue: snap != null
@@ -461,14 +469,14 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
               barColor: QoveSemanticColors.moderate,
             ),
             UsageStatMetricCard(
-              label: 'Baterai',
+              label: 'Battery',
               valueText: snap != null ? '${snap.batteryPercent}' : '--',
               unitText: snap != null ? '%' : '',
               secondaryValue: snap == null
                   ? '--'
                   : (snap.isCharging
-                      ? 'Sedang dicas'
-                      : (snap.isAcPlugged ? 'Tercolok charger' : 'Pakai baterai')),
+                      ? 'Charging'
+                      : (snap.isAcPlugged ? 'Plugged in' : 'On battery')),
               progress: batPct,
               semanticColor: _batColor(snap),
               barColor: QoveSemanticColors.moderate,
@@ -483,7 +491,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
           title: 'Resource Breakdown',
           trailingSummary: snap != null
               ? '${snap.ramUsedGb.toStringAsFixed(1)} GB RAM'
-              : 'Menunggu data',
+              : 'Waiting for data',
           entries: [
             UsageSegmentEntry(
               label: 'CPU Load',
@@ -515,7 +523,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
         const SizedBox(height: 20),
         // Process / Download Watcher
         Text(
-          'Pantau Proses & Download',
+          'Process & Download Watcher',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
@@ -537,26 +545,26 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Memantau: ${st!.watcherProcessName}',
+                            'Watching: ${st!.watcherProcessName}',
                             style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                           ),
                           Text(
                             st.watcherAutoSleep
-                                ? 'Notifikasi + tidur otomatis saat selesai'
-                                : 'Kirim notifikasi ke HP saat selesai',
+                                ? 'Notify and auto-sleep when finished'
+                                : 'Send phone notification when finished',
                             style: TextStyle(fontSize: 12, color: muted),
                           ),
                         ],
                       ),
                     ),
-                    TextButton(onPressed: _stopWatcher, child: const Text('Berhenti')),
+                    TextButton(onPressed: _stopWatcher, child: const Text('Stop')),
                   ],
                 )
               : Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Pantau download, render, atau proses berat lalu beri notifikasi di HP (bisa sekaligus tidurkan laptop).',
+                        'Watch a download, render, or heavy task and notify your phone (optionally sleep PC).',
                         style: TextStyle(fontSize: 12.5, color: muted),
                       ),
                     ),
@@ -577,7 +585,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                       ),
                       onPressed: online ? _openWatcherPicker : null,
                       child: const Text(
-                        'Pilih',
+                        'Select',
                         style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -588,7 +596,7 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
         const SizedBox(height: 16),
         // Overheat Alert
         Text(
-          'PERINGATAN SUHU PANAS',
+          'THERMAL ALERT',
           style: TextStyle(
             fontSize: 11,
             fontWeight: FontWeight.w600,
@@ -609,12 +617,12 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Peringatan Suhu Prosesor',
+                          'CPU Overheat Warning',
                           style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Batas: ${st?.overheatThresholdC ?? 90}°C · mode hemat baterai tetap aktif',
+                          'Limit: ${st?.overheatThresholdC ?? 90}°C · battery saver stays active',
                           style: TextStyle(fontSize: 11.5, color: muted),
                         ),
                       ],
@@ -624,7 +632,10 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   Switch(
                     value: st?.overheatEnabled ?? false,
                     onChanged: online
-                        ? (v) => _toggleOverheat(v, st?.overheatThresholdC ?? 90)
+                        ? (v) {
+                            HapticFeedback.selectionClick();
+                            _toggleOverheat(v, st?.overheatThresholdC ?? 90);
+                          }
                         : null,
                   ),
                 ],
@@ -636,7 +647,14 @@ class _MonitorScreenState extends State<MonitorScreen> with WidgetsBindingObserv
                   max: 98,
                   divisions: 23,
                   label: '${st?.overheatThresholdC ?? 90}°C',
-                  onChanged: (v) => _toggleOverheat(true, v.round()),
+                  onChangeStart: (_) => HapticFeedback.selectionClick(),
+                  onChanged: (v) {
+                    final nextC = v.round();
+                    if (nextC != (st?.overheatThresholdC ?? 90)) {
+                      HapticFeedback.selectionClick();
+                    }
+                    _toggleOverheat(true, nextC);
+                  },
                 ),
             ],
           ),
@@ -719,7 +737,7 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                   TextButton.icon(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_fullscreen_rounded, size: 18),
-                    label: const Text('Keluar Mendatar'),
+                    label: const Text('Exit Landscape'),
                   ),
                 ],
               ),
@@ -729,12 +747,12 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                   children: [
                     Expanded(
                       child: UsageStatMetricCard(
-                        label: 'Prosesor',
+                        label: 'Processor',
                         valueText: snap != null ? snap.cpuLoadPercent.toStringAsFixed(0) : '--',
                         unitText: snap != null ? '%' : '',
                         secondaryValue: snap?.cpuTempC != null
                             ? '${snap!.cpuTempC!.toStringAsFixed(0)}°C'
-                            : 'Suhu tidak terbaca',
+                            : 'Temp unavailable',
                         progress: snap != null ? (snap.cpuLoadPercent / 100.0).clamp(0.0, 1.0) : 0.0,
                         semanticColor: _MonitorScreenState._cpuColor(snap),
                         barColor: QoveSemanticColors.moderate,
@@ -743,14 +761,14 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: UsageStatMetricCard(
-                        label: 'Kartu Grafis',
+                        label: 'Graphics',
                         valueText: gpuActive
                             ? snap.gpuLoadPercent!.toStringAsFixed(0)
                             : (widget.includeGpu ? '--' : 'Idle'),
                         unitText: gpuActive ? '%' : '',
                         secondaryValue: (snap != null && snap.gpuPolled)
                             ? '${snap.gpuTempC?.toStringAsFixed(0) ?? "--"}°C · ${snap.vramUsedMb?.toStringAsFixed(0) ?? "--"} MB'
-                            : 'Mode hemat daya',
+                            : 'Power-save mode',
                         progress: gpuActive ? (snap.gpuLoadPercent! / 100.0).clamp(0.0, 1.0) : 0.0,
                         semanticColor: _MonitorScreenState._gpuColor(snap),
                         barColor: QoveSemanticColors.moderate,
@@ -759,7 +777,7 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: UsageStatMetricCard(
-                        label: 'Memori',
+                        label: 'Memory',
                         valueText: snap != null ? snap.ramUsedPercent.toStringAsFixed(0) : '--',
                         unitText: snap != null ? '%' : '',
                         secondaryValue: snap != null
@@ -773,14 +791,14 @@ class _LandscapeDashboardScreenState extends State<_LandscapeDashboardScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: UsageStatMetricCard(
-                        label: 'Baterai',
+                        label: 'Battery',
                         valueText: snap != null ? '${snap.batteryPercent}' : '--',
                         unitText: snap != null ? '%' : '',
                         secondaryValue: snap == null
                             ? '--'
                             : (snap.isCharging
-                                ? 'Sedang dicas'
-                                : (snap.isAcPlugged ? 'Tercolok charger' : 'Pakai baterai')),
+                                ? 'Charging'
+                                : (snap.isAcPlugged ? 'Plugged in' : 'On battery')),
                         progress: snap != null ? (snap.batteryPercent / 100.0).clamp(0.0, 1.0) : 0.0,
                         semanticColor: _MonitorScreenState._batColor(snap),
                         barColor: QoveSemanticColors.moderate,

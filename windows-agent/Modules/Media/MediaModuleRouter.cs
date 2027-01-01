@@ -94,7 +94,7 @@ public sealed class MediaModuleRouter
         {
             if (!File.Exists(PhoneWebcamService.ObsExePath))
             {
-                return Results.NotFound(new { ok = false, message = "OBS Studio tidak ditemukan." });
+                return Results.NotFound(new { ok = false, message = "OBS Studio not found." });
             }
 
             try
@@ -105,7 +105,7 @@ public sealed class MediaModuleRouter
                     WorkingDirectory = Path.GetDirectoryName(PhoneWebcamService.ObsExePath)!,
                     UseShellExecute = true
                 });
-                return Results.Ok(new { ok = true, message = "OBS Studio dijalankan." });
+                return Results.Ok(new { ok = true, message = "OBS Studio launched." });
             }
             catch (Exception ex)
             {

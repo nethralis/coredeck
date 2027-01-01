@@ -158,7 +158,7 @@ public sealed class LaptopCameraService : IDisposable
             var started = await EnsureCameraStartedAsync(ct);
             if (!started.Ok)
             {
-                throw new InvalidOperationException(started.Error ?? "Kamera laptop tidak tersedia.");
+                throw new InvalidOperationException(started.Error ?? "Laptop camera is unavailable.");
             }
 
             // Deliver latest cached frame immediately if already streaming
@@ -186,7 +186,7 @@ public sealed class LaptopCameraService : IDisposable
     {
         if (_disposed)
         {
-            return new LaptopCameraPhotoResult(false, null, null, 0, "Layanan kamera sudah dihentikan.");
+            return new LaptopCameraPhotoResult(false, null, null, 0, "Camera service has already stopped.");
         }
 
         byte[]? jpeg = null;
@@ -205,7 +205,7 @@ public sealed class LaptopCameraService : IDisposable
             var startRes = await EnsureCameraStartedAsync(ct);
             if (!startRes.Ok)
             {
-                return new LaptopCameraPhotoResult(false, null, null, 0, startRes.Error ?? "Kamera laptop tidak ditemukan.");
+                return new LaptopCameraPhotoResult(false, null, null, 0, startRes.Error ?? "Laptop camera not found.");
             }
             openedOnDemand = true;
 
@@ -235,11 +235,11 @@ public sealed class LaptopCameraService : IDisposable
             }
             catch (OperationCanceledException)
             {
-                return new LaptopCameraPhotoResult(false, null, null, 0, "Timeout mengambil foto dari kamera laptop.");
+                return new LaptopCameraPhotoResult(false, null, null, 0, "Timed out taking photo from laptop camera.");
             }
             catch (Exception ex)
             {
-                return new LaptopCameraPhotoResult(false, null, null, 0, $"Gagal mengambil foto: {ex.Message}");
+                return new LaptopCameraPhotoResult(false, null, null, 0, $"Failed to take photo: {ex.Message}");
             }
             finally
             {
@@ -252,7 +252,7 @@ public sealed class LaptopCameraService : IDisposable
 
         if (jpeg is null || jpeg.Length == 0)
         {
-            return new LaptopCameraPhotoResult(false, null, null, 0, "Frame kamera kosong.");
+            return new LaptopCameraPhotoResult(false, null, null, 0, "Camera frame is empty.");
         }
 
         try
@@ -265,7 +265,7 @@ public sealed class LaptopCameraService : IDisposable
         }
         catch (Exception ex)
         {
-            return new LaptopCameraPhotoResult(false, null, null, 0, $"Gagal menyimpan foto: {ex.Message}");
+            return new LaptopCameraPhotoResult(false, null, null, 0, $"Failed to save photo: {ex.Message}");
         }
     }
 
@@ -273,7 +273,7 @@ public sealed class LaptopCameraService : IDisposable
     {
         if (_disposed)
         {
-            return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "Layanan kamera sudah dihentikan.");
+            return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "Camera service has already stopped.");
         }
 
         await _lifecycleLock.WaitAsync(ct);
@@ -289,13 +289,13 @@ public sealed class LaptopCameraService : IDisposable
                 ?? (IntelQsvStreamRunner.IsFfmpegAvailable() ? "ffmpeg" : null);
             if (string.IsNullOrWhiteSpace(ffmpegExe))
             {
-                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "ffmpeg tidak ditemukan di PC.");
+                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "ffmpeg not found on this PC.");
             }
 
             var started = await EnsureCameraStartedLockedAsync(ct);
             if (!started.Ok)
             {
-                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, started.Error ?? "Kamera laptop tidak ditemukan.");
+                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, started.Error ?? "Laptop camera not found.");
             }
 
             Directory.CreateDirectory(_outputDirectory);
@@ -316,7 +316,7 @@ public sealed class LaptopCameraService : IDisposable
             if (proc is null)
             {
                 await StopCameraIfIdleLockedAsync();
-                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "Gagal menjalankan ffmpeg untuk merekam.");
+                return new LaptopCameraRecordResult(false, false, null, null, 0, 0, "Failed to start ffmpeg for recording.");
             }
 
             // Drain stderr asynchronously so ffmpeg never deadlocks on stderr pipe buffer
@@ -370,7 +370,7 @@ public sealed class LaptopCameraService : IDisposable
         catch (Exception ex)
         {
             await StopCameraIfIdleLockedAsync();
-            return new LaptopCameraRecordResult(false, false, null, null, 0, 0, $"Gagal memulai rekaman: {ex.Message}");
+            return new LaptopCameraRecordResult(false, false, null, null, 0, 0, $"Failed to start recording: {ex.Message}");
         }
         finally
         {
@@ -466,7 +466,7 @@ public sealed class LaptopCameraService : IDisposable
             Path: fullPath,
             SizeBytes: sizeBytes,
             DurationSeconds: durationSeconds,
-            Error: sizeBytes == 0 ? "Rekaman selesai namun belum ada frame video yang tersimpan." : null);
+            Error: sizeBytes == 0 ? "Recording finished with no video frames saved." : null);
     }
 
     private async Task<(bool Ok, string? Error)> EnsureCameraStartedAsync(CancellationToken ct)
@@ -500,7 +500,7 @@ public sealed class LaptopCameraService : IDisposable
                     _cachedCameraName = null;
                     _lastProbeUtc = DateTimeOffset.UtcNow;
                 }
-                return (false, "Kamera laptop tidak ditemukan di PC.");
+                return (false, "Laptop camera not found on this PC.");
             }
 
             lock (_probeGate)
@@ -533,7 +533,7 @@ public sealed class LaptopCameraService : IDisposable
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal membuka kamera laptop: {ex.Message}");
+            return (false, $"Failed to open laptop camera: {ex.Message}");
         }
     }
 

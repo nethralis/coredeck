@@ -81,7 +81,7 @@ class DeckService {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      throw CoreDeckApiException(0, 'PC sedang offline. Hubungkan via USB atau LAN.');
+      throw CoreDeckApiException(0, 'PC is offline. Connect via USB or LAN.');
     }
     return (baseUrl, creds);
   }
@@ -112,7 +112,7 @@ class DeckService {
         ? json['status'] as Map<String, dynamic>
         : <String, dynamic>{};
     return (
-      (json['message'] ?? 'Perintah dikirim').toString(),
+      (json['message'] ?? 'Command sent').toString(),
       PowerTimerStatus.fromJson(statusJson),
     );
   }
@@ -251,7 +251,7 @@ class DeckService {
       creds: creds,
       payload: {'deviceId': deviceId},
     );
-    return (json['message'] ?? 'Output diganti').toString();
+    return (json['message'] ?? 'Output switched').toString();
   }
 
   Future<bool> setNaraPersonaTone(String personaTone) async {
@@ -295,7 +295,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Nomor tampil di layar.').toString(),
+      message: (json['message'] ?? 'Screen numbers shown.').toString(),
     );
   }
 
@@ -512,7 +512,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Aksi window selesai.').toString(),
+      message: (json['message'] ?? 'Window action completed.').toString(),
     );
   }
 
@@ -586,7 +586,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Memory dijalankan.').toString(),
+      message: (json['message'] ?? 'Memory executed.').toString(),
     );
   }
 
@@ -633,7 +633,7 @@ class DeckService {
     return (
       installed: json['installed'] == true,
       running: json['running'] == true,
-      message: (json['message'] ?? 'Memeriksa Sunshine...').toString(),
+      message: (json['message'] ?? 'Checking Sunshine...').toString(),
     );
   }
 
@@ -649,7 +649,7 @@ class DeckService {
       ok: json['ok'] == true,
       installed: json['installed'] == true,
       running: json['running'] == true,
-      message: (json['message'] ?? 'Mematikan Sunshine...').toString(),
+      message: (json['message'] ?? 'Stopping Sunshine...').toString(),
     );
   }
 
@@ -669,7 +669,7 @@ class DeckService {
       ok: json['ok'] == true,
       action: (json['action'] ?? action).toString(),
       displayName: (json['displayName'] ?? app).toString(),
-      message: (json['message'] ?? 'Perintah aplikasi dikirim.').toString(),
+      message: (json['message'] ?? 'App command sent.').toString(),
     );
   }
 
@@ -689,7 +689,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Link dibuka di PC.').toString(),
+      message: (json['message'] ?? 'Link opened on PC.').toString(),
     );
   }
 
@@ -704,7 +704,7 @@ class DeckService {
     return (
       ok: json['ok'] == true,
       restoredCount: (json['restoredCount'] is int) ? json['restoredCount'] as int : 0,
-      message: (json['message'] ?? 'Mengembalikan aplikasi...').toString(),
+      message: (json['message'] ?? 'Restoring apps...').toString(),
     );
   }
 
@@ -754,7 +754,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Memproses...').toString(),
+      message: (json['message'] ?? 'Processing...').toString(),
     );
   }
 
@@ -769,7 +769,7 @@ class DeckService {
     return (
       ok: json['ok'] == true,
       closedCount: (json['closedCount'] is int) ? json['closedCount'] as int : 0,
-      message: (json['message'] ?? 'Selesai memeriksa tab duplikat.').toString(),
+      message: (json['message'] ?? 'Finished checking duplicate tabs.').toString(),
     );
   }
 
@@ -794,7 +794,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Tersimpan ke Read Later.').toString(),
+      message: (json['message'] ?? 'Saved to Read Later.').toString(),
     );
   }
 
@@ -826,7 +826,7 @@ class DeckService {
     return (
       ok: json['ok'] == true,
       engine: (json['engine'] ?? engine).toString(),
-      message: (json['message'] ?? 'Pencarian dibuka di PC.').toString(),
+      message: (json['message'] ?? 'Search opened on PC.').toString(),
     );
   }
 
@@ -852,7 +852,7 @@ class DeckService {
       found: json['found'] == true,
       fromCache: json['fromCache'] == true,
       label: json['label']?.toString(),
-      message: (json['message'] ?? 'Mencari elemen di layar...').toString(),
+      message: (json['message'] ?? 'Finding element on screen...').toString(),
     );
   }
 
@@ -873,7 +873,7 @@ class DeckService {
       appName: (json['appName'] ?? 'PC').toString(),
       windowTitle: (json['windowTitle'] ?? '').toString(),
       elementCount: (json['elementCount'] is int) ? json['elementCount'] as int : 0,
-      message: (json['message'] ?? 'Scan selesai.').toString(),
+      message: (json['message'] ?? 'Scan complete.').toString(),
     );
   }
 
@@ -887,9 +887,9 @@ class DeckService {
         creds: creds,
       );
       final name = (json['appName'] ?? '').toString().trim();
-      return name.isNotEmpty ? name : 'layar';
+      return name.isNotEmpty ? name : 'screen';
     } catch (_) {
-      return 'layar';
+      return 'screen';
     }
   }
 
@@ -933,7 +933,7 @@ class DeckService {
     return (
       ok: json['ok'] == true,
       scrollStep: step,
-      message: (json['message'] ?? 'Tersimpan: scroll $step').toString(),
+      message: (json['message'] ?? 'Saved: scroll $step').toString(),
     );
   }
 
@@ -1035,7 +1035,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Perintah Discord selesai.').toString(),
+      message: (json['message'] ?? 'Discord command completed.').toString(),
       channelName: json['channelName']?.toString(),
       guildName: json['guildName']?.toString(),
     );
@@ -1074,7 +1074,7 @@ class DeckService {
       ok: json['ok'] == true,
       mute: json['mute'] == true,
       deaf: json['deaf'] == true,
-      message: (json['message'] ?? 'Voice settings diperbarui.').toString(),
+      message: (json['message'] ?? 'Voice settings updated.').toString(),
     );
   }
 
@@ -1188,7 +1188,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Aksi terakhir dibatalkan.').toString(),
+      message: (json['message'] ?? 'Last action undone.').toString(),
     );
   }
 
@@ -1201,7 +1201,7 @@ class DeckService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Status sistem PC tidak tersedia.').toString(),
+      message: (json['message'] ?? 'PC system status unavailable.').toString(),
     );
   }
 

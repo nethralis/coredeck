@@ -55,7 +55,7 @@
         <!-- Share -> Qove (Copy ke Clipboard PC) for images & screenshots -->
         <activity
             android:name=".ShareToPcClipboardActivity"
-            android:label="Qove (Copy ke Clipboard PC)"
+            android:label="Qove (Copy to PC Clipboard)"
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"

@@ -22,7 +22,7 @@ public sealed class QrPairingForm : Form
         _pairingService = pairingService;
         _port = port;
 
-        Text = "Qove — Pair New Device";
+        Text = "Qove - Pair New Device";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -33,7 +33,7 @@ public sealed class QrPairingForm : Form
 
         var title = new Label
         {
-            Text = "Scan QR di Qove Android",
+            Text = "Scan QR in Qove Android",
             Font = new Font("Segoe UI", 12, FontStyle.Bold),
             ForeColor = Color.FromArgb(237, 230, 218),
             AutoSize = false,
@@ -70,7 +70,7 @@ public sealed class QrPairingForm : Form
 
         _refreshButton = new Button
         {
-            Text = "Generate QR Baru",
+            Text = "Generate New QR",
             Location = new Point(100, 412),
             Size = new Size(160, 36),
             FlatStyle = FlatStyle.Flat,
@@ -111,7 +111,7 @@ public sealed class QrPairingForm : Form
         oldImg?.Dispose();
 
         var ipSummary = ips.Count > 0 ? string.Join(", ", ips) : "USB Only (127.0.0.1)";
-        _infoLabel.Text = $"Host: {Environment.MachineName} · Port: {_port}\nIP LAN: {ipSummary}\nQR berlaku sekali pakai (120 detik).";
+        _infoLabel.Text = $"Host: {Environment.MachineName} · Port: {_port}\nLAN IP: {ipSummary}\nSingle-use QR code (valid for 120s).";
         UpdateCountdown();
     }
 
@@ -121,13 +121,13 @@ public sealed class QrPairingForm : Form
         var remaining = _currentSession.ExpiresAtUtc - DateTimeOffset.UtcNow;
         if (remaining <= TimeSpan.Zero)
         {
-            _statusLabel.Text = "QR Expired — klik Generate QR Baru";
+            _statusLabel.Text = "QR expired. Click Generate New QR.";
             _statusLabel.ForeColor = Color.FromArgb(209, 105, 105);
             _pairingService.CancelActiveSession();
         }
         else
         {
-            _statusLabel.Text = $"Aktif · Expired dalam {(int)Math.Ceiling(remaining.TotalSeconds)} dtk";
+            _statusLabel.Text = $"Active · Expires in {(int)Math.Ceiling(remaining.TotalSeconds)}s";
             _statusLabel.ForeColor = Color.FromArgb(217, 167, 115);
         }
     }
@@ -142,7 +142,7 @@ public sealed class QrPairingForm : Form
                 _countdownTimer.Stop();
                 MessageBox.Show(
                     this,
-                    $"Berhasil pairing dengan {info.DeviceName}!\nCredential tersimpan aman di Windows DPAPI.",
+                    $"Paired with {info.DeviceName}.\nCredentials saved securely in Windows DPAPI.",
                     "Qove Pairing",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);

@@ -105,7 +105,7 @@ class PhoneRingerService : Service() {
                 "Ring My Phone Alarm",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Alarm pencarian HP dari Qove PC."
+                description = "Find-my-phone alarm triggered from Qove PC."
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm?.createNotificationChannel(ch)
@@ -138,7 +138,7 @@ class PhoneRingerService : Service() {
         val notif = builder
             .setSmallIcon(applicationInfo.icon)
             .setContentTitle("Qove Ring Phone")
-            .setContentText("Dipanggil dari $host · Tap Stop untuk mematikan")
+            .setContentText("Ringing from $host · Tap Stop to silence")
             .setCategory(Notification.CATEGORY_ALARM)
             .setOngoing(true)
             .setContentIntent(fullScreenPi)

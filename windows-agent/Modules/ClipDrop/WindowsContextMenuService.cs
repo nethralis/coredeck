@@ -31,13 +31,13 @@ public static class WindowsContextMenuService
             if (!enable)
             {
                 Registry.CurrentUser.DeleteSubKeyTree(ShellKeyPath, throwOnMissingSubKey: false);
-                return (true, "Menu klik kanan 'Send to CoreDeck' dihapus.");
+                return (true, "Removed 'Send to Qove' right-click menu.");
             }
 
             var targetExe = exePath ?? Environment.ProcessPath;
             if (string.IsNullOrWhiteSpace(targetExe) || !File.Exists(targetExe))
             {
-                return (false, "Path executable CoreDeck.Agent tidak ditemukan.");
+                return (false, "CoreDeck.Agent executable path not found.");
             }
 
             using var shellKey = Registry.CurrentUser.CreateSubKey(ShellKeyPath);
@@ -47,11 +47,11 @@ public static class WindowsContextMenuService
             using var cmdKey = Registry.CurrentUser.CreateSubKey(CommandKeyPath);
             cmdKey.SetValue(null, $"\"{targetExe}\" --send-file \"%1\"");
 
-            return (true, "Menu klik kanan 'Send to CoreDeck' aktif di Windows Explorer.");
+            return (true, "Enabled 'Send to Qove' right-click menu in Windows Explorer.");
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal mengatur context menu: {ex.Message}");
+            return (false, $"Failed to update context menu: {ex.Message}");
         }
     }
 }

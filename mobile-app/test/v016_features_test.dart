@@ -139,8 +139,8 @@ void main() {
 
           expect(find.byType(ErrorWidget), findsNothing);
           expect(errors, isEmpty, reason: errors.map((e) => e.exceptionAsString()).join('\n'));
-          expect(find.text('Kunci'), findsOneWidget);
-          expect(find.text('Buang'), findsOneWidget);
+          expect(find.text('Lock'), findsOneWidget);
+          expect(find.text('Discard'), findsOneWidget);
 
           // Release gesture cleanly
           await gesture.up();

@@ -230,7 +230,7 @@ class BrowserTabItem {
 
   factory BrowserTabItem.fromJson(Map<String, dynamic> j) => BrowserTabItem(
         id: (j['id'] is num) ? (j['id'] as num).toInt() : 0,
-        title: (j['title'] ?? '(Tanpa judul)').toString(),
+        title: (j['title'] ?? '(Untitled)').toString(),
         url: (j['url'] ?? '').toString(),
         active: j['active'] == true,
         audible: j['audible'] == true,
@@ -313,7 +313,7 @@ class AppsService {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      throw StateError('PC tidak sedang online.');
+      throw StateError('PC is offline.');
     }
     return (baseUrl, creds);
   }
@@ -337,7 +337,7 @@ class AppsService {
       creds: creds,
       payload: {'index': index},
     );
-    return (json['message'] ?? 'Berpindah lagu...').toString();
+    return (json['message'] ?? 'Switching track...').toString();
   }
 
   Future<({bool ok, String message})> refrytControl(
@@ -427,7 +427,7 @@ class AppsService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Memutar lagu...').toString(),
+      message: (json['message'] ?? 'Playing track...').toString(),
     );
   }
 
@@ -442,7 +442,7 @@ class AppsService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Refryt dibuka.').toString(),
+      message: (json['message'] ?? 'Refryt opened.').toString(),
       isRunning: json['isRunning'] == true,
     );
   }
@@ -458,7 +458,7 @@ class AppsService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Refryt ditutup.').toString(),
+      message: (json['message'] ?? 'Refryt closed.').toString(),
       isRunning: json['isRunning'] == true,
     );
   }
@@ -488,7 +488,7 @@ class AppsService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Perintah dikirim.').toString(),
+      message: (json['message'] ?? 'Command sent.').toString(),
     );
   }
 
@@ -513,7 +513,7 @@ class AppsService {
     );
     return (
       ok: json['ok'] == true,
-      message: (json['message'] ?? 'Perintah OBS dikirim.').toString(),
+      message: (json['message'] ?? 'OBS command sent.').toString(),
     );
   }
 
@@ -575,7 +575,7 @@ class AppsService {
     final data = json['data'] is Map<String, dynamic> ? json['data'] as Map<String, dynamic> : null;
     return (
       ok: json['ok'] == true,
-      message: (data?['message'] ?? json['error'] ?? 'Selesai').toString(),
+      message: (data?['message'] ?? json['error'] ?? 'Done').toString(),
     );
   }
 

@@ -458,7 +458,7 @@ public sealed class WhatsAppService : IDisposable
                 Summary: string.Empty,
                 ActionItems: Array.Empty<string>(),
                 Links: Array.Empty<string>(),
-                Error: "privacy_locked: Chat ini dikunci dari Nara AI (Exclude from Nara aktif).",
+                Error: "privacy_locked: This chat is excluded from Nara AI (Exclude from Nara is enabled).",
                 StatusCode: 403);
         }
 
@@ -466,15 +466,15 @@ public sealed class WhatsAppService : IDisposable
         var usable = msgs.Where(m => !m.DeletedForEveryone && !m.DeletedForMe).ToList();
         if (usable.Count == 0)
         {
-            return new WaSummarizeResult(true, chatJid, chatName, "Belum ada pesan untuk diringkas.", Array.Empty<string>(), Array.Empty<string>(), null, 200);
+            return new WaSummarizeResult(true, chatJid, chatName, "No messages to summarize yet.", Array.Empty<string>(), Array.Empty<string>(), null, 200);
         }
 
         var transcript = BuildTranscriptBlock(usable);
         var extractedLinks = ExtractUrls(transcript);
 
         const string sysPrompt =
-            "Kamu adalah Nara, asisten personal CoreDeck. Ringkas percakapan WhatsApp berikut dalam Bahasa Indonesia yang jelas dan ringkas. " +
-            "Kembalikan HANYA JSON valid: {\"summary\":\"...\",\"actionItems\":[\"...\"],\"links\":[\"...\"]}. Jangan tambah markdown fence.";
+            "You are Nara, Qove's personal assistant. Summarize the following WhatsApp conversation clearly and concisely in English. " +
+            "Return ONLY valid JSON: {\"summary\":\"...\",\"actionItems\":[\"...\"],\"links\":[\"...\"]}. Do not add markdown fences.";
         var raw = await CallNaraLlmAsync(sysPrompt, $"Chat: {chatName}\n\n{transcript}", ct);
 
         if (!string.IsNullOrWhiteSpace(raw) && TryParseSummaryJson(raw, out var summary, out var actionItems, out var aiLinks))
@@ -506,8 +506,8 @@ public sealed class WhatsAppService : IDisposable
         if (eligible.Count == 0)
         {
             var spokenEmpty = skippedPrivacy > 0
-                ? $"Tidak ada pesan belum dibaca yang bisa diringkas. {skippedPrivacy} chat dilewati karena Privacy Lock aktif."
-                : "Semua chat WhatsApp sudah terbaca.";
+                ? $"No unread messages available to summarize. {skippedPrivacy} chats skipped due to Privacy Lock."
+                : "All WhatsApp chats are read.";
             return new WaUnreadDigestResult(true, unreadChats.Count, skippedPrivacy, Array.Empty<WaUnreadDigestItem>(), spokenEmpty, spokenEmpty, null);
         }
 
@@ -526,9 +526,9 @@ public sealed class WhatsAppService : IDisposable
         }
 
         const string sysPrompt =
-            "Kamu adalah Nara, asisten personal CoreDeck. Buat Daily Digest singkat untuk semua chat WhatsApp yang belum dibaca. " +
-            "Kembalikan HANYA JSON valid: {\"summary\":\"...\",\"spokenText\":\"...\",\"items\":[{\"chatName\":\"...\",\"summary\":\"...\"}]}. " +
-            "spokenText harus natural untuk dibacakan TTS dalam 2-4 kalimat singkat.";
+            "You are Nara, Qove's personal assistant. Create a concise Daily Digest for all unread WhatsApp chats in English. " +
+            "Return ONLY valid JSON: {\"summary\":\"...\",\"spokenText\":\"...\",\"items\":[{\"chatName\":\"...\",\"summary\":\"...\"}]}. " +
+            "spokenText should sound natural for TTS in 2-4 brief sentences.";
         var raw = await CallNaraLlmAsync(sysPrompt, promptBuilder.ToString(), ct);
 
         if (!string.IsNullOrWhiteSpace(raw) && TryParseDigestJson(raw, items, out var aiSummary, out var aiSpoken, out var enrichedItems))
@@ -537,10 +537,10 @@ public sealed class WhatsAppService : IDisposable
         }
 
         var names = string.Join(", ", items.Take(4).Select(i => $"{i.ChatName} ({i.UnreadCount})"));
-        var summaryText = $"Ada {eligible.Count} chat belum dibaca: {names}.";
+        var summaryText = $"{eligible.Count} unread chats: {names}.";
         if (skippedPrivacy > 0)
         {
-            summaryText += $" ({skippedPrivacy} chat pribadi dilewati).";
+            summaryText += $" ({skippedPrivacy} private chats skipped).";
         }
         return new WaUnreadDigestResult(true, unreadChats.Count, skippedPrivacy, items, summaryText, summaryText, null);
     }
@@ -557,7 +557,7 @@ public sealed class WhatsAppService : IDisposable
                 Ok: false,
                 ChatJid: chatJid,
                 Drafts: Array.Empty<WaSmartReplyDraft>(),
-                Error: "privacy_locked: Chat ini dikunci dari Nara AI (Exclude from Nara aktif).",
+                Error: "privacy_locked: This chat is excluded from Nara AI (Exclude from Nara is enabled).",
                 StatusCode: 403);
         }
 
@@ -566,9 +566,9 @@ public sealed class WhatsAppService : IDisposable
         var transcript = BuildTranscriptBlock(recent);
 
         const string sysPrompt =
-            "Kamu adalah Nara, asisten CoreDeck. Buat 3 opsi draft balasan WhatsApp berdasarkan konteks terakhir: " +
-            "1) jaksel (santai kasual), 2) ringkas (padat to the point), 3) formal (sopan profesional). " +
-            "Kembalikan HANYA JSON valid: {\"jaksel\":\"...\",\"ringkas\":\"...\",\"formal\":\"...\"}.";
+            "You are Nara, Qove's assistant. Draft 3 WhatsApp reply options based on recent context in English: " +
+            "1) jaksel (casual and relaxed), 2) ringkas (brief and direct), 3) formal (polite and professional). " +
+            "Return ONLY valid JSON: {\"jaksel\":\"...\",\"ringkas\":\"...\",\"formal\":\"...\"}.";
         var raw = await CallNaraLlmAsync(sysPrompt, transcript, ct);
 
         if (!string.IsNullOrWhiteSpace(raw) && TryParseSmartRepliesJson(raw, out var drafts))
@@ -578,9 +578,9 @@ public sealed class WhatsAppService : IDisposable
 
         var fallbackDrafts = new List<WaSmartReplyDraft>
         {
-            new("jaksel", "Jaksel", "Siap, noted banget ya. Gue cek dulu sebentar."),
-            new("ringkas", "Ringkas", "Siap, diterima. Sebentar saya cek."),
-            new("formal", "Formal", "Baik, terima kasih informasinya. Akan segera saya tindak lanjuti.")
+            new("jaksel", "Casual", "Got it, let me check that real quick."),
+            new("ringkas", "Brief", "Noted. Checking now."),
+            new("formal", "Formal", "Thank you for the update. I will review this shortly.")
         };
         return new WaSmartRepliesResult(true, chatJid, fallbackDrafts, null, 200);
     }
@@ -595,7 +595,7 @@ public sealed class WhatsAppService : IDisposable
                 MessageId: messageId,
                 Text: string.Empty,
                 Provider: "blocked",
-                Error: "privacy_locked: Chat ini dikunci dari Nara AI (Exclude from Nara aktif).",
+                Error: "privacy_locked: This chat is excluded from Nara AI (Exclude from Nara is enabled).",
                 StatusCode: 403);
         }
 
@@ -633,7 +633,7 @@ public sealed class WhatsAppService : IDisposable
         var digest = await GetUnreadDigestAsync(ct);
         if (!digest.Ok)
         {
-            return (false, isEn ? "Could not check WhatsApp right now." : "Belum bisa cek WhatsApp sekarang.");
+            return (false, "Could not check WhatsApp right now.");
         }
         return (true, string.IsNullOrWhiteSpace(digest.SpokenText) ? digest.Summary : digest.SpokenText);
     }
@@ -643,19 +643,17 @@ public sealed class WhatsAppService : IDisposable
         var match = await ResolveChatByQueryAsync(chatQuery, preferGroup: true, ct);
         if (match is null)
         {
-            return (false, isEn
-                ? $"Could not find WhatsApp chat '{chatQuery}'."
-                : $"Grup atau chat '{chatQuery}' tidak ditemukan di WhatsApp.");
+            return (false, $"Could not find WhatsApp chat '{chatQuery}'.");
         }
 
         var sum = await SummarizeChatAsync(match.Jid, 35, ct);
         if (!sum.Ok)
         {
             return (false, sum.StatusCode == 403
-                ? (isEn ? $"'{match.DisplayName}' is locked from Nara AI." : $"Chat '{match.DisplayName}' dikunci dari Nara AI.")
-                : (sum.Error ?? "Gagal meringkas chat."));
+                ? $"'{match.DisplayName}' is locked from Nara AI."
+                : (sum.Error ?? "Failed to summarize chat."));
         }
-        return (true, $"Ringkasan {match.DisplayName}: {sum.Summary}");
+        return (true, $"Summary of {match.DisplayName}: {sum.Summary}");
     }
 
     /// <summary>
@@ -670,15 +668,13 @@ public sealed class WhatsAppService : IDisposable
         var cleanMsg = (messageText ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(contactQuery) || string.IsNullOrWhiteSpace(cleanMsg))
         {
-            return (false, isEn ? "Tell me who to reply to and the message." : "Sebutkan nama kontak dan isi pesannya ya.", null);
+            return (false, "Specify the contact name and message text.", null);
         }
 
         var match = await ResolveChatByQueryAsync(contactQuery, preferGroup: false, ct);
         if (match is null)
         {
-            return (false, isEn
-                ? $"Could not find contact '{contactQuery}' in WhatsApp."
-                : $"Kontak '{contactQuery}' belum ditemukan di WhatsApp.", null);
+            return (false, $"Could not find contact '{contactQuery}' in WhatsApp.", null);
         }
 
         var action = new WaPendingSendAction(
@@ -687,9 +683,7 @@ public sealed class WhatsAppService : IDisposable
             ContactName: string.IsNullOrWhiteSpace(match.DisplayName) ? match.Phone : match.DisplayName,
             Text: cleanMsg);
 
-        var prompt = isEn
-            ? $"Ready to send to {action.ContactName}: \"{cleanMsg}\". Please confirm on screen."
-            : $"Draft siap dikirim ke {action.ContactName}: \"{cleanMsg}\". Konfirmasi dulu di layar sebelum dikirim.";
+        var prompt = $"Ready to send to {action.ContactName}: \"{cleanMsg}\". Please confirm on screen.";
         return (true, prompt, action);
     }
 
@@ -727,7 +721,7 @@ public sealed class WhatsAppService : IDisposable
         var sb = new StringBuilder();
         foreach (var m in messages)
         {
-            var who = m.FromMe ? "Saya" : (string.IsNullOrWhiteSpace(m.SenderName) ? m.SenderJid : m.SenderName);
+            var who = m.FromMe ? "Me" : (string.IsNullOrWhiteSpace(m.SenderName) ? m.SenderJid : m.SenderName);
             var content = !string.IsNullOrWhiteSpace(m.Body) ? m.Body : (!string.IsNullOrWhiteSpace(m.Caption) ? m.Caption : $"[{m.MsgType}]");
             sb.AppendLine($"{who}: {content}");
         }
@@ -744,11 +738,11 @@ public sealed class WhatsAppService : IDisposable
     {
         var last = messages.TakeLast(3).Select(m =>
         {
-            var who = m.FromMe ? "Saya" : (string.IsNullOrWhiteSpace(m.SenderName) ? "Kontak" : m.SenderName);
+            var who = m.FromMe ? "Me" : (string.IsNullOrWhiteSpace(m.SenderName) ? "Contact" : m.SenderName);
             var body = !string.IsNullOrWhiteSpace(m.Body) ? m.Body : (!string.IsNullOrWhiteSpace(m.Caption) ? m.Caption : $"[{m.MsgType}]");
             return $"{who}: {body}";
         });
-        return $"Pesan terbaru di {chatName} ({messages.Count} pesan): " + string.Join(" | ", last);
+        return $"Latest messages in {chatName} ({messages.Count} messages): " + string.Join(" | ", last);
     }
 
     private static string StripCodeFences(string raw)
@@ -833,9 +827,9 @@ public sealed class WhatsAppService : IDisposable
             using var doc = JsonDocument.Parse(StripCodeFences(raw));
             var r = doc.RootElement;
             if (r.TryGetProperty("jaksel", out var j) && j.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(j.GetString()))
-                drafts.Add(new WaSmartReplyDraft("jaksel", "Jaksel", j.GetString()!.Trim()));
+                drafts.Add(new WaSmartReplyDraft("jaksel", "Casual", j.GetString()!.Trim()));
             if (r.TryGetProperty("ringkas", out var rk) && rk.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(rk.GetString()))
-                drafts.Add(new WaSmartReplyDraft("ringkas", "Ringkas", rk.GetString()!.Trim()));
+                drafts.Add(new WaSmartReplyDraft("ringkas", "Brief", rk.GetString()!.Trim()));
             if (r.TryGetProperty("formal", out var f) && f.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(f.GetString()))
                 drafts.Add(new WaSmartReplyDraft("formal", "Formal", f.GetString()!.Trim()));
             return drafts.Count > 0;

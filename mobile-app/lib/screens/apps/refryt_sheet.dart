@@ -116,6 +116,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
   late DateTime _localAnchorAt;
   bool _draggingSeek = false;
   double _seekDraftSec = 0;
+  int _lastSeekHapticBucket = -1;
   DateTime? _seekLockedUntil;
   int _seekSeq = 0;
   String _lastTrackKey = '';
@@ -124,6 +125,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
   // Per-app volume slider anti-teleport optimistic lock + monotonic sequence
   bool _draggingVolume = false;
   double _volumeDraft = 50;
+  int _lastVolumeHapticBucket = -1;
   bool _mutedDraft = false;
   DateTime? _volumeLockedUntil;
   int _volumeSeq = 0;
@@ -311,7 +313,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         if (mounted) _load(silent: true);
       });
     } catch (e) {
-      _snack('Gagal: $e');
+      _snack('Failed: $e');
     }
   }
 
@@ -357,7 +359,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       );
     } catch (e) {
       if (!mounted || seq != _seekSeq) return;
-      _snack('Gagal seek: $e');
+      _snack('Seek failed: $e');
     }
   }
 
@@ -423,7 +425,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
       }
     } catch (e) {
       if (!mounted || callSeq != _volumeSeq) return;
-      _snack('Gagal ubah volume: $e');
+      _snack('Volume update failed: $e');
     }
   }
 
@@ -439,7 +441,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         if (mounted) _load(silent: true);
       });
     } catch (e) {
-      _snack('Gagal pindah lagu: $e');
+      _snack('Track switch failed: $e');
     }
   }
 
@@ -461,7 +463,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         if (mounted) _load(silent: true);
       });
     } catch (e) {
-      _snack('Gagal memutar lagu: $e');
+      _snack('Playback failed: $e');
     }
   }
 
@@ -481,7 +483,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         await _load(silent: true);
       }
     } catch (e) {
-      _snack('Gagal: $e');
+      _snack('Failed: $e');
     } finally {
       if (mounted) setState(() => _busyLifecycle = false);
     }
@@ -520,7 +522,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const Text(
-                                  'Refryt belum terdeteksi di PC.',
+                                  'Refryt not detected on PC.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     fontSize: 14,
@@ -530,7 +532,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                                 ),
                                 const SizedBox(height: 8),
                                 const Text(
-                                  'Instal atau buka Refryt di PC untuk menampilkan Queue, Liked, dan kontrol media.',
+                                  'Install or open Refryt on your PC to view Queue, Liked, and media controls.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(fontSize: 12.5, color: GlassDialogTokens.textMuted),
                                 ),
@@ -584,7 +586,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
             icon: const Icon(Icons.refresh_rounded, size: 19),
           ),
           IconButton(
-            tooltip: 'Tutup sheet',
+            tooltip: 'Close sheet',
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints.tightFor(width: 36, height: 36),
@@ -656,7 +658,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   )
                 : const Icon(Icons.power_settings_new_rounded, size: 14),
             label: const Text(
-              'Tutup Refryt',
+              'Close Refryt',
               style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
             ),
           )
@@ -679,7 +681,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   )
                 : const Icon(Icons.play_arrow_rounded, size: 15),
             label: const Text(
-              'Buka Refryt',
+              'Open Refryt',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ),
@@ -715,7 +717,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Refryt sedang tidak berjalan',
+                      'Refryt is not running',
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -725,8 +727,8 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                     const SizedBox(height: 3),
                     Text(
                       lastTrack != null
-                          ? 'Terakhir: ${lastTrack.title} — ${lastTrack.artist}'
-                          : 'Buka Refryt atau pilih lagu dari daftar di bawah.',
+                          ? 'Last played: ${lastTrack.title} · ${lastTrack.artist}'
+                          : 'Open Refryt or pick a track below.',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: muted),
@@ -776,7 +778,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      now?.title ?? 'Tidak ada lagu aktif',
+                      now?.title ?? 'No active track',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -787,7 +789,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      now?.artist ?? '—',
+                      now?.artist ?? '-',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12.5, color: muted),
@@ -818,6 +820,8 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                   ? (v) {
                       _seekSeq++;
                       _seekPostSettleTimer?.cancel();
+                      _lastSeekHapticBucket = ((v / sliderMax) * 20).floor();
+                      HapticFeedback.selectionClick();
                       setState(() {
                         _draggingSeek = true;
                         _seekDraftSec = v;
@@ -826,11 +830,18 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                     }
                   : null,
               onChanged: dur > 0
-                  ? (v) => setState(() {
+                  ? (v) {
+                      final bucket = ((v / sliderMax) * 20).floor();
+                      if (bucket != _lastSeekHapticBucket) {
+                        _lastSeekHapticBucket = bucket;
+                        HapticFeedback.selectionClick();
+                      }
+                      setState(() {
                         _draggingSeek = true;
                         _seekDraftSec = v;
                         _seekLockedUntil = _now().add(RefrytSheetContent.settleCooldown);
-                      })
+                      });
+                    }
                   : null,
               onChangeEnd: dur > 0 ? _commitSeek : null,
             ),
@@ -869,7 +880,7 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
             children: [
               IconButton(
                 key: const ValueKey('refryt_shuffle_btn'),
-                tooltip: snap.shuffle ? 'Shuffle aktif' : 'Shuffle mati',
+                tooltip: snap.shuffle ? 'Shuffle on' : 'Shuffle off',
                 onPressed: () => _control('shuffle'),
                 icon: Icon(
                   Icons.shuffle_rounded,
@@ -974,6 +985,8 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                             _volumeSeq++;
                             _volumeDebounce?.cancel();
                             _volumePostSettleTimer?.cancel();
+                            _lastVolumeHapticBucket = v.round() ~/ 5;
+                            HapticFeedback.selectionClick();
                             setState(() {
                               _draggingVolume = true;
                               _volumeDraft = v;
@@ -983,6 +996,11 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
                         : null,
                     onChanged: snap.perAppVolumeAvailable
                         ? (v) {
+                            final bucket = v.round() ~/ 5;
+                            if (bucket != _lastVolumeHapticBucket) {
+                              _lastVolumeHapticBucket = bucket;
+                              HapticFeedback.selectionClick();
+                            }
                             final seq = ++_volumeSeq;
                             setState(() {
                               _draggingVolume = true;
@@ -1098,11 +1116,11 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
         decoration: InputDecoration(
           isDense: true,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          hintText: 'Cari judul atau artis...',
+          hintText: 'Search title or artist...',
           prefixIcon: const Icon(Icons.search_rounded, size: 18, color: GlassDialogTokens.textMuted),
           suffixIcon: _searchQuery.isNotEmpty
               ? IconButton(
-                  tooltip: 'Hapus pencarian',
+                  tooltip: 'Clear search',
                   onPressed: () {
                     _searchCtrl.clear();
                     setState(() => _searchQuery = '');
@@ -1129,11 +1147,11 @@ class _RefrytSheetContentState extends State<RefrytSheetContent> {
           padding: const EdgeInsets.all(24),
           child: Text(
             _searchQuery.trim().isNotEmpty
-                ? 'Tidak ada lagu yang cocok dengan "$_searchQuery".'
+                ? 'No tracks match "$_searchQuery".'
                 : switch (_tab) {
-                    1 => 'Belum ada lagu di daftar Liked.',
-                    2 => 'Belum ada riwayat putar di plays.jsonl.',
-                    _ => 'Queue Refryt sedang kosong.',
+                    1 => 'No liked tracks yet.',
+                    2 => 'No playback history in plays.jsonl.',
+                    _ => 'Refryt queue is empty.',
                   },
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12.5, color: muted),

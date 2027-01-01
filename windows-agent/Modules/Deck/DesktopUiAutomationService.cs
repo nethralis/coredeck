@@ -222,7 +222,7 @@ public sealed class DesktopUiAutomationService
         if (string.IsNullOrWhiteSpace(cleanQuery))
         {
             return new DesktopUiClickResult(false, false, null, null, 0, 0,
-                isEn ? "Specify which control to click." : "Sebutkan tombol atau kontrol yang mau diklik.");
+                "Specify which control to click.");
         }
 
         var controls = InspectForegroundControls(maxItems: 45);
@@ -230,9 +230,7 @@ public sealed class DesktopUiAutomationService
         if (matched is null)
         {
             return new DesktopUiClickResult(false, false, null, null, 0, 0,
-                isEn
-                    ? $"Control \"{cleanQuery}\" not found via UI Automation. Try click_on_screen or scan_screen as Vision fallback."
-                    : $"Kontrol \"{cleanQuery}\" tidak ketemu lewat UI Automation. Coba pakai click_on_screen atau scan_screen sebagai cadangan.");
+                $"Control \"{cleanQuery}\" not found via UI Automation. Try click_on_screen or scan_screen as Vision fallback.");
         }
 
         try
@@ -245,14 +243,12 @@ public sealed class DesktopUiAutomationService
                 ControlType: matched.ControlType,
                 X: matched.X,
                 Y: matched.Y,
-                Message: isEn
-                    ? $"Clicked {matched.Name}."
-                    : $"Klik {matched.Name}.");
+                Message: $"Clicked {matched.Name}.");
         }
         catch (Exception ex)
         {
             return new DesktopUiClickResult(false, true, matched.Name, matched.ControlType, matched.X, matched.Y,
-                isEn ? $"Failed to click {matched.Name}: {ex.Message}" : $"Gagal klik {matched.Name}: {ex.Message}");
+                $"Failed to click {matched.Name}: {ex.Message}");
         }
     }
 

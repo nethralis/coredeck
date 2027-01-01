@@ -337,7 +337,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       if (!mounted) return;
       setState(() {
         _statusMessage =
-            'Gagal memuat konfigurasi AI: ${e.toString().replaceFirst("Exception: ", "")}';
+            'Failed to load AI config: ${e.toString().replaceFirst("Exception: ", "")}';
         _statusIsError = true;
       });
     } finally {
@@ -407,15 +407,15 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
 
   String? _validateKey(String providerId, String key) {
     if (key.isEmpty) return null;
-    if (key.length < 16) return '${_providerDisplayName(providerId)} API Key terlalu pendek.';
+    if (key.length < 16) return '${_providerDisplayName(providerId)} API key is too short.';
     if (providerId == 'gemini' && !key.startsWith('AQ') && !key.startsWith('AIza')) {
-      return 'Format Gemini API Key umumnya diawali AIza... atau AQ...';
+      return 'Gemini API keys usually start with AIza... or AQ...';
     }
     if (providerId == 'groq' && !key.startsWith('gsk_')) {
-      return 'Format Groq API Key umumnya diawali gsk_...';
+      return 'Groq API keys usually start with gsk_...';
     }
     if (providerId == 'openrouter' && !key.startsWith('sk-or-')) {
-      return 'Format OpenRouter API Key umumnya diawali sk-or-...';
+      return 'OpenRouter API keys usually start with sk-or-...';
     }
     return null;
   }
@@ -500,7 +500,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
         _geminiDirty = false;
         _groqDirty = false;
         _openRouterDirty = false;
-        _statusMessage = 'Pengaturan Nara AI tersimpan aman.';
+        _statusMessage = 'Nara AI settings saved securely.';
         _statusIsError = false;
       });
       await _refreshUsageOnly();
@@ -508,7 +508,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       if (!mounted) return;
       setState(() {
         _statusMessage =
-            'Gagal menyimpan: ${e.toString().replaceFirst("Exception: ", "")}';
+            'Failed to save: ${e.toString().replaceFirst("Exception: ", "")}';
         _statusIsError = true;
       });
     } finally {
@@ -557,7 +557,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       setState(() {
         _applyConfigJson(updatedJson);
         _testResults.remove(providerId);
-        _statusMessage = '${_providerDisplayName(providerId)} API Key dihapus.';
+        _statusMessage = '${_providerDisplayName(providerId)} API key removed.';
         _statusIsError = false;
       });
       await _refreshUsageOnly();
@@ -565,7 +565,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       if (!mounted) return;
       setState(() {
         _statusMessage =
-            'Gagal menghapus key: ${e.toString().replaceFirst("Exception: ", "")}';
+            'Failed to remove key: ${e.toString().replaceFirst("Exception: ", "")}';
         _statusIsError = true;
       });
     } finally {
@@ -612,7 +612,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       if (!mounted) return;
       final ok = res['ok'] == true;
       final latency = res['latencyMs'] is num ? (res['latencyMs'] as num).round() : null;
-      final msg = (res['message'] ?? (ok ? 'Terhubung' : 'Koneksi gagal')).toString();
+      final msg = (res['message'] ?? (ok ? 'Connected' : 'Connection failed')).toString();
       setState(() {
         _testResults[providerId] = _ProviderTestResult(
           ok: ok,
@@ -655,7 +655,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Key ${_providerDisplayName(providerId)} belum tersimpan lokal di HP. Masukkan ulang untuk menyimpan.',
+            '${_providerDisplayName(providerId)} key is not saved locally on phone. Re-enter it to save.',
           ),
           duration: const Duration(milliseconds: 2200),
         ),
@@ -668,7 +668,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('${_providerDisplayName(providerId)} API Key disalin.'),
+        content: Text('${_providerDisplayName(providerId)} API key copied.'),
         duration: const Duration(milliseconds: 1400),
       ),
     );
@@ -750,8 +750,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
     final badgeText = !online
         ? 'PC Offline'
         : (_loading
-            ? 'Memuat...'
-            : (configuredCount > 0 ? '$configuredCount aktif' : 'Belum diatur'));
+            ? 'Loading...'
+            : (configuredCount > 0 ? '$configuredCount active' : 'Not set'));
     final badgeColor = !online
         ? cs.secondary
         : (configuredCount > 0 ? cs.primary : const Color(0xFFD9A773));
@@ -811,7 +811,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
 
           // Routing Mode Selector (2x2 grid: Smart Hybrid + force single provider)
           Text(
-            'Mode routing',
+            'Routing mode',
             style: TextStyle(
               fontSize: 12,
               color: cs.secondary,
@@ -864,7 +864,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
             ),
             subtitle: Text(
-              'Pindah otomatis ke provider cadangan saat limit atau error.',
+              'Auto-switch to a backup provider on limit or error.',
               style: TextStyle(fontSize: 11.5, color: cs.secondary),
             ),
             value: _autoFallback,
@@ -888,7 +888,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             controller: _geminiCtrl,
             configured: _hasGeminiKey,
             keyHint: _geminiKeyHint,
-            placeholder: 'AIza... atau AQ...',
+            placeholder: 'AIza... or AQ...',
             obscure: _obscureGemini,
             onToggleObscure: () => setState(() => _obscureGemini = !_obscureGemini),
             onKeyChanged: () => setState(() => _geminiDirty = true),
@@ -929,7 +929,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             context,
             providerId: 'openrouter',
             title: 'OpenRouter',
-            subtitle: 'Model :free',
+            subtitle: ':free models',
             icon: Icons.alt_route_rounded,
             controller: _openRouterCtrl,
             configured: _hasOpenRouterKey,
@@ -992,7 +992,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Key tersimpan di Android Keystore & PC Windows DPAPI.',
+                  'Keys are stored in Android Keystore & Windows DPAPI.',
                   style: TextStyle(color: cs.secondary, fontSize: 11),
                 ),
               ),
@@ -1005,7 +1005,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                 width: 40,
                 height: 42,
                 child: IconButton(
-                  tooltip: 'Segarkan status dan kuota',
+                  tooltip: 'Refresh status and quota',
                   onPressed: online && !_loading && !_saving ? _loadAll : null,
                   icon: _loading
                       ? SizedBox(
@@ -1034,7 +1034,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                         )
                       : const Icon(Icons.save_rounded, size: 17),
                   label: Text(
-                    _saving ? 'Menyimpan...' : 'Simpan Pengaturan AI',
+                    _saving ? 'Saving...' : 'Save AI Settings',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1133,7 +1133,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    keyHint != null && keyHint.isNotEmpty ? keyHint : 'Aktif',
+                    keyHint != null && keyHint.isNotEmpty ? keyHint : 'Active',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1147,7 +1147,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
               if (enabled && configured) ...[
                 const SizedBox(width: 4),
                 Tooltip(
-                  message: 'Hapus API Key',
+                  message: 'Delete API key',
                   child: TactilePress(
                     onTap: () => _clearKey(providerId),
                     pressedScale: 0.90,
@@ -1182,7 +1182,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                 vertical: 10,
               ),
               hintText: configured
-                  ? 'Tersimpan di PC (isi untuk ganti)'
+                  ? 'Saved on PC (enter to replace)'
                   : placeholder,
               hintStyle: TextStyle(
                 color: cs.secondary,
@@ -1193,7 +1193,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    tooltip: obscure ? 'Tampilkan' : 'Sembunyikan',
+                    tooltip: obscure ? 'Show' : 'Hide',
                     visualDensity: VisualDensity.compact,
                     icon: Icon(
                       obscure
@@ -1204,7 +1204,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                     onPressed: onToggleObscure,
                   ),
                   IconButton(
-                    tooltip: 'Salin API Key',
+                    tooltip: 'Copy API key',
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.copy_rounded, size: 16),
                     onPressed: () => _copyKey(providerId),
@@ -1229,8 +1229,8 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
                           HapticFeedback.selectionClick();
                           final picked = await showGlassOptionsSheet<String>(
                             context: context,
-                            title: 'Pilih Model ($title)',
-                            subtitle: 'Model aktif untuk provider ini',
+                            title: 'Select Model ($title)',
+                            subtitle: 'Active model for this provider',
                             options: [
                               for (final m in safeModels)
                                 GlassOptionItem<String>(
@@ -1382,7 +1382,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
             ),
             const SizedBox(width: 8),
             Text(
-              '${remainingPct.round()}% tersisa',
+              '${remainingPct.round()}% left',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,

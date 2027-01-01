@@ -126,7 +126,7 @@ public sealed class Phase4V0192Tests
         Assert.DoesNotContain("{", fromRawObj);
         Assert.DoesNotContain("reqId", fromRawObj);
         Assert.DoesNotContain("player_control", fromRawObj);
-        Assert.Contains("gue", fromRawObj, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Done", fromRawObj, StringComparison.OrdinalIgnoreCase);
 
         // 2. Neutral persona toggle respected
         var fromRawNeutral = NaraAssistantService.SanitizeUserFacingOutput(
@@ -135,7 +135,7 @@ public sealed class Phase4V0192Tests
             toolName: "player_control",
             ok: true,
             personaTone: "neutral");
-        Assert.DoesNotContain("gue", fromRawNeutral, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Done,", fromRawNeutral, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("{", fromRawNeutral);
 
         // 3. Raw JSON array -> clean summary

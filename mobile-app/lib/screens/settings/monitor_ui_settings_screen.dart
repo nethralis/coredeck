@@ -38,7 +38,7 @@ class MonitorUiSettingsScreen extends StatelessWidget {
               HapticFeedback.selectionClick();
               tabPrefs.resetPositions();
             },
-            child: const Text('Reset Posisi'),
+            child: const Text('Reset layout'),
           ),
         ],
       ),
@@ -171,16 +171,16 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
   }
 
   static String _styleLabel(MonitorIconStyle style) => switch (style) {
-        MonitorIconStyle.plain => 'Polos',
+        MonitorIconStyle.plain => 'Plain',
         MonitorIconStyle.glassOutline => 'Outline',
         MonitorIconStyle.solidPill => 'Solid',
       };
 
   static String _elementLabel(_HudElement el) => switch (el) {
-        _HudElement.rightBar => 'Tepi Kanan',
-        _HudElement.exit => 'Keluar',
+        _HudElement.rightBar => 'Right edge',
+        _HudElement.exit => 'Exit',
         _HudElement.orb => 'Nara Orb',
-        _HudElement.latency => 'Latensi',
+        _HudElement.latency => 'Latency',
         _HudElement.toolbar => 'Toolbar',
       };
 
@@ -221,8 +221,8 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                       Expanded(
                         child: Text(
                           _activeDrag != null
-                              ? 'Geser: ${_elementLabel(_activeDrag!)}'
-                              : 'Geser elemen di preview untuk atur posisi',
+                              ? 'Dragging: ${_elementLabel(_activeDrag!)}'
+                              : 'Drag preview elements to reposition',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -380,7 +380,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                     },
                     icon: const Icon(Icons.my_location_rounded, size: 17),
                     label: const Text(
-                      'Reset Posisi',
+                      'Reset layout',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -395,7 +395,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                     },
                     icon: const Icon(Icons.restore_rounded, size: 17),
                     label: const Text(
-                      'Reset Default',
+                      'Reset defaults',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -422,12 +422,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           children: [
             _CardHeader(
               icon: Icons.more_vert_rounded,
-              title: 'Panel Tepi Kanan (+ / More / −)',
+              title: 'Right edge panel (+ / More / -)',
               accent: accent,
             ),
             const SizedBox(height: 12),
             _MonitorSliderRow(
-              label: 'Posisi Vertikal',
+              label: 'Vertical position',
               valueLabel: '${(tabPrefs.rightBarNormY * 100).round()}%',
               value: tabPrefs.rightBarNormY,
               min: AutoHideTabController.minRightBarNormY,
@@ -438,7 +438,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setRightBarNormY,
             ),
             _MonitorSliderRow(
-              label: 'Skala Ukuran',
+              label: 'Scale',
               valueLabel: '${(tabPrefs.rightBarScale * 100).round()}%',
               value: tabPrefs.rightBarScale,
               min: AutoHideTabController.minRightBarScale,
@@ -449,7 +449,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setRightBarScale,
             ),
             _MonitorSliderRow(
-              label: 'Opasitas',
+              label: 'Opacity',
               valueLabel: '${(tabPrefs.rightBarOpacity * 100).round()}%',
               value: tabPrefs.rightBarOpacity,
               min: AutoHideTabController.minRightBarOpacity,
@@ -468,12 +468,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           children: [
             _CardHeader(
               icon: Icons.close_rounded,
-              title: 'Tombol Keluar (×)',
+              title: 'Exit button (×)',
               accent: accent,
             ),
             const SizedBox(height: 12),
             _StyleSelectorBlock(
-              label: 'Gaya Ikon',
+              label: 'Icon style',
               value: tabPrefs.exitIconStyle,
               valueText: _styleLabel(tabPrefs.exitIconStyle),
               accent: accent,
@@ -484,7 +484,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             ),
             const SizedBox(height: 12),
             _MonitorSliderRow(
-              label: 'Ukuran',
+              label: 'Size',
               valueLabel: '${tabPrefs.exitBtnSize.round()} px',
               value: tabPrefs.exitBtnSize,
               min: AutoHideTabController.minExitBtnSize,
@@ -495,7 +495,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setExitBtnSize,
             ),
             _MonitorSliderRow(
-              label: 'Opasitas',
+              label: 'Opacity',
               valueLabel: '${(tabPrefs.exitBtnOpacity * 100).round()}%',
               value: tabPrefs.exitBtnOpacity,
               min: AutoHideTabController.minExitBtnOpacity,
@@ -519,7 +519,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             ),
             const SizedBox(height: 12),
             _MonitorSliderRow(
-              label: 'Ukuran',
+              label: 'Size',
               valueLabel: '${tabPrefs.orbSize.round()} px',
               value: tabPrefs.orbSize,
               min: AutoHideTabController.minOrbSize,
@@ -530,7 +530,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setOrbSize,
             ),
             _MonitorSliderRow(
-              label: 'Opasitas',
+              label: 'Opacity',
               valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
               value: tabPrefs.orbOpacity,
               min: AutoHideTabController.minOrbOpacity,
@@ -552,7 +552,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                 Expanded(
                   child: _CardHeader(
                     icon: Icons.speed_rounded,
-                    title: 'Badge Latensi (ms)',
+                    title: 'Latency badge (ms)',
                     accent: accent,
                   ),
                 ),
@@ -574,14 +574,14 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Tampilkan Video Latency',
+                          'Show video latency',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
                         Text(
-                          'Tampilkan baris Video ms di bawah Ping',
+                          'Display video ms row below ping',
                           style: TextStyle(fontSize: 11, color: muted),
                         ),
                       ],
@@ -598,7 +598,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               ),
               const SizedBox(height: 8),
               _MonitorSliderRow(
-                label: 'Skala Ukuran',
+                label: 'Scale',
                 valueLabel: '${(tabPrefs.latencyScale * 100).round()}%',
                 value: tabPrefs.latencyScale,
                 min: AutoHideTabController.minLatencyScale,
@@ -609,7 +609,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                 onChanged: tabPrefs.setLatencyScale,
               ),
               _MonitorSliderRow(
-                label: 'Opasitas',
+                label: 'Opacity',
                 valueLabel: '${(tabPrefs.latencyOpacity * 100).round()}%',
                 value: tabPrefs.latencyOpacity,
                 min: AutoHideTabController.minLatencyOpacity,
@@ -629,12 +629,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           children: [
             _CardHeader(
               icon: Icons.dock_rounded,
-              title: 'Toolbar & Tab Auto-Hide',
+              title: 'Toolbar & auto-hide tab',
               accent: accent,
             ),
             const SizedBox(height: 12),
             _StyleSelectorBlock(
-              label: 'Gaya Toolbar',
+              label: 'Toolbar style',
               value: tabPrefs.toolbarIconStyle,
               valueText: _styleLabel(tabPrefs.toolbarIconStyle),
               accent: accent,
@@ -645,7 +645,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             ),
             const SizedBox(height: 12),
             _MonitorSliderRow(
-              label: 'Skala Toolbar',
+              label: 'Toolbar scale',
               valueLabel: '${(tabPrefs.toolbarScale * 100).round()}%',
               value: tabPrefs.toolbarScale,
               min: AutoHideTabController.minToolbarScale,
@@ -656,7 +656,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setToolbarScale,
             ),
             _MonitorSliderRow(
-              label: 'Opasitas Toolbar',
+              label: 'Toolbar opacity',
               valueLabel: '${(tabPrefs.toolbarOpacity * 100).round()}%',
               value: tabPrefs.toolbarOpacity,
               min: AutoHideTabController.minToolbarOpacity,
@@ -667,7 +667,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setToolbarOpacity,
             ),
             _MonitorSliderRow(
-              label: 'Tinggi Tab Auto-Hide',
+              label: 'Auto-hide tab height',
               valueLabel: '${tabPrefs.height.round()} px',
               value: tabPrefs.height,
               min: AutoHideTabController.minHeight,
@@ -678,7 +678,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setHeight,
             ),
             _MonitorSliderRow(
-              label: 'Lebar Tab Auto-Hide',
+              label: 'Auto-hide tab width',
               valueLabel: '${tabPrefs.width.round()} px',
               value: tabPrefs.width,
               min: AutoHideTabController.minWidth,
@@ -689,7 +689,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setWidth,
             ),
             _MonitorSliderRow(
-              label: 'Opasitas Tab Auto-Hide',
+              label: 'Auto-hide tab opacity',
               valueLabel: '${(tabPrefs.opacity * 100).round()}%',
               value: tabPrefs.opacity,
               min: AutoHideTabController.minOpacity,
@@ -704,7 +704,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               children: [
                 Expanded(
                   child: Text(
-                    'Auto-Hide Cursor PC',
+                    'Auto-hide PC cursor',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -752,18 +752,18 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
       vigemLabel = 'PC Offline';
       vigemColor = muted;
     } else if (_loadingGamepadStatus) {
-      vigemLabel = 'Memeriksa ViGEmBus...';
+      vigemLabel = 'Checking ViGEmBus...';
       vigemColor = muted;
     } else if (_vigemInstalled == true) {
       vigemLabel = _rumbleSupported
-          ? 'ViGEmBus Aktif · XInput + Rumble'
-          : 'ViGEmBus Aktif · XInput';
+          ? 'ViGEmBus active · XInput + Rumble'
+          : 'ViGEmBus active · XInput';
       vigemColor = emerald;
     } else if (_vigemInstalled == false) {
-      vigemLabel = 'ViGEmBus Belum Terpasang · Fallback WASD';
+      vigemLabel = 'ViGEmBus not installed · WASD fallback';
       vigemColor = amber;
     } else {
-      vigemLabel = 'Status ViGEmBus belum dimuat';
+      vigemLabel = 'ViGEmBus status not loaded';
       vigemColor = muted;
     }
 
@@ -792,7 +792,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               ),
               if (online)
                 IconButton(
-                  tooltip: 'Segarkan status ViGEmBus',
+                  tooltip: 'Refresh ViGEmBus status',
                   visualDensity: VisualDensity.compact,
                   onPressed: _loadingGamepadStatus ? null : _refreshGamepadHostStatus,
                   icon: Icon(
@@ -850,7 +850,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             children: [
               const Expanded(
                 child: Text(
-                  'Mode Gamepad',
+                  'Gamepad mode',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -904,12 +904,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Getaran Controller (Rumble)',
+                      'Controller rumble',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Dual-motor stik (Android 12+) dengan fallback getar HP',
+                      'Dual-motor rumble (Android 12+) with phone haptic fallback',
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -982,7 +982,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
           if (tabPrefs.gyroAimMode != 'off') ...[
             const SizedBox(height: 8),
             _MonitorSliderRow(
-              label: 'Sensitivitas Gyro',
+              label: 'Gyro sensitivity',
               valueLabel: '${tabPrefs.gyroSensitivity.toStringAsFixed(2)}x',
               value: tabPrefs.gyroSensitivity,
               min: AutoHideTabController.minGyroSensitivity,
@@ -993,7 +993,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               onChanged: tabPrefs.setGyroSensitivity,
             ),
             _MonitorSliderRow(
-              label: 'Deadzone Gyro',
+              label: 'Gyro deadzone',
               valueLabel: '${tabPrefs.gyroDeadzone.toStringAsFixed(3)} rad/s',
               value: tabPrefs.gyroDeadzone,
               min: AutoHideTabController.minGyroDeadzone,
@@ -1025,7 +1025,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               children: [
                 const Expanded(
                   child: Text(
-                    'Invert Y (Vertikal)',
+                    'Invert Y (Vertical)',
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                   ),
                 ),
@@ -1053,12 +1053,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Mode Default (Tampilkan Semua VPad)',
+                      'Default mode (show all VPad)',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Tampilkan semua kontrol termasuk L3/R3, D-Pad, RS, dan 4 shoulder',
+                      'Show all controls including L3/R3, D-Pad, RS, and 4 shoulders',
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -1088,12 +1088,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Auto-hide saat controller fisik nyambung',
+                      'Auto-hide with physical controller',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Sembunyikan Virtual Pad otomatis ketika gamepad USB/Bluetooth aktif',
+                      'Hide Virtual Pad automatically when a USB/Bluetooth gamepad is connected',
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -1127,7 +1127,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
             children: [
               const Expanded(
                 child: Text(
-                  'Mode Shoulder',
+                  'Shoulder mode',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -1135,7 +1135,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                 VirtualGamepadLayoutController
                         .instance.activePreset.settings.isSlideShoulderMode
                     ? 'Slide (2)'
-                    : 'Biasa (4)',
+                    : 'Standard (4)',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -1153,7 +1153,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               segments: const [
                 ButtonSegment(
                   value: VirtualPadSettings.shoulderModeNormal,
-                  label: Text('Biasa (4)', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  label: Text('Standard (4)', maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
                 ButtonSegment(
                   value: VirtualPadSettings.shoulderModeSlide,
@@ -1203,7 +1203,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
               },
               icon: const Icon(Icons.tune_rounded, size: 17),
               label: const Text(
-                'Atur Layout & Remap Virtual Pad',
+                'Edit Virtual Pad layout & remap',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1227,7 +1227,7 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'CPU/GPU/VRAM/FPS di atas Ping. Saat OFF: 0% polling, GTX 1650 Ti tetap D3cold.',
+                      'CPU/GPU/VRAM/FPS above Ping. Off: 0% polling, dGPU stays in D3cold.',
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -1256,12 +1256,12 @@ class _MonitorUiSettingsViewState extends State<MonitorUiSettingsView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Auto-pause saat game',
+                      'Auto-pause during games',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Jeda stream otomatis saat game fullscreen (matikan untuk Remote Play di HP)',
+                      'Pause stream on fullscreen games (turn off for Remote Play)',
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -1339,7 +1339,7 @@ class _PreviewModeToggle extends StatelessWidget {
         children: [
           _buildChip(
             context,
-            label: 'Aktif',
+            label: 'Active',
             selected: !collapsed,
             onTap: () => onChanged(false),
           ),
@@ -1362,7 +1362,10 @@ class _PreviewModeToggle extends StatelessWidget {
   }) {
     return InkWell(
       borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: const Cubic(0.23, 1.0, 0.32, 1.0),
@@ -2117,7 +2120,7 @@ class _StyleSelectorBlock extends StatelessWidget {
             segments: const [
               ButtonSegment(
                 value: MonitorIconStyle.plain,
-                label: Text('Polos', maxLines: 1, overflow: TextOverflow.ellipsis),
+                label: Text('Plain', maxLines: 1, overflow: TextOverflow.ellipsis),
               ),
               ButtonSegment(
                 value: MonitorIconStyle.glassOutline,
@@ -2129,7 +2132,10 @@ class _StyleSelectorBlock extends StatelessWidget {
               ),
             ],
             selected: {value},
-            onSelectionChanged: (set) => onSelected(set.first),
+            onSelectionChanged: (set) {
+              HapticFeedback.selectionClick();
+              onSelected(set.first);
+            },
           ),
         ),
       ],
@@ -2204,7 +2210,16 @@ class _MonitorSliderRow extends StatelessWidget {
             min: min,
             max: max,
             divisions: divisions,
-            onChanged: onChanged,
+            onChangeStart: (_) => HapticFeedback.selectionClick(),
+            onChanged: (v) {
+              final span = (max - min).abs();
+              final prevStep = span > 0 ? (((value - min) / span) * divisions).round() : 0;
+              final nextStep = span > 0 ? (((v - min) / span) * divisions).round() : 0;
+              if (nextStep != prevStep) {
+                HapticFeedback.selectionClick();
+              }
+              onChanged(v);
+            },
           ),
         ),
       ],

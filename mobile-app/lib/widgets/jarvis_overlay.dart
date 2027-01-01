@@ -802,32 +802,25 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                       : (ctrl.responseText.isNotEmpty
                           ? ctrl.responseText
                           : (ctrl.isHandsFreeActiveTurn
-                              ? (ctrl.isEnglish
-                                  ? 'Listening (Hands-Free)...'
-                                  : 'Mendengarkan (Hands-Free)...')
+                              ? 'Listening (Hands-Free)...'
                               : (ctrl.isHoldRecording
-                                  ? (ctrl.isEnglish
-                                      ? 'Hold & speak · release to send'
-                                      : 'Tahan & bicara · lepas untuk kirim')
-                                  : (ctrl.isEnglish ? 'Listening...' : 'Mendengarkan...')))),
-                  JarvisVisualState.thinking =>
-                    ctrl.isEnglish ? 'Thinking...' : 'Memproses...',
+                                  ? 'Hold & speak · release to send'
+                                  : 'Listening...'))),
+                  JarvisVisualState.thinking => 'Thinking...',
                   JarvisVisualState.scanning => ctrl.scanningAppName.isNotEmpty
-                      ? 'Scan · ${ctrl.scanningAppName}...'
-                      : (ctrl.responseText.isNotEmpty ? ctrl.responseText : 'Scan layar...'),
+                      ? 'Scanning · ${ctrl.scanningAppName}...'
+                      : (ctrl.responseText.isNotEmpty ? ctrl.responseText : 'Scanning screen...'),
                   JarvisVisualState.ready => ctrl.responseText.isNotEmpty
                       ? ctrl.responseText
                       : (ctrl.isHandsFreeMode
-                          ? (ctrl.isEnglish
-                              ? 'Hands-Free ready · speak anytime'
-                              : 'Hands-Free siaga · langsung bicara')
+                          ? 'Hands-Free ready · speak anytime'
                           : (ctrl.isHoldToTalk
-                              ? (ctrl.isEnglish ? 'Hold orb to speak' : 'Tahan orb untuk bicara')
-                              : (ctrl.isEnglish ? 'Tap orb to speak' : 'Tap orb untuk bicara'))),
+                              ? 'Hold orb to speak'
+                              : 'Tap orb to speak')),
                   JarvisVisualState.confirming => ctrl.responseText,
                   JarvisVisualState.speaking || JarvisVisualState.success => ctrl.responseText.isNotEmpty
                       ? ctrl.responseText
-                      : (ctrl.isEnglish ? 'Nara is speaking...' : 'Nara menjawab...'),
+                      : 'Nara is speaking...',
                   JarvisVisualState.warning => ctrl.responseText,
                   JarvisVisualState.idle => 'Nara',
                 };
@@ -836,14 +829,14 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   JarvisVisualState.listening when ctrl.isHandsFreeActiveTurn =>
                     'Hands-Free · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
                   JarvisVisualState.listening when ctrl.isHoldRecording =>
-                    '${ctrl.formattedRecordingTime} · ${ctrl.isEnglish ? "Release to send" : "Lepas untuk kirim"}',
+                    '${ctrl.formattedRecordingTime} · Release to send',
                   JarvisVisualState.speaking || JarvisVisualState.success
                       when ctrl.activeProviderLabel != null =>
                     ctrl.activeProviderLabel,
                   _ when ctrl.isHandsFreeMode =>
                     ctrl.handsFreeQuickMuted
-                        ? 'Hands-Free Muted'
-                        : 'Hands-Free siaga · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
+                        ? 'Hands-Free muted'
+                        : 'Hands-Free ready · ${ctrl.liveMicDb.toStringAsFixed(0)} dB',
                   _ => null,
                 };
 
@@ -1573,12 +1566,15 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
             ),
             Tooltip(
               message: ctrl.isHandsFreeMode
-                  ? 'Switch ke Hold-to-Talk'
-                  : 'Aktifkan Hands-Free',
+                  ? 'Switch to Hold-to-Talk'
+                  : 'Enable Hands-Free',
               child: InkWell(
                 key: const ValueKey('nara_pill_mode_toggle'),
                 borderRadius: BorderRadius.circular(999),
-                onTap: () => ctrl.toggleHandsFreeQuick(),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  ctrl.toggleHandsFreeQuick();
+                },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 7,
@@ -1608,7 +1604,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               ),
             ),
             Tooltip(
-              message: 'Buka Nara Chat',
+              message: 'Open Nara Chat',
               child: InkWell(
                 borderRadius: BorderRadius.circular(22),
                 onTap: () => _openNaraChat(context, ctrl),
@@ -1626,7 +1622,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
               ),
             ),
             Tooltip(
-              message: 'Tutup Nara',
+              message: 'Close Nara',
               child: InkWell(
                 borderRadius: BorderRadius.circular(22),
                 onTap: () {
@@ -1664,7 +1660,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                       ),
                     ),
                     onPressed: ctrl.cancelPendingCommand,
-                    child: const Text('Batal', style: TextStyle(fontSize: 12.5)),
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12.5)),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1680,7 +1676,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                     ),
                     onPressed: ctrl.confirmPendingCommand,
                     child: Text(
-                      'Ya (${ctrl.confirmCountdownSec}s)',
+                      'Yes (${ctrl.confirmCountdownSec}s)',
                       style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,

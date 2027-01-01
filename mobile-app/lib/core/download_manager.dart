@@ -321,7 +321,7 @@ class DownloadManager extends ChangeNotifier {
   Future<String?> pickCustomFolder() async {
     await init();
     final picked = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: 'Pilih Folder Tujuan Download',
+      dialogTitle: 'Choose Download Folder',
     );
     if (picked == null || picked.trim().isEmpty) return null;
     _customFolderPath = picked.trim();
@@ -403,7 +403,7 @@ class DownloadManager extends ChangeNotifier {
       );
     }
 
-    throw Exception('URL video original tidak tersedia.');
+    throw Exception('Original video URL is unavailable.');
   }
 
   /// Streams a file from Browse PC (`/api/v1/files/browse/content`) directly to
@@ -460,7 +460,7 @@ class DownloadManager extends ChangeNotifier {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      throw Exception('PC sedang offline. Hubungkan via USB atau LAN.');
+      throw Exception('PC is offline. Connect via USB or LAN.');
     }
 
     final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
@@ -656,7 +656,7 @@ class DownloadManager extends ChangeNotifier {
   Future<void> shareRecord(DownloadedFileRecord record) async {
     final file = File(record.localPath);
     if (!await file.exists()) {
-      throw Exception('File sudah tidak ditemukan di penyimpanan HP.');
+      throw Exception('File is no longer in phone storage.');
     }
     await Share.shareXFiles([XFile(file.path)], text: record.fileName);
   }
@@ -664,7 +664,7 @@ class DownloadManager extends ChangeNotifier {
   Future<String> saveRecordToGallery(DownloadedFileRecord record) async {
     final file = File(record.localPath);
     if (!await file.exists()) {
-      throw Exception('File sudah tidak ditemukan di penyimpanan HP.');
+      throw Exception('File is no longer in phone storage.');
     }
     final bytes = await file.readAsBytes();
     return NativeMediaBridge.saveJpegToGallery(

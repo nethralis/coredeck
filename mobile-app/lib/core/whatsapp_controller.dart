@@ -246,7 +246,7 @@ class WhatsAppController extends ChangeNotifier {
 
   Future<bool> startQrPairing() async {
     if (!_disclaimerAccepted) {
-      _error = 'Setujui disclaimer keamanan terlebih dahulu.';
+      _error = 'Accept the security disclaimer first.';
       notifyListeners();
       return false;
     }
@@ -259,14 +259,14 @@ class WhatsAppController extends ChangeNotifier {
       notifyListeners();
       return true;
     }
-    _error = res.error ?? 'Gagal membuat QR pairing';
+    _error = res.error ?? 'Failed to create pairing QR';
     notifyListeners();
     return false;
   }
 
   Future<bool> requestPairingCode(String phoneNumber) async {
     if (!_disclaimerAccepted) {
-      _error = 'Setujui disclaimer keamanan terlebih dahulu.';
+      _error = 'Accept the security disclaimer first.';
       notifyListeners();
       return false;
     }
@@ -279,7 +279,7 @@ class WhatsAppController extends ChangeNotifier {
       notifyListeners();
       return true;
     }
-    _error = res.error ?? 'Gagal meminta kode 8 digit';
+    _error = res.error ?? 'Failed to request 8-digit code';
     notifyListeners();
     return false;
   }
@@ -461,7 +461,7 @@ class WhatsAppController extends ChangeNotifier {
 
   Future<({bool ok, String? error})> sendText(String chatJid, String text) async {
     final clean = text.trim();
-    if (clean.isEmpty) return (ok: false, error: 'Pesan kosong');
+    if (clean.isEmpty) return (ok: false, error: 'Message is empty');
 
     if (_editingMessage != null) {
       final target = _editingMessage!;
@@ -495,7 +495,7 @@ class WhatsAppController extends ChangeNotifier {
       notifyListeners();
       return (ok: true, error: null);
     }
-    return (ok: false, error: res.error ?? 'Gagal mengirim pesan');
+    return (ok: false, error: res.error ?? 'Failed to send message');
   }
 
   Future<void> loadStickers() async {
@@ -588,7 +588,7 @@ class WhatsAppController extends ChangeNotifier {
       notifyListeners();
       return (ok: true, error: null);
     }
-    return (ok: false, error: res.error ?? 'Gagal mengirim stiker');
+    return (ok: false, error: res.error ?? 'Failed to send sticker');
   }
 
   Future<({bool ok, String? error})> sendVoiceNote(
@@ -659,7 +659,7 @@ class WhatsAppController extends ChangeNotifier {
 
   Future<({bool ok, String? error})> editMessage(WaMessage msg, String newText) async {
     if (!msg.canEdit()) {
-      return (ok: false, error: 'Batas edit 15 menit sudah lewat.');
+      return (ok: false, error: 'The 15-minute edit window has passed.');
     }
     final res = await api.editMessage(msg.id, msg.chatJid, newText, sentTimestamp: msg.timestamp);
     if (res.ok) {
@@ -694,7 +694,7 @@ class WhatsAppController extends ChangeNotifier {
   ) async {
     final unique = targetJids.toSet().toList();
     if (unique.isEmpty || unique.length > maxForwardTargets) {
-      return (ok: false, forwardedCount: 0, error: 'Maksimal forward ke $maxForwardTargets chat.');
+      return (ok: false, forwardedCount: 0, error: 'Forward up to $maxForwardTargets chats at a time.');
     }
     return api.forwardMessage(msg.id, msg.chatJid, unique);
   }
@@ -918,7 +918,7 @@ class WhatsAppController extends ChangeNotifier {
         final state = data['state']?.toString() ?? '';
         if (chatJid.isNotEmpty) {
           if (state == 'composing') {
-            _typingStatusByChat[chatJid] = 'Mengetik...';
+            _typingStatusByChat[chatJid] = 'Typing...';
             _onlineByChat[chatJid] = true;
           } else if (state == 'available') {
             _typingStatusByChat.remove(chatJid);

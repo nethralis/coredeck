@@ -109,7 +109,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
       if (!started && mounted) {
         _pttOwnedMicSession = false;
         setState(() => _pttHolding = false);
-        _showSavedPill(mic.error ?? 'Gagal mengaktifkan Push-to-Talk Mic.', isError: true);
+        _showSavedPill(mic.error ?? 'Failed to activate Push-to-Talk Mic.', isError: true);
       }
     } else {
       _pttOwnedMicSession = false;
@@ -136,7 +136,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
       setState(() {
         _streaming = false;
         _connecting = false;
-        _errorMessage = 'PC sedang offline. Hubungkan via USB atau LAN.';
+        _errorMessage = 'PC is offline. Connect via USB or LAN.';
       });
     } else if (!_streaming && !_connecting) {
       _initCamera();
@@ -151,7 +151,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         setState(() {
           _connecting = false;
           _streaming = false;
-          _errorMessage = 'PC sedang offline. Hubungkan via USB atau LAN.';
+          _errorMessage = 'PC is offline. Connect via USB or LAN.';
         });
       }
       return;
@@ -176,7 +176,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         setState(() {
           _connecting = false;
           _streaming = false;
-          _errorMessage = (status['message'] ?? 'Kamera laptop tidak terdeteksi.')
+          _errorMessage = (status['message'] ?? 'Laptop camera not detected.')
               .toString()
               .trim();
         });
@@ -221,7 +221,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         setState(() {
           _connecting = false;
           _streaming = false;
-          _errorMessage = 'PC sedang offline.';
+          _errorMessage = 'PC is offline.';
         });
       }
       return;
@@ -262,7 +262,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
               if (map is Map<String, dynamic>) {
                 final type = (map['type'] ?? '').toString().toLowerCase();
                 if (type == 'error' || type == 'camera_error') {
-                  final msg = (map['message'] ?? 'Stream kamera bermasalah.').toString();
+                  final msg = (map['message'] ?? 'Camera stream error.').toString();
                   setState(() {
                     _connecting = false;
                     _streaming = false;
@@ -280,7 +280,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
           setState(() {
             _connecting = false;
             _streaming = false;
-            _errorMessage = 'Koneksi stream kamera terputus.';
+            _errorMessage = 'Camera stream disconnected.';
           });
         },
         onDone: () {
@@ -288,7 +288,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
           setState(() {
             _connecting = false;
             _streaming = false;
-            _errorMessage ??= 'Stream kamera dihentikan.';
+            _errorMessage ??= 'Camera stream stopped.';
           });
         },
       );
@@ -297,7 +297,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
       setState(() {
         _connecting = false;
         _streaming = false;
-        _errorMessage = 'Gagal membuka stream kamera laptop.';
+        _errorMessage = 'Failed to open laptop camera stream.';
       });
     }
   }
@@ -376,7 +376,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     final baseUrl = widget.connectionManager.status.activeBaseUrl;
     final creds = widget.connectionManager.credentials;
     if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
-      _showSavedPill('PC sedang offline.', isError: true);
+      _showSavedPill('PC is offline.', isError: true);
       return;
     }
 
@@ -403,12 +403,12 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         final savedLabel = _formatSavedPath(res, 'photo.jpg');
         _showSavedPill(savedLabel);
       } else {
-        final msg = (res['message'] ?? 'Gagal mengambil foto.').toString();
+        final msg = (res['message'] ?? 'Failed to take photo.').toString();
         _showSavedPill(msg, isError: true);
       }
     } catch (_) {
       if (mounted) {
-        _showSavedPill('Gagal menyimpan foto dari kamera PC.', isError: true);
+        _showSavedPill('Failed to save photo from PC camera.', isError: true);
       }
     } finally {
       if (mounted) setState(() => _takingPhoto = false);
@@ -420,7 +420,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     final baseUrl = widget.connectionManager.status.activeBaseUrl;
     final creds = widget.connectionManager.credentials;
     if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
-      _showSavedPill('PC sedang offline.', isError: true);
+      _showSavedPill('PC is offline.', isError: true);
       return;
     }
 
@@ -448,14 +448,14 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         }
       } else {
         final msg = (res['message'] ??
-                (starting ? 'Gagal memulai rekaman.' : 'Gagal menghentikan rekaman.'))
+                (starting ? 'Failed to start recording.' : 'Failed to stop recording.'))
             .toString();
         _showSavedPill(msg, isError: true);
       }
     } catch (_) {
       if (mounted) {
         _showSavedPill(
-          starting ? 'Gagal memulai rekaman video.' : 'Gagal menyimpan rekaman video.',
+          starting ? 'Failed to start video recording.' : 'Failed to save video recording.',
           isError: true,
         );
       }
@@ -492,7 +492,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
         ? 'REC ${_formatTimer(_recordSeconds)}'
         : (_streaming
             ? (_resolutionLabel.isNotEmpty ? _resolutionLabel : 'Live')
-            : (_connecting ? 'Menghubungkan...' : (online ? 'Siap' : 'Offline')));
+            : (_connecting ? 'Connecting...' : (online ? 'Ready' : 'Offline')));
 
     return Scaffold(
       backgroundColor: CoreDeckTheme.charcoalBg,
@@ -582,7 +582,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                     ),
                     const SizedBox(width: 8),
                     Tooltip(
-                      message: 'Tutup',
+                      message: 'Close',
                       child: TactilePress(
                         pressedScale: 0.92,
                         haptic: TactileHaptic.selection,
@@ -694,7 +694,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                       children: [
                         // Reconnect button
                         Tooltip(
-                          message: 'Muat ulang stream',
+                          message: 'Reload stream',
                           child: TactilePress(
                             enabled: online && !_connecting,
                             pressedScale: 0.92,
@@ -725,7 +725,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                               final mic = widget.phoneMicController!;
                               final activePtt = _pttHolding || mic.isActive;
                               return Tooltip(
-                                message: 'Tahan untuk Push-to-Talk Mic',
+                                message: 'Hold for Push-to-Talk Mic',
                                 child: Listener(
                                   key: const ValueKey('camera_ptt_mic_button'),
                                   behavior: HitTestBehavior.opaque,
@@ -766,7 +766,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
 
                         // Primary Photo Shutter Button
                         Tooltip(
-                          message: 'Ambil Foto',
+                          message: 'Take Photo',
                           child: TactilePress(
                             enabled: online && !_takingPhoto,
                             pressedScale: 0.92,
@@ -965,7 +965,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'Membuka kamera laptop...',
+                    'Opening laptop camera...',
                     style: TextStyle(
                       color: _textPrimary,
                       fontSize: 13.5,
@@ -980,7 +980,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    _errorMessage ?? 'Kamera laptop tidak tersedia.',
+                    _errorMessage ?? 'Laptop camera unavailable.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: _textPrimary,
@@ -1000,7 +1000,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                     ),
                     onPressed: _initCamera,
                     child: const Text(
-                      'Coba lagi',
+                      'Retry',
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                     ),
                   ),

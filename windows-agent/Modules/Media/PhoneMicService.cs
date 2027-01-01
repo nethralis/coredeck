@@ -291,35 +291,35 @@ public sealed class PhoneMicService : IDisposable
             var cableOutputDetected = cableOut is not null;
             var vbDetected = cableInputDetected && cableOutputDetected;
             var effectiveDeviceNumber = sel?.DeviceNumber ?? -1;
-            var effectiveName = sel?.Name ?? (cableInputDetected ? "VB-Audio CABLE Input" : "VB-Cable belum terpasang");
+            var effectiveName = sel?.Name ?? (cableInputDetected ? "VB-Audio CABLE Input" : "VB-Cable not installed");
 
             string statusMsg;
             if (!cableInputDetected && !cableOutputDetected)
             {
-                statusMsg = "VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).";
+                statusMsg = "VB-Cable not installed. Install VB-Audio Virtual Cable to use Phone Mic as a Windows microphone.";
             }
             else if (!cableInputDetected)
             {
-                statusMsg = "CABLE Input belum aktif di Sound Output Windows. Aktifkan CABLE Input di Sound Settings.";
+                statusMsg = "CABLE Input is disabled in Windows Sound Output. Enable CABLE Input in Sound Settings.";
             }
             else if (!cableOutputDetected)
             {
-                statusMsg = "CABLE Output belum aktif di Recording Devices Windows. Aktifkan CABLE Output agar auto-switch mic bekerja.";
+                statusMsg = "CABLE Output is disabled in Windows Recording Devices. Enable CABLE Output for mic auto-switch.";
             }
             else if (_streaming && _autoSwitchedDefaultMic)
             {
-                statusMsg = $"Aktif · Default mic Windows dipindah ke {cableOut!.FriendlyName}" +
+                statusMsg = $"Active · Windows default mic switched to {cableOut!.FriendlyName}" +
                             (!string.IsNullOrWhiteSpace(_previousCaptureDeviceName)
-                                ? $" (kembali ke {_previousCaptureDeviceName} saat OFF)."
+                                ? $" (restores {_previousCaptureDeviceName} when off)."
                                 : ".");
             }
             else if (_streaming)
             {
-                statusMsg = $"Aktif di {effectiveName}.";
+                statusMsg = $"Active on {effectiveName}.";
             }
             else
             {
-                statusMsg = "VB-Cable siap. Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output.";
+                statusMsg = "VB-Cable ready. Turning Phone Mic on switches Windows default mic to CABLE Output.";
             }
 
             return new PhoneMicStatus(

@@ -388,14 +388,14 @@ void main() {
     expect(find.byKey(const ValueKey('wa_swipe_mute_c2@s.whatsapp.net')), findsOneWidget);
     expect(find.byKey(const ValueKey('wa_swipe_archive_c2@s.whatsapp.net')), findsOneWidget);
 
-    // 3. Tap Archive on Citra -> removes from All filter + shows UndoToast -> tap Batal reverses archive!
+    // 3. Tap Archive on Citra -> removes from All filter + shows UndoToast -> tap Undo reverses archive!
     await tester.tap(find.byKey(const ValueKey('wa_swipe_archive_c2@s.whatsapp.net')));
     await tester.pumpAndSettle();
     expect(find.text('Citra'), findsNothing);
-    expect(find.text('Diarsipkan'), findsOneWidget);
-    expect(find.text('Batal'), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Archived')), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
 
-    await tester.tap(find.text('Batal'));
+    await tester.tap(find.text('Undo'));
     await tester.pumpAndSettle();
     expect(find.text('Citra'), findsOneWidget);
     expect(ctrl.chatByJid('c2@s.whatsapp.net')?.archived, isFalse);
@@ -406,9 +406,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('wa_swipe_pin_c1@s.whatsapp.net')));
     await tester.pumpAndSettle();
     expect(ctrl.chatByJid('c1@s.whatsapp.net')?.pinned, isTrue);
-    expect(find.text('Disematkan'), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Pinned')), findsOneWidget);
 
-    await tester.tap(find.text('Batal'));
+    await tester.tap(find.text('Undo'));
     await tester.pumpAndSettle();
     expect(ctrl.chatByJid('c1@s.whatsapp.net')?.pinned, isFalse);
 
@@ -418,9 +418,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('wa_swipe_mute_c1@s.whatsapp.net')));
     await tester.pumpAndSettle();
     expect(ctrl.chatByJid('c1@s.whatsapp.net')?.muted, isTrue);
-    expect(find.text('Dibisukan'), findsOneWidget);
+    expect(find.descendant(of: find.byType(SnackBar), matching: find.text('Muted')), findsOneWidget);
 
-    await tester.tap(find.text('Batal'));
+    await tester.tap(find.text('Undo'));
     await tester.pumpAndSettle();
     expect(ctrl.chatByJid('c1@s.whatsapp.net')?.muted, isFalse);
   });
@@ -456,7 +456,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('wa_menu_sync_metadata')));
     await tester.pumpAndSettle();
     expect(api.syncMetadataCalls, 1);
-    expect(find.textContaining('12 kontak'), findsOneWidget);
+    expect(find.textContaining('12 contacts'), findsOneWidget);
 
     // 2. Import Chat modal guide + file upload
     await tester.tap(find.byKey(const ValueKey('wa_chat_list_overflow_btn')));
@@ -465,7 +465,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('wa_import_chat_dialog')), findsOneWidget);
-    expect(find.textContaining('Ekspor chat'), findsOneWidget);
+    expect(find.textContaining('Export chat'), findsOneWidget);
     expect(find.byKey(const ValueKey('wa_import_pick_file_btn')), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('wa_import_pick_file_btn')));
@@ -473,8 +473,8 @@ void main() {
     expect(api.importCalls.length, 1);
     expect(api.importCalls.single.$1, 'WhatsApp Chat with Budi.txt');
     expect(find.byKey(const ValueKey('wa_import_result_banner')), findsOneWidget);
-    expect(find.textContaining('42 pesan'), findsOneWidget);
-    expect(find.textContaining('3 duplikat'), findsOneWidget);
+    expect(find.textContaining('42 messages'), findsOneWidget);
+    expect(find.textContaining('3 duplicates'), findsOneWidget);
   });
 
   testWidgets('Chat room: reverse ListView, shimmer skeleton, markRead error isolation, pinned banner, grouped bubbles, date pills, loadingOlder spinner', (tester) async {
@@ -542,9 +542,9 @@ void main() {
     expect(find.byKey(const ValueKey('wa_pinned_message_banner')), findsOneWidget);
     expect(find.text('Meeting rilis v0.23.1 jam 20:00 WIB'), findsOneWidget);
 
-    // Floating Date Pills ("Hari ini" & "Kemarin")
-    expect(find.text('Hari ini'), findsOneWidget);
-    expect(find.text('Kemarin'), findsOneWidget);
+    // Floating Date Pills ("Today" & "Yesterday")
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
 
     // Grouped bubbles: m2 & m3 are from same sender 1 min apart -> tight vertical margin (2.5)
     final m2Container = tester.widget<AnimatedContainer>(
@@ -564,13 +564,13 @@ void main() {
     olderCompleter.complete(const []);
     await tester.pumpAndSettle();
     expect(api.backfillCalls, 1);
-    expect(find.textContaining('Meminta riwayat pesan lama'), findsOneWidget);
+    expect(find.textContaining('Requesting older message history'), findsOneWidget);
 
-    // Second tap when still empty -> marks noMoreHistory ("Awal percakapan")
+    // Second tap when still empty -> marks noMoreHistory ("Start of conversation")
     await tester.tap(find.byKey(const ValueKey('wa_load_older_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('wa_no_more_history_label')), findsOneWidget);
-    expect(find.text('Awal percakapan'), findsOneWidget);
+    expect(find.text('Start of conversation'), findsOneWidget);
   });
 
   testWidgets('Transparent WebP stickers (no bubble frame, tap to favorite) + Sticker Picker (Recent & Favorite tabs)', (tester) async {
@@ -665,13 +665,13 @@ void main() {
     // Accept disclaimer & switch to 8-digit code mode
     await tester.tap(find.byKey(const ValueKey('wa_disclaimer_checkbox')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Kode 8 digit'));
+    await tester.tap(find.text('8-digit code'));
     await tester.pumpAndSettle();
 
     // Verify 4-step guide is visible
     expect(find.byKey(const ValueKey('wa_pair_code_guide')), findsOneWidget);
-    expect(find.textContaining('Perangkat tertaut'), findsOneWidget);
-    expect(find.textContaining('Tautkan dengan nomor telepon saja'), findsOneWidget);
+    expect(find.textContaining('Linked devices'), findsOneWidget);
+    expect(find.textContaining('Link with phone number instead'), findsOneWidget);
 
     // Request 8-digit pairing code
     await tester.enterText(find.byKey(const ValueKey('wa_phone_input')), '6281234567890');
@@ -682,12 +682,12 @@ void main() {
     expect(find.text('WXYZ-9876'), findsOneWidget);
     expect(find.byKey(const ValueKey('wa_copy_pair_code_btn')), findsOneWidget);
 
-    // Tap Salin Kode -> copies raw code without dash + switches label to Tersalin
+    // Tap Copy code -> copies raw code without dash + switches label to Copied
     await tester.ensureVisible(find.byKey(const ValueKey('wa_copy_pair_code_btn')));
     await tester.tap(find.byKey(const ValueKey('wa_copy_pair_code_btn')));
     await tester.pump();
     expect(copiedText, 'WXYZ9876');
-    expect(find.text('Tersalin'), findsOneWidget);
+    expect(find.text('Copied'), findsOneWidget);
 
     // Flush the 2s copied reset timer before test ends
     await tester.pump(const Duration(seconds: 3));

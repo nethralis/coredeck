@@ -23,7 +23,7 @@ class ShareToPcClipboardActivity : Activity() {
         }
 
         if (uri == null) {
-            Toast.makeText(this, "Tidak ada gambar yang dibagikan.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No image shared.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -33,16 +33,16 @@ class ShareToPcClipboardActivity : Activity() {
             try {
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 if (bytes == null || bytes.isEmpty()) {
-                    postToast(appCtx, "Gagal membaca gambar.")
+                    postToast(appCtx, "Failed to read image.")
                     return@Thread
                 }
                 val (ok, err) = QovePcBridgeClient.pushImageToPc(appCtx, bytes)
                 postToast(
                     appCtx,
-                    if (ok) "Gambar disalin ke Clipboard PC! (Siap Ctrl+V)" else "Gagal kirim ke PC: $err",
+                    if (ok) "Image copied to PC clipboard (ready to Ctrl+V)." else "Failed to send to PC: $err",
                 )
             } catch (_: Throwable) {
-                postToast(appCtx, "Gagal mengirim gambar ke Clipboard PC.")
+                postToast(appCtx, "Failed to send image to PC clipboard.")
             }
         }, "Qove-ShareImageToPc").start()
 

@@ -367,7 +367,7 @@ public sealed class FileBrowserService
         if (fullDir is null || rootFull is null)
         {
             return new BrowsePageResult(false, string.Empty, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
-                "Folder tidak ada dalam whitelist atau path tidak valid.");
+                "Folder is not allowlisted or path is invalid.");
         }
 
         if (!Directory.Exists(fullDir))
@@ -379,7 +379,7 @@ public sealed class FileBrowserService
             if (!Directory.Exists(fullDir))
             {
                 return new BrowsePageResult(false, string.Empty, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
-                    "Folder tidak ditemukan.");
+                    "Folder not found.");
             }
         }
 
@@ -421,7 +421,7 @@ public sealed class FileBrowserService
             catch (Exception ex)
             {
                 return new BrowsePageResult(false, currentRel, Array.Empty<BrowseEntryInfo>(), 0, safeOffset, safeLimit, false,
-                    $"Gagal membaca folder: {ex.Message}");
+                    $"Failed to read folder: {ex.Message}");
             }
         }
 

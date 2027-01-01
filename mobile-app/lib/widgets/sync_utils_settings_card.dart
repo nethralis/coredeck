@@ -49,65 +49,62 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
   }
 
   Future<void> _toggleAutoSyncScreenshot(bool enabled) async {
-    HapticFeedback.selectionClick();
     final res = await _ctrl.setAutoSyncScreenshotHp(enabled);
     if (!mounted) return;
     if (res.permissionRequired) {
-      _snack('Izinkan akses Foto/Media dulu, lalu aktifkan ulang Auto-Sync Screenshot.');
+      _snack('Allow Photos/Media access first, then re-enable Screenshot Auto-Sync.');
     } else if (enabled && res.ok) {
-      _snack('Auto-Sync Screenshot HP aktif di background.');
+      _snack('Phone screenshot auto-sync active in background.');
     } else if (!enabled) {
-      _snack('Auto-Sync Screenshot HP dimatikan.');
+      _snack('Phone screenshot auto-sync turned off.');
     }
   }
 
   Future<void> _toggleAutoCopyOtp(bool enabled) async {
-    HapticFeedback.selectionClick();
     final res = await _ctrl.setAutoCopyOtp(enabled);
     if (!mounted) return;
     if (enabled && !res.notificationListenerEnabled) {
       final open = await showGlassConfirmDialog(
         context: context,
-        title: 'Aktifkan Akses Notifikasi',
+        title: 'Enable Notification Access',
         message:
-            'Agar Qove bisa membaca kode OTP dari SMS/chat secara otomatis dan menyalinnya ke Clipboard PC, aktifkan "Qove Auto-Copy OTP" di pengaturan Akses Notifikasi Android.',
+            'To let Qove read OTP codes from SMS/chat notifications and copy them to your PC clipboard, enable "Qove Auto-Copy OTP" in Android Notification Access settings.',
         icon: Icons.notifications_active_outlined,
-        cancelLabel: 'Nanti',
-        confirmLabel: 'Buka Pengaturan',
+        cancelLabel: 'Later',
+        confirmLabel: 'Open Settings',
       );
       if (open == true) {
         await NativeMediaBridge.openNotificationListenerSettings();
       }
     } else if (enabled) {
-      _snack('Auto-Copy OTP (HP → PC) aktif.');
+      _snack('Auto-Copy OTP (Phone → PC) active.');
     }
   }
 
   Future<void> _toggleShizukuBgClip(bool enabled) async {
-    HapticFeedback.selectionClick();
     await _ctrl.refreshNativeStatus();
     if (!mounted) return;
     if (enabled && !_ctrl.shizukuInstalled) {
       await showGlassConfirmDialog(
         context: context,
-        title: 'Shizuku Tidak Terdeteksi',
+        title: 'Shizuku Not Detected',
         message:
-            'Android 10+ membatasi pembacaan clipboard di background tanpa hak akses Shizuku.\n\n'
-            'Instal & jalankan aplikasi Shizuku untuk mode ini, atau gunakan alternatif bawaan Qove tanpa root:\n'
-            '• Blok teks di app mana saja → pilih "→ Qove PC"\n'
-            '• Share gambar/teks → "Qove (Copy ke Clipboard PC)"\n'
-            '• Auto-Sync otomatis saat kembali membuka Qove.',
+            'Android 10+ restricts background clipboard reads without Shizuku.\n\n'
+            'Install and start Shizuku for this mode, or use Qove\'s built-in rootless alternatives:\n'
+            '• Select text in any app → choose "→ Qove PC"\n'
+            '• Share image/text → "Qove (Copy to PC Clipboard)"\n'
+            '• Auto-sync whenever you return to Qove.',
         icon: Icons.shield_outlined,
         showCancel: false,
-        confirmLabel: 'Mengerti',
+        confirmLabel: 'Got it',
       );
       return;
     }
     await _ctrl.setShizukuBgClipboard(enabled);
     if (mounted) {
       _snack(enabled
-          ? 'Background Clipboard Sync (Shizuku) diaktifkan.'
-          : 'Background Clipboard Sync (Shizuku) dimatikan.');
+          ? 'Background Clipboard Sync (Shizuku) enabled.'
+          : 'Background Clipboard Sync (Shizuku) disabled.');
     }
   }
 
@@ -134,7 +131,7 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      'Clipboard Sync & Utilitas',
+                      'Clipboard Sync & Utilities',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
@@ -148,24 +145,21 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
               // 1. Image Clipboard PC -> HP
               _SyncToggleRow(
                 icon: Icons.image_outlined,
-                title: 'Image Clipboard (PC → HP)',
+                title: 'Image Clipboard (PC → Phone)',
                 subtitle:
-                    'Terima gambar/screenshot dari Clipboard PC ke kartu Drop + notifikasi 1-tap Copy & Save.',
+                    'Receive PC clipboard images in the Drop card with 1-tap Copy & Save notifications.',
                 value: _ctrl.imageSyncPcToHp,
-                onChanged: (v) {
-                  HapticFeedback.selectionClick();
-                  _ctrl.setImageSyncPcToHp(v);
-                },
+                onChanged: (v) => _ctrl.setImageSyncPcToHp(v),
               ),
               Divider(height: 14, color: hairline),
 
               // 2. Auto-Sync Screenshot HP -> PC
               _SyncToggleRow(
                 icon: Icons.screenshot_rounded,
-                title: 'Auto-Sync Screenshot HP',
+                title: 'Auto-Sync Phone Screenshots',
                 subtitle: _ctrl.screenshotServiceRunning
-                    ? 'Aktif · Screenshot baru otomatis dikirim ke Clipboard PC (siap Ctrl+V).'
-                    : 'Kirim screenshot HP otomatis ke Clipboard PC via Foreground Service.',
+                    ? 'Active · New screenshots auto-send to PC clipboard (ready to Ctrl+V).'
+                    : 'Auto-send new phone screenshots to PC clipboard via Foreground Service.',
                 value: _ctrl.autoSyncScreenshotHp,
                 onChanged: _toggleAutoSyncScreenshot,
               ),
@@ -174,14 +168,11 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
               // 3. Auto-Sync Clipboard HP -> PC on Resume
               _SyncToggleRow(
                 icon: Icons.content_paste_go_rounded,
-                title: 'Auto-Sync Teks saat Buka Qove',
+                title: 'Auto-Sync Text on Open',
                 subtitle:
-                    'Otomatis kirim teks clipboard HP terbaru ke PC saat kembali membuka Qove. Juga tersedia via blok teks "→ Qove PC".',
+                    'Auto-send your latest phone clipboard text to PC when returning to Qove. Also available via text selection "→ Qove PC".',
                 value: _ctrl.autoSyncClipboardOnResume,
-                onChanged: (v) {
-                  HapticFeedback.selectionClick();
-                  _ctrl.setAutoSyncClipboardOnResume(v);
-                },
+                onChanged: (v) => _ctrl.setAutoSyncClipboardOnResume(v),
               ),
               Divider(height: 14, color: hairline),
 
@@ -190,12 +181,12 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
                 icon: Icons.terminal_rounded,
                 title: 'Background Clipboard Sync (Shizuku)',
                 subtitle: _ctrl.shizukuInstalled
-                    ? 'Shizuku terdeteksi (${_ctrl.shizukuVersion ?? "aktif"}) · Sinkronisasi clipboard latar belakang.'
-                    : 'Opsional · Shizuku belum terdeteksi di perangkat ini.',
+                    ? 'Shizuku detected (${_ctrl.shizukuVersion ?? "active"}) · Background clipboard sync.'
+                    : 'Optional · Shizuku not detected on this device.',
                 value: _ctrl.shizukuBgClipboard && _ctrl.shizukuInstalled,
                 onChanged: _toggleShizukuBgClip,
                 badge: _StatusPill(
-                  label: _ctrl.shizukuInstalled ? 'Shizuku OK' : 'Opsional',
+                  label: _ctrl.shizukuInstalled ? 'Shizuku OK' : 'Optional',
                   active: _ctrl.shizukuInstalled,
                   accent: accent,
                   muted: muted,
@@ -206,10 +197,10 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
               // 5. Auto-Copy OTP (HP -> PC)
               _SyncToggleRow(
                 icon: Icons.password_rounded,
-                title: 'Auto-Copy OTP (HP → PC)',
+                title: 'Auto-Copy OTP (Phone → PC)',
                 subtitle: _ctrl.notificationListenerEnabled
-                    ? 'Akses Notifikasi aktif · Kode OTP 4–8 digit otomatis dikirim ke Clipboard PC.'
-                    : 'Deteksi kode OTP dari notifikasi SMS/chat dan salin otomatis ke PC.',
+                    ? 'Notification Access active · 4–8 digit OTP codes auto-copy to PC clipboard.'
+                    : 'Detect OTP codes from SMS/chat notifications and auto-copy to PC.',
                 value: _ctrl.autoCopyOtp,
                 onChanged: _toggleAutoCopyOtp,
                 badge: !_ctrl.notificationListenerEnabled && _ctrl.autoCopyOtp
@@ -221,7 +212,7 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
                         ),
                         onPressed: () =>
                             NativeMediaBridge.openNotificationListenerSettings(),
-                        child: const Text('Beri Izin', style: TextStyle(fontSize: 11.5)),
+                        child: const Text('Grant', style: TextStyle(fontSize: 11.5)),
                       )
                     : null,
               ),
@@ -242,7 +233,7 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Klik kanan ikon tray Qove di PC → "Ring Phone" untuk membunyikan alarm keras (tembus mode senyap).',
+                          'Right-click the Qove tray icon on PC → "Ring Phone" to sound a loud alarm (bypasses silent mode).',
                           style: TextStyle(fontSize: 11.5, color: muted, height: 1.3),
                         ),
                       ],
@@ -256,9 +247,9 @@ class _SyncUtilsSettingsCardState extends State<SyncUtilsSettingsCard>
                     ),
                     onPressed: () {
                       HapticFeedback.mediumImpact();
-                      NativeMediaBridge.startRingPhone(fromHost: 'Tes Lokal');
+                      NativeMediaBridge.startRingPhone(fromHost: 'Local Test');
                     },
-                    child: const Text('Tes', style: TextStyle(fontSize: 12)),
+                    child: const Text('Test', style: TextStyle(fontSize: 12)),
                   ),
                 ],
               ),
@@ -337,7 +328,13 @@ class _SyncToggleRow extends StatelessWidget {
           const SizedBox(width: 6),
           Transform.scale(
             scale: 0.86,
-            child: Switch(value: value, onChanged: onChanged),
+            child: Switch(
+              value: value,
+              onChanged: (v) {
+                HapticFeedback.selectionClick();
+                onChanged(v);
+              },
+            ),
           ),
         ],
       ),

@@ -218,14 +218,14 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
       }
 
       if (type == 'watcher_finished' || type == 'watch_done' || evtName == 'watch_done') {
-        final procName = (event['processName'] ?? event['title'] ?? 'Proses PC').toString().trim();
+        final procName = (event['processName'] ?? event['title'] ?? 'PC Process').toString().trim();
         final autoSleep = event['autoSleepTriggered'] == true;
         final body = autoSleep
-            ? '$procName selesai · PC otomatis masuk mode Sleep.'
-            : '$procName udah selesai berjalan di PC.';
+            ? '$procName finished. PC entering Sleep.'
+            : '$procName finished running on PC.';
         unawaited(
           NativeMediaBridge.showLocalNotification(
-            title: 'Proses PC Selesai',
+            title: 'PC Process Finished',
             body: body,
             id: 5182,
           ),
@@ -233,8 +233,8 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
         // Proactive short whisper inside Monitor Mode when a watched build/process finishes!
         if (_jarvisController.activeVideoBounds.value != null) {
           final whisper = autoSleep
-              ? 'Eh, $procName udah kelar nih — PC lanjut masuk Sleep.'
-              : 'Eh, $procName udah kelar nih.';
+              ? '$procName finished. Putting PC to sleep.'
+              : '$procName has finished.';
           _jarvisController.announceProactiveWhisper(whisper);
         }
         return;
@@ -244,15 +244,15 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
       final ctx = _navigatorKey.currentContext;
       if (ctx == null || !ctx.mounted) return;
       final pid = event['pid'] is int ? event['pid'] as int : int.tryParse('${event['pid']}') ?? 0;
-      final title = (event['title'] ?? event['processName'] ?? 'Aplikasi').toString();
+      final title = (event['title'] ?? event['processName'] ?? 'Application').toString();
       if (pid <= 0) return;
       showGlassConfirmDialog(
         context: ctx,
-        title: 'Aplikasi Tidak Merespons',
-        message: '"$title" terdeteksi hang di PC. Tutup paksa sekarang?',
+        title: 'App Not Responding',
+        message: '"$title" is unresponsive on PC. Force close now?',
         icon: Icons.warning_amber_rounded,
-        cancelLabel: 'Abaikan',
-        confirmLabel: 'Tutup Paksa',
+        cancelLabel: 'Ignore',
+        confirmLabel: 'Force Close',
         danger: true,
       ).then((confirmed) async {
         if (confirmed == true) {
@@ -423,6 +423,8 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   int _tabIndex = 0;
   int? _programmaticTargetTab;
   bool _edgeHapticFired = false;
+  bool _filesSubfolderCanPopUp = false;
+  bool _filesSubfolderConsumedBack = false;
   late final PageController _pageController;
   DateTime _lastBackPressAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -479,15 +481,19 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     }
   }
 
-  void _handleFilesEdgeHandoff(int delta) {
-    final next = (_tabIndex + delta).clamp(0, 4);
-    if (next != _tabIndex) {
-      HapticFeedback.lightImpact();
-      _selectTab(next);
-    }
+  void _handleFilesSubfolderCanGoUpChanged(bool canGoUp) {
+    _filesSubfolderCanPopUp = canGoUp;
+  }
+
+  void _handleFilesSubfolderBackHandled() {
+    _filesSubfolderConsumedBack = true;
+    scheduleMicrotask(() => _filesSubfolderConsumedBack = false);
   }
 
   void _handleHomeBackPress() {
+    if (_filesSubfolderCanPopUp || _filesSubfolderConsumedBack) {
+      return;
+    }
     if (_jarvisController.isActive) {
       _jarvisController.cancel();
       return;
@@ -504,7 +510,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     messenger?.hideCurrentSnackBar();
     messenger?.showSnackBar(
       const SnackBar(
-        content: Text('Tekan Back sekali lagi untuk keluar'),
+        content: Text('Press Back again to exit'),
         duration: Duration(milliseconds: 1800),
       ),
     );
@@ -658,7 +664,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                       onPressed: _openQrPairing,
                     ),
                     IconButton(
-                      tooltip: 'Pengaturan',
+                      tooltip: 'Settings',
                       icon: const Icon(Icons.tune_rounded, size: 20),
                       onPressed: _openSettings,
                     ),
@@ -727,7 +733,11 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                           sharedTextNotifier: widget.sharedHandoffNotifier,
                           openDownloadsRequestNotifier:
                               widget.openDownloadsRequestNotifier,
-                          onRequestAdjacentMainTab: _handleFilesEdgeHandoff,
+                          isActive: _tabIndex == 2,
+                          onSubfolderCanGoUpChanged:
+                              _handleFilesSubfolderCanGoUpChanged,
+                          onSubfolderBackHandled:
+                              _handleFilesSubfolderBackHandled,
                         ),
                       ),
                       _KeepAliveTab(

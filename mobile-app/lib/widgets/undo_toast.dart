@@ -10,7 +10,7 @@ void showUndoBar(
   required String message,
   required VoidCallback onUndo,
   Duration duration = const Duration(seconds: 4),
-  String actionLabel = 'Urungkan',
+  String actionLabel = 'Undo',
   IconData icon = Icons.delete_outline_rounded,
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);

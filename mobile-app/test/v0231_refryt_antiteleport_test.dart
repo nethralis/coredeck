@@ -399,7 +399,7 @@ void main() {
 
         expect(fakeApps.controlActions, ['play_pause']);
         expect(fakeDeck.sentKeyCombos, isEmpty);
-        expect(find.text('Refryt Dijeda'), findsOneWidget);
+        expect(find.text('Refryt paused'), findsOneWidget);
 
         // Now Refryt is running but paused -> tapping shows 'Refryt Diputar'
         fakeApps.snapshotToReturn = _makeSnapshot(
@@ -417,7 +417,7 @@ void main() {
 
         expect(fakeApps.controlActions, ['play_pause', 'play_pause']);
         expect(fakeDeck.sentKeyCombos, isEmpty);
-        expect(find.text('Refryt Diputar'), findsOneWidget);
+        expect(find.text('Refryt playing'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
@@ -480,7 +480,7 @@ void main() {
         expect(fakeDeck.sentKeyCombos, [
           ['MEDIA_PLAY_PAUSE'],
         ]);
-        expect(find.text('Media Play/Pause dikirim'), findsOneWidget);
+        expect(find.text('Media Play/Pause sent'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

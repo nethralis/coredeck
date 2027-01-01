@@ -328,7 +328,7 @@ void main() {
 
         // 1. Running status pill & dynamic Pause icon (since isPlaying == true)
         expect(find.text('Playing'), findsOneWidget);
-        expect(find.text('Tutup Refryt'), findsOneWidget);
+        expect(find.text('Close Refryt'), findsOneWidget);
         expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
         expect(find.text('1:23'), findsOneWidget);
         expect(find.text('3:45'), findsOneWidget);
@@ -447,8 +447,8 @@ void main() {
 
         expect(find.text('Stopped'), findsOneWidget);
         expect(find.text('Playing'), findsNothing);
-        expect(find.text('Buka Refryt'), findsOneWidget);
-        expect(find.text('Refryt sedang tidak berjalan'), findsOneWidget);
+        expect(find.text('Open Refryt'), findsOneWidget);
+        expect(find.text('Refryt is not running'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('refryt_lifecycle_btn')));
         await tester.pump(const Duration(milliseconds: 450));

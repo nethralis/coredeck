@@ -243,7 +243,7 @@ public sealed class SecondScreenService
     {
         if (!TryResolveDisplayProjectionArg(mode, out var normalizedMode, out var switchArg))
         {
-            return (false, mode ?? string.Empty, "Mode projection tidak valid. Gunakan: extend, internal, clone, external.");
+            return (false, mode ?? string.Empty, "Invalid projection mode. Use: extend, internal, clone, external.");
         }
 
         if (!string.Equals(normalizedMode, "internal", StringComparison.OrdinalIgnoreCase))
@@ -270,7 +270,7 @@ public sealed class SecondScreenService
         }
         catch (Exception ex)
         {
-            return (false, normalizedMode, $"Gagal mengubah mode tampilan ({normalizedMode}): {ex.Message}");
+            return (false, normalizedMode, $"Failed to change display mode ({normalizedMode}): {ex.Message}");
         }
     }
 

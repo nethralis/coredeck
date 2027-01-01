@@ -116,12 +116,12 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
             _voiceDeafened = res.deaf;
           }
         });
-        _snack(res.ok ? (_voiceMuted ? 'Discord Mic Mute' : 'Discord Mic Aktif') : res.message);
+        _snack(res.ok ? (_voiceMuted ? 'Discord mic muted' : 'Discord mic active') : res.message);
       }
     } catch (e) {
       if (mounted) {
         setState(() => _busyAction = false);
-        _snack('Gagal ubah mute Discord: $e');
+        _snack('Failed to update Discord mute: $e');
       }
     }
   }
@@ -140,12 +140,12 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
             _voiceDeafened = res.deaf;
           }
         });
-        _snack(res.ok ? (_voiceDeafened ? 'Discord Deafen Aktif' : 'Discord Deafen Mati') : res.message);
+        _snack(res.ok ? (_voiceDeafened ? 'Discord deafen on' : 'Discord deafen off') : res.message);
       }
     } catch (e) {
       if (mounted) {
         setState(() => _busyAction = false);
-        _snack('Gagal ubah deafen Discord: $e');
+        _snack('Failed to update Discord deafen: $e');
       }
     }
   }
@@ -241,7 +241,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _loadingChannels = false);
-      _snack('Gagal memuat channel: $e');
+      _snack('Failed to load channels: $e');
     }
   }
 
@@ -262,7 +262,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busyAction = false);
-      _snack('Gagal masuk voice: $e');
+      _snack('Failed to join voice: $e');
     }
   }
 
@@ -280,14 +280,14 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busyAction = false);
-      _snack('Gagal keluar voice: $e');
+      _snack('Failed to leave voice: $e');
     }
   }
 
   Future<void> _saveAndAuthorize() async {
     final cid = _clientIdCtrl.text.trim();
     if (cid.isEmpty && _status?.configured != true) {
-      _snack('Isi Discord Client ID terlebih dahulu.');
+      _snack('Enter Discord Client ID first.');
       return;
     }
     setState(() {
@@ -310,10 +310,10 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
         if (authStatus.authenticated) _showSetup = false;
       });
       if (authStatus.authenticated) {
-        _snack('Discord IPC terhubung & terautentikasi!');
+        _snack('Discord IPC connected and authorized.');
         await _fetchGuilds(_searchCtrl.text);
       } else {
-        _snack(authStatus.lastError ?? 'Konfirmasi OAuth2 di aplikasi Discord PC.');
+        _snack(authStatus.lastError ?? 'Confirm OAuth2 in the Discord PC app.');
       }
     } catch (e) {
       if (!mounted) return;
@@ -348,7 +348,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     const SizedBox(width: 10),
                     const Expanded(
                       child: Text(
-                        'Panduan Setup Discord IPC',
+                        'Discord IPC Setup Guide',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -369,44 +369,44 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Apa itu Discord IPC?',
+                      'What is Discord IPC?',
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Discord IPC adalah koneksi lokal langsung ke aplikasi Discord desktop di PC. Kamu tidak perlu login ulang akun Discord di CoreDeck, karena semua perintah berjalan lokal di PC sendiri.',
+                      'Discord IPC connects locally to the Discord desktop app on your PC. You do not need to sign in to Discord again in Qove.',
                       style: TextStyle(fontSize: 12, color: muted, height: 1.4),
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      'Langkah Setup:',
+                      'Setup Steps:',
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 6),
                     const _GuideStepRow(
                       step: '1',
                       text:
-                          'Buka Discord Developer Portal (discord.com/developers/applications) di browser PC, lalu klik New Application dan beri nama (misalnya CoreDeck).',
+                          'Open Discord Developer Portal (discord.com/developers/applications) on your PC, click New Application, and name it (e.g. Qove).',
                     ),
                     const _GuideStepRow(
                       step: '2',
                       text:
-                          'Masuk ke menu OAuth2 di sisi kiri, lalu salin Client ID dan Client Secret (klik Reset Secret jika secret belum tampil).',
+                          'Open OAuth2 in the sidebar, then copy the Client ID and Client Secret (click Reset Secret if hidden).',
                     ),
                     const _GuideStepRow(
                       step: '3',
                       text:
-                          'Pada bagian Redirects, tambahkan URL http://127.0.0.1 lalu klik Save Changes.',
+                          'Under Redirects, add http://127.0.0.1 and click Save Changes.',
                     ),
                     const _GuideStepRow(
                       step: '4',
                       text:
-                          'Masukkan Client ID & Client Secret di form Setup CoreDeck ini, lalu tap Simpan & Authorize.',
+                          'Paste your Client ID and Client Secret in the Qove Setup form below, then tap Save & Authorize.',
                     ),
                     const _GuideStepRow(
                       step: '5',
                       text:
-                          'Pastikan aplikasi Discord Desktop sudah terbuka di PC, lalu klik Authorize pada pop-up izin yang muncul di Discord.',
+                          'Keep Discord Desktop open on your PC, then click Authorize on the permission prompt in Discord.',
                     ),
                   ],
                 ),
@@ -453,21 +453,21 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     ),
                     Text(
                       st == null
-                          ? 'Memeriksa koneksi Discord di PC...'
+                          ? 'Checking Discord connection on PC...'
                           : (st.authenticated
-                              ? 'Terhubung lokal ke Discord PC'
+                              ? 'Connected locally to Discord PC'
                               : (st.pipeAvailable
                                   ? (st.configured
-                                      ? 'Perlu konfirmasi izin di Discord PC'
-                                      : 'Setup OAuth2 dibutuhkan')
-                                  : 'Discord Desktop belum terbuka di PC')),
+                                      ? 'Authorization required in Discord PC'
+                                      : 'OAuth2 setup required')
+                                  : 'Discord Desktop is not open on PC')),
                       style: TextStyle(fontSize: 11, color: theme.colorScheme.secondary),
                     ),
                   ],
                 ),
               ),
               IconButton(
-                tooltip: 'Panduan Setup',
+                tooltip: 'Setup Guide',
                 onPressed: () => setState(() => _showGuide = !_showGuide),
                 icon: Icon(
                   Icons.help_outline_rounded,
@@ -476,7 +476,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                 ),
               ),
               IconButton(
-                tooltip: 'Setup OAuth2 IPC',
+                tooltip: 'OAuth2 IPC Setup',
                 onPressed: () => setState(() => _showSetup = !_showSetup),
                 icon: Icon(
                   Icons.tune_rounded,
@@ -490,7 +490,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                 icon: const Icon(Icons.refresh_rounded, size: 20),
               ),
               IconButton(
-                tooltip: 'Tutup',
+                tooltip: 'Close',
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded, size: 20),
               ),
@@ -515,7 +515,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Voice aktif: ${st!.currentVoiceChannelName ?? st.currentVoiceChannelId}',
+                    'Active voice: ${st!.currentVoiceChannelName ?? st.currentVoiceChannelId}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: accent),
@@ -528,7 +528,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                   ),
                   onPressed: _busyAction ? null : _leaveVoice,
                   icon: const Icon(Icons.call_end_rounded, size: 16),
-                  label: const Text('Keluar', style: TextStyle(fontSize: 12)),
+                  label: const Text('Leave', style: TextStyle(fontSize: 12)),
                 ),
               ],
             ),
@@ -551,7 +551,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Setup Discord OAuth2 (Aman di PC)',
+                            'Discord OAuth2 Setup (Stored on PC)',
                             style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                           ),
                         ),
@@ -564,7 +564,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Salin Client ID & Client Secret dari Discord Developer Portal dengan Redirect URI http://127.0.0.1. Kredensial disimpan terenkripsi di PC kamu.',
+                      'Copy Client ID and Client Secret from Discord Developer Portal with Redirect URI http://127.0.0.1. Credentials stay encrypted on your PC.',
                       style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary, height: 1.35),
                     ),
                     const SizedBox(height: 10),
@@ -608,7 +608,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                     ),
                                   )
                                 : const Icon(Icons.verified_user_outlined, size: 17),
-                            label: const Text('Simpan & Authorize'),
+                            label: const Text('Save & Authorize'),
                           ),
                         ),
                         if (st?.configured == true) ...[
@@ -693,7 +693,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                 child: TextField(
                   controller: _searchCtrl,
                   decoration: InputDecoration(
-                    hintText: 'Cari server Discord...',
+                    hintText: 'Search Discord servers...',
                     prefixIcon: const Icon(Icons.search_rounded, size: 19),
                     isDense: true,
                     suffixIcon: _searchCtrl.text.isNotEmpty
@@ -752,7 +752,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                               FilledButton.icon(
                                 onPressed: _busyAction ? null : _saveAndAuthorize,
                                 icon: const Icon(Icons.link_rounded, size: 17),
-                                label: const Text('Authorize di Discord PC'),
+                                label: const Text('Authorize in Discord PC'),
                               ),
                           ],
                         ),
@@ -779,7 +779,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                           Icon(Icons.arrow_back_rounded, size: 17, color: accent),
                                           const SizedBox(width: 4),
                                           Text(
-                                            'Server',
+                                            'Servers',
                                             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: accent),
                                           ),
                                         ],
@@ -817,7 +817,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                           Padding(
                                             padding: const EdgeInsets.symmetric(vertical: 12),
                                             child: Text(
-                                              'Tidak ada voice channel di server ini.',
+                                              'No voice channels in this server.',
                                               style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
                                             ),
                                           )
@@ -854,7 +854,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                                     border: Border.all(color: accent.withValues(alpha: 0.4)),
                                                   ),
                                                   child: Text(
-                                                    st?.currentVoiceChannelId == vc.id ? 'Aktif' : 'Join',
+                                                    st?.currentVoiceChannelId == vc.id ? 'Active' : 'Join',
                                                     style: TextStyle(
                                                       fontSize: 11,
                                                       fontWeight: FontWeight.w700,
@@ -904,8 +904,8 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
                                   st?.configured == true
-                                      ? 'Tidak ada server yang cocok. Pastikan Discord Desktop terbuka & sudah di-Authorize.'
-                                      : 'Masukkan Discord Client ID & Secret di atas lalu tap Simpan & Authorize.',
+                                      ? 'No matching servers. Ensure Discord Desktop is open and authorized.'
+                                      : 'Enter your Discord Client ID & Secret above, then tap Save & Authorize.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
                                 ),
@@ -963,7 +963,7 @@ class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             IconButton(
-                                              tooltip: pinned ? 'Lepas Pin' : 'Pin Favorit',
+                                              tooltip: pinned ? 'Unpin' : 'Pin Favorite',
                                               visualDensity: VisualDensity.compact,
                                               onPressed: () => _togglePinGuild(g.id),
                                               icon: Icon(

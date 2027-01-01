@@ -66,7 +66,7 @@ public sealed class SunshineService
                 Installed: true,
                 Running: true,
                 ActionTaken: "already_running",
-                Message: "Sunshine sudah aktif di PC.");
+                Message: "Sunshine is already active on this PC.");
         }
 
         // 1. Check Windows Service (SunshineService / ApolloService)
@@ -82,7 +82,7 @@ public sealed class SunshineService
                     Installed: true,
                     Running: true,
                     ActionTaken: "service_already_running",
-                    Message: $"Service {svcName} sudah berjalan di PC.");
+                    Message: $"Service {svcName} is already running on this PC.");
             }
 
             var started = await TryStartWindowsServiceAsync(svcName, ct);
@@ -93,7 +93,7 @@ public sealed class SunshineService
                     Installed: true,
                     Running: true,
                     ActionTaken: "service_started",
-                    Message: $"Service {svcName} berhasil dijalankan di PC.");
+                    Message: $"Service {svcName} started on this PC.");
             }
 
             // Fallback to launching executable directly if sc.exe start required elevation
@@ -105,7 +105,7 @@ public sealed class SunshineService
                     Installed: true,
                     Running: true,
                     ActionTaken: "exe_launched",
-                    Message: "Sunshine dijalankan di PC.");
+                    Message: "Sunshine started on this PC.");
             }
 
             return new SunshineStatusResult(
@@ -113,7 +113,7 @@ public sealed class SunshineService
                 Installed: true,
                 Running: false,
                 ActionTaken: "service_start_failed",
-                Message: $"Service {svcName} terpasang tapi butuh izin Admin untuk dinyalakan.");
+                Message: $"Service {svcName} is installed but requires Administrator permission to start.");
         }
 
         // 2. Non-service portable/user install
@@ -126,7 +126,7 @@ public sealed class SunshineService
                 Installed: true,
                 Running: launched,
                 ActionTaken: launched ? "exe_launched" : "exe_launch_failed",
-                Message: launched ? "Sunshine dijalankan di PC." : "Gagal menjalankan sunshine.exe di PC.");
+                Message: launched ? "Sunshine started on this PC." : "Failed to start sunshine.exe on this PC.");
         }
 
         return new SunshineStatusResult(
@@ -134,7 +134,7 @@ public sealed class SunshineService
             Installed: false,
             Running: false,
             ActionTaken: "not_installed",
-            Message: "Sunshine belum terpasang di PC. Membuka Moonlight di HP...");
+            Message: "Sunshine is not installed on this PC. Opening Moonlight on phone...");
     }
 
     public static async Task<SunshineStatusResult> StopAsync(CancellationToken ct = default)
@@ -184,7 +184,7 @@ public sealed class SunshineService
                 Installed: false,
                 Running: false,
                 ActionTaken: "not_installed",
-                Message: "Sunshine tidak terpasang di PC.");
+                Message: "Sunshine is not installed on this PC.");
         }
 
         if (!stillRunning && (stoppedService || killedProcess))
@@ -194,7 +194,7 @@ public sealed class SunshineService
                 Installed: true,
                 Running: false,
                 ActionTaken: stoppedService ? "service_stopped" : "process_stopped",
-                Message: "Sunshine berhasil dimatikan di PC.");
+                Message: "Sunshine stopped on this PC.");
         }
 
         if (!stillRunning)
@@ -204,7 +204,7 @@ public sealed class SunshineService
                 Installed: true,
                 Running: false,
                 ActionTaken: "already_stopped",
-                Message: "Sunshine sudah dalam keadaan mati di PC.");
+                Message: "Sunshine is already stopped on this PC.");
         }
 
         return new SunshineStatusResult(
@@ -212,7 +212,7 @@ public sealed class SunshineService
             Installed: true,
             Running: true,
             ActionTaken: serviceStopFailed ? "service_stop_failed" : "stop_failed",
-            Message: $"Gagal mematikan {matchedServiceName ?? "Sunshine"} (pastikan CoreDeck Agent berjalan sebagai Administrator).");
+            Message: $"Failed to stop {matchedServiceName ?? "Sunshine"} (ensure Qove Agent is running as Administrator).");
     }
 
     private static bool TryKillRunningProcesses(IEnumerable<string>? processNames = null)

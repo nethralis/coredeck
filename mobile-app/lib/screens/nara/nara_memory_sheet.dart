@@ -76,7 +76,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
         setState(() {
           _initialLoaded = true;
           _refreshing = false;
-          _error = 'PC sedang offline. Hubungkan via USB atau LAN dulu.';
+          _error = 'PC is offline. Connect via USB or LAN first.';
         });
       }
       return;
@@ -117,7 +117,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menjalankan: $e')),
+        SnackBar(content: Text('Failed to run: $e')),
       );
     }
   }
@@ -135,7 +135,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     if (!mounted) return;
     showUndoBar(
       context,
-      message: 'Memory "${backup.triggerPhrase}" dihapus',
+      message: 'Deleted memory "${backup.triggerPhrase}"',
       onUndo: () async {
         try {
           await _deck.saveNaraMemory(
@@ -160,7 +160,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('${_items.length} Nara Memory disalin ke clipboard (JSON).'),
+        content: Text('Copied ${_items.length} Nara memories to clipboard (JSON).'),
         duration: const Duration(milliseconds: 1800),
       ),
     );
@@ -192,7 +192,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
               style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
               decoration: const InputDecoration(
                 hintText:
-                    '[{"triggerPhrase":"mode fokus","actionType":"hotkey","actionPayload":"F11"}]',
+                    '[{"triggerPhrase":"focus mode","actionType":"hotkey","actionPayload":"F11"}]',
               ),
             ),
             const SizedBox(height: 16),
@@ -201,7 +201,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
               children: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Batal'),
+                  child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
@@ -219,18 +219,18 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
 
     try {
       final decoded = jsonDecode(raw.trim());
-      if (decoded is! List) throw const FormatException('Format harus JSON Array [...]');
+      if (decoded is! List) throw const FormatException('Format must be a JSON array [...]');
       final list = decoded.whereType<Map<String, dynamic>>().toList();
       final res = await _deck.importNaraMemories(list);
       if (!mounted) return;
       setState(() => _items = res.items);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${res.imported} memory berhasil di-import.')),
+        SnackBar(content: Text('Imported ${res.imported} memories.')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('JSON tidak valid: $e')),
+        SnackBar(content: Text('Invalid JSON: $e')),
       );
     }
   }
@@ -252,12 +252,12 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
     final jarvis = widget.jarvisController;
 
     const actionLabels = <String, String>{
-      'hotkey': 'Hotkey Keyboard (mis. F11 / CTRL+SHIFT+T)',
-      'open_app': 'Buka Aplikasi (mis. helium / discord)',
-      'open_url': 'Buka URL (https://...)',
-      'window_action': 'Aksi Window (minimize / maximize)',
-      'macro': 'Macro Multi-Step (dipisah ;)',
-      'instruction': 'Instruksi Custom untuk Nara',
+      'hotkey': 'Keyboard Hotkey (e.g. F11 / CTRL+SHIFT+T)',
+      'open_app': 'Open App (e.g. helium / discord)',
+      'open_url': 'Open URL (https://...)',
+      'window_action': 'Window Action (minimize / maximize)',
+      'macro': 'Multi-Step Macro (separated by ;)',
+      'instruction': 'Custom Instruction for Nara',
     };
 
     final saved = await showGlassDialog<bool>(
@@ -270,7 +270,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  existing == null ? 'Tambah Nara Memory' : 'Edit Nara Memory',
+                  existing == null ? 'Add Nara Memory' : 'Edit Nara Memory',
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 14),
@@ -280,8 +280,8 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                       child: TextField(
                         controller: triggerCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Nama Trigger',
-                          hintText: 'contoh: mode fokus / buka kerjaan',
+                          labelText: 'Trigger Phrase',
+                          hintText: 'e.g. focus mode / open workspace',
                         ),
                       ),
                     ),
@@ -318,7 +318,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Jenis Aksi',
+                  'Action Type',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -330,7 +330,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                   onTap: () async {
                     final picked = await showGlassOptionsSheet<String>(
                       context: ctx,
-                      title: 'Pilih Jenis Aksi',
+                      title: 'Select Action Type',
                       options: [
                         for (final entry in actionLabels.entries)
                           GlassOptionItem<String>(
@@ -376,14 +376,14 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                 TextField(
                   controller: payloadCtrl,
                   decoration: InputDecoration(
-                    labelText: 'Aksi / Payload',
+                    labelText: 'Action / Payload',
                     hintText: switch (actionType) {
-                      'hotkey' => 'F11 atau CTRL+SHIFT+T',
+                      'hotkey' => 'F11 or CTRL+SHIFT+T',
                       'open_app' => 'helium',
                       'open_url' => 'https://youtube.com',
-                      'window_action' => 'minimize atau maximize:helium',
+                      'window_action' => 'minimize or maximize:helium',
                       'macro' => 'open_app:helium; open_url:https://youtube.com; hotkey:F11',
-                      _ => 'Contoh: selalu buka YouTube di Monitor 2',
+                      _ => 'e.g. always open YouTube on Monitor 2',
                     },
                   ),
                 ),
@@ -391,8 +391,8 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                 TextField(
                   controller: descCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Catatan (opsional)',
-                    hintText: 'Penjelasan singkat untuk Nara',
+                    labelText: 'Notes (optional)',
+                    hintText: 'Brief note for Nara',
                   ),
                 ),
                 const SizedBox(height: 18),
@@ -401,7 +401,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                   children: [
                     TextButton(
                       onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Batal'),
+                      child: const Text('Cancel'),
                     ),
                     const SizedBox(width: 8),
                     FilledButton(
@@ -418,7 +418,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                         );
                         if (ctx.mounted) Navigator.pop(ctx, true);
                       },
-                      child: const Text('Simpan'),
+                      child: const Text('Save'),
                     ),
                   ],
                 ),
@@ -457,7 +457,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                     children: [
                       Text('Nara Memory', style: theme.textTheme.titleMedium),
                       Text(
-                        'Skill & trigger permanen di SQLite PC',
+                        'Permanent skills and triggers in PC SQLite',
                         style: theme.textTheme.bodySmall,
                       ),
                     ],
@@ -483,7 +483,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                   icon: const Icon(Icons.download_rounded, size: 19),
                 ),
                 IconButton(
-                  tooltip: 'Tutup',
+                  tooltip: 'Close',
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.close_rounded, size: 20),
                 ),
@@ -506,7 +506,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                       ],
                       if (_suggestions.isNotEmpty) ...[
                         Text(
-                          'Saran Otomatis (Sering Dipakai)',
+                          'Auto Suggestions (Frequently Used)',
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: cs.secondary),
                         ),
                         const SizedBox(height: 8),
@@ -545,7 +545,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                                       initialType: sug.actionType,
                                       initialPayload: sug.actionPayload,
                                     ),
-                                    child: const Text('Simpan'),
+                                    child: const Text('Save'),
                                   ),
                                 ],
                               ),
@@ -561,12 +561,12 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                               Icon(Icons.psychology_alt_outlined, size: 34, color: cs.secondary),
                               const SizedBox(height: 10),
                               const Text(
-                                'Belum ada memory tersimpan',
+                                'No saved memories yet',
                                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Tambahkan skill kustom di bawah atau bilang "save memory" ke Nara.',
+                                'Add a custom skill below or tell Nara to save a memory.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(fontSize: 12, color: cs.secondary),
                               ),
@@ -627,7 +627,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
                                     ),
                                   ),
                                   IconButton(
-                                    tooltip: 'Hapus',
+                                    tooltip: 'Delete',
                                     icon: Icon(Icons.delete_outline_rounded, size: 18, color: cs.error),
                                     onPressed: () => _deleteWithUndo(item),
                                   ),
@@ -645,7 +645,7 @@ class _NaraMemorySheetState extends State<NaraMemorySheet> {
               child: FilledButton.icon(
                 onPressed: () => _openEditor(),
                 icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('Tambah Memory Baru'),
+                label: const Text('Add New Memory'),
               ),
             ),
           ),

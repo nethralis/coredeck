@@ -131,14 +131,14 @@ object QovePcBridgeClient {
 
     fun pushTextToPc(context: Context, text: String): Pair<Boolean, String> {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return Pair(false, "Teks kosong.")
+        if (trimmed.isEmpty()) return Pair(false, "Text is empty.")
 
         val p = prefs(context)
         val baseUrl = p.getString(KEY_BASE_URL, null)
         val clientId = p.getString(KEY_CLIENT_ID, null)
         val clientSecret = p.getString(KEY_CLIENT_SECRET, null)
         if (baseUrl.isNullOrBlank() || clientId.isNullOrBlank() || clientSecret.isNullOrBlank()) {
-            return Pair(false, "PC belum terhubung. Buka Qove dulu.")
+            return Pair(false, "PC not connected. Open Qove first.")
         }
 
         val payload = JSONObject().put("text", trimmed).toString().toByteArray(Charsets.UTF_8)
@@ -159,14 +159,14 @@ object QovePcBridgeClient {
         fileName: String? = null,
         saveToDrop: Boolean = false,
     ): Pair<Boolean, String> {
-        if (rawBytes.isEmpty()) return Pair(false, "Gambar kosong.")
+        if (rawBytes.isEmpty()) return Pair(false, "Image is empty.")
 
         val p = prefs(context)
         val baseUrl = p.getString(KEY_BASE_URL, null)
         val clientId = p.getString(KEY_CLIENT_ID, null)
         val clientSecret = p.getString(KEY_CLIENT_SECRET, null)
         if (baseUrl.isNullOrBlank() || clientId.isNullOrBlank() || clientSecret.isNullOrBlank()) {
-            return Pair(false, "PC belum terhubung. Buka Qove dulu.")
+            return Pair(false, "PC not connected. Open Qove first.")
         }
 
         // Keep payload snappy & safely under 20MB limit
@@ -257,10 +257,10 @@ object QovePcBridgeClient {
             if (code in 200..299) {
                 Pair(true, "OK")
             } else {
-                Pair(false, "PC menolak request (HTTP $code)")
+                Pair(false, "PC rejected request (HTTP $code).")
             }
         } catch (t: Throwable) {
-            Pair(false, "PC offline atau tidak terjangkau.")
+            Pair(false, "PC is offline or unreachable.")
         } finally {
             try { conn?.disconnect() } catch (_: Throwable) {}
         }
@@ -368,10 +368,10 @@ object QovePcBridgeClient {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
                     CLIP_IMAGE_CHANNEL_ID,
-                    "Qove Clipboard Gambar",
+                    "Qove Clipboard Images",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Notifikasi saat gambar/screenshot disalin dari PC."
+                    description = "Notifications when images or screenshots are copied from PC."
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -414,14 +414,14 @@ object QovePcBridgeClient {
 
             builder
                 .setSmallIcon(context.applicationInfo.icon)
-                .setContentTitle("Gambar dari PC Siap")
+                .setContentTitle("Image from PC Ready")
                 .setContentText(fileName)
                 .setAutoCancel(true)
                 .setContentIntent(openPi)
                 .addAction(
                     Notification.Action.Builder(
                         android.R.drawable.ic_menu_set_as,
-                        "Copy ke Clipboard HP",
+                        "Copy to Phone Clipboard",
                         copyPi,
                     ).build(),
                 )
@@ -438,7 +438,7 @@ object QovePcBridgeClient {
                 builder.setStyle(
                     Notification.BigPictureStyle()
                         .bigPicture(previewBmp)
-                        .setSummaryText("Tap Copy ke Clipboard HP untuk langsung paste"),
+                        .setSummaryText("Tap Copy to Phone Clipboard to paste immediately"),
                 )
             }
 
@@ -459,7 +459,7 @@ object QovePcBridgeClient {
                     "Qove Auto-Copy OTP",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "Konfirmasi saat kode OTP otomatis disalin ke PC."
+                    description = "Confirmation when an OTP code is automatically copied to PC."
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -473,8 +473,8 @@ object QovePcBridgeClient {
                 OTP_NOTIF_ID,
                 builder
                     .setSmallIcon(context.applicationInfo.icon)
-                    .setContentTitle("OTP Disalin ke PC")
-                    .setContentText("Kode $otp siap di-Ctrl+V di laptop.")
+                    .setContentTitle("OTP Copied to PC")
+                    .setContentText("Code $otp is ready to paste (Ctrl+V) on your PC.")
                     .setAutoCancel(true)
                     .build(),
             )

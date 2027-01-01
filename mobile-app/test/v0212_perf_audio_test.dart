@@ -333,8 +333,8 @@ void main() {
       expect(find.text('Always-On'), findsOneWidget);
       expect(find.byKey(const Key('gyro_invert_x_switch')), findsOneWidget);
       expect(find.byKey(const Key('gyro_invert_y_switch')), findsOneWidget);
-      expect(find.text('Deadzone Gyro'), findsOneWidget);
-      expect(find.text('Atur Layout & Remap Virtual Pad'), findsOneWidget);
+      expect(find.text('Gyro deadzone'), findsOneWidget);
+      expect(find.text('Edit Virtual Pad layout & remap'), findsOneWidget);
 
       await tester.tap(editorBtn);
       await tester.pump();

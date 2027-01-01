@@ -62,7 +62,7 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'Gagal memuat Automations dari PC.';
+        _error = 'Failed to load PC automations.';
         _loading = false;
       });
     }
@@ -70,7 +70,6 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
 
   Future<void> _toggle(String key, bool value) async {
     if (!widget.connectionManager.status.isOnline || _saving) return;
-    HapticFeedback.selectionClick();
     setState(() => _saving = true);
     try {
       final updated = await DeckService(widget.connectionManager).updateAutomationsConfig({key: value});
@@ -83,7 +82,7 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
       if (!mounted) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menyimpan automation: $e')),
+        SnackBar(content: Text('Failed to save automation: $e')),
       );
     }
   }
@@ -95,7 +94,7 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.message)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
     }
   }
 
@@ -131,13 +130,13 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Automations PC',
+                  'PC Automations',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                 ),
               ),
               if (online)
                 IconButton(
-                  tooltip: 'Muat ulang',
+                  tooltip: 'Refresh',
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   onPressed: _loading ? null : _load,
@@ -148,7 +147,7 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                'Hubungkan HP ke laptop (USB atau LAN) untuk mengatur Automations.',
+                'Connect phone to PC (USB or LAN) to configure automations.',
                 style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
               ),
             )
@@ -166,29 +165,29 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
             const SizedBox(height: 6),
             _AutoTile(
               icon: Icons.graphic_eq_rounded,
-              title: 'Auto-Ducking Musik',
-              subtitle: 'Turunkan volume musik ke ~18% (tidak mute) saat Discord, Zoom, atau Meet aktif.',
+              title: 'Music Auto-Ducking',
+              subtitle: 'Lower music volume to ~18% (without muting) when Discord, Zoom, or Meet is active.',
               value: _config!.autoDucking,
               onChanged: (v) => _toggle('autoDucking', v),
             ),
             _AutoTile(
               icon: Icons.sync_alt_rounded,
-              title: 'Handoff PC & HP',
-              subtitle: 'Kirim dan buka link atau teks cepat dua arah antara HP dan Helium PC.',
+              title: 'PC & Phone Handoff',
+              subtitle: 'Send and open links or quick text both ways between phone and Helium PC.',
               value: _config!.handoffEnabled,
               onChanged: (v) => _toggle('handoffEnabled', v),
             ),
             _AutoTile(
               icon: Icons.report_problem_outlined,
-              title: 'Deteksi App Hang',
-              subtitle: 'Munculkan konfirmasi di HP saat ada aplikasi PC macet sebelum ditutup paksa.',
+              title: 'App Hang Detection',
+              subtitle: 'Prompt on phone before force-closing an unresponsive PC app.',
               value: _config!.autoKillHang,
               onChanged: (v) => _toggle('autoKillHang', v),
             ),
             _AutoTile(
               icon: Icons.tab_unselected_rounded,
-              title: 'Auto-Close Tab Duplikat',
-              subtitle: 'Deteksi dan tutup jendela/tab browser yang judulnya kembar dengan aman.',
+              title: 'Auto-Close Duplicate Tabs',
+              subtitle: 'Safely detect and close browser tabs with duplicate titles.',
               value: _config!.autoCloseDuplicateTabs,
               onChanged: (v) => _toggle('autoCloseDuplicateTabs', v),
               trailingAction: TextButton(
@@ -198,20 +197,20 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: _runCloseDuplicateTabs,
-                child: const Text('Cek', style: TextStyle(fontSize: 11.5)),
+                child: const Text('Check', style: TextStyle(fontSize: 11.5)),
               ),
             ),
             _AutoTile(
               icon: Icons.monitor_rounded,
               title: 'Auto-Focus Monitor 2',
-              subtitle: 'Otomatis fokuskan jendela di Monitor 2 saat berpindah ke layar kedua.',
+              subtitle: 'Automatically focus windows on Monitor 2 when switching to the second screen.',
               value: _config!.autoFocusMonitor2,
               onChanged: (v) => _toggle('autoFocusMonitor2', v),
             ),
             _AutoTile(
               icon: Icons.bookmark_border_rounded,
               title: 'Smart Tab Read Later',
-              subtitle: 'Simpan link penting ke daftar baca nanti yang tersinkron di PC.',
+              subtitle: 'Save links to a reading list synced on your PC.',
               value: _config!.smartReadLater,
               onChanged: (v) => _toggle('smartReadLater', v),
               trailingAction: TextButton(
@@ -221,42 +220,42 @@ class _AutomationsSettingsCardState extends State<AutomationsSettingsCard> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: _openReadLaterSheet,
-                child: const Text('Daftar', style: TextStyle(fontSize: 11.5)),
+                child: const Text('List', style: TextStyle(fontSize: 11.5)),
               ),
             ),
             _AutoTile(
               icon: Icons.restore_rounded,
               title: 'Close All Undo (Restore All)',
-              subtitle: 'Simpan daftar aplikasi terakhir saat Close All agar bisa dibuka ulang 1-tap.',
+              subtitle: 'Save closed apps after Close All so you can restore them in 1 tap.',
               value: _config!.closeAllUndo,
               onChanged: (v) => _toggle('closeAllUndo', v),
             ),
             Divider(height: 18, color: theme.dividerColor),
             _AutoTile(
               icon: Icons.folder_special_outlined,
-              title: 'Auto-Sort Subfolder Files',
-              subtitle: 'Kelompokkan otomatis kiriman ke Screenshots/YYYY-MM, Images, Documents, dan Archives.',
+              title: 'Auto-Sort Files Subfolders',
+              subtitle: 'Automatically sort drops into Screenshots/YYYY-MM, Images, Documents, and Archives.',
               value: _config!.autoSortFiles,
               onChanged: (v) => _toggle('autoSortFiles', v),
             ),
             _AutoTile(
               icon: Icons.cleaning_services_outlined,
-              title: 'Auto-Clean Temp > 7 Hari',
-              subtitle: 'Bersihkan otomatis file temp & tangkapan layar sementara yang lewat 7 hari.',
+              title: 'Auto-Clean Temp > 7 Days',
+              subtitle: 'Automatically clear temp files and screenshots older than 7 days.',
               value: _config!.autoCleanTemp,
               onChanged: (v) => _toggle('autoCleanTemp', v),
             ),
             _AutoTile(
               icon: Icons.content_cut_rounded,
-              title: 'Auto-Clip Win+Shift+S ke Drop',
-              subtitle: 'Simpan otomatis hasil screenshot Snipping Tool ke folder Files/Drop.',
+              title: 'Auto-Clip Win+Shift+S to Drop',
+              subtitle: 'Automatically save Snipping Tool screenshots to Files/Drop.',
               value: _config!.autoClipScreenshots,
               onChanged: (v) => _toggle('autoClipScreenshots', v),
             ),
             _AutoTile(
               icon: Icons.mouse_outlined,
-              title: 'Menu Klik Kanan Send to Qove',
-              subtitle: 'Tambahkan pintasan Send to Qove di menu klik kanan Windows Explorer.',
+              title: 'Right-Click Send to Qove',
+              subtitle: 'Add a Send to Qove shortcut in the Windows Explorer context menu.',
               value: _config!.contextMenuSendTo,
               onChanged: (v) => _toggle('contextMenuSendTo', v),
             ),
@@ -323,7 +322,13 @@ class _AutoTile extends StatelessWidget {
           const SizedBox(width: 6),
           Transform.scale(
             scale: 0.84,
-            child: Switch(value: value, onChanged: onChanged),
+            child: Switch(
+              value: value,
+              onChanged: (v) {
+                HapticFeedback.selectionClick();
+                onChanged(v);
+              },
+            ),
           ),
         ],
       ),
@@ -398,7 +403,7 @@ class _ReadLaterSheetState extends State<_ReadLaterSheet> {
                 : _items.isEmpty
                     ? Center(
                         child: Text(
-                          'Belum ada link tersimpan di Read Later.',
+                          'No links saved in Read Later yet.',
                           style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
                         ),
                       )
@@ -438,23 +443,23 @@ class _ReadLaterSheetState extends State<_ReadLaterSheet> {
                                   ),
                                 ),
                                 IconButton(
-                                  tooltip: 'Buka di Helium PC',
+                                  tooltip: 'Open in Helium PC',
                                   icon: Icon(Icons.laptop_windows_rounded, size: 18, color: theme.colorScheme.primary),
                                   onPressed: () async {
                                     await deck.openUrlOnPc(item.url);
                                     if (!context.mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(content: Text('Link dibuka di Helium PC.')),
+                                      const SnackBar(content: Text('Link opened in Helium PC.')),
                                     );
                                   },
                                 ),
                                 IconButton(
-                                  tooltip: 'Buka di HP',
+                                  tooltip: 'Open on phone',
                                   icon: const Icon(Icons.open_in_browser_rounded, size: 18),
                                   onPressed: () => NativeMediaBridge.openExternalUrl(item.url),
                                 ),
                                 IconButton(
-                                  tooltip: 'Hapus',
+                                  tooltip: 'Delete',
                                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
                                   onPressed: () async {
                                     await deck.removeReadLater(item.id);

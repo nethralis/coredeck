@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <title>Qove Browser Bridge</title>
@@ -319,13 +319,13 @@
       <div class="field">
         <label for="token">Auth Token</label>
         <div class="input-wrap">
-          <input id="token" class="has-toggle" type="password" placeholder="Paste token dari System Tray PC" autocomplete="off" />
+          <input id="token" class="has-toggle" type="password" placeholder="Paste token from PC System Tray" autocomplete="off" />
           <button id="toggleTokenBtn" type="button" class="toggle-btn">Show</button>
         </div>
       </div>
 
       <div class="field">
-        <label for="browserName">Nama Browser</label>
+        <label for="browserName">Browser Name</label>
         <div class="input-wrap">
           <input id="browserName" type="text" placeholder="Helium" />
         </div>
@@ -334,20 +334,20 @@
       <div class="field" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border-radius:11px;border:1px solid var(--border);background:var(--field);">
         <div>
           <div style="font-size:11.5px;font-weight:600;color:var(--text);">Auto-Pilot Media Guardian</div>
-          <div style="font-size:10px;color:var(--muted);">0-token auto skip iklan/intro &amp; tutup overlay</div>
+          <div style="font-size:10px;color:var(--muted);">0-token auto-skip ads/intros &amp; close overlays</div>
         </div>
         <input id="mediaGuardianToggle" type="checkbox" class="qove-switch" />
       </div>
 
       <div class="actions">
-        <button id="saveBtn" type="button" class="btn-primary">Simpan &amp; Hubungkan</button>
-        <button id="reconnectBtn" type="button" class="btn-ghost" title="Hubungkan ulang">Sync</button>
+        <button id="saveBtn" type="button" class="btn-primary">Save &amp; Connect</button>
+        <button id="reconnectBtn" type="button" class="btn-ghost" title="Reconnect">Sync</button>
       </div>
 
-      <div id="status" class="status-bar">Memeriksa status koneksi...</div>
+      <div id="status" class="status-bar">Checking connection status...</div>
 
       <div class="footer">
-        Klik kanan ikon Qove di System Tray PC &rarr; <code>Copy Browser Extension Token</code>.
+        Right-click the Qove icon in the PC System Tray &rarr; <code>Copy Browser Extension Token</code>.
       </div>
     </div>
   </div>

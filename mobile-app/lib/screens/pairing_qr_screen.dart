@@ -45,12 +45,12 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
     }
 
     if (qr == null) {
-      setState(() => _errorText = 'QR bukan format CoreDeck yang valid.');
+      setState(() => _errorText = 'Invalid CoreDeck QR code.');
       return;
     }
 
     if (qr.isExpired) {
-      setState(() => _errorText = 'QR sudah expired. Klik Generate QR Baru di PC.');
+      setState(() => _errorText = 'QR code expired. Click Generate New QR on your PC.');
       return;
     }
 
@@ -114,7 +114,7 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
                           CircularProgressIndicator(),
                           SizedBox(height: 14),
                           Text(
-                            'Memverifikasi & menyimpan ke Keystore...',
+                            'Verifying & saving to Keystore...',
                             style: TextStyle(color: Colors.white),
                           ),
                         ],
@@ -138,12 +138,12 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Buka CoreDeck di System Tray PC > Pair New Device (QR)',
+                    'Open CoreDeck in the PC system tray > Pair New Device (QR)',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Token pairing berlaku sekali pakai (120 detik) dan secret tersimpan terenkripsi di Android Keystore.',
+                    'Pairing tokens are single-use (120s) and secrets are stored encrypted in Android Keystore.',
                     style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
                   ),
                   if (_errorText != null) ...[

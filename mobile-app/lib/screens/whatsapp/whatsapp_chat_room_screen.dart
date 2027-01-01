@@ -67,19 +67,19 @@ class WhatsAppChatRoomScreen extends StatefulWidget {
 }
 
 class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
-  static const _indonesianMonths = [
+  static const _months = [
     'Jan',
     'Feb',
     'Mar',
     'Apr',
-    'Mei',
+    'May',
     'Jun',
     'Jul',
-    'Agu',
+    'Aug',
     'Sep',
-    'Okt',
+    'Oct',
     'Nov',
-    'Des',
+    'Dec',
   ];
 
   final TextEditingController _composerCtrl = TextEditingController();
@@ -237,7 +237,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 Icon(Icons.push_pin_rounded, size: 17, color: GlassDialogTokens.textPrimary),
                 SizedBox(width: 8),
                 Text(
-                  'Pesan disematkan',
+                  'Pinned message',
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -260,7 +260,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
               alignment: Alignment.centerRight,
               child: TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Tutup'),
+                child: const Text('Close'),
               ),
             ),
           ],
@@ -274,11 +274,11 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     if (!mounted) return;
     if (outcome.backfillSent) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Meminta riwayat pesan lama dari WhatsApp...')),
+        const SnackBar(content: Text('Requesting older message history from WhatsApp...')),
       );
     } else if (outcome.noMoreHistory) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Semua riwayat pesan sudah dimuat.')),
+        const SnackBar(content: Text('All message history loaded.')),
       );
     }
   }
@@ -331,8 +331,8 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         duration: const Duration(seconds: 2),
         content: Text(
           ok
-              ? (!wasFav ? 'Stiker ditambahkan ke Favorit.' : 'Stiker dihapus dari Favorit.')
-              : 'Gagal memperbarui favorit stiker.',
+              ? (!wasFav ? 'Sticker added to favorites.' : 'Sticker removed from favorites.')
+              : 'Failed to update sticker favorite.',
         ),
       ),
     );
@@ -350,8 +350,8 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(started.error == 'mic_permission_required'
-              ? 'Izinkan akses mikrofon terlebih dahulu lalu tekan tahan lagi.'
-              : 'Gagal mulai merekam voice note (${started.error ?? "unknown"}).'),
+              ? 'Allow microphone access first, then press and hold again.'
+              : 'Failed to start recording voice note (${started.error ?? "unknown"}).'),
         ),
       );
       return;
@@ -382,7 +382,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       if (!stopped.ok || stopped.bytes.isEmpty) {
         if (mounted && !stopped.missingPlugin) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Rekaman terlalu singkat atau gagal (${stopped.error ?? "empty"}).')),
+            SnackBar(content: Text('Recording too short or failed (${stopped.error ?? "empty"}).')),
           );
         }
         return;
@@ -417,7 +417,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     if (!mounted) return;
     if (bytes == null || bytes.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Audio voice note tidak tersedia.')),
+        const SnackBar(content: Text('Voice note audio unavailable.')),
       );
       return;
     }
@@ -431,7 +431,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
       setState(() => _playingVnMessageId = msg.id);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Gagal memutar voice note.')),
+        const SnackBar(content: Text('Failed to play voice note.')),
       );
     }
   }
@@ -467,7 +467,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     final cm = widget.connectionManager ?? widget.controller.connectionManager;
     if (cm == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('PC sedang offline.')),
+        const SnackBar(content: Text('PC is offline.')),
       );
       return;
     }
@@ -483,7 +483,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
           );
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(res.ok ? 'Mengirim $fileName...' : (res.error ?? 'Gagal melampirkan file.'))),
+            SnackBar(content: Text(res.ok ? 'Sending $fileName...' : (res.error ?? 'Failed to attach file.'))),
           );
         },
       ),
@@ -517,8 +517,8 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text(res.ok
-                        ? 'Diteruskan ke ${res.forwardedCount} chat.'
-                        : (res.error ?? 'Gagal meneruskan pesan.')),
+                        ? 'Forwarded to ${res.forwardedCount} chats.'
+                        : (res.error ?? 'Failed to forward message.')),
                   ),
                 );
               },
@@ -527,7 +527,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         },
         onCopy: () {
           Clipboard.setData(ClipboardData(text: msg.body));
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Teks disalin.')));
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Text copied.')));
         },
         onToggleStar: () => widget.controller.toggleStar(msg),
       ),
@@ -538,7 +538,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     final bytes = await widget.controller.downloadMediaLazy(msg);
     if (!mounted) return;
     if (bytes == null || bytes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Media tidak tersedia.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Media unavailable.')));
       return;
     }
     await showGlassDialog<void>(
@@ -577,9 +577,9 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
     final now = widget.nowOverride ?? DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final diffDays = today.difference(day).inDays;
-    if (diffDays == 0) return 'Hari ini';
-    if (diffDays == 1) return 'Kemarin';
-    final month = _indonesianMonths[(day.month - 1).clamp(0, 11)];
+    if (diffDays == 0) return 'Today';
+    if (diffDays == 1) return 'Yesterday';
+    final month = _months[(day.month - 1).clamp(0, 11)];
     if (day.year == today.year) {
       return '${day.day} $month';
     }
@@ -725,44 +725,44 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         actions: [
           IconButton(
             key: const ValueKey('wa_summarize_chat_btn'),
-            tooltip: 'Ringkas chat',
+            tooltip: 'Summarize chat',
             onPressed: _loadingSummary ? null : _openSummary,
             icon: const Icon(Icons.summarize_outlined, size: 20),
           ),
           IconButton(
             key: const ValueKey('wa_smart_replies_btn'),
-            tooltip: 'Draft balasan Nara',
+            tooltip: 'Nara reply drafts',
             onPressed: ctrl.loadingSmartReplies ? null : _loadSmartReplies,
             icon: const Icon(Icons.quickreply_outlined, size: 20),
           ),
           IconButton(
             key: const ValueKey('wa_chat_menu_btn'),
-            tooltip: 'Opsi chat',
+            tooltip: 'Chat options',
             icon: const Icon(Icons.more_vert_rounded, size: 20),
             onPressed: () async {
               final value = await showGlassOptionsSheet<String>(
                 context: context,
-                title: 'Opsi Chat',
+                title: 'Chat options',
                 options: [
                   GlassOptionItem<String>(
                     itemKey: const ValueKey('wa_privacy_lock_menu_item'),
                     value: 'privacy',
                     label: 'Exclude from Nara AI',
                     subtitle: chat.excludeFromNara
-                        ? 'Aktif — disembunyikan dari Nara'
-                        : 'Nonaktif',
+                        ? 'On · hidden from Nara'
+                        : 'Off',
                     icon: Icons.lock_outline_rounded,
                     selected: chat.excludeFromNara,
                   ),
                   GlassOptionItem<String>(
                     value: 'pin',
-                    label: 'Sematkan chat',
+                    label: 'Pin chat',
                     icon: Icons.push_pin_outlined,
                     selected: chat.pinned,
                   ),
                   GlassOptionItem<String>(
                     value: 'mute',
-                    label: 'Bisukan notifikasi',
+                    label: 'Mute notifications',
                     icon: Icons.notifications_off_outlined,
                     selected: chat.muted,
                   ),
@@ -938,6 +938,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     onPressed: () {
+                      HapticFeedback.selectionClick();
                       _composerCtrl.text = draft.text;
                       _composerCtrl.selection = TextSelection.collapsed(offset: draft.text.length);
                     },
@@ -965,8 +966,8 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   Expanded(
                     child: Text(
                       ctrl.editingMessage != null
-                          ? 'Mengedit pesan'
-                          : 'Membalas: ${ctrl.replyingTo!.body.isNotEmpty ? ctrl.replyingTo!.body : "[${ctrl.replyingTo!.msgType}]"}',
+                          ? 'Editing message'
+                          : 'Replying to: ${ctrl.replyingTo!.body.isNotEmpty ? ctrl.replyingTo!.body : "[${ctrl.replyingTo!.msgType}]"}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12, color: GlassDialogTokens.textPrimary),
@@ -975,7 +976,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   IconButton(
                     constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                     padding: EdgeInsets.zero,
-                    tooltip: 'Batal',
+                    tooltip: 'Cancel',
                     onPressed: () {
                       ctrl.setReplyingTo(null);
                       ctrl.setEditingMessage(null);
@@ -1012,7 +1013,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
               height: 14,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            label: const Text('Memuat pesan lama...', style: TextStyle(fontSize: 12)),
+            label: const Text('Loading older messages...', style: TextStyle(fontSize: 12)),
           ),
         ),
       );
@@ -1022,7 +1023,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         padding: EdgeInsets.symmetric(vertical: 10),
         child: Center(
           child: Text(
-            'Awal percakapan',
+            'Start of conversation',
             key: ValueKey('wa_no_more_history_label'),
             style: TextStyle(fontSize: 11.5, color: GlassDialogTokens.textMuted),
           ),
@@ -1035,7 +1036,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
         child: TextButton(
           key: const ValueKey('wa_load_older_btn'),
           onPressed: _handleLoadOlder,
-          child: const Text('Muat pesan lebih lama', style: TextStyle(fontSize: 12)),
+          child: const Text('Load older messages', style: TextStyle(fontSize: 12)),
         ),
       ),
     );
@@ -1208,7 +1209,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  msg.quotedBody.isNotEmpty ? msg.quotedBody : 'Pesan dikutip',
+                  msg.quotedBody.isNotEmpty ? msg.quotedBody : 'Quoted message',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12, color: GlassDialogTokens.textMuted),
@@ -1245,7 +1246,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                 if (msg.edited)
                   const Padding(
                     padding: EdgeInsets.only(right: 4),
-                    child: Text('diedit', style: TextStyle(fontSize: 10, color: GlassDialogTokens.textMuted)),
+                    child: Text('edited', style: TextStyle(fontSize: 10, color: GlassDialogTokens.textMuted)),
                   ),
                 Text(
                   _formatClock(msg.timestamp),
@@ -1270,7 +1271,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
   Widget _buildMessageContent(WaMessage msg, Color accent) {
     if (msg.deletedForEveryone) {
       return const Text(
-        'Pesan ini telah dihapus',
+        'This message was deleted',
         style: TextStyle(fontSize: 13, fontStyle: FontStyle.italic, color: GlassDialogTokens.textMuted),
       );
     }
@@ -1309,7 +1310,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                     Icon(Icons.image_outlined, size: 18, color: accent),
                     const SizedBox(width: 8),
                     const Text(
-                      'Ketuk untuk melihat gambar',
+                      'Tap to view image',
                       style: TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
                     ),
                   ],
@@ -1328,7 +1329,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
             final b = await widget.controller.downloadMediaLazy(msg);
             if (!mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(b != null ? 'Dokumen diunduh (${b.length} byte).' : 'Gagal mengunduh dokumen.')),
+              SnackBar(content: Text(b != null ? 'Document downloaded (${b.length} bytes).' : 'Failed to download document.')),
             );
           },
           child: Row(
@@ -1338,7 +1339,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  msg.mediaFilename.isNotEmpty ? msg.mediaFilename : 'Dokumen',
+                  msg.mediaFilename.isNotEmpty ? msg.mediaFilename : 'Document',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
@@ -1369,7 +1370,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
           children: [
             IconButton(
               key: const ValueKey('wa_sticker_picker_toggle_btn'),
-              tooltip: _showStickerPicker ? 'Tutup stiker' : 'Pilih stiker',
+              tooltip: _showStickerPicker ? 'Close stickers' : 'Stickers',
               onPressed: () {
                 HapticFeedback.selectionClick();
                 ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
@@ -1386,7 +1387,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
             ),
             IconButton(
               key: const ValueKey('wa_attach_pc_file_btn'),
-              tooltip: 'Lampirkan file PC',
+              tooltip: 'Attach PC file',
               onPressed: _openPcFilePicker,
               icon: const Icon(Icons.attach_file, size: 20),
             ),
@@ -1403,7 +1404,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                           const Icon(Icons.mic, size: 16, color: Color(0xFFD16969)),
                           const SizedBox(width: 8),
                           Text(
-                            'Merekam voice note (${_pttSeconds}s)',
+                            'Recording voice note (${_pttSeconds}s)',
                             style: const TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
                           ),
                         ],
@@ -1421,7 +1422,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
                       },
                       style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
                       decoration: const InputDecoration(
-                        hintText: 'Tulis pesan',
+                        hintText: 'Type a message',
                         isDense: true,
                         contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       ),
@@ -1431,7 +1432,7 @@ class _WhatsAppChatRoomScreenState extends State<WhatsAppChatRoomScreen> {
             if (_composerCtrl.text.trim().isNotEmpty)
               IconButton.filled(
                 key: const ValueKey('wa_send_btn'),
-                tooltip: 'Kirim pesan',
+                tooltip: 'Send message',
                 onPressed: _sending ? null : _sendComposer,
                 icon: const Icon(Icons.send_rounded, size: 18),
               )

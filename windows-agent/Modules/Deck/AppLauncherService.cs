@@ -577,7 +577,7 @@ public sealed class AppLauncherService
                 Action: action,
                 AppId: string.Empty,
                 DisplayName: string.Empty,
-                Message: isEn ? "Application name is empty." : "Nama aplikasi kosong.");
+                Message: "Application name is empty.");
         }
 
         if (IsBlockedDangerousApp(rawApp))
@@ -587,9 +587,7 @@ public sealed class AppLauncherService
                 Action: action,
                 AppId: string.Empty,
                 DisplayName: rawApp.Trim(),
-                Message: isEn
-                    ? $"'{rawApp.Trim()}' is blocked by CoreDeck's security policy."
-                    : $"Aplikasi '{rawApp.Trim()}' diblokir oleh kebijakan keamanan CoreDeck.");
+                Message: $"'{rawApp.Trim()}' is blocked by Qove security policy.");
         }
 
         // 1. Check built-in known apps first (guarantees strict Helium vs Chrome disambiguation!)
@@ -605,9 +603,7 @@ public sealed class AppLauncherService
                         Action: "close",
                         AppId: app.Id,
                         DisplayName: app.DisplayName,
-                        Message: isEn
-                            ? "File Explorer is protected to keep the Windows desktop stable."
-                            : "File Explorer dilindungi agar desktop Windows tetap stabil.");
+                        Message: "File Explorer is protected to keep the Windows desktop stable.");
                 }
 
                 var matching = windows.ListActiveWindows()
@@ -621,7 +617,7 @@ public sealed class AppLauncherService
                         Action: "close",
                         AppId: app.Id,
                         DisplayName: app.DisplayName,
-                        Message: isEn ? $"{app.DisplayName} is not currently open." : $"{app.DisplayName} sedang tidak terbuka.");
+                        Message: $"{app.DisplayName} is not currently open.");
                 }
 
                 int closed = 0;
@@ -637,8 +633,8 @@ public sealed class AppLauncherService
                     AppId: app.Id,
                     DisplayName: app.DisplayName,
                     Message: closed > 0
-                        ? (isEn ? $"Closed {app.DisplayName}." : $"{app.DisplayName} ditutup dengan sopan.")
-                        : (isEn ? $"Failed to close {app.DisplayName}." : $"Gagal menutup {app.DisplayName}."));
+                        ? $"Closed {app.DisplayName}."
+                        : $"Failed to close {app.DisplayName}.");
             }
 
             // Action: focus or open (focus existing window first if already running!)
@@ -653,7 +649,7 @@ public sealed class AppLauncherService
                     Action: "focus",
                     AppId: app.Id,
                     DisplayName: app.DisplayName,
-                    Message: isEn ? $"Focused {app.DisplayName}." : $"{app.DisplayName} difokuskan ke depan.");
+                    Message: $"Focused {app.DisplayName}.");
             }
 
             if (action == "focus")
@@ -663,7 +659,7 @@ public sealed class AppLauncherService
                     Action: "focus",
                     AppId: app.Id,
                     DisplayName: app.DisplayName,
-                    Message: isEn ? $"{app.DisplayName} is not open on this PC." : $"{app.DisplayName} belum terbuka di PC.");
+                    Message: $"{app.DisplayName} is not open on this PC.");
             }
 
             var launched = TryLaunchWhitelistedApp(app.Id);
@@ -673,8 +669,8 @@ public sealed class AppLauncherService
                 AppId: app.Id,
                 DisplayName: app.DisplayName,
                 Message: launched
-                    ? (isEn ? $"Opened {app.DisplayName}." : $"{app.DisplayName} berhasil dibuka.")
-                    : (isEn ? $"{app.DisplayName} was not found on this PC." : $"{app.DisplayName} tidak ditemukan di PC ini."));
+                    ? $"Opened {app.DisplayName}."
+                    : $"{app.DisplayName} was not found on this PC.");
         }
 
         // 2. Dynamic installed Windows app support (safe denylist already verified above!)
@@ -691,7 +687,7 @@ public sealed class AppLauncherService
                     Action: "close",
                     AppId: NormalizeAppId(rawApp),
                     DisplayName: rawApp.Trim(),
-                    Message: isEn ? $"{rawApp.Trim()} is not currently open." : $"{rawApp.Trim()} sedang tidak terbuka.");
+                    Message: $"{rawApp.Trim()} is not currently open.");
             }
             int closed = 0;
             foreach (var w in matchedWins)
@@ -706,8 +702,8 @@ public sealed class AppLauncherService
                 AppId: NormalizeAppId(label),
                 DisplayName: label,
                 Message: closed > 0
-                    ? (isEn ? $"Closed {label}." : $"{label} berhasil ditutup.")
-                    : (isEn ? $"Failed to close {label}." : $"Gagal menutup {label}."));
+                    ? $"Closed {label}."
+                    : $"Failed to close {label}.");
         }
 
         var runningMatch = activeWindows.FirstOrDefault(w => MatchesRunningWindowFuzzy(rawApp, w));
@@ -720,7 +716,7 @@ public sealed class AppLauncherService
                 Action: "focus",
                 AppId: NormalizeAppId(label),
                 DisplayName: label,
-                Message: isEn ? $"Focused {label}." : $"{label} difokuskan ke depan.");
+                Message: $"Focused {label}.");
         }
 
         if (action == "focus")
@@ -730,7 +726,7 @@ public sealed class AppLauncherService
                 Action: "focus",
                 AppId: NormalizeAppId(rawApp),
                 DisplayName: rawApp.Trim(),
-                Message: isEn ? $"{rawApp.Trim()} is not open on this PC." : $"{rawApp.Trim()} belum terbuka di PC.");
+                Message: $"{rawApp.Trim()} is not open on this PC.");
         }
 
         var discovered = FindBestDiscoveredApp(rawApp);
@@ -747,9 +743,7 @@ public sealed class AppLauncherService
                 Action: "open",
                 AppId: NormalizeAppId(rawApp),
                 DisplayName: rawApp.Trim(),
-                Message: isEn
-                    ? $"Could not find installed app '{rawApp.Trim()}' on this PC."
-                    : $"Aplikasi '{rawApp.Trim()}' tidak ditemukan terpasang di PC ini.");
+                Message: $"Could not find installed app '{rawApp.Trim()}' on this PC.");
         }
 
         var started = TryStartFirstExisting(new[] { discovered.LaunchPath });
@@ -759,8 +753,8 @@ public sealed class AppLauncherService
             AppId: discovered.Id,
             DisplayName: discovered.DisplayName,
             Message: started
-                ? (isEn ? $"Opened {discovered.DisplayName}." : $"{discovered.DisplayName} berhasil dibuka.")
-                : (isEn ? $"Failed to open {discovered.DisplayName}." : $"Gagal membuka {discovered.DisplayName}."));
+                ? $"Opened {discovered.DisplayName}."
+                : $"Failed to open {discovered.DisplayName}.");
     }
 
     public static bool TryBuildSafeSearchUrl(string? rawEngine, string? rawQuery, out Uri? safeUri, out string normalizedEngine)
@@ -854,19 +848,19 @@ public sealed class AppLauncherService
         if (!TryValidateSafeHttpsUrl(rawUrl, out var uri) || uri is null)
         {
             return new WebSearchResult(false, "url", null,
-                isEn ? "Invalid URL (only https:// links are allowed)." : "URL tidak valid (hanya https:// yang diizinkan).");
+                "Invalid URL (only https:// links are allowed).");
         }
 
         try
         {
             LaunchUriInPreferredBrowser(uri, preferredBrowser);
             return new WebSearchResult(true, "url", uri.AbsoluteUri,
-                isEn ? $"Opened {uri.Host} in browser." : $"Membuka {uri.Host} di browser.");
+                $"Opened {uri.Host} in browser.");
         }
         catch (Exception ex)
         {
             return new WebSearchResult(false, "url", uri.AbsoluteUri,
-                isEn ? $"Failed to open URL: {ex.Message}" : $"Gagal membuka URL: {ex.Message}");
+                $"Failed to open URL: {ex.Message}");
         }
     }
 
@@ -899,7 +893,7 @@ public sealed class AppLauncherService
         if (!TryBuildSafeSearchUrl(engine, query, out var uri, out var normalizedEngine) || uri is null)
         {
             return new WebSearchResult(false, normalizedEngine, null,
-                isEn ? "Invalid search query." : "Kata kunci pencarian tidak valid.");
+                "Invalid search query.");
         }
 
         try
@@ -909,11 +903,11 @@ public sealed class AppLauncherService
             var cleanQuery = (query ?? string.Empty).Trim();
             var msg = string.IsNullOrEmpty(cleanQuery)
                 ? (normalizedEngine == "youtube"
-                    ? (isEn ? "Opened YouTube." : "Membuka YouTube.")
-                    : (isEn ? "Opened Google." : "Membuka Google."))
+                    ? "Opened YouTube."
+                    : "Opened Google.")
                 : (normalizedEngine == "youtube"
-                    ? (isEn ? $"Opened YouTube search for '{cleanQuery}'." : $"Membuka pencarian YouTube untuk '{cleanQuery}'.")
-                    : (isEn ? $"Opened Google search for '{cleanQuery}'." : $"Membuka pencarian Google untuk '{cleanQuery}'."));
+                    ? $"Opened YouTube search for '{cleanQuery}'."
+                    : $"Opened Google search for '{cleanQuery}'.");
 
             return new WebSearchResult(
                 Ok: true,
@@ -924,7 +918,7 @@ public sealed class AppLauncherService
         catch (Exception ex)
         {
             return new WebSearchResult(false, normalizedEngine, uri.AbsoluteUri,
-                isEn ? $"Failed to open browser: {ex.Message}" : $"Gagal membuka browser: {ex.Message}");
+                $"Failed to open browser: {ex.Message}");
         }
     }
 

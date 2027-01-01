@@ -68,7 +68,7 @@ public sealed class GuardModuleRouter : IDisposable
                 var ok = _alarm.Start(req.MaxDurationSeconds);
                 return ok
                     ? Results.Ok(new { ok = true, alarmRinging = true })
-                    : Results.Problem("Gagal membunyikan alarm.");
+                    : Results.Problem("Failed to sound alarm.");
             }
             _alarm.Stop();
             return Results.Ok(new { ok = true, alarmRinging = false });

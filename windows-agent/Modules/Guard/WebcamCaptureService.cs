@@ -29,7 +29,7 @@ public sealed class WebcamCaptureService
 
             if (descriptor is null)
             {
-                return new WebcamCaptureResult(false, null, "Webcam tidak ditemukan di PC.", DateTimeOffset.UtcNow);
+                return new WebcamCaptureResult(false, null, "Webcam not found on this PC.", DateTimeOffset.UtcNow);
             }
 
             // Pick a clean ~720p or 480p characteristic (prefer JPEG/RGB to keep decode fast)
@@ -80,11 +80,11 @@ public sealed class WebcamCaptureService
         }
         catch (OperationCanceledException)
         {
-            return new WebcamCaptureResult(false, null, "Timeout mengambil gambar dari webcam.", DateTimeOffset.UtcNow);
+            return new WebcamCaptureResult(false, null, "Timed out capturing webcam image.", DateTimeOffset.UtcNow);
         }
         catch (Exception ex)
         {
-            return new WebcamCaptureResult(false, null, $"Gagal mengakses webcam: {ex.Message}", DateTimeOffset.UtcNow);
+            return new WebcamCaptureResult(false, null, $"Failed to access webcam: {ex.Message}", DateTimeOffset.UtcNow);
         }
         finally
         {

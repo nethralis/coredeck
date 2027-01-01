@@ -292,7 +292,7 @@ public sealed class SelfUpdaterService
                     TryDeleteDirectory(stagingRoot);
                     return new UpdateApplyResult(
                         false,
-                        "Verifikasi SHA-256 gagal! File update dibatalkan demi keamanan.");
+                        "SHA-256 verification failed. Update aborted for security.");
                 }
                 shaVerified = true;
             }
@@ -304,7 +304,7 @@ public sealed class SelfUpdaterService
                 TryDeleteDirectory(stagingRoot);
                 return new UpdateApplyResult(
                     false,
-                    "Archive update tidak berisi CoreDeck.Agent.exe yang valid.");
+                    "Update archive does not contain a valid CoreDeck.Agent.exe.");
             }
 
             var currentPid = Environment.ProcessId;
@@ -328,14 +328,14 @@ public sealed class SelfUpdaterService
             return new UpdateApplyResult(
                 true,
                 shaVerified
-                    ? $"Update v{release.NormalizedVersion} lolos verifikasi SHA-256. Agent akan restart otomatis..."
-                    : $"Update v{release.NormalizedVersion} siap dipasang. Agent akan restart otomatis...",
+                    ? $"Update v{release.NormalizedVersion} passed SHA-256 verification. Restarting Agent..."
+                    : $"Update v{release.NormalizedVersion} ready to install. Restarting Agent...",
                 Sha256Verified: shaVerified);
         }
         catch (Exception ex)
         {
             TryDeleteDirectory(stagingRoot);
-            return new UpdateApplyResult(false, $"Gagal menyiapkan update: {ex.Message}");
+            return new UpdateApplyResult(false, $"Failed to prepare update: {ex.Message}");
         }
     }
 

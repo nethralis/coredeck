@@ -135,7 +135,7 @@ public sealed class DeckModuleRouter : IDisposable
         {
             var mins = Math.Clamp((int)Math.Ceiling(delaySeconds / 60.0), SleepTimerService.MinMinutes, SleepTimerService.MaxMinutes);
             var st = _sleepTimer.Start(mins);
-            return (st.Ok && st.Active, st.Active ? $"Sip, sleep timer dipasang {mins} menit." : "Gagal pasang sleep timer nih.");
+            return (st.Ok && st.Active, st.Active ? $"Sleep timer set for {mins} min." : "Failed to set sleep timer.");
         });
     }
 
@@ -185,7 +185,7 @@ public sealed class DeckModuleRouter : IDisposable
                 remainingSeconds = _sleepTimer.GetStatus().RemainingSeconds,
                 totalSeconds = _sleepTimer.GetStatus().TotalSeconds,
                 targetUtcMs = _sleepTimer.GetStatus().TargetUtcMs,
-                error = "Sebutin menit (> 0) atau action='cancel' ya."
+                error = "Provide minutes (> 0) or action='cancel'."
             });
         });
 
@@ -195,7 +195,7 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/deck/audio/master", (MasterAudioRequest req) =>
         {
             var ok = _audio.SetMaster(req.VolumePercent, req.Mute);
-            return ok ? Results.Ok(new { ok = true }) : Results.Problem("Gagal mengatur volume master.");
+            return ok ? Results.Ok(new { ok = true }) : Results.Problem("Failed to set master volume.");
         });
 
         app.MapPost("/api/v1/deck/audio/duck", (AudioDuckRequest req) =>
@@ -209,7 +209,7 @@ public sealed class DeckModuleRouter : IDisposable
         app.MapPost("/api/v1/deck/audio/mic", (MicAudioRequest req) =>
         {
             var (ok, muted) = _audio.SetMicMute(req.Mute, req.Toggle);
-            return ok ? Results.Ok(new { ok = true, micMuted = muted }) : Results.Problem("Mic-nya nggak ketemu nih.");
+            return ok ? Results.Ok(new { ok = true, micMuted = muted }) : Results.Problem("Microphone not found.");
         });
 
         app.MapPost("/api/v1/deck/audio/app", (AppAudioRequest req) =>
@@ -363,7 +363,7 @@ public sealed class DeckModuleRouter : IDisposable
             {
                 ok = true,
                 scrollStep = next,
-                message = $"Tersimpan: scroll {next}"
+                message = $"Saved: scroll {next}"
             });
         });
 
@@ -469,8 +469,8 @@ public sealed class DeckModuleRouter : IDisposable
                 }
                 var sent = _input.SendCloseTab();
                 return sent
-                    ? Results.Ok(new AppActionResult(true, "close_tab", req.App ?? string.Empty, "Tab Aktif", "Tab aktif ditutup (Ctrl+W)."))
-                    : Results.BadRequest(new AppActionResult(false, "close_tab", req.App ?? string.Empty, "Tab Aktif", "Gagal menutup tab."));
+                    ? Results.Ok(new AppActionResult(true, "close_tab", req.App ?? string.Empty, "Active Tab", "Closed active tab (Ctrl+W)."))
+                    : Results.BadRequest(new AppActionResult(false, "close_tab", req.App ?? string.Empty, "Active Tab", "Failed to close tab."));
             }
 
             var res = AppLauncherService.ExecuteAppAction(req.App, req.Action, _windows);
@@ -590,11 +590,11 @@ public sealed class DeckModuleRouter : IDisposable
                     fromCache = vision.FromCache,
                     label = vision.Label,
                     provider = vision.Provider,
-                    message = vision.Reason ?? "Elemennya nggak ketemu di layar nih."
+                    message = vision.Reason ?? "Element not found on screen."
                 });
             }
 
-            var targetLabel = string.IsNullOrWhiteSpace(vision.Label) ? (req.Target ?? "elemen") : vision.Label;
+            var targetLabel = string.IsNullOrWhiteSpace(vision.Label) ? (req.Target ?? "element") : vision.Label;
             return Results.Ok(new
             {
                 ok = true,
@@ -604,7 +604,7 @@ public sealed class DeckModuleRouter : IDisposable
                 y = vision.Y,
                 label = targetLabel,
                 provider = vision.Provider,
-                message = $"Udah gue klik {targetLabel}."
+                message = $"Clicked {targetLabel}."
             });
         });
 
@@ -942,7 +942,7 @@ public sealed class DeckModuleRouter : IDisposable
         {
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Nara engine is not ready." }, statusCode: 503);
             }
             var locale = ctx.Request.Query["locale"].FirstOrDefault();
             var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
@@ -955,7 +955,7 @@ public sealed class DeckModuleRouter : IDisposable
         {
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Nara engine is not ready." }, statusCode: 503);
             }
             var locale = ctx.Request.Query["locale"].FirstOrDefault();
             var isEn = locale?.StartsWith("en", StringComparison.OrdinalIgnoreCase) == true;
@@ -978,7 +978,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/som/show", async (CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara is currently inactive." });
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("show_screen_numbers", null, ct, isEn: false);
             var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "show_screen_numbers", ok: ok, personaTone: _nara.GetPersonaTone());
             return Results.Ok(new { ok, message = safe });
@@ -986,7 +986,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/som/hide", async (CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara is currently inactive." });
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("hide_screen_numbers", null, ct, isEn: false);
             var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "hide_screen_numbers", ok: ok, personaTone: _nara.GetPersonaTone());
             return Results.Ok(new { ok, message = safe });
@@ -994,7 +994,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/som/click", async (HttpContext ctx, CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara is currently inactive." });
             using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("click_numbered_element", doc.RootElement.Clone(), ct, isEn: false);
             var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "click_numbered_element", ok: ok, personaTone: _nara.GetPersonaTone());
@@ -1003,7 +1003,7 @@ public sealed class DeckModuleRouter : IDisposable
 
         app.MapPost("/api/v1/nara/routine", async (HttpContext ctx, CancellationToken ct) =>
         {
-            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara lagi nggak aktif nih." });
+            if (_naraLive is null) return Results.Ok(new { ok = false, message = "Nara is currently inactive." });
             using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
             var (ok, summary) = await _naraLive.ExecuteLiveToolAsync("run_voice_routine", doc.RootElement.Clone(), ct, isEn: false);
             var safe = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "run_voice_routine", ok: ok, personaTone: _nara.GetPersonaTone());
@@ -1035,7 +1035,7 @@ public sealed class DeckModuleRouter : IDisposable
         {
             if (string.IsNullOrWhiteSpace(req.TriggerPhrase) || string.IsNullOrWhiteSpace(req.ActionPayload))
             {
-                return Results.BadRequest(new { ok = false, error = "Trigger dan aksi wajib diisi." });
+                return Results.BadRequest(new { ok = false, error = "Trigger phrase and action are required." });
             }
             var saved = _dbStore.UpsertNaraMemory(
                 req.Id,
@@ -1057,11 +1057,11 @@ public sealed class DeckModuleRouter : IDisposable
             var mem = _dbStore.GetNaraMemory(id);
             if (mem is null)
             {
-                return Results.NotFound(new { ok = false, message = "Memory-nya nggak ketemu nih." });
+                return Results.NotFound(new { ok = false, message = "Memory not found." });
             }
             if (_naraLive is null)
             {
-                return Results.Json(new { ok = false, message = "Engine Nara belum siap nih." }, statusCode: 503);
+                return Results.Json(new { ok = false, message = "Nara engine is not ready." }, statusCode: 503);
             }
             var (ok, summary) = await _naraLive.ExecuteMemoryAsync(mem, ct);
             var safeSummary = NaraAssistantService.SanitizeUserFacingOutput(summary, isEn: false, toolName: "run_memory", ok: ok, personaTone: _nara.GetPersonaTone());
@@ -1122,7 +1122,7 @@ public sealed class DeckModuleRouter : IDisposable
         if (wasProtected)
         {
             return Results.Json(
-                new { ok = false, error = "window_protected", message = "Window sistem/CoreDeck dilindungi whitelist." },
+                new { ok = false, error = "window_protected", message = "System and Qove windows are protected by the allowlist." },
                 statusCode: StatusCodes.Status403Forbidden);
         }
         return Results.Ok(new { ok = closed });

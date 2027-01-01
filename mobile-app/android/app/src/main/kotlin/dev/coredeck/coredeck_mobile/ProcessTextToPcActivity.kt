@@ -19,7 +19,7 @@ class ProcessTextToPcActivity : Activity() {
             ?: intent?.getStringExtra(Intent.EXTRA_TEXT)?.trim()
 
         if (selectedText.isNullOrEmpty()) {
-            Toast.makeText(this, "Tidak ada teks terpilih.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No text selected.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -30,7 +30,7 @@ class ProcessTextToPcActivity : Activity() {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     appCtx,
-                    if (ok) "Teks disalin ke Clipboard PC!" else "Gagal kirim ke PC: $err",
+                    if (ok) "Text copied to PC clipboard." else "Failed to send to PC: $err",
                     Toast.LENGTH_SHORT,
                 ).show()
             }

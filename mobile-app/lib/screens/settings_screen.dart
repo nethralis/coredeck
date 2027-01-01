@@ -110,12 +110,12 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _confirmUnpair(BuildContext context) async {
     final confirmed = await showGlassConfirmDialog(
       context: context,
-      title: 'Lepas Perangkat?',
+      title: 'Unpair device?',
       message:
-          'Token di Android Keystore akan dihapus dan perangkat ini akan dicabut dari PC jika sedang terhubung.',
+          'The token in Android Keystore will be deleted and this device will be revoked from your PC if connected.',
       icon: Icons.link_off_rounded,
-      cancelLabel: 'Batal',
-      confirmLabel: 'Lepas',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Unpair',
       danger: true,
     );
 
@@ -147,7 +147,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     HapticFeedback.selectionClick();
     setState(() {
       _checkingUpdate = true;
-      _updateStatus = 'Memeriksa rilis terbaru...';
+      _updateStatus = 'Checking latest release...';
       _updateAvailable = false;
       _latestReleaseUrl = null;
     });
@@ -169,31 +169,31 @@ class _SettingsScreenState extends State<SettingsScreen>
           final htmlUrl = (data['html_url'] ?? '').toString().trim();
           if (tag.isEmpty) {
             setState(() {
-              _updateStatus = 'Belum ada rilis publik yang terdeteksi.';
+              _updateStatus = 'No public releases found.';
             });
           } else if (_isNewerVersion(tag, _appVersion)) {
             setState(() {
               _updateAvailable = true;
               _latestReleaseUrl =
                   htmlUrl.isNotEmpty ? htmlUrl : 'https://github.com/nethralis/coredeck/releases';
-              _updateStatus = 'Versi baru tersedia: $tag';
+              _updateStatus = 'New version available: $tag';
             });
           } else {
             setState(() {
               _updateAvailable = false;
-              _updateStatus = 'Qove v$_appVersion sudah versi terbaru ($tag).';
+              _updateStatus = 'Qove v$_appVersion is up to date ($tag).';
             });
           }
         }
       } else {
         setState(() {
-          _updateStatus = 'Gagal cek update (HTTP ${resp.statusCode}).';
+          _updateStatus = 'Update check failed (HTTP ${resp.statusCode}).';
         });
       }
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _updateStatus = 'Tidak dapat terhubung ke GitHub Releases.';
+        _updateStatus = 'Could not reach GitHub Releases.';
       });
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
@@ -234,7 +234,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ? const CoreDeckFrostedAppBarBackground()
                         : null,
                 title: const Text(
-                  'Pengaturan',
+                  'Settings',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 18,
@@ -339,8 +339,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
       children: [
-        // 1. Tema Warna & Gaya Antarmuka
-        _SettingsSectionTitle(title: 'Tampilan & Gaya', muted: muted),
+        // 1. Color Theme & Interface Style
+        _SettingsSectionTitle(title: 'Appearance & style', muted: muted),
         const SizedBox(height: 10),
         GlassSurface(
           enableBlur: false,
@@ -353,7 +353,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 children: [
                   const Expanded(
                     child: Text(
-                      'Tema Warna',
+                      'Color theme',
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
@@ -404,7 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 children: [
                   const Expanded(
                     child: Text(
-                      'Gaya Antarmuka',
+                      'Interface style',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -450,7 +450,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
         // 2. Custom HD Wallpaper + Crop/Zoom
         const SizedBox(height: 20),
-        _SettingsSectionTitle(title: 'Wallpaper Latar', muted: muted),
+        _SettingsSectionTitle(title: 'Background wallpaper', muted: muted),
         const SizedBox(height: 10),
         ValueListenableBuilder<WallpaperConfig>(
           valueListenable: WallpaperPrefs.notifier,
@@ -531,8 +531,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                             const SizedBox(height: 3),
                             Text(
                               fileExists
-                                  ? 'Aktif di belakang kartu glass.'
-                                  : 'Pilih foto dari galeri lalu crop & zoom.',
+                                  ? 'Active behind glass cards.'
+                                  : 'Pick a photo from gallery, then crop & zoom.',
                               style: TextStyle(fontSize: 12, color: muted),
                             ),
                             const SizedBox(height: 10),
@@ -555,7 +555,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                       size: 16,
                                     ),
                                     label: Text(
-                                      fileExists ? 'Ganti' : 'Pilih & Crop',
+                                      fileExists ? 'Change' : 'Pick & crop',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(fontSize: 12),
@@ -593,7 +593,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     Divider(height: 1, color: hairline),
                     const SizedBox(height: 10),
                     _TabSliderRow(
-                      label: 'Redupkan Latar (Scrim)',
+                      label: 'Dim background (scrim)',
                       valueLabel: '${(wpConfig.scrimOpacity * 100).round()}%',
                       value: wpConfig.scrimOpacity,
                       min: 0.0,
@@ -612,7 +612,7 @@ class _SettingsScreenState extends State<SettingsScreen>
 
         // 3. Floating Quick Access
         const SizedBox(height: 20),
-        _SettingsSectionTitle(title: 'Akses Cepat', muted: muted),
+        _SettingsSectionTitle(title: 'Quick access', muted: muted),
         const SizedBox(height: 10),
         AnimatedBuilder(
           animation: qaCtrl,
@@ -655,7 +655,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     children: [
                       Expanded(
                         child: Text(
-                          'Urutan aktif (${activeActions.length})',
+                          'Active order (${activeActions.length})',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -664,7 +664,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ),
                       Text(
-                        'Min. 1 aksi',
+                        'Min. 1 action',
                         style: TextStyle(fontSize: 11, color: muted),
                       ),
                     ],
@@ -710,7 +710,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'Pilih aksi cepat',
+                    'Choose quick actions',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -812,7 +812,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text(
-                              'Posisi Floating Button di-reset ke kanan bawah.',
+                              'Floating button position reset to bottom right.',
                             ),
                             duration: Duration(milliseconds: 1400),
                           ),
@@ -820,7 +820,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       },
                       icon: const Icon(Icons.my_location_rounded, size: 15),
                       label: const Text(
-                        'Reset posisi',
+                        'Reset position',
                         style: TextStyle(fontSize: 12),
                       ),
                     ),
@@ -850,7 +850,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
       children: [
         if (jarvis != null) ...[
-          _SettingsSectionTitle(title: 'Asisten Suara & Memori', muted: muted),
+          _SettingsSectionTitle(title: 'Voice assistant & memory', muted: muted),
           const SizedBox(height: 10),
           AnimatedBuilder(
             animation: jarvis,
@@ -919,7 +919,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       contentPadding: EdgeInsets.zero,
                       dense: true,
                       title: const Text(
-                        'Mute Suara Nara',
+                        'Mute Nara voice',
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
@@ -927,8 +927,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                       subtitle: Text(
                         jarvis.muteNaraVoice
-                            ? 'Balasan tampil di teks tanpa suara TTS.'
-                            : 'Nara membalas dengan suara TTS dan teks.',
+                            ? 'Replies appear as text without TTS audio.'
+                            : 'Nara replies with TTS voice and text.',
                         style: TextStyle(fontSize: 11.5, color: muted),
                       ),
                       value: jarvis.muteNaraVoice,
@@ -940,7 +940,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     Divider(height: 1, color: hairline),
                     const SizedBox(height: 12),
                     Text(
-                      'Mode input suara',
+                      'Voice input mode',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -978,10 +978,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                     const SizedBox(height: 6),
                     Text(
                       jarvis.isHandsFreeMode
-                          ? 'Auto dB Gate: mulai dengar otomatis saat suara melewati ambang dB.'
+                          ? 'Auto dB Gate: listens automatically above the dB threshold.'
                           : (jarvis.isHoldToTalk
-                              ? 'Tahan orb untuk bicara, lepas untuk kirim.'
-                              : 'Tap orb sekali untuk mulai, tap lagi untuk kirim.'),
+                              ? 'Hold orb to speak, release to send.'
+                              : 'Tap orb once to start, tap again to send.'),
                       style: TextStyle(fontSize: 11.5, color: muted),
                     ),
                     if (jarvis.isHandsFreeMode) ...[
@@ -1057,7 +1057,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                       ),
                                     ),
                                     child: Text(
-                                      jarvis.handsFreeQuickMuted ? 'Muted' : 'Mute Cepat',
+                                      jarvis.handsFreeQuickMuted ? 'Muted' : 'Quick mute',
                                       style: TextStyle(
                                         fontSize: 10.5,
                                         fontWeight: FontWeight.w600,
@@ -1125,7 +1125,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             ),
                             const SizedBox(height: 8),
                             _TabSliderRow(
-                              label: 'Ambang dB Gate',
+                              label: 'dB Gate threshold',
                               valueLabel: '${jarvis.handsFreeThresholdDb.round()} dB',
                               value: jarvis.handsFreeThresholdDb,
                               min: JarvisController.minHandsFreeDb,
@@ -1151,7 +1151,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        'Potong suara Nara saat lo bicara (+14 dB, ≥400ms). Matikan di tempat ramai.',
+                                        'Interrupt Nara when you speak (+14 dB, >=400ms). Turn off in noisy places.',
                                         style: TextStyle(
                                           fontSize: 11,
                                           height: 1.32,
@@ -1174,7 +1174,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Catatan: pakai Mute Cepat saat speaker PC nyala kencang biar suara speaker nggak memicu Hands-Free.',
+                              'Tip: use Quick mute when PC speakers are loud so speaker audio does not trigger Hands-Free.',
                               style: TextStyle(
                                 fontSize: 11,
                                 height: 1.38,
@@ -1187,7 +1187,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ],
                     const SizedBox(height: 12),
                     Text(
-                      'Gaya bahasa Nara',
+                      'Nara voice tone',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -1201,11 +1201,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                         segments: const [
                           ButtonSegment(
                             value: 'casual',
-                            label: Text('Santai (gue/lo)'),
+                            label: Text('Casual'),
                           ),
                           ButtonSegment(
                             value: 'neutral',
-                            label: Text('Netral'),
+                            label: Text('Neutral'),
                           ),
                         ],
                         selected: {jarvis.personaTone},
@@ -1217,7 +1217,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Bahasa pengenalan suara',
+                      'Speech recognition language',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -1231,7 +1231,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         segments: const [
                           ButtonSegment(
                             value: 'id_ID',
-                            label: Text('Indonesia'),
+                            label: Text('Indonesian'),
                           ),
                           ButtonSegment(
                             value: 'en_US',
@@ -1258,7 +1258,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ),
                       subtitle: Text(
-                        'Hanya aktif saat aplikasi terbuka.',
+                        'Active only while the app is open.',
                         style: TextStyle(fontSize: 11.5, color: muted),
                       ),
                       value: jarvis.wakeWordEnabled,
@@ -1277,7 +1277,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             _TabSliderRow(
-                              label: 'Ukuran Nara Orb',
+                              label: 'Nara Orb size',
                               valueLabel: '${tabPrefs.orbSize.round()} dp',
                               value: tabPrefs.orbSize,
                               min: AutoHideTabController.minOrbSize,
@@ -1289,7 +1289,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             ),
                             const SizedBox(height: 6),
                             _TabSliderRow(
-                              label: 'Opasitas Nara Orb',
+                              label: 'Nara Orb opacity',
                               valueLabel: '${(tabPrefs.orbOpacity * 100).round()}%',
                               value: tabPrefs.orbOpacity,
                               min: AutoHideTabController.minOrbOpacity,
@@ -1315,14 +1315,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                               .setCustomOrbNormPos(null);
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                              content: Text('Posisi Nara Orb di-reset.'),
+                              content: Text('Nara Orb position reset.'),
                               duration: Duration(milliseconds: 1400),
                             ),
                           );
                         },
                         icon: const Icon(Icons.my_location_rounded, size: 15),
                         label: const Text(
-                          'Reset posisi orb',
+                          'Reset orb position',
                           style: TextStyle(fontSize: 12),
                         ),
                       ),
@@ -1358,8 +1358,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 44),
       children: [
-        // 1. Koneksi & Pairing
-        _SettingsSectionTitle(title: 'Koneksi & Pairing', muted: muted),
+        // 1. Connection & Pairing
+        _SettingsSectionTitle(title: 'Connection & pairing', muted: muted),
         const SizedBox(height: 10),
         GlassSurface(
           enableBlur: false,
@@ -1370,7 +1370,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             children: [
               if (creds == null) ...[
                 Text(
-                  'Belum ada PC yang dipasangkan.',
+                  'No PC paired yet.',
                   style: TextStyle(fontSize: 13, color: muted),
                 ),
               ] else ...[
@@ -1404,7 +1404,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       onPressed: widget.onScanQr,
                       icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
                       label: Text(
-                        creds == null ? 'Pair QR' : 'Pair Ulang',
+                        creds == null ? 'Pair QR' : 'Re-pair',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1417,7 +1417,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         onPressed: () => _confirmUnpair(context),
                         icon: const Icon(Icons.link_off_rounded, size: 18),
                         label: const Text(
-                          'Lepas PC',
+                          'Unpair PC',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1446,19 +1446,19 @@ class _SettingsScreenState extends State<SettingsScreen>
 
         // 2b. Clipboard Sync & Daily Utilities (2-Way Image, OTP, Shizuku, Ring Phone)
         const SizedBox(height: 20),
-        _SettingsSectionTitle(title: 'Sync & Utilitas Harian', muted: muted),
+        _SettingsSectionTitle(title: 'Sync & daily utilities', muted: muted),
         const SizedBox(height: 10),
         const SyncUtilsSettingsCard(),
 
         // 3. Automations PC
         const SizedBox(height: 20),
-        _SettingsSectionTitle(title: 'Otomasi PC', muted: muted),
+        _SettingsSectionTitle(title: 'PC automations', muted: muted),
         const SizedBox(height: 10),
         AutomationsSettingsCard(connectionManager: widget.connectionManager),
 
         // 3. Auto-Update & Info/About
         const SizedBox(height: 20),
-        _SettingsSectionTitle(title: 'Update & Tentang', muted: muted),
+        _SettingsSectionTitle(title: 'Updates & about', muted: muted),
         const SizedBox(height: 10),
         GlassSurface(
           enableBlur: false,
@@ -1485,14 +1485,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ],
               ),
               const SizedBox(height: 12),
-              const _InfoRow(label: 'Versi App', value: _appBuildLabel),
+              const _InfoRow(label: 'App version', value: _appBuildLabel),
               Divider(height: 14, color: hairline),
               _InfoRow(
-                label: 'Versi Agent PC',
+                label: 'PC Agent version',
                 value: agentVer != null && agentVer.isNotEmpty
                     ? 'v$agentVer'
                     : (widget.connectionManager.status.isOnline
-                        ? 'Terhubung'
+                        ? 'Connected'
                         : 'Offline'),
               ),
               if (_updateStatus != null) ...[
@@ -1542,7 +1542,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             )
                           : const Icon(Icons.system_update_rounded, size: 17),
                       label: Text(
-                        _checkingUpdate ? 'Memeriksa...' : 'Cek Update',
+                        _checkingUpdate ? 'Checking...' : 'Check updates',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1557,7 +1557,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         },
                         icon: const Icon(Icons.open_in_new_rounded, size: 16),
                         label: const Text(
-                          'Unduh',
+                          'Download',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1585,7 +1585,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         )
                       : const Icon(Icons.bug_report_outlined, size: 17),
                   label: Text(
-                    _exportingDebugLogs ? 'Menyiapkan Log ZIP...' : 'Export Debug Log',
+                    _exportingDebugLogs ? 'Preparing log ZIP...' : 'Export debug logs',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1604,7 +1604,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('PC sedang offline, tidak bisa export log.')),
+          const SnackBar(content: Text('PC is offline, cannot export logs.')),
         );
       }
       return;
@@ -1626,12 +1626,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       await Share.shareXFiles(
         [XFile(file.path, mimeType: 'application/zip')],
         subject: 'Qove Debug Log v$_appVersion',
-        text: 'Qove v$_appVersion (by Qeifry) Debug Logs (200 baris terakhir, semua secret sudah di-redact).',
+        text: 'Qove v$_appVersion (by Qeifry) Debug Logs (last 200 lines, all secrets redacted).',
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal export debug log: $e')),
+          SnackBar(content: Text('Failed to export debug logs: $e')),
         );
       }
     } finally {
@@ -1719,7 +1719,7 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
         final badgeColor = !online ? muted : (vbOk ? emerald : amber);
         final badgeText = !online
             ? 'PC Offline'
-            : (vbOk ? 'VB-Cable Siap' : 'VB-Cable Belum Terpasang');
+            : (vbOk ? 'VB-Cable ready' : 'VB-Cable not installed');
         final liveLevel = online
             ? (mic.isActive
                 ? (mic.level > mic.diagnosticLevel ? mic.level : mic.diagnosticLevel)
@@ -1791,11 +1791,11 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
               const SizedBox(height: 10),
               Text(
                 !online
-                    ? 'Hubungkan ke PC untuk memantau VB-Cable, default mic, dan live volume meter.'
+                    ? 'Connect to your PC to monitor VB-Cable, default mic, and live volume meter.'
                     : (mic.statusMessage ??
                         (vbOk
-                            ? 'Saat Phone Mic ON, default mic Windows otomatis pindah ke CABLE Output dan kembali otomatis saat OFF.'
-                            : 'VB-Cable belum terpasang. Install VB-Audio Virtual Cable agar Phone Mic muncul sebagai mikrofon Windows (Discord/Antigravity/Game).')),
+                            ? 'When Phone Mic is on, Windows default mic switches to CABLE Output and restores when off.'
+                            : 'VB-Cable is not installed. Install VB-Audio Virtual Cable so Phone Mic appears as a Windows microphone.')),
                 style: TextStyle(
                   fontSize: 12.5,
                   height: 1.42,
@@ -1855,17 +1855,17 @@ class _LiveMicDiagnosticCardState extends State<_LiveMicDiagnosticCard> {
                 const SizedBox(height: 10),
                 _InfoRow(
                   label: 'CABLE Input (Output)',
-                  value: mic.cableInputDetected ? 'Terdeteksi' : 'Tidak ada',
+                  value: mic.cableInputDetected ? 'Detected' : 'Not found',
                 ),
                 Divider(height: 14, color: hairline),
                 _InfoRow(
                   label: 'CABLE Output (Mic)',
-                  value: mic.cableOutputDetected ? 'Terdeteksi' : 'Tidak ada',
+                  value: mic.cableOutputDetected ? 'Detected' : 'Not found',
                 ),
                 Divider(height: 14, color: hairline),
                 _InfoRow(
-                  label: 'Default Mic Aktif',
-                  value: mic.activeDefaultCaptureDevice ?? 'Tidak terdeteksi',
+                  label: 'Active default mic',
+                  value: mic.activeDefaultCaptureDevice ?? 'Not detected',
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -1929,10 +1929,10 @@ class _SettingsSegmentedTabBar extends StatelessWidget {
   });
 
   static const _tabs = [
-    (label: 'Umum', icon: Icons.tune_rounded),
+    (label: 'General', icon: Icons.tune_rounded),
     (label: 'Nara AI', icon: Icons.graphic_eq_rounded),
     (label: 'Monitor UI', icon: Icons.monitor_rounded),
-    (label: 'Sistem', icon: Icons.settings_suggest_outlined),
+    (label: 'System', icon: Icons.settings_suggest_outlined),
   ];
 
   @override
@@ -2268,7 +2268,7 @@ class _ActiveQuickActionRow extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'Naikkan urutan',
+            tooltip: 'Move up',
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -2280,7 +2280,7 @@ class _ActiveQuickActionRow extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'Turunkan urutan',
+            tooltip: 'Move down',
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -2292,7 +2292,7 @@ class _ActiveQuickActionRow extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: canRemove ? 'Hapus dari menu' : 'Minimal 1 aksi aktif',
+            tooltip: canRemove ? 'Remove from menu' : 'Minimum 1 active action',
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -2371,7 +2371,16 @@ class _TabSliderRow extends StatelessWidget {
             min: min,
             max: max,
             divisions: divisions,
-            onChanged: onChanged,
+            onChangeStart: (_) => HapticFeedback.selectionClick(),
+            onChanged: (v) {
+              final span = (max - min).abs();
+              final prevStep = span > 0 ? (((value - min) / span) * divisions).round() : 0;
+              final nextStep = span > 0 ? (((v - min) / span) * divisions).round() : 0;
+              if (nextStep != prevStep) {
+                HapticFeedback.selectionClick();
+              }
+              onChanged(v);
+            },
           ),
         ),
       ],

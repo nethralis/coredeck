@@ -68,13 +68,13 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
         await Share.shareXFiles([XFile(file.path)], text: widget.fileName);
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Disimpan ke HP: ${file.path}')),
+          SnackBar(content: Text('Saved to phone: ${file.path}')),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal memproses file: $e')),
+          SnackBar(content: Text('Failed to process file: $e')),
         );
       }
     } finally {
@@ -108,28 +108,28 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
         actions: [
           if (!_isPdf) ...[
             IconButton(
-              tooltip: 'Salin Semua Teks',
+              tooltip: 'Copy All Text',
               icon: const Icon(Icons.copy_rounded, size: 19),
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: text));
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Teks disalin ke clipboard HP.')),
+                  const SnackBar(content: Text('Copied text to phone clipboard.')),
                 );
               },
             ),
             IconButton(
-              tooltip: _wrapLines ? 'Nonaktifkan Wrap' : 'Aktifkan Wrap',
+              tooltip: _wrapLines ? 'Disable Word Wrap' : 'Enable Word Wrap',
               icon: Icon(_wrapLines ? Icons.wrap_text_rounded : Icons.notes_rounded, size: 19),
               onPressed: () => setState(() => _wrapLines = !_wrapLines),
             ),
           ],
           IconButton(
-            tooltip: 'Simpan ke HP',
+            tooltip: 'Save to Phone',
             icon: const Icon(Icons.download_rounded, size: 20),
             onPressed: _busy ? null : () => _downloadOrShare(share: false),
           ),
           IconButton(
-            tooltip: 'Bagikan / Buka di App Lain',
+            tooltip: 'Share or Open in Another App',
             icon: const Icon(Icons.share_rounded, size: 19),
             onPressed: _busy ? null : () => _downloadOrShare(share: true),
           ),
@@ -157,7 +157,7 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Dokumen PDF (${_formatSize(widget.bytes.length)}) siap dibuka dengan viewer PDF HP atau disimpan lokal.',
+                          'PDF document (${_formatSize(widget.bytes.length)}) ready to open or save locally.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
                         ),
@@ -176,7 +176,7 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
                               child: FilledButton.icon(
                                 onPressed: _busy ? null : () => _downloadOrShare(share: true),
                                 icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                                label: const Text('Buka / Share'),
+                                label: const Text('Open / Share'),
                               ),
                             ),
                           ],
@@ -198,7 +198,7 @@ class _FileReaderScreenState extends State<FileReaderScreen> {
                   child: Row(
                     children: [
                       Text(
-                        'Ukuran Teks',
+                        'Text Size',
                         style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
                       ),
                       const Spacer(),

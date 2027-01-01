@@ -196,7 +196,7 @@ void main() {
       expect(find.text('Gaming & Gamepad'), findsOneWidget);
       expect(find.text('Mini Live HUD (Black Bar)'), findsOneWidget);
       expect(find.textContaining('D3cold'), findsOneWidget);
-      expect(find.text('Auto-pause saat game'), findsOneWidget);
+      expect(find.text('Auto-pause during games'), findsOneWidget);
     });
   });
 }

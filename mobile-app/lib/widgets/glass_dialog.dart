@@ -317,7 +317,7 @@ Future<T?> showGlassDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
-  String barrierLabel = 'Tutup dialog',
+  String barrierLabel = 'Close dialog',
 }) {
   return showGeneralDialog<T>(
     context: context,
@@ -355,8 +355,8 @@ Future<bool?> showGlassConfirmDialog({
   String? message,
   Widget? content,
   IconData? icon,
-  String cancelLabel = 'Batal',
-  String confirmLabel = 'Lanjut',
+  String cancelLabel = 'Cancel',
+  String confirmLabel = 'Continue',
   bool showCancel = true,
   bool danger = false,
   bool barrierDismissible = true,

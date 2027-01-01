@@ -62,7 +62,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
       }
       if (_cameras.isEmpty) {
         setState(() {
-          _error = 'Kamera tidak ditemukan di perangkat ini.';
+          _error = 'No camera found on this device.';
           _initializing = false;
         });
         return;
@@ -87,7 +87,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'Gagal inisialisasi kamera: $e';
+        _error = 'Failed to initialize camera: $e';
         _initializing = false;
       });
     }
@@ -137,7 +137,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
       }
     } catch (e) {
       await _stopStreaming();
-      if (mounted) setState(() => _error = 'Gagal mulai stream ke PC: $e');
+      if (mounted) setState(() => _error = 'Failed to start stream to PC: $e');
     }
   }
 
@@ -239,7 +239,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
     }
   }
 
@@ -260,7 +260,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Ganti Kamera',
+            tooltip: 'Switch Camera',
             onPressed: _cameras.length > 1 ? _flipCamera : null,
             icon: const Icon(Icons.cameraswitch_rounded),
           ),
@@ -279,7 +279,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                           child: Padding(
                             padding: const EdgeInsets.all(20),
                             child: Text(
-                              _error ?? 'Kamera belum siap.',
+                              _error ?? 'Camera not ready.',
                               textAlign: TextAlign.center,
                               style: const TextStyle(color: CoreDeckTheme.charcoalMuted),
                             ),
@@ -312,7 +312,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Streaming aktif ($_framesSent frame) · URL OBS siap (klik kanan Tray > Copy OBS URL)',
+                              'Streaming ($_framesSent frames) · OBS URL ready (right-click Tray > Copy OBS URL)',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: QoveSemanticColors.good,
@@ -328,7 +328,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                           HapticFeedback.selectionClick();
                           Clipboard.setData(ClipboardData(text: _obsViewerUrl!));
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('URL OBS disalin ke clipboard HP.')),
+                            const SnackBar(content: Text('OBS URL copied to clipboard.')),
                           );
                         },
                         child: Text(
@@ -365,7 +365,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                                     }
                                   },
                             icon: Icon(_isStreaming ? Icons.stop_rounded : Icons.play_arrow_rounded),
-                            label: Text(_isStreaming ? 'Stop Stream' : 'Mulai Stream ke PC'),
+                            label: Text(_isStreaming ? 'Stop Stream' : 'Start Stream to PC'),
                           ),
                         ),
                         const SizedBox(width: 8),

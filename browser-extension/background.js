@@ -74,13 +74,13 @@ async function connectWs() {
   const cfg = await getConfig();
   currentState.browserName = cfg.browserName;
   if (!cfg.token) {
-    currentState = { connected: false, lastError: 'Token belum diisi', browserName: cfg.browserName };
+    currentState = { connected: false, lastError: 'Token is not set.', browserName: cfg.browserName };
     return;
   }
 
   // Strictly allow only localhost ws://127.0.0.1 or ws://localhost
   if (!cfg.wsUrl.startsWith('ws://127.0.0.1:') && !cfg.wsUrl.startsWith('ws://localhost:')) {
-    currentState = { connected: false, lastError: 'Hanya localhost 127.0.0.1 yang diizinkan', browserName: cfg.browserName };
+    currentState = { connected: false, lastError: 'Only localhost 127.0.0.1 is allowed.', browserName: cfg.browserName };
     return;
   }
 
@@ -177,7 +177,7 @@ async function connectWs() {
 
   socket.onerror = () => {
     if (ws !== socket) return;
-    currentState = { connected: false, lastError: 'Gagal terhubung ke CoreDeck Agent (127.0.0.1:51820)', browserName: cfg.browserName };
+    currentState = { connected: false, lastError: 'Failed to connect to Qove Agent (127.0.0.1:51820).', browserName: cfg.browserName };
   };
 
   socket.onclose = () => {
@@ -210,7 +210,7 @@ function sendExtLog(entry) {
 function withTimeout(promise, ms) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error('Tab target tidak merespons tepat waktu. Pastikan halaman sudah selesai dimuat.'));
+      reject(new Error('Target tab timed out. Ensure the page has finished loading.'));
     }, ms);
     Promise.resolve(promise).then(
       (val) => {
@@ -250,13 +250,13 @@ async function resolveTargetTab(tabId) {
     return await chrome.tabs.get(tabId);
   }
   const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tabs || tabs.length === 0) throw new Error('Tidak ada tab aktif.');
+  if (!tabs || tabs.length === 0) throw new Error('No active tab.');
   return tabs[0];
 }
 
 function assertHttpTab(tab, actionLabel) {
   if (!tab.url || (!tab.url.startsWith('http://') && !tab.url.startsWith('https://'))) {
-    throw new Error(`Halaman internal browser tidak mendukung ${actionLabel}.`);
+    throw new Error(`Internal browser pages do not support ${actionLabel}.`);
   }
 }
 
@@ -278,7 +278,7 @@ async function handleCloseTabs(payload = {}) {
       closedTabIds: [tab.id],
       closedCount: 1,
       closedTitles: [tab.title || ''],
-      message: `Tab "${tab.title || tab.id}" ditutup.`
+      message: `Closed tab "${tab.title || tab.id}".`
     };
   }
 
@@ -298,7 +298,7 @@ async function handleCloseTabs(payload = {}) {
       return hay.includes(rawQuery);
     });
     if (matches.length === 0) {
-      throw new Error(`Tab dengan nama "${payload.query || payload.titleMatch}" tidak ditemukan.`);
+      throw new Error(`Tab matching "${payload.query || payload.titleMatch}" not found.`);
     }
     const targets = payload.closeAll ? matches : [matches[0]];
     const targetIds = targets.map((t) => t.id).filter((id) => typeof id === 'number');
@@ -309,8 +309,8 @@ async function handleCloseTabs(payload = {}) {
       closedCount: targetIds.length,
       closedTitles: targets.map((t) => t.title || ''),
       message: targetIds.length === 1
-        ? `Tab "${targets[0].title || rawQuery}" ditutup.`
-        : `${targetIds.length} tab cocok "${rawQuery}" ditutup.`
+        ? `Closed tab "${targets[0].title || rawQuery}".`
+        : `Closed ${targetIds.length} tabs matching "${rawQuery}".`
     };
   }
 
@@ -344,26 +344,26 @@ async function handleCloseTabs(payload = {}) {
     }
     if (targets.length === 0) {
       throw new Error(
-        `Tab #${uniqueIndices.join(', #')} tidak ditemukan (hanya ada ${pool.length} tab non-pin di jendela aktif).`
+        `Tab #${uniqueIndices.join(', #')} not found (${pool.length} unpinned tabs in the active window).`
       );
     }
     const targetIds = targets.map((t) => t.id);
     await chrome.tabs.remove(targetIds);
-    const note = missing.length > 0 ? ` (tab #${missing.join(', #')} tidak ada)` : '';
+    const note = missing.length > 0 ? ` (tab #${missing.join(', #')} not found)` : '';
     return {
       closedTabId: targetIds[0],
       closedTabIds: targetIds,
       closedCount: targetIds.length,
       closedTitles: targets.map((t) => t.title || ''),
       skippedPinned: !includePinned,
-      message: `${targetIds.length} tab (#${uniqueIndices.filter((i) => !missing.includes(i)).join(', #')}) ditutup${note}.`
+      message: `Closed ${targetIds.length} tab(s) (#${uniqueIndices.filter((i) => !missing.includes(i)).join(', #')})${note}.`
     };
   }
 
   // 4. Default: close active tab in lastFocusedWindow, protecting pinned tabs unless allowPinned === true
   const activeTab = await resolveTargetTab(undefined);
   if (activeTab.pinned && payload.allowPinned !== true) {
-    throw new Error(`Tab aktif "${activeTab.title || 'Pinned Tab'}" di-pin dan dilindungi. Sebutkan nama tab jika benar-benar ingin menutupnya.`);
+    throw new Error(`Active tab "${activeTab.title || 'Pinned Tab'}" is pinned and protected. Specify the tab name to close it.`);
   }
   await chrome.tabs.remove(activeTab.id);
   return {
@@ -371,7 +371,7 @@ async function handleCloseTabs(payload = {}) {
     closedTabIds: [activeTab.id],
     closedCount: 1,
     closedTitles: [activeTab.title || ''],
-    message: `Tab "${activeTab.title || 'aktif'}" ditutup.`
+    message: `Closed tab "${activeTab.title || 'active'}".`
   };
 }
 
@@ -405,22 +405,22 @@ function normalizeUrlForExactMatch(rawUrl) {
 
 async function handleOpenUrl(payload = {}) {
   let rawUrl = String(payload.url || '').trim();
-  if (!rawUrl) throw new Error('URL kosong.');
+  if (!rawUrl) throw new Error('URL is empty.');
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)) {
     if (!/\s/.test(rawUrl) && rawUrl.includes('.')) {
       rawUrl = `https://${rawUrl}`;
     } else {
-      throw new Error('Format URL tidak valid.');
+      throw new Error('Invalid URL format.');
     }
   }
   let parsedTarget;
   try {
     parsedTarget = new URL(rawUrl);
   } catch (_) {
-    throw new Error('Format URL tidak valid.');
+    throw new Error('Invalid URL format.');
   }
   if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
-    throw new Error('Hanya URL http:// atau https:// yang didukung.');
+    throw new Error('Only http:// and https:// URLs are supported.');
   }
   const url = parsedTarget.toString();
   const targetNorm = normalizeUrlForExactMatch(url);
@@ -457,7 +457,7 @@ async function handleOpenUrl(payload = {}) {
         windowId: focused?.windowId ?? exactMatch.windowId,
         url: focused?.url || exactMatch.url || url,
         title: focused?.title || exactMatch.title || '',
-        message: `Tab "${focused?.title || exactMatch.title || parsedTarget.hostname}" udah kebuka, langsung gue pindahin ke situ.`
+        message: `Switched to existing tab "${focused?.title || exactMatch.title || parsedTarget.hostname}".`
       };
     }
   }
@@ -483,7 +483,7 @@ async function handleOpenUrl(payload = {}) {
         windowId: updated?.windowId ?? blankTarget.windowId,
         url,
         title: updated?.title || '',
-        message: `Udah gue buka ${parsedTarget.hostname} di tab kosong yang ada.`
+        message: `Opened ${parsedTarget.hostname} in an existing blank tab.`
       };
     }
   }
@@ -507,7 +507,7 @@ async function handleOpenUrl(payload = {}) {
       windowId: created?.windowId,
       url,
       title: created?.title || '',
-      message: `Udah gue buka ${parsedTarget.hostname}.`
+      message: `Opened ${parsedTarget.hostname}.`
     };
   } catch (_) {
     const win = await chrome.windows.create({ url, focused: true });
@@ -520,7 +520,7 @@ async function handleOpenUrl(payload = {}) {
       windowId: win?.id,
       url,
       title: firstTab?.title || '',
-      message: `Udah gue buka ${parsedTarget.hostname}.`
+      message: `Opened ${parsedTarget.hostname}.`
     };
   }
 }
@@ -647,7 +647,7 @@ async function handleSwitchTab(payload = {}) {
   // 1. Explicit numeric tabId (direct click from mobile Tabs UI)
   if (payload.tabId !== undefined && payload.tabId !== null && String(payload.tabId).trim() !== '') {
     const tabId = Number(payload.tabId);
-    if (!Number.isFinite(tabId)) throw new Error('ID tab tidak valid.');
+    if (!Number.isFinite(tabId)) throw new Error('Invalid tab ID.');
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (tab && tab.windowId) {
       try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (_) {}
@@ -658,7 +658,7 @@ async function handleSwitchTab(payload = {}) {
       title: tab?.title || '',
       url: tab?.url || '',
       pinned: Boolean(tab?.pinned),
-      message: `Udah pindah ke tab "${tab?.title || tabId}".`
+      message: `Switched to tab "${tab?.title || tabId}".`
     };
   }
 
@@ -696,8 +696,8 @@ async function handleSwitchTab(payload = {}) {
         .join(', ');
       throw new Error(
         preview
-          ? `Tab "${rawQuery}" nggak ketemu sekarang. Tab yang kebuka: ${preview}.`
-          : `Tab "${rawQuery}" nggak ketemu di browser sekarang.`
+          ? `Tab "${rawQuery}" not found. Open tabs: ${preview}.`
+          : `Tab "${rawQuery}" not found in the browser.`
       );
     }
     const target = scored[0].tab;
@@ -712,7 +712,7 @@ async function handleSwitchTab(payload = {}) {
       url: updated?.url || target.url || '',
       pinned: Boolean(updated?.pinned ?? target.pinned),
       skippedPinned: !includePinned,
-      message: `Udah pindah ke tab "${updated?.title || target.title || rawQuery}".`
+      message: `Switched to tab "${updated?.title || target.title || rawQuery}".`
     };
   }
 
@@ -723,15 +723,15 @@ async function handleSwitchTab(payload = {}) {
   if (payload.index !== undefined && payload.index !== null && String(payload.index).trim() !== '') {
     const idxNum = Number(payload.index);
     if (!Number.isInteger(idxNum) || (idxNum < 1 && idxNum !== -1)) {
-      throw new Error('Nomor tab harus mulai dari 1.');
+      throw new Error('Tab index must start at 1.');
     }
     if (eligible.length === 0) {
-      throw new Error(includePinned ? 'Nggak ada tab yang kebuka.' : 'Nggak ada tab non-pin yang bisa dipilih.');
+      throw new Error(includePinned ? 'No open tabs.' : 'No unpinned tabs available.');
     }
     const target = idxNum === -1 ? eligible[eligible.length - 1] : eligible[idxNum - 1];
     if (!target) {
       throw new Error(
-        `Tab #${idxNum} nggak ada — sekarang cuma ada ${eligible.length} tab${includePinned ? '' : ' non-pin'}.`
+        `Tab #${idxNum} not found (${eligible.length} ${includePinned ? '' : 'unpinned '}tabs open).`
       );
     }
     const updated = await chrome.tabs.update(target.id, { active: true });
@@ -747,14 +747,14 @@ async function handleSwitchTab(payload = {}) {
       url: updated?.url || target.url || '',
       pinned: Boolean(updated?.pinned ?? target.pinned),
       skippedPinned: !includePinned,
-      message: `Udah pindah ke tab #${resolvedIdx} ("${updated?.title || target.title || 'Tab'}").`
+      message: `Switched to tab #${resolvedIdx} ("${updated?.title || target.title || 'Tab'}").`
     };
   }
 
   // 4. Directional cycling (next / prev / first / last) over eligible tabs
   const rawDir = String(payload.direction || payload.dir || 'next').trim().toLowerCase();
   if (eligible.length === 0) {
-    throw new Error(includePinned ? 'Nggak ada tab yang kebuka.' : 'Nggak ada tab non-pin lain yang bisa dipindah.');
+    throw new Error(includePinned ? 'No open tabs.' : 'No other unpinned tabs to switch to.');
   }
   const activeIdx = eligible.findIndex((t) => t.active);
   let target;
@@ -784,7 +784,7 @@ async function handleSwitchTab(payload = {}) {
     pinned: Boolean(updated?.pinned ?? target.pinned),
     skippedPinned: !includePinned,
     eligibleCount: eligible.length,
-    message: `Udah pindah ke tab "${updated?.title || target.title || 'berikutnya'}".`
+    message: `Switched to tab "${updated?.title || target.title || 'next'}".`
   };
 }
 
@@ -880,7 +880,7 @@ async function handleCommand(command, payload) {
           id: t.id,
           windowId: t.windowId,
           index: t.index,
-          title: t.title || '(Tanpa judul)',
+          title: t.title || '(Untitled)',
           url: t.url || '',
           active: Boolean(t.active),
           pinned: Boolean(t.pinned),
@@ -910,12 +910,12 @@ async function handleCommand(command, payload) {
         func: injectedAutoScroll,
         args: [payload || {}]
       });
-      return res?.[0]?.result || { active: false, message: 'Auto-scroll diperbarui.' };
+      return res?.[0]?.result || { active: false, message: 'Auto-scroll updated.' };
     }
 
     case 'get_page_snapshot': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'snapshot halaman');
+      assertHttpTab(tab, 'page snapshot');
       const results = await execAllFramesSafe(tab.id, injectedGetPageSnapshot, []);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const top = valid.find((r) => r.isTopFrame) || valid[0] || {};
@@ -1000,12 +1000,12 @@ async function handleCommand(command, payload) {
       if (acted) return acted;
       const needsDrag = valid.find((r) => r.needsDrag);
       if (needsDrag) return needsDrag;
-      return valid[0] || { acted: false, message: 'Container yang bisa di-scroll tidak ditemukan.' };
+      return valid[0] || { acted: false, message: 'No scrollable container found.' };
     }
 
     case 'list_videos': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'daftar video');
+      assertHttpTab(tab, 'video list');
       const maxCount = Math.max(1, Math.min(15, Number(payload.limit || 15)));
       const results = await execAllFramesSafe(tab.id, injectedListVideos, [maxCount]);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
@@ -1023,17 +1023,17 @@ async function handleCommand(command, payload) {
 
     case 'click_video': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'klik video');
+      assertHttpTab(tab, 'video click');
       const results = await execAllFramesSafe(tab.id, injectedClickVideo, [payload || {}]);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.find((r) => r.acted);
       if (acted) return acted;
-      return valid[0] || { acted: false, message: 'Video tidak ditemukan.' };
+      return valid[0] || { acted: false, message: 'Video not found.' };
     }
 
     case 'read_video_info': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'info video');
+      assertHttpTab(tab, 'video info');
       const results = await execAllFramesSafe(tab.id, injectedReadVideoInfo, []);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const top = valid.find((r) => r.isTopFrame) || valid[0] || {};
@@ -1068,9 +1068,9 @@ async function handleCommand(command, payload) {
     case 'read_page_text':
     case 'extract_page': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'baca teks halaman');
+      assertHttpTab(tab, 'page text reading');
       if (tab.status && tab.status !== 'complete') {
-        throw new Error('Halaman masih dimuat, coba lagi sebentar.');
+        throw new Error('Page is still loading. Try again shortly.');
       }
       const maxChars = Math.max(500, Math.min(6000, Number(payload.maxChars || 4000)));
       const res = await chrome.scripting.executeScript({
@@ -1083,14 +1083,14 @@ async function handleCommand(command, payload) {
 
     case 'search_on_page': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'pencarian di halaman');
+      assertHttpTab(tab, 'in-page search');
       const query = String(payload.query ?? payload.text ?? '').trim();
-      if (!query) throw new Error('Kata kunci pencarian kosong.');
+      if (!query) throw new Error('Search query is empty.');
       const results = await execAllFramesSafe(tab.id, injectedSearchOnPage, [{ query, submit: payload.submit !== false }]);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return acted;
-      return valid[0] || { acted: false, message: 'Kotak pencarian tidak ditemukan di halaman ini.' };
+      return valid[0] || { acted: false, message: 'Search box not found on this page.' };
     }
 
     case 'skip_ad': {
@@ -1103,7 +1103,7 @@ async function handleCommand(command, payload) {
 
     case 'get_fullscreen_state': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'cek status fullscreen');
+      assertHttpTab(tab, 'fullscreen status check');
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id, frameIds: [0] },
         func: () => ({
@@ -1115,7 +1115,7 @@ async function handleCommand(command, payload) {
 
     case 'player_control': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'kontrol pemutar');
+      assertHttpTab(tab, 'player controls');
       const rawAction = String(payload?.control || payload?.action || 'toggle_play').trim().toLowerCase();
       const isPlayIntent = rawAction === 'play' || rawAction === 'resume' || rawAction === 'toggle_play' || rawAction === 'play_pause';
       const isFullscreenIntent = rawAction === 'fullscreen' || rawAction === 'toggle_fullscreen' || rawAction === 'exit_fullscreen';
@@ -1191,55 +1191,55 @@ async function handleCommand(command, payload) {
           needsVisionFallback: isPlayIntent,
           needsTrustedClick: !!knownRect,
           rect: knownRect,
-          message: 'Pemutar video atau tombol Play belum ketemu di DOM, lanjut fallback Vision.'
+          message: 'Video player or Play button not found in DOM; falling back to Vision.'
         };
       }
-      return valid[0] || { acted: false, message: 'Pemutar video tidak ditemukan di halaman ini.' };
+      return valid[0] || { acted: false, message: 'Video player not found on this page.' };
     }
 
     case 'click_element': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'klik elemen');
+      assertHttpTab(tab, 'element click');
       const results = await execAllFramesSafe(tab.id, injectedClickElement, [payload || {}]);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
       const acted = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0))[0];
       if (acted) return acted;
-      return valid[0] || { acted: false, message: 'Elemen target tidak ditemukan.' };
+      return valid[0] || { acted: false, message: 'Target element not found.' };
     }
 
     case 'show_som_badges': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'tampilkan nomor elemen');
+      assertHttpTab(tab, 'showing element numbers');
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedShowSomBadges,
         args: [{ maxCount: Number(payload.maxCount || 24) }]
       });
-      return res?.[0]?.result || { count: 0, items: [], message: 'Tidak ada elemen yang bisa diberi nomor.' };
+      return res?.[0]?.result || { count: 0, items: [], message: 'No visible elements to number.' };
     }
 
     case 'hide_som_badges': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'sembunyikan nomor elemen');
+      assertHttpTab(tab, 'hiding element numbers');
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedHideSomBadges,
         args: []
       });
-      return res?.[0]?.result || { hidden: true, removed: 0, message: 'Nomor di layar udah dimatiin.' };
+      return res?.[0]?.result || { hidden: true, removed: 0, message: 'On-screen numbers hidden.' };
     }
 
     case 'click_som_badge': {
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'klik elemen bernomor');
+      assertHttpTab(tab, 'clicking numbered elements');
       const num = Number(payload.number ?? payload.index);
-      if (!Number.isFinite(num) || num < 1) throw new Error('Nomor elemen tidak valid.');
+      if (!Number.isFinite(num) || num < 1) throw new Error('Invalid element number.');
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         func: injectedClickSomBadge,
         args: [Math.round(num)]
       });
-      return res?.[0]?.result || { acted: false, message: `Nomor ${num} tidak ketemu.` };
+      return res?.[0]?.result || { acted: false, message: `Element #${num} not found.` };
     }
 
     case 'set_media_guardian': {
@@ -1250,7 +1250,7 @@ async function handleCommand(command, payload) {
       } else {
         await disableMediaGuardianOnActiveTab();
       }
-      return { enabled, message: enabled ? 'Auto-Pilot Media Guardian aktif (auto skip ad/intro 0-token).' : 'Auto-Pilot Media Guardian dimatikan.' };
+      return { enabled, message: enabled ? 'Auto-Pilot Media Guardian enabled (0-token ad/intro skip).' : 'Auto-Pilot Media Guardian disabled.' };
     }
 
     case 'dom_action': {
@@ -1286,13 +1286,13 @@ async function handleCommand(command, payload) {
       }
 
       const tab = await resolveTargetTab(payload.tabId);
-      assertHttpTab(tab, 'kontrol DOM');
+      assertHttpTab(tab, 'DOM controls');
       if (tab.status && tab.status !== 'complete') {
-        throw new Error('Halaman tab masih dimuat, tunggu selesai dulu.');
+        throw new Error('Page is still loading. Wait for it to finish.');
       }
       const results = await execAllFramesSafe(tab.id, injectedDomAction, [payload]);
       const valid = (results || []).map((r) => r?.result).filter(Boolean);
-      if (valid.length === 0) return { acted: false, message: `Aksi ${action} selesai` };
+      if (valid.length === 0) return { acted: false, message: `Action ${action} completed.` };
       const actedList = valid.filter((r) => r.acted).sort((a, b) => (b.priority || 0) - (a.priority || 0));
       return actedList[0] || valid[0];
     }
@@ -1300,11 +1300,11 @@ async function handleCommand(command, payload) {
     case 'whatsapp_read': {
       const waTabs = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
       if (!waTabs || waTabs.length === 0) {
-        throw new Error('Buka tab WhatsApp Web di Helium dulu.');
+        throw new Error('Open WhatsApp Web in Helium first.');
       }
       const waTab = waTabs[0];
       if (waTab.status && waTab.status !== 'complete') {
-        throw new Error('WhatsApp Web masih loading, tunggu sebentar lalu refresh.');
+        throw new Error('WhatsApp Web is still loading. Wait a moment and refresh.');
       }
       const res = await chrome.scripting.executeScript({
         target: { tabId: waTab.id },
@@ -1315,14 +1315,14 @@ async function handleCommand(command, payload) {
 
     case 'whatsapp_send': {
       const text = String(payload.text || '').trim();
-      if (!text) throw new Error('Teks pesan kosong.');
+      if (!text) throw new Error('Message text is empty.');
       const waTabs = await chrome.tabs.query({ url: 'https://web.whatsapp.com/*' });
       if (!waTabs || waTabs.length === 0) {
-        throw new Error('Buka tab WhatsApp Web di Helium dulu.');
+        throw new Error('Open WhatsApp Web in Helium first.');
       }
       const waTab = waTabs[0];
       if (waTab.status && waTab.status !== 'complete') {
-        throw new Error('WhatsApp Web masih loading, tunggu sebentar.');
+        throw new Error('WhatsApp Web is still loading. Wait a moment.');
       }
       const res = await chrome.scripting.executeScript({
         target: { tabId: waTab.id },
@@ -1331,13 +1331,13 @@ async function handleCommand(command, payload) {
       });
       const out = res?.[0]?.result;
       if (!out || !out.sent) {
-        throw new Error(out?.error || 'Gagal mengirim pesan di WhatsApp Web.');
+        throw new Error(out?.error || 'Failed to send message on WhatsApp Web.');
       }
       return out;
     }
 
     default:
-      throw new Error(`Command '${command}' tidak dikenali.`);
+      throw new Error(`Unknown command '${command}'.`);
   }
 }
 
@@ -1678,7 +1678,7 @@ function injectedScrollContainer(payload) {
           method: 'arrow_click',
           containerLabel: chosen.label,
           direction: dir,
-          message: `Geser carousel "${chosen.label}" ke ${wantRight ? 'kanan (berikutnya)' : 'kiri (sebelumnya)'}.`
+          message: `Scrolled carousel "${chosen.label}" ${wantRight ? 'right (next)' : 'left (previous)'}.`
         };
       }
 
@@ -1695,7 +1695,7 @@ function injectedScrollContainer(payload) {
             direction: dir,
             scrollLeft: Math.round(beforeLeft),
             atEnd: true,
-            message: `"${chosen.label}" udah mentok paling kanan.`
+            message: `"${chosen.label}" is already at the far right.`
           };
         }
         if (!wantRight && beforeLeft <= 4) {
@@ -1707,7 +1707,7 @@ function injectedScrollContainer(payload) {
             direction: dir,
             scrollLeft: Math.round(beforeLeft),
             atStart: true,
-            message: `"${chosen.label}" udah mentok paling kiri.`
+            message: `"${chosen.label}" is already at the far left.`
           };
         }
       }
@@ -1723,7 +1723,7 @@ function injectedScrollContainer(payload) {
           containerLabel: chosen.label,
           direction: dir,
           scrollLeft: Math.round(afterLeft),
-          message: `Geser "${chosen.label}" ke ${wantRight ? 'kanan' : 'kiri'}.`
+          message: `Scrolled "${chosen.label}" ${wantRight ? 'right' : 'left'}.`
         };
       }
 
@@ -1749,7 +1749,7 @@ function injectedScrollContainer(payload) {
           endX: Number(endNx.toFixed(4)),
           endY: Number(cy.toFixed(4))
         },
-        message: `Carousel "${chosen.label}" perlu drag mouse.`
+        message: `Carousel "${chosen.label}" requires mouse drag.`
       };
     }
 
@@ -1768,7 +1768,7 @@ function injectedScrollContainer(payload) {
       maxScrollTop: Math.round(maxScrollTop),
       atTop: el.scrollTop <= 2,
       atBottom: el.scrollTop >= maxScrollTop - 2,
-      message: `Scroll container "${chosen.label}" ke ${dir}.`
+      message: `Scrolled container "${chosen.label}" ${dir}.`
     };
   }
 
@@ -1791,11 +1791,11 @@ function injectedScrollContainer(payload) {
       maxScrollTop: Math.max(0, (document.documentElement.scrollHeight || 0) - vh),
       atTop: (window.scrollY || 0) <= 2,
       atBottom: false,
-      message: `Scroll halaman ke ${dir}.`
+      message: `Scrolled page ${dir}.`
     };
   }
 
-  return { acted: false, priority: 0, message: 'Container tidak ditemukan.' };
+  return { acted: false, priority: 0, message: 'Container not found.' };
 }
 
 function injectedGetPageSnapshot() {
@@ -2214,7 +2214,7 @@ function injectedGetPageSnapshot() {
       s.sample.length > 0 ? `${s.label} (${s.sample.slice(0, 2).join(', ')})` : s.label
     ).join('; ');
     const playerNote = player.found
-      ? (player.playing ? 'video lagi play' : (player.kind === 'iframe' ? 'player iframe siap' : 'video lagi pause'))
+      ? (player.playing ? 'video playing' : (player.kind === 'iframe' ? 'iframe player ready' : 'video paused'))
       : '';
     summary = [cleanTitle, playerNote, secPreview].filter(Boolean).join(' · ').slice(0, 250);
   }
@@ -2420,7 +2420,7 @@ function injectedClickVideo(payload) {
   }
 
   if (!target) {
-    return { acted: false, message: `Video #${idx} tidak ditemukan.` };
+    return { acted: false, message: `Video #${idx} not found.` };
   }
 
   try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
@@ -2436,7 +2436,7 @@ function injectedClickVideo(payload) {
     clickRef: clickRef || `vid_${idx}`,
     title,
     href: clickable.href || '',
-    message: `Membuka video #${idx}: ${title}`
+    message: `Opened video #${idx}: ${title}.`
   };
 }
 
@@ -2606,7 +2606,7 @@ function injectedReadPageText(maxChars) {
 function injectedSearchOnPage(payload) {
   const query = String(payload?.query || '').trim();
   const shouldSubmit = payload?.submit !== false;
-  if (!query) return { acted: false, priority: 0, message: 'Query pencarian kosong.' };
+  if (!query) return { acted: false, priority: 0, message: 'Search query is empty.' };
 
   const flashClickHighlight = (el) => {
     if (!el || !el.getBoundingClientRect) return;
@@ -2697,7 +2697,7 @@ function injectedSearchOnPage(payload) {
   }
 
   if (!input) {
-    return { acted: false, priority: 0, message: 'Kotak pencarian tidak ditemukan di halaman ini.' };
+    return { acted: false, priority: 0, message: 'Search box not found on this page.' };
   }
 
   try { input.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
@@ -2740,7 +2740,7 @@ function injectedSearchOnPage(payload) {
     acted: true,
     priority: 15,
     query,
-    message: `Mencari "${query}" di halaman ini.`
+    message: `Searched for "${query}" on this page.`
   };
 }
 
@@ -2949,7 +2949,7 @@ async function injectedPlayerControl(payload) {
       return {
         acted: true,
         priority: 25,
-        message: rawAction === 'skip_intro' ? 'Intro/Opening udah di-skip.' : 'Iklan udah di-skip.'
+        message: rawAction === 'skip_intro' ? 'Intro skipped.' : 'Ad skipped.'
       };
     }
     const previewEl = queryAllDeep('.ytp-ad-preview-text, .ytp-preview-ad__text, .ytp-ad-duration-remaining').find(isVisible);
@@ -2959,10 +2959,10 @@ async function injectedPlayerControl(payload) {
         acted: false,
         priority: 12,
         adCountdown: countdown || 'countdown',
-        message: countdown ? `Iklan belum bisa di-skip (${countdown}).` : 'Iklan masih countdown, belum bisa di-skip.'
+        message: countdown ? `Ad cannot be skipped yet (${countdown}).` : 'Ad countdown active; cannot skip yet.'
       };
     }
-    return { acted: false, priority: 0, message: 'Tombol skip iklan/intro nggak kelihatan sekarang.' };
+    return { acted: false, priority: 0, message: 'Skip ad/intro button is not visible.' };
   }
 
   const video = findBestVideo();
@@ -3004,12 +3004,12 @@ async function injectedPlayerControl(payload) {
           flashClickHighlight(video);
           video.pause();
         }
-        return { acted: true, priority: 18, playing: false, message: 'Video dijeda' };
+        return { acted: true, priority: 18, playing: false, message: 'Video paused.' };
       }
 
       // Async verified Play: NEVER claim playing=true until !video.paused is verified!
       if (!video.paused && !video.ended) {
-        return { acted: true, priority: 18, playing: true, message: 'Video udah lagi jalan' };
+        return { acted: true, priority: 18, playing: true, message: 'Video is already playing.' };
       }
       flashClickHighlight(video);
       try {
@@ -3017,20 +3017,20 @@ async function injectedPlayerControl(payload) {
       } catch (_) {}
       await sleep(120);
       if (!video.paused && !video.ended) {
-        return { acted: true, priority: 20, playing: true, message: 'Video diputar' };
+        return { acted: true, priority: 20, playing: true, message: 'Video playing.' };
       }
       // Retry via full pointer sequence on player button or video surface
       if (playerBtn) {
         dispatchFullPointerClick(playerBtn);
         await sleep(140);
         if (!video.paused && !video.ended) {
-          return { acted: true, priority: 19, playing: true, message: 'Video diputar lewat tombol player' };
+          return { acted: true, priority: 19, playing: true, message: 'Video playing via player button.' };
         }
       }
       dispatchFullPointerClick(video);
       await sleep(140);
       if (!video.paused && !video.ended) {
-        return { acted: true, priority: 18, playing: true, message: 'Video diputar' };
+        return { acted: true, priority: 18, playing: true, message: 'Video playing.' };
       }
       // Still paused (autoplay/user-gesture lock) -> signal Agent to click trusted OS coordinate!
       const rectTarget = playerBtn || video;
@@ -3041,13 +3041,13 @@ async function injectedPlayerControl(payload) {
         priority: 15,
         playing: false,
         rect: toNormCenter(rectTarget),
-        message: 'Player butuh klik mouse asli (autoplay policy).'
+        message: 'Player requires a real mouse click (autoplay policy).'
       };
     }
 
     if (playerBtn) {
       dispatchFullPointerClick(playerBtn);
-      return { acted: true, priority: 14, message: 'Tombol Play/Pause player diklik' };
+      return { acted: true, priority: 14, message: 'Clicked player Play/Pause button.' };
     }
 
     // Fake player / lazy cross-origin iframe -> return needsTrustedClick + exact normalized center rect!
@@ -3063,7 +3063,7 @@ async function injectedPlayerControl(payload) {
           kind: 'iframe',
           priority: 14,
           rect: toNormCenter(overlayPlay),
-          message: 'Player iframe butuh klik OS langsung di tombol Play.'
+          message: 'Iframe player requires a native OS click on the Play button.'
         };
       }
       flashClickHighlight(lazyIframe);
@@ -3073,7 +3073,7 @@ async function injectedPlayerControl(payload) {
         kind: 'iframe',
         priority: 12,
         rect: toNormCenter(lazyIframe),
-        message: 'Player iframe lintas-domain butuh klik OS di tengah player.'
+        message: 'Cross-origin iframe player requires a native OS click at the center.'
       };
     }
 
@@ -3097,9 +3097,9 @@ async function injectedPlayerControl(payload) {
       else if (rawAction === 'pause') audio.pause();
       else if (audio.paused) { try { await Promise.race([audio.play().catch(() => {}), sleep(200)]); } catch (_) {} }
       else audio.pause();
-      return { acted: true, priority: 8, playing: !audio.paused, message: audio.paused ? 'Audio dijeda' : 'Audio diputar' };
+      return { acted: true, priority: 8, playing: !audio.paused, message: audio.paused ? 'Audio paused.' : 'Audio playing.' };
     }
-    return { acted: false, priority: 0, message: 'Tidak ada pemutar media di halaman ini' };
+    return { acted: false, priority: 0, message: 'No media player found on this page.' };
   }
 
   if (rawAction === 'mute' || rawAction === 'unmute' || rawAction === 'toggle_mute') {
@@ -3122,10 +3122,10 @@ async function injectedPlayerControl(payload) {
     ]);
     const currentlyMuted = video ? (video.muted || video.volume === 0) : null;
     if (rawAction === 'mute' && currentlyMuted === true) {
-      return { acted: true, priority: 10, muted: true, message: 'Video sudah dalam kondisi mute' };
+      return { acted: true, priority: 10, muted: true, message: 'Video is already muted.' };
     }
     if (rawAction === 'unmute' && currentlyMuted === false) {
-      return { acted: true, priority: 10, muted: false, message: 'Suara video sudah aktif' };
+      return { acted: true, priority: 10, muted: false, message: 'Video audio is already unmuted.' };
     }
     if (muteBtn) {
       clickWithFlash(muteBtn);
@@ -3137,27 +3137,27 @@ async function injectedPlayerControl(payload) {
         }
       }
       const nextMuted = rawAction === 'mute' ? true : (rawAction === 'unmute' ? false : !!video?.muted);
-      return { acted: true, priority: 15, muted: nextMuted, message: nextMuted ? 'Video dibisukan' : 'Suara video dinyalakan' };
+      return { acted: true, priority: 15, muted: nextMuted, message: nextMuted ? 'Video muted.' : 'Video unmuted.' };
     }
     if (video) {
       flashClickHighlight(video);
       const nextMuted = rawAction === 'mute' ? true : (rawAction === 'unmute' ? false : !video.muted);
       video.muted = nextMuted;
       if (!nextMuted && video.volume === 0) video.volume = 0.6;
-      return { acted: true, priority: 12, muted: nextMuted, message: nextMuted ? 'Video dibisukan' : 'Suara video dinyalakan' };
+      return { acted: true, priority: 12, muted: nextMuted, message: nextMuted ? 'Video muted.' : 'Video unmuted.' };
     }
     if (isTopFrame) {
       const t = document.activeElement || document.body;
       t.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
       t.dispatchEvent(new KeyboardEvent('keyup', { key: 'm', code: 'KeyM', keyCode: 77, bubbles: true }));
-      return { acted: true, priority: 2, message: 'Toggle mute (tombol M) dikirim' };
+      return { acted: true, priority: 2, message: 'Sent mute toggle (M key).' };
     }
-    return { acted: false, priority: 0, message: 'Pemutar video tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Video player not found.' };
   }
 
   if (rawAction === 'volume_up' || rawAction === 'volume_down') {
     const media = video || queryAllDeep('audio')[0];
-    if (!media) return { acted: false, priority: 0, message: 'Tidak ada elemen video/audio di halaman ini' };
+    if (!media) return { acted: false, priority: 0, message: 'No video or audio element found on this page.' };
     const rawStep = Number(payload?.step);
     const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.min(0.5, rawStep) : 0.18;
     const delta = rawAction === 'volume_up' ? step : -step;
@@ -3166,7 +3166,7 @@ async function injectedPlayerControl(payload) {
     media.volume = nextVol;
     if (nextVol === 0) media.muted = true;
     flashClickHighlight(media);
-    return { acted: true, priority: 13, volume: nextVol, message: `Volume pemutar video diatur ke ${Math.round(nextVol * 100)}%` };
+    return { acted: true, priority: 13, volume: nextVol, message: `Video player volume set to ${Math.round(nextVol * 100)}%.` };
   }
 
   if (rawAction === 'fullscreen' || rawAction === 'toggle_fullscreen' || rawAction === 'exit_fullscreen') {
@@ -3187,13 +3187,13 @@ async function injectedPlayerControl(payload) {
           ]);
         } catch (_) {}
         if (!isCurrentlyFs()) {
-          return { acted: true, fullscreen: false, priority: 18, message: 'Udah keluar dari layar penuh.' };
+          return { acted: true, fullscreen: false, priority: 18, message: 'Exited fullscreen.' };
         }
       }
     }
 
     if (rawAction === 'exit_fullscreen' && !wasFs) {
-      return { acted: true, fullscreen: false, priority: 10, message: 'Layar udah nggak fullscreen kok.' };
+      return { acted: true, fullscreen: false, priority: 10, message: 'Not in fullscreen.' };
     }
 
     // Strictly validate fullscreen button controls:
@@ -3280,7 +3280,7 @@ async function injectedPlayerControl(payload) {
           acted: true,
           fullscreen: nowFs,
           priority: 18,
-          message: nowFs ? 'Udah masuk layar penuh.' : 'Toggle fullscreen pemutar video.'
+          message: nowFs ? 'Entered fullscreen.' : 'Toggled video player fullscreen.'
         };
       }
       // Button was clicked, try bounded requestFullscreen on player/video before reporting fallback
@@ -3293,7 +3293,7 @@ async function injectedPlayerControl(payload) {
           ]);
         } catch (_) {}
         if (isCurrentlyFs()) {
-          return { acted: true, fullscreen: true, priority: 16, message: 'Udah masuk layar penuh.' };
+          return { acted: true, fullscreen: true, priority: 16, message: 'Entered fullscreen.' };
         }
       }
       return {
@@ -3305,7 +3305,7 @@ async function injectedPlayerControl(payload) {
         needsCenterDoubleClick: true,
         priority: isTopFrame ? 14 : 10,
         rect: bestVideoOrIframeRect || toNormCenter(fsBtn),
-        message: 'Tombol fullscreen butuh input keyboard F / double-click asli dari sistem.'
+        message: 'Fullscreen requires native F key or double-click input.'
       };
     }
     if (video && typeof video.requestFullscreen === 'function') {
@@ -3317,7 +3317,7 @@ async function injectedPlayerControl(payload) {
         ]);
       } catch (_) {}
       if (isCurrentlyFs()) {
-        return { acted: true, fullscreen: true, priority: 14, message: 'Udah masuk layar penuh.' };
+        return { acted: true, fullscreen: true, priority: 14, message: 'Entered fullscreen.' };
       }
       return {
         acted: false,
@@ -3328,7 +3328,7 @@ async function injectedPlayerControl(payload) {
         needsCenterDoubleClick: true,
         priority: isTopFrame ? 13 : 9,
         rect: bestVideoOrIframeRect || toNormCenter(video),
-        message: 'Fullscreen diblokir autoplay/gesture policy, lanjut fallback tombol F / double-click.'
+        message: 'Fullscreen blocked by gesture policy; falling back to F key or double-click.'
       };
     }
     if (bestIframe) {
@@ -3341,7 +3341,7 @@ async function injectedPlayerControl(payload) {
         needsCenterDoubleClick: true,
         priority: isTopFrame ? 15 : 8,
         rect: bestVideoOrIframeRect,
-        message: 'Player iframe lintas-domain, lanjut fallback tombol F / double-click tengah player.'
+        message: 'Cross-origin iframe player; falling back to F key or center double-click.'
       };
     }
     return {
@@ -3351,7 +3351,7 @@ async function injectedPlayerControl(payload) {
       needsCenterDoubleClick: false,
       isTopFrame,
       priority: 0,
-      message: 'Tombol fullscreen tidak ditemukan'
+      message: 'Fullscreen button not found.'
     };
   }
 
@@ -3369,10 +3369,10 @@ async function injectedPlayerControl(payload) {
         priority: 15,
         currentTime: Number(targetTime.toFixed(1)),
         duration: Number(video.duration.toFixed(1)),
-        message: isForward ? `Video dimajuin ${stepSec} detik.` : `Video dimundurin ${stepSec} detik.`
+        message: isForward ? `Skipped forward ${stepSec}s.` : `Rewound ${stepSec}s.`
       };
     }
-    return { acted: false, priority: 0, message: 'Video tidak ditemukan untuk seek.' };
+    return { acted: false, priority: 0, message: 'No video found to seek.' };
   }
 
   if (rawAction === 'seek') {
@@ -3394,7 +3394,7 @@ async function injectedPlayerControl(payload) {
         priority: 15,
         currentTime: Number(targetTime.toFixed(1)),
         duration: Number(video.duration.toFixed(1)),
-        message: `Seek ke ${Math.round(targetTime)}s`
+        message: `Seeked to ${Math.round(targetTime)}s.`
       };
     }
     // Fallback to role="slider" click if percent provided
@@ -3408,9 +3408,9 @@ async function injectedPlayerControl(payload) {
       slider.dispatchEvent(new MouseEvent('mousedown', { clientX, clientY, bubbles: true }));
       slider.dispatchEvent(new MouseEvent('mouseup', { clientX, clientY, bubbles: true }));
       slider.dispatchEvent(new MouseEvent('click', { clientX, clientY, bubbles: true }));
-      return { acted: true, priority: 10, message: `Seek slider ke ${Math.round(pct * 100)}%` };
+      return { acted: true, priority: 10, message: `Seeked slider to ${Math.round(pct * 100)}%.` };
     }
-    return { acted: false, priority: 0, message: 'Pemutar/slider seek tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Player or seek slider not found.' };
   }
 
   if (rawAction === 'like') {
@@ -3426,9 +3426,9 @@ async function injectedPlayerControl(payload) {
     ]);
     if (btn) {
       clickWithFlash(btn);
-      return { acted: true, priority: 14, message: 'Tombol Like diklik' };
+      return { acted: true, priority: 14, message: 'Clicked Like button.' };
     }
-    return { acted: false, priority: 0, message: 'Tombol Like tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Like button not found.' };
   }
 
   if (rawAction === 'save' || rawAction === 'bookmark' || rawAction === 'bookmark_video' || rawAction === 'save_video') {
@@ -3446,9 +3446,9 @@ async function injectedPlayerControl(payload) {
     ]);
     if (btn) {
       clickWithFlash(btn);
-      return { acted: true, priority: 15, message: 'Tombol Save/Bookmark diklik' };
+      return { acted: true, priority: 15, message: 'Clicked Save/Bookmark button.' };
     }
-    return { acted: false, priority: 0, message: 'Tombol Save/Bookmark tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Save/Bookmark button not found.' };
   }
 
   if (rawAction === 'comment') {
@@ -3463,9 +3463,9 @@ async function injectedPlayerControl(payload) {
     if (btn) {
       try { btn.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
       clickWithFlash(btn);
-      return { acted: true, priority: 14, message: 'Bagian komentar dibuka' };
+      return { acted: true, priority: 14, message: 'Opened comments section.' };
     }
-    return { acted: false, priority: 0, message: 'Tombol/kolom komentar tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Comments button or section not found.' };
   }
 
   if (rawAction === 'share') {
@@ -3478,12 +3478,12 @@ async function injectedPlayerControl(payload) {
     ]);
     if (btn) {
       clickWithFlash(btn);
-      return { acted: true, priority: 14, message: 'Tombol Share diklik' };
+      return { acted: true, priority: 14, message: 'Clicked Share button.' };
     }
-    return { acted: false, priority: 0, message: 'Tombol Share tidak ditemukan' };
+    return { acted: false, priority: 0, message: 'Share button not found.' };
   }
 
-  return { acted: false, priority: 0, message: `Kontrol pemutar '${rawAction}' tidak dikenali` };
+  return { acted: false, priority: 0, message: `Unknown player control '${rawAction}'.` };
 }
 
 function injectedClickGeometricPlayOverlay() {
@@ -3651,7 +3651,7 @@ function injectedClickGeometricPlayOverlay() {
   candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0];
   if (!best || best.score < 70) {
-    return { acted: false, message: 'Tidak ada overlay ikon Play geometris di tengah layar.' };
+    return { acted: false, message: 'No centered Play icon overlay found.' };
   }
 
   dispatchFullPointerClick(best.el);
@@ -3663,7 +3663,7 @@ function injectedClickGeometricPlayOverlay() {
       nx: Number(Math.max(0.02, Math.min(0.98, (best.rect.left + best.rect.width / 2) / vw)).toFixed(4)),
       ny: Number(Math.max(0.02, Math.min(0.98, (best.rect.top + best.rect.height / 2) / vh)).toFixed(4))
     },
-    message: 'Tombol ikon Play di tengah layar diklik'
+    message: 'Clicked centered Play icon.'
   };
 }
 
@@ -3804,7 +3804,7 @@ function injectedClickPlayCta() {
   scored.sort((a, b) => b.score - a.score);
   const best = scored[0];
   if (!best) {
-    return { acted: false, message: 'Tombol Play/Watch utama tidak ditemukan di halaman.' };
+    return { acted: false, message: 'Primary Play/Watch button not found on this page.' };
   }
 
   const target = best.el;
@@ -3831,7 +3831,7 @@ function injectedClickPlayCta() {
     priority: 16,
     clickedLabel: best.label,
     href: target.href || '',
-    message: `Udah gue klik tombol "${best.label}" buat mulai nonton.`
+    message: `Clicked "${best.label}" to start playback.`
   };
 }
 
@@ -3959,7 +3959,7 @@ function injectedClickElement(payload) {
   }
 
   if (!target) {
-    return { acted: false, priority: 0, message: 'Elemen target tidak ditemukan.' };
+    return { acted: false, priority: 0, message: 'Target element not found.' };
   }
 
   try { target.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
@@ -3979,9 +3979,9 @@ function injectedClickElement(payload) {
   try { target.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
   target.click();
   window.__coredeckSnapshotStale = true;
-  const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'elemen')
+  const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'element')
     .replace(/\s+/g, ' ').trim().slice(0, 50);
-  return { acted: true, priority: matchPriority, message: `Mengklik "${label}"` };
+  return { acted: true, priority: matchPriority, message: `Clicked "${label}".` };
 }
 
 function injectedDomAction(payload) {
@@ -4070,12 +4070,12 @@ function injectedDomAction(payload) {
   if (action === 'scroll_down') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     window.scrollBy({ top: Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
-    return { acted: true, priority: 5, message: 'Scroll turun' };
+    return { acted: true, priority: 5, message: 'Scrolled down.' };
   }
   if (action === 'scroll_up') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     window.scrollBy({ top: -Math.round(window.innerHeight * 0.72), behavior: 'smooth' });
-    return { acted: true, priority: 5, message: 'Scroll naik' };
+    return { acted: true, priority: 5, message: 'Scrolled up.' };
   }
   if (action === 'next') {
     if (!isTopFrame) return { acted: false, priority: 0 };
@@ -4088,10 +4088,10 @@ function injectedDomAction(payload) {
     ]);
     if (btn) {
       clickClickable(btn);
-      return { acted: true, priority: 10, message: 'Next diklik' };
+      return { acted: true, priority: 10, message: 'Clicked Next.' };
     }
     window.scrollBy({ top: window.innerHeight, behavior: 'smooth' });
-    return { acted: true, priority: 5, message: 'Lanjut ke item berikutnya' };
+    return { acted: true, priority: 5, message: 'Moved to next item.' };
   }
   if (action === 'prev') {
     if (!isTopFrame) return { acted: false, priority: 0 };
@@ -4103,15 +4103,15 @@ function injectedDomAction(payload) {
     ]);
     if (btn) {
       clickClickable(btn);
-      return { acted: true, priority: 10, message: 'Previous diklik' };
+      return { acted: true, priority: 10, message: 'Clicked Previous.' };
     }
     history.back();
-    return { acted: true, priority: 5, message: 'Kembali ke halaman sebelumnya' };
+    return { acted: true, priority: 5, message: 'Navigated to previous page.' };
   }
   if (action === 'click_text') {
     if (!isTopFrame) return { acted: false, priority: 0 };
     const q = String(payload?.text || '').trim().toLowerCase();
-    if (!q) return { acted: false, priority: 0, message: 'Target teks kosong' };
+    if (!q) return { acted: false, priority: 0, message: 'Target text is empty.' };
     const candidates = queryAllDeep('a, button, [role="button"], input[type="submit"]').filter(isVisible);
     const match = candidates.find((el) => {
       const t = ((el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '')).toLowerCase();
@@ -4119,17 +4119,17 @@ function injectedDomAction(payload) {
     });
     if (match) {
       clickClickable(match);
-      return { acted: true, priority: 10, message: `Mengklik "${(match.innerText || match.getAttribute('aria-label') || q).trim().slice(0, 40)}"` };
+      return { acted: true, priority: 10, message: `Clicked "${(match.innerText || match.getAttribute('aria-label') || q).trim().slice(0, 40)}".` };
     }
-    return { acted: false, priority: 0, message: `Elemen "${q}" tidak ditemukan` };
+    return { acted: false, priority: 0, message: `Element "${q}" not found.` };
   }
 
-  return { acted: false, priority: 0, message: `Aksi ${action} tidak dikenali` };
+  return { acted: false, priority: 0, message: `Unknown action '${action}'.` };
 }
 
 function injectedWhatsAppRead() {
   const headerEl = document.querySelector('#main header span[dir="auto"], #main header [title]');
-  const chatName = (headerEl?.innerText || headerEl?.getAttribute('title') || 'Chat Aktif').trim();
+  const chatName = (headerEl?.innerText || headerEl?.getAttribute('title') || 'Active Chat').trim();
 
   const rows = Array.from(document.querySelectorAll('#main div.message-in, #main div.message-out'));
   const slice = rows.slice(-15);
@@ -4143,7 +4143,7 @@ function injectedWhatsAppRead() {
     const timeMatch = pre.match(/\[([^\]]+)\]/);
     return {
       outgoing,
-      sender: outgoing ? 'Kamu' : (senderMatch ? senderMatch[1].trim() : chatName),
+      sender: outgoing ? 'You' : (senderMatch ? senderMatch[1].trim() : chatName),
       time: timeMatch ? timeMatch[1].trim() : '',
       text
     };
@@ -4155,7 +4155,7 @@ function injectedWhatsAppRead() {
 function injectedWhatsAppSend(text) {
   const input = document.querySelector('#main footer div[contenteditable="true"][role="textbox"], #main footer div[contenteditable="true"]');
   if (!input) {
-    return { sent: false, error: 'Buka dulu satu chat di WhatsApp Web sebelum membalas.' };
+    return { sent: false, error: 'Open a chat in WhatsApp Web before replying.' };
   }
   input.focus();
   document.execCommand('selectAll', false, null);
@@ -4395,7 +4395,7 @@ function injectedShowSomBadges(opts) {
     closeBtn.setAttribute('data-coredeck-som', '1');
     closeBtn.setAttribute('data-coredeck-flash', '1');
     closeBtn.setAttribute('data-coredeck-som-close', '1');
-    closeBtn.setAttribute('aria-label', 'Tutup angka CoreDeck');
+    closeBtn.setAttribute('aria-label', 'Close Qove numbers');
     closeBtn.textContent = '×';
     Object.assign(closeBtn.style, {
       position: 'fixed',
@@ -4437,8 +4437,8 @@ function injectedShowSomBadges(opts) {
     persistent: true,
     items,
     message: items.length > 0
-      ? `Nomor [1] sampai [${items.length}] udah tampil di layar. Sebut nomornya, atau bilang "matikan angka" / klik × buat tutup.`
-      : 'Nggak ada elemen yang kelihatan buat dikasih nomor.'
+      ? `Numbers [1] to [${items.length}] shown on screen. Say a number, say "hide numbers", or click × to dismiss.`
+      : 'No visible elements to number.'
   };
 }
 
@@ -4461,7 +4461,7 @@ function injectedHideSomBadges() {
   return {
     hidden: true,
     removed,
-    message: removed > 0 ? 'Oke, nomor di layar udah dimatiin.' : 'Nomornya udah nggak tampil kok.'
+    message: removed > 0 ? 'On-screen numbers hidden.' : 'Numbers are already hidden.'
   };
 }
 
@@ -4477,7 +4477,7 @@ function injectedClickSomBadge(num) {
     } catch (_) {}
   }
   if (!el || !el.isConnected) {
-    return { acted: false, message: `Nomor ${num} udah nggak aktif. Bilang "kasih nomor" lagi ya.` };
+    return { acted: false, message: `Number ${num} is no longer active. Ask to show numbers again.` };
   }
   const label = (el.getAttribute('title') || el.getAttribute('aria-label') || el.innerText || `#${num}`)
     .replace(/\s+/g, ' ').trim().slice(0, 64);
@@ -4490,7 +4490,7 @@ function injectedClickSomBadge(num) {
   try { el.dispatchEvent(new MouseEvent('mouseup', { ...common, button: 0 })); } catch (_) {}
   el.click();
   window.__coredeckSnapshotStale = true;
-  return { acted: true, number: num, label, message: `Udah gue buka nomor ${num} (${label}).` };
+  return { acted: true, number: num, label, message: `Opened #${num} (${label}).` };
 }
 
 // ============================================================================

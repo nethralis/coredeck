@@ -23,14 +23,14 @@ extension AudioRoutingModeExt on AudioRoutingMode {
 
   String get shortLabel => switch (this) {
         AudioRoutingMode.pc => 'Laptop',
-        AudioRoutingMode.phone => 'HP',
-        AudioRoutingMode.both => 'Keduanya',
+        AudioRoutingMode.phone => 'Phone',
+        AudioRoutingMode.both => 'Both',
       };
 
   String get description => switch (this) {
-        AudioRoutingMode.pc => 'Audio hanya di speaker PC',
-        AudioRoutingMode.phone => 'Stream ke HP · Speaker PC auto-mute',
-        AudioRoutingMode.both => 'Stream ke HP · Speaker PC tetap aktif',
+        AudioRoutingMode.pc => 'PC speakers only',
+        AudioRoutingMode.phone => 'Stream to phone · Auto-mute PC',
+        AudioRoutingMode.both => 'Stream to phone · Keep PC speakers on',
       };
 
   static AudioRoutingMode parse(String? raw) => switch ((raw ?? '').trim().toLowerCase()) {
@@ -138,7 +138,7 @@ class AudioRoutingController extends ChangeNotifier {
     }
 
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      _lastError = 'PC sedang offline.';
+      _lastError = 'PC is offline.';
       notifyListeners();
       return;
     }
@@ -167,7 +167,7 @@ class AudioRoutingController extends ChangeNotifier {
         requestOpus: opusSupported,
       );
     } catch (e) {
-      _lastError = 'Gagal mulai audio stream: $e';
+      _lastError = 'Failed to start audio stream: $e';
       await _stopLocalStream(resetModeToPc: true);
     } finally {
       _busy = false;
@@ -315,7 +315,7 @@ class AudioRoutingController extends ChangeNotifier {
       },
       onError: (err) {
         if (myGen != _socketGen) return;
-        _lastError = 'Stream audio terputus';
+        _lastError = 'Audio stream disconnected';
         _stopLocalStream(resetModeToPc: true);
       },
       onDone: () {

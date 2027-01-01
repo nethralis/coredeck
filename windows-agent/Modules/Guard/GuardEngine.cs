@@ -72,7 +72,7 @@ public sealed class GuardEngine : IDisposable
         _osEventsSubscribed = true;
         SystemEvents.SessionSwitch += OnSessionSwitch;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
-        _usbWindow = new UsbArrivalWindow(() => HandleOsEvent("usb_inserted", "Perangkat USB Baru", "Terdeteksi perangkat USB baru dicolokkan ke laptop."));
+        _usbWindow = new UsbArrivalWindow(() => HandleOsEvent("usb_inserted", "New USB Device", "Detected a new USB device plugged into this PC."));
     }
 
     public GuardStatusSnapshot GetStatus()
@@ -191,7 +191,7 @@ public sealed class GuardEngine : IDisposable
     {
         if (e.Reason == SessionSwitchReason.SessionUnlock)
         {
-            HandleOsEvent("unlock", "Laptop Di-Unlock", $"Windows di-unlock pada {DateTime.Now:HH:mm:ss}.");
+            HandleOsEvent("unlock", "PC Unlocked", $"Windows unlocked at {DateTime.Now:HH:mm:ss}.");
         }
     }
 
@@ -201,7 +201,7 @@ public sealed class GuardEngine : IDisposable
         var isNowOnline = SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online;
         if (_wasAcOnline && !isNowOnline)
         {
-            HandleOsEvent("charger_unplugged", "Charger Dicabut", $"Adapter listrik dicabut pada {DateTime.Now:HH:mm:ss}.");
+            HandleOsEvent("charger_unplugged", "Charger Unplugged", $"Power adapter unplugged at {DateTime.Now:HH:mm:ss}.");
         }
         _wasAcOnline = isNowOnline;
     }

@@ -50,7 +50,7 @@ class CoreDeckApiClient {
     required String deviceName,
   }) async {
     if (qr.isExpired) {
-      throw CoreDeckApiException(401, 'QR pairing sudah expired. Generate QR baru di PC.');
+      throw CoreDeckApiException(401, 'Pairing QR expired. Generate a new QR on PC.');
     }
 
     final candidates = <String>[
@@ -94,7 +94,7 @@ class CoreDeckApiClient {
         if (resp.statusCode == 401) {
           final data = jsonDecode(resp.body) as Map<String, dynamic>;
           final reason = data['reason']?.toString() ?? 'invalid_code';
-          throw CoreDeckApiException(401, 'Pairing ditolak ($reason). Coba generate QR baru.');
+          throw CoreDeckApiException(401, 'Pairing rejected ($reason). Generate a new QR and try again.');
         }
       } on CoreDeckApiException {
         rethrow;
@@ -105,7 +105,7 @@ class CoreDeckApiClient {
 
     throw CoreDeckApiException(
       0,
-      'Tidak bisa menjangkau PC lewat USB maupun LAN. Pastikan satu Wi-Fi atau adb reverse aktif. ($lastError)',
+      'Cannot reach PC over USB or LAN. Check Wi-Fi or adb reverse. ($lastError)',
     );
   }
 

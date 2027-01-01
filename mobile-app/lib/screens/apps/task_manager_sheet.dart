@@ -71,11 +71,11 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
     HapticFeedback.mediumImpact();
     final ok = await showGlassConfirmDialog(
       context: context,
-      title: 'Force Close Proses?',
+      title: 'Force close process?',
       message:
-          'Tutup paksa "${task.windowTitle.isNotEmpty ? task.windowTitle : task.name}" (PID ${task.pid}, RAM ${task.memoryMb.toStringAsFixed(0)} MB)? Perubahan yang belum disimpan bisa hilang.',
+          'Force close "${task.windowTitle.isNotEmpty ? task.windowTitle : task.name}" (PID ${task.pid}, RAM ${task.memoryMb.toStringAsFixed(0)} MB)? Unsaved changes may be lost.',
       icon: Icons.warning_amber_rounded,
-      cancelLabel: 'Batal',
+      cancelLabel: 'Cancel',
       confirmLabel: 'Force Close',
       danger: true,
     );
@@ -89,7 +89,7 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
       await _load();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
     }
   }
 
@@ -138,7 +138,7 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
             child: TextField(
               controller: _searchCtrl,
               decoration: const InputDecoration(
-                hintText: 'Cari nama proses atau aplikasi...',
+                hintText: 'Search process or app name...',
                 prefixIcon: Icon(Icons.search_rounded, size: 19),
                 isDense: true,
               ),
@@ -200,7 +200,7 @@ class _TaskManagerSheetBodyState extends State<_TaskManagerSheetBody> {
                             ),
                             trailing: t.isProtected
                                 ? Tooltip(
-                                    message: 'Proses sistem dilindungi whitelist',
+                                    message: 'System process protected by whitelist',
                                     child: Icon(Icons.lock_outline_rounded, size: 17, color: muted),
                                   )
                                 : IconButton(

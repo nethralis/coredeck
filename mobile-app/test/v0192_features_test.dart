@@ -229,7 +229,7 @@ void main() {
           expect(ctrl.isHoldLocked, isTrue, reason: 'Drag RIGHT must lock at $size');
 
           // Cancel locked state via the locked Discard button in UI before testing Left drag
-          final lockedDiscardBtn = find.byTooltip('Buang');
+          final lockedDiscardBtn = find.byTooltip('Discard');
           expect(lockedDiscardBtn, findsOneWidget);
           await tester.tap(lockedDiscardBtn);
           await tester.pump(const Duration(milliseconds: 350));

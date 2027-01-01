@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
@@ -79,7 +80,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
   Future<void> _runSingleAction(WindowItem item, String action) async {
     if (action == 'close' && item.isProtected) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Window sistem/CoreDeck dilindungi whitelist.')),
+        const SnackBar(content: Text('System and Qove windows are protected by the allowlist.')),
       );
       return;
     }
@@ -92,7 +93,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Fokus ke ${item.title}'),
+            content: Text('Focused ${item.title}'),
             duration: const Duration(milliseconds: 1100),
           ),
         );
@@ -100,7 +101,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal ($action): $e')),
+        SnackBar(content: Text('Failed ($action): $e')),
       );
     }
   }
@@ -111,13 +112,13 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
     final count = _selectedHwnds.length;
     final confirmed = await showGlassConfirmDialog(
       context: context,
-      title: 'Tutup $count Window?',
+      title: 'Close $count Windows?',
       message:
-          'CoreDeck akan mengirim sinyal tutup sopan (WM_CLOSE) ke semua window yang dipilih. '
-          'CoreDeck Agent dan Explorer tetap dilindungi whitelist.',
+          'Qove will send a polite close signal (WM_CLOSE) to all selected windows. '
+          'Qove Agent and Explorer remain protected.',
       icon: Icons.close_fullscreen_rounded,
-      cancelLabel: 'Batal',
-      confirmLabel: 'Tutup Semua',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Close All',
       danger: true,
     );
 
@@ -135,8 +136,8 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
         SnackBar(
           content: Text(
             skipped > 0
-                ? 'Menutup $closed window ($skipped dilindungi whitelist).'
-                : 'Menutup $closed window.',
+                ? 'Closed $closed windows ($skipped protected).'
+                : 'Closed $closed windows.',
           ),
           action: closed > 0
               ? SnackBarAction(
@@ -151,7 +152,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menutup batch: $e')),
+        SnackBar(content: Text('Failed to close batch: $e')),
       );
     }
   }
@@ -165,7 +166,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
       await _load();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal restore: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
     }
   }
 
@@ -234,7 +235,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                 icon: const Icon(Icons.refresh_rounded, size: 20),
               ),
               IconButton(
-                tooltip: 'Tutup',
+                tooltip: 'Close',
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded, size: 20),
               ),
@@ -259,7 +260,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                   : _windows.isEmpty
                       ? Center(
                           child: Text(
-                            'Tidak ada window aktif terdeteksi.',
+                            'No active windows detected.',
                             style: TextStyle(color: theme.colorScheme.secondary),
                           ),
                         )
@@ -287,6 +288,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                                         onChanged: item.isProtected
                                             ? null
                                             : (checked) {
+                                                HapticFeedback.selectionClick();
                                                 setState(() {
                                                   if (checked == true) {
                                                     _selectedHwnds.add(item.hwnd);
@@ -371,7 +373,7 @@ class _WindowManagerSheetBodyState extends State<_WindowManagerSheetBody> {
                                             onPressed: () => _runSingleAction(item, 'maximize'),
                                           ),
                                           IconButton(
-                                            tooltip: item.isProtected ? 'Dilindungi Whitelist' : 'Close (WM_CLOSE)',
+                                            tooltip: item.isProtected ? 'Protected' : 'Close (WM_CLOSE)',
                                             visualDensity: VisualDensity.compact,
                                             icon: Icon(
                                               Icons.close_rounded,

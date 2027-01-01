@@ -89,23 +89,23 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
           ),
           actions: [
             IconButton(
-              tooltip: 'Muat ulang status',
+              tooltip: 'Refresh status',
               onPressed: _controller.loadingStatus ? null : _controller.refreshStatus,
               icon: const Icon(Icons.refresh_rounded, size: 20),
             ),
             if (paired)
               IconButton(
                 key: const ValueKey('wa_logout_btn'),
-                tooltip: 'Putuskan perangkat',
+                tooltip: 'Unlink device',
                 onPressed: () async {
                   final ok = await showGlassConfirmDialog(
                     context: context,
-                    title: 'Putuskan WhatsApp',
+                    title: 'Unlink WhatsApp',
                     message:
-                        'Sesi perangkat tertaut di PC akan dihapus dan Anda perlu menautkan ulang.',
+                        'The linked-device session on your PC will be removed and you will need to link again.',
                     icon: Icons.link_off_rounded,
-                    cancelLabel: 'Batal',
-                    confirmLabel: 'Putuskan',
+                    cancelLabel: 'Cancel',
+                    confirmLabel: 'Unlink',
                     danger: true,
                   );
                   if (ok == true) {

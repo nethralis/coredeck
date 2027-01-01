@@ -458,7 +458,7 @@ public sealed class RefrytService : IDisposable
         var snap = await GetSnapshotAsync(ct);
         if (!snap.Installed || snap.Queue.Count == 0)
         {
-            return new RefrytActionResult(false, "Queue Refryt kosong atau Refryt belum ditemukan.", IsRunning: snap.IsRunning);
+            return new RefrytActionResult(false, "Refryt queue is empty or Refryt was not found.", IsRunning: snap.IsRunning);
         }
 
         var clampedTarget = Math.Clamp(targetIndex, 0, snap.Queue.Count - 1);
@@ -469,12 +469,12 @@ public sealed class RefrytService : IDisposable
             var updated = TryUpdatePlaybackJsonCurrentIndex(clampedTarget);
             if (!updated)
             {
-                return new RefrytActionResult(false, "Refryt sedang tidak berjalan dan gagal memperbarui playback.json.", IsRunning: false);
+                return new RefrytActionResult(false, "Refryt is not running and playback.json could not be updated.", IsRunning: false);
             }
             var launch = await LaunchAsync(ct);
             return new RefrytActionResult(
                 launch.Ok,
-                launch.Ok ? $"Membuka Refryt di lagu {targetTrack.Title}." : launch.Message,
+                launch.Ok ? $"Opening Refryt to {targetTrack.Title}." : launch.Message,
                 IsRunning: launch.IsRunning);
         }
 
@@ -486,7 +486,7 @@ public sealed class RefrytService : IDisposable
             {
                 await _smtc.TryPlayAsync(ct);
             }
-            return new RefrytActionResult(true, $"Sudah memutar {targetTrack.Title}.", IsRunning: true);
+            return new RefrytActionResult(true, $"Already playing {targetTrack.Title}.", IsRunning: true);
         }
 
         var steps = Math.Min(Math.Abs(delta), 30);
@@ -510,8 +510,8 @@ public sealed class RefrytService : IDisposable
                 return new RefrytActionResult(
                     anySent,
                     anySent
-                        ? $"Berpindah sebagian ke arah {targetTrack.Title} (SMTC tidak merespons penuh)."
-                        : "SMTC Refryt belum siap menerima perintah pindah lagu.",
+                        ? $"Partially skipped toward {targetTrack.Title} (SMTC did not respond fully)."
+                        : "Refryt SMTC is not ready to skip tracks.",
                     IsRunning: true);
             }
 
@@ -523,7 +523,7 @@ public sealed class RefrytService : IDisposable
         }
 
         ScheduleBroadcast(180);
-        return new RefrytActionResult(true, $"Berpindah ke {targetTrack.Title}.", IsRunning: true);
+        return new RefrytActionResult(true, $"Switched to {targetTrack.Title}.", IsRunning: true);
     }
 
     public async Task<RefrytActionResult> ControlAsync(
@@ -535,7 +535,7 @@ public sealed class RefrytService : IDisposable
         var act = (action ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(act))
         {
-            return new RefrytActionResult(false, "Aksi Refryt tidak boleh kosong.");
+            return new RefrytActionResult(false, "Refryt action cannot be empty.");
         }
 
         if (act == "launch" || act == "open")
@@ -550,7 +550,7 @@ public sealed class RefrytService : IDisposable
         var pids = _processProvider.GetRefrytProcessIds();
         if (pids.Count == 0)
         {
-            return new RefrytActionResult(false, "Refryt sedang tidak berjalan.", IsRunning: false);
+            return new RefrytActionResult(false, "Refryt is not running.", IsRunning: false);
         }
 
         switch (act)
@@ -561,7 +561,7 @@ public sealed class RefrytService : IDisposable
                 var ok = await _smtc.TryTogglePlayPauseAsync(ct)
                     || TrySendTargetedAppCommand(AppCommandMediaPlayPause);
                 if (ok) ScheduleBroadcast(120);
-                return new RefrytActionResult(ok, ok ? "Play/Pause dikirim ke Refryt." : "Gagal mengirim Play/Pause ke Refryt.", IsRunning: true);
+                return new RefrytActionResult(ok, ok ? "Play/Pause sent to Refryt." : "Failed to send Play/Pause to Refryt.", IsRunning: true);
             }
             case "play":
             {
@@ -569,7 +569,7 @@ public sealed class RefrytService : IDisposable
                     || await _smtc.TryTogglePlayPauseAsync(ct)
                     || TrySendTargetedAppCommand(AppCommandMediaPlayPause);
                 if (ok) ScheduleBroadcast(120);
-                return new RefrytActionResult(ok, ok ? "Memutar Refryt." : "Gagal memutar Refryt.", IsRunning: true);
+                return new RefrytActionResult(ok, ok ? "Playing Refryt." : "Failed to play Refryt.", IsRunning: true);
             }
             case "pause":
             {
@@ -577,14 +577,14 @@ public sealed class RefrytService : IDisposable
                     || await _smtc.TryTogglePlayPauseAsync(ct)
                     || TrySendTargetedAppCommand(AppCommandMediaPlayPause);
                 if (ok) ScheduleBroadcast(120);
-                return new RefrytActionResult(ok, ok ? "Refryt dijeda." : "Gagal menjeda Refryt.", IsRunning: true);
+                return new RefrytActionResult(ok, ok ? "Refryt paused." : "Failed to pause Refryt.", IsRunning: true);
             }
             case "next":
             {
                 var ok = await _smtc.TrySkipNextAsync(ct)
                     || TrySendTargetedAppCommand(AppCommandMediaNextTrack);
                 if (ok) ScheduleBroadcast(150);
-                return new RefrytActionResult(ok, ok ? "Lagu berikutnya." : "Gagal skip ke lagu berikutnya.", IsRunning: true);
+                return new RefrytActionResult(ok, ok ? "Next track." : "Failed to skip to next track.", IsRunning: true);
             }
             case "prev":
             case "previous":
@@ -592,7 +592,7 @@ public sealed class RefrytService : IDisposable
                 var ok = await _smtc.TrySkipPreviousAsync(ct)
                     || TrySendTargetedAppCommand(AppCommandMediaPreviousTrack);
                 if (ok) ScheduleBroadcast(150);
-                return new RefrytActionResult(ok, ok ? "Lagu sebelumnya." : "Gagal kembali ke lagu sebelumnya.", IsRunning: true);
+                return new RefrytActionResult(ok, ok ? "Previous track." : "Failed to return to previous track.", IsRunning: true);
             }
             case "shuffle":
             {
@@ -602,7 +602,7 @@ public sealed class RefrytService : IDisposable
                 if (ok) ScheduleBroadcast(150);
                 return new RefrytActionResult(
                     ok,
-                    ok ? (nextShuffle ? "Shuffle aktif." : "Shuffle dimatikan.") : "SMTC Refryt menolak ubah Shuffle.",
+                    ok ? (nextShuffle ? "Shuffle on." : "Shuffle off.") : "Refryt SMTC rejected shuffle change.",
                     IsRunning: true);
             }
             case "repeat":
@@ -615,7 +615,7 @@ public sealed class RefrytService : IDisposable
                 if (ok) ScheduleBroadcast(150);
                 return new RefrytActionResult(
                     ok,
-                    ok ? $"Repeat: {targetRepeat}." : "SMTC Refryt menolak ubah Repeat.",
+                    ok ? $"Repeat: {targetRepeat}." : "Refryt SMTC rejected repeat change.",
                     IsRunning: true);
             }
             case "seek_forward":
@@ -637,7 +637,7 @@ public sealed class RefrytService : IDisposable
             case "mute":
                 return await SetVolumeAsync(volumePercent: null, mute: null, toggleMute: true, ct);
             default:
-                return new RefrytActionResult(false, "Aksi Refryt tidak valid.", IsRunning: true);
+                return new RefrytActionResult(false, "Invalid Refryt action.", IsRunning: true);
         }
     }
 
@@ -646,7 +646,7 @@ public sealed class RefrytService : IDisposable
         var pids = _processProvider.GetRefrytProcessIds();
         if (pids.Count == 0)
         {
-            return new RefrytActionResult(false, "Refryt sedang tidak berjalan.", IsRunning: false);
+            return new RefrytActionResult(false, "Refryt is not running.", IsRunning: false);
         }
 
         var snap = await GetSnapshotAsync(ct);
@@ -662,7 +662,7 @@ public sealed class RefrytService : IDisposable
         }
         else
         {
-            return new RefrytActionResult(false, "Posisi seek tidak valid.", IsRunning: true);
+            return new RefrytActionResult(false, "Invalid seek position.", IsRunning: true);
         }
 
         targetSec = duration > 0 ? Math.Clamp(targetSec, 0, duration) : Math.Max(0, targetSec);
@@ -674,7 +674,7 @@ public sealed class RefrytService : IDisposable
             if (directOk)
             {
                 ScheduleBroadcast(120);
-                return new RefrytActionResult(true, $"Posisi dipindah ke {FormatTime(targetSec)}.", FallbackUsed: false, PositionSec: Math.Round(targetSec, 2), IsRunning: true);
+                return new RefrytActionResult(true, $"Seeked to {FormatTime(targetSec)}.", FallbackUsed: false, PositionSec: Math.Round(targetSec, 2), IsRunning: true);
             }
         }
 
@@ -691,7 +691,7 @@ public sealed class RefrytService : IDisposable
             ScheduleBroadcast(120);
             return new RefrytActionResult(
                 true,
-                $"Seek langsung tidak didukung; geser {(direction > 0 ? "+5" : "-5")} detik.",
+                $"Direct seek unsupported; stepped {(direction > 0 ? "+5" : "-5")}s.",
                 FallbackUsed: true,
                 PositionSec: Math.Round(fallbackTarget, 2),
                 IsRunning: true);
@@ -703,13 +703,13 @@ public sealed class RefrytService : IDisposable
             ScheduleBroadcast(150);
             return new RefrytActionResult(
                 true,
-                $"Seek fallback {(direction > 0 ? "+5" : "-5")} detik dikirim ke Refryt.",
+                $"Fallback seek {(direction > 0 ? "+5" : "-5")}s sent to Refryt.",
                 FallbackUsed: true,
                 PositionSec: Math.Round(fallbackTarget, 2),
                 IsRunning: true);
         }
 
-        return new RefrytActionResult(false, "Refryt belum mendukung seek pada sesi saat ini.", FallbackUsed: true, PositionSec: snap.PositionSec, IsRunning: true);
+        return new RefrytActionResult(false, "Refryt does not support seek in this session.", FallbackUsed: true, PositionSec: snap.PositionSec, IsRunning: true);
     }
 
     public Task<RefrytActionResult> SetVolumeAsync(
@@ -721,7 +721,7 @@ public sealed class RefrytService : IDisposable
         var pids = _processProvider.GetRefrytProcessIds();
         if (pids.Count == 0)
         {
-            return Task.FromResult(new RefrytActionResult(false, "Refryt sedang tidak berjalan.", IsRunning: false));
+            return Task.FromResult(new RefrytActionResult(false, "Refryt is not running.", IsRunning: false));
         }
 
         var current = ReadPerAppAudioState(pids);
@@ -729,7 +729,7 @@ public sealed class RefrytService : IDisposable
         {
             return Task.FromResult(new RefrytActionResult(
                 false,
-                "Sesi audio Refryt belum aktif di Windows Volume Mixer (putar lagu sebentar dulu).",
+                "Refryt audio session is not active in Windows Volume Mixer (play a track briefly first).",
                 VolumePercent: current.VolumePercent,
                 Muted: current.Muted,
                 IsRunning: true));
@@ -743,7 +743,7 @@ public sealed class RefrytService : IDisposable
         {
             return Task.FromResult(new RefrytActionResult(
                 false,
-                "Gagal mengatur volume per-app Refryt.",
+                "Failed to set Refryt per-app volume.",
                 VolumePercent: current.VolumePercent,
                 Muted: current.Muted,
                 IsRunning: true));
@@ -753,7 +753,7 @@ public sealed class RefrytService : IDisposable
         ScheduleBroadcast(120);
         return Task.FromResult(new RefrytActionResult(
             true,
-            updated.Muted ? "Refryt di-mute." : $"Volume Refryt {updated.VolumePercent}%.",
+            updated.Muted ? "Refryt muted." : $"Refryt volume {updated.VolumePercent}%.",
             VolumePercent: updated.VolumePercent,
             Muted: updated.Muted,
             IsRunning: true));
@@ -770,7 +770,7 @@ public sealed class RefrytService : IDisposable
         var cleanArtist = (artist ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(cleanVid) && string.IsNullOrWhiteSpace(cleanTitle))
         {
-            return new RefrytActionResult(false, "Track tidak valid.");
+            return new RefrytActionResult(false, "Invalid track.");
         }
 
         var snap = await GetSnapshotAsync(ct);
@@ -791,7 +791,7 @@ public sealed class RefrytService : IDisposable
 
         if (track is null || string.IsNullOrWhiteSpace(track.VideoId))
         {
-            return new RefrytActionResult(false, "Track tidak ditemukan di Queue, Liked, atau Recent.", IsRunning: snap.IsRunning);
+            return new RefrytActionResult(false, "Track not found in Queue, Liked, or Recent.", IsRunning: snap.IsRunning);
         }
 
         // If Refryt is running, close gracefully first so Refryt flushes playback.json cleanly before we prepend the track.
@@ -800,7 +800,7 @@ public sealed class RefrytService : IDisposable
             var closeRes = await CloseAsync(ct);
             if (!closeRes.Ok)
             {
-                return new RefrytActionResult(false, $"Gagal memuat ulang Refryt untuk memutar {track.Title}: {closeRes.Message}", IsRunning: true);
+                return new RefrytActionResult(false, $"Failed to restart Refryt to play {track.Title}: {closeRes.Message}", IsRunning: true);
             }
             await Task.Delay(250, ct);
         }
@@ -808,7 +808,7 @@ public sealed class RefrytService : IDisposable
         var prepended = TryPrependTrackToPlaybackJson(track);
         if (!prepended)
         {
-            return new RefrytActionResult(false, $"Gagal menambahkan {track.Title} ke queue Refryt.", IsRunning: false);
+            return new RefrytActionResult(false, $"Failed to add {track.Title} to Refryt queue.", IsRunning: false);
         }
 
         var launchRes = await LaunchAsync(ct);
@@ -833,20 +833,20 @@ public sealed class RefrytService : IDisposable
         }
 
         ScheduleBroadcast(200);
-        return new RefrytActionResult(true, $"Memutar {track.Title} di Refryt.", IsRunning: true);
+        return new RefrytActionResult(true, $"Playing {track.Title} in Refryt.", IsRunning: true);
     }
 
     public async Task<RefrytActionResult> LaunchAsync(CancellationToken ct = default)
     {
         if (_processProvider.GetRefrytProcessIds().Count > 0)
         {
-            return new RefrytActionResult(true, "Refryt sudah berjalan.", IsRunning: true);
+            return new RefrytActionResult(true, "Refryt is already running.", IsRunning: true);
         }
 
         var exePath = _processProvider.FindExecutablePath();
         if (string.IsNullOrWhiteSpace(exePath))
         {
-            return new RefrytActionResult(false, "Executable refryt.exe tidak ditemukan di PC.", IsRunning: false);
+            return new RefrytActionResult(false, "refryt.exe was not found on this PC.", IsRunning: false);
         }
 
         var (ok, msg) = await _processProvider.LaunchAsync(exePath, ct);
@@ -862,7 +862,7 @@ public sealed class RefrytService : IDisposable
         if (_processProvider.GetRefrytProcessIds().Count == 0)
         {
             _smtc.ResetSession();
-            return new RefrytActionResult(true, "Refryt sudah tertutup.", IsRunning: false);
+            return new RefrytActionResult(true, "Refryt is already closed.", IsRunning: false);
         }
 
         var (ok, msg) = await _processProvider.CloseAllAsync(ct);
@@ -1866,14 +1866,14 @@ internal sealed class SystemRefrytProcessProvider : IRefrytProcessProvider
                 await Task.Delay(200, ct);
                 if (GetRefrytProcessIds().Count > 0)
                 {
-                    return (true, "Refryt dibuka.");
+                    return (true, "Refryt opened.");
                 }
             }
-            return (true, "Perintah buka Refryt dikirim.");
+            return (true, "Refryt launch command sent.");
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal membuka Refryt: {ex.Message}");
+            return (false, $"Failed to open Refryt: {ex.Message}");
         }
     }
 
@@ -1882,7 +1882,7 @@ internal sealed class SystemRefrytProcessProvider : IRefrytProcessProvider
         var procs = Process.GetProcessesByName("refryt");
         if (procs.Length == 0)
         {
-            return (true, "Refryt sudah tertutup.");
+            return (true, "Refryt is already closed.");
         }
 
         try
@@ -1906,7 +1906,7 @@ internal sealed class SystemRefrytProcessProvider : IRefrytProcessProvider
                     try { return p.HasExited; } catch { return true; }
                 }))
                 {
-                    return (true, "Refryt ditutup (VRAM dibebaskan).");
+                    return (true, "Refryt closed (VRAM freed).");
                 }
                 await Task.Delay(120, ct);
             }
@@ -1925,11 +1925,11 @@ internal sealed class SystemRefrytProcessProvider : IRefrytProcessProvider
                 catch { }
             }
 
-            return (true, "Refryt ditutup (VRAM dibebaskan).");
+            return (true, "Refryt closed (VRAM freed).");
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal menutup Refryt: {ex.Message}");
+            return (false, $"Failed to close Refryt: {ex.Message}");
         }
         finally
         {

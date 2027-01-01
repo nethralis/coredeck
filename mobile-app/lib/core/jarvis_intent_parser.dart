@@ -165,7 +165,7 @@ class JarvisIntentParser {
         type: JarvisIntentType.shutdownPc,
         rawTranscript: original,
         requiresConfirmation: true,
-        confirmationPrompt: 'Yakin ingin mematikan laptop sekarang?',
+        confirmationPrompt: 'Shut down PC now?',
       );
     }
     if (RegExp(r'\b(restart|reboot|mulai ulang|nyalakan ulang)\b').hasMatch(text) &&
@@ -175,7 +175,7 @@ class JarvisIntentParser {
         type: JarvisIntentType.restartPc,
         rawTranscript: original,
         requiresConfirmation: true,
-        confirmationPrompt: 'Yakin ingin restart laptop sekarang?',
+        confirmationPrompt: 'Restart PC now?',
       );
     }
     if (RegExp(r'\b(sleep|tidur|tidurkan|standby)\b').hasMatch(text)) {
@@ -183,7 +183,7 @@ class JarvisIntentParser {
         type: JarvisIntentType.sleepPc,
         rawTranscript: original,
         requiresConfirmation: true,
-        confirmationPrompt: 'Yakin ingin menidurkan laptop ke mode Sleep?',
+        confirmationPrompt: 'Put PC to sleep now?',
       );
     }
 
@@ -707,9 +707,9 @@ class JarvisIntentParser {
         type == JarvisIntentType.restartPc ||
         type == JarvisIntentType.sleepPc;
     final confirmPrompt = switch (type) {
-      JarvisIntentType.shutdownPc => 'Yakin ingin mematikan laptop sekarang?',
-      JarvisIntentType.restartPc => 'Yakin ingin restart laptop sekarang?',
-      JarvisIntentType.sleepPc => 'Yakin ingin menidurkan laptop ke mode Sleep?',
+      JarvisIntentType.shutdownPc => 'Shut down PC now?',
+      JarvisIntentType.restartPc => 'Restart PC now?',
+      JarvisIntentType.sleepPc => 'Put PC to sleep now?',
       _ => null,
     };
 

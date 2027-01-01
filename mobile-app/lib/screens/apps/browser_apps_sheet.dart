@@ -115,9 +115,9 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
       final token = await _apps.getBrowserExtensionToken();
       await Clipboard.setData(ClipboardData(text: token));
       HapticFeedback.selectionClick();
-      _snack('Token Extension disalin. Paste ke popup CoreDeck Bridge di Helium.');
+      _snack('Extension token copied. Paste into the CoreDeck Bridge popup in Helium.');
     } catch (e) {
-      _snack('Gagal mengambil token: $e');
+      _snack('Failed to get token: $e');
     }
   }
 
@@ -136,7 +136,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _snack('Gagal: $e');
+      _snack('Failed: $e');
     }
   }
 
@@ -154,11 +154,11 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
           _summaryText = res.summary;
         }
       });
-      if (!res.ok) _snack(res.error ?? 'Gagal merangkum halaman.');
+      if (!res.ok) _snack(res.error ?? 'Failed to summarize page.');
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _snack('Gagal merangkum: $e');
+      _snack('Failed to summarize: $e');
     }
   }
 
@@ -169,16 +169,16 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
 
     final confirmed = await showGlassConfirmDialog(
       context: context,
-      title: 'Konfirmasi Kirim WhatsApp',
+      title: 'Confirm WhatsApp send',
       icon: Icons.send_rounded,
-      cancelLabel: 'Batal',
-      confirmLabel: 'Kirim',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Send',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Kirim pesan ke "${_waChatName ?? 'Chat Aktif'}" di WhatsApp Web?',
+            'Send message to "${_waChatName ?? 'Active chat'}" on WhatsApp Web?',
             style: const TextStyle(fontSize: 12.5, color: GlassDialogTokens.textMuted),
           ),
           const SizedBox(height: 10),
@@ -211,17 +211,17 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
       setState(() => _busy = false);
       if (res.ok) {
         _waReplyCtrl.clear();
-        _snack('Pesan WhatsApp terkirim.');
+        _snack('WhatsApp message sent.');
         Future<void>.delayed(const Duration(milliseconds: 500), () {
           if (mounted) _refresh();
         });
       } else {
-        _snack(res.error ?? 'Gagal mengirim pesan.');
+        _snack(res.error ?? 'Failed to send message.');
       }
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      _snack('Gagal mengirim: $e');
+      _snack('Failed to send: $e');
     }
   }
 
@@ -250,15 +250,15 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                     ),
                     Text(
                       _connected
-                          ? 'Extension aktif · 0 kuota Vision'
-                          : 'Extension belum terhubung (127.0.0.1:51820)',
+                          ? 'Extension active · 0 Vision quota'
+                          : 'Extension not connected (127.0.0.1:51820)',
                       style: TextStyle(fontSize: 11, color: _connected ? accent : muted),
                     ),
                   ],
                 ),
               ),
               IconButton(
-                tooltip: 'Panduan & Token Extension',
+                tooltip: 'Extension guide & token',
                 onPressed: () {
                   HapticFeedback.selectionClick();
                   setState(() => _showSetup = !_showSetup);
@@ -312,14 +312,14 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Setup CoreDeck Browser Extension (3 Langkah)',
+                      'CoreDeck Browser Extension setup (3 steps)',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '1. Buka chrome://extensions di Helium lalu aktifkan Developer mode.\n'
-                      '2. Klik Load unpacked lalu pilih folder browser-extension CoreDeck.\n'
-                      '3. Salin token lokal di bawah ini dan tempel ke popup extension.',
+                      '1. Open chrome://extensions in Helium and enable Developer mode.\n'
+                      '2. Click Load unpacked and select the CoreDeck browser-extension folder.\n'
+                      '3. Copy the local token below and paste it into the extension popup.',
                       style: TextStyle(fontSize: 11.5, color: muted, height: 1.4),
                     ),
                     const SizedBox(height: 10),
@@ -328,7 +328,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                       child: FilledButton.icon(
                         onPressed: _copyExtensionToken,
                         icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('Copy Auth Token Lokal'),
+                        label: const Text('Copy local auth token'),
                       ),
                     ),
                   ],
@@ -347,7 +347,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          'Pasang CoreDeck Browser Extension di Helium/Chrome lalu masukkan token lokal untuk kontrol tab, DOM, dan WhatsApp Web tanpa kuota Vision.',
+                          'Install the CoreDeck Browser Extension in Helium/Chrome and enter the local token to control tabs, DOM, and WhatsApp Web without Vision quota.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: muted, height: 1.45),
                         ),
@@ -366,7 +366,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       children: [
         Text(
-          'Kontrol Halaman',
+          'Page controls',
           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: muted),
         ),
         const SizedBox(height: 8),
@@ -382,7 +382,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
             _ActionChipBtn(icon: Icons.arrow_upward_rounded, label: 'Scroll Up', onTap: () => _domAction('scroll_up')),
             _ActionChipBtn(icon: Icons.ondemand_video_rounded, label: 'Video #1', onTap: () => _domAction('click_video', extra: {'index': 1})),
             _ActionChipBtn(icon: Icons.ondemand_video_rounded, label: 'Video #2', onTap: () => _domAction('click_video', extra: {'index': 2})),
-            _ActionChipBtn(icon: Icons.summarize_outlined, label: 'Rangkum Halaman', accent: accent, onTap: _summarizePage),
+            _ActionChipBtn(icon: Icons.summarize_outlined, label: 'Summarize page', accent: accent, onTap: _summarizePage),
           ],
         ),
         const SizedBox(height: 10),
@@ -392,7 +392,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
               child: TextField(
                 controller: _clickTextCtrl,
                 decoration: const InputDecoration(
-                  hintText: 'Klik tombol/link berdasarkan teks...',
+                  hintText: 'Click button or link by text...',
                   isDense: true,
                 ),
                 onSubmitted: (v) {
@@ -414,7 +414,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                         _clickTextCtrl.clear();
                       }
                     },
-              child: const Text('Klik'),
+              child: const Text('Click'),
             ),
           ],
         ),
@@ -437,7 +437,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          _summaryTitle?.isNotEmpty == true ? _summaryTitle! : 'Ringkasan Halaman',
+                          _summaryTitle?.isNotEmpty == true ? _summaryTitle! : 'Page summary',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
@@ -460,7 +460,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
 
         const SizedBox(height: 16),
         Text(
-          'Tab Terbuka (${_tabs.length})',
+          'Open tabs (${_tabs.length})',
           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: muted),
         ),
         const SizedBox(height: 8),
@@ -490,7 +490,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                 style: TextStyle(fontSize: 11, color: muted),
               ),
               trailing: IconButton(
-                tooltip: 'Tutup Tab',
+                tooltip: 'Close tab',
                 onPressed: () async {
                   await _apps.sendBrowserCommand('close_tab', payload: {'tabId': t.id});
                   _refresh();
@@ -536,7 +536,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                 ),
               ),
               Text(
-                '${_waMessages.length} pesan terakhir',
+                '${_waMessages.length} recent messages',
                 style: TextStyle(fontSize: 11, color: muted),
               ),
             ],
@@ -546,7 +546,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
           child: _waMessages.isEmpty
               ? Center(
                   child: Text(
-                    'Buka salah satu chat di tab WhatsApp Web PC lalu tap Refresh.',
+                    'Open a chat in WhatsApp Web on your PC, then tap Refresh.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12.5, color: muted),
                   ),
@@ -595,7 +595,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                 child: TextField(
                   controller: _waReplyCtrl,
                   decoration: const InputDecoration(
-                    hintText: 'Tulis balasan (akan minta konfirmasi)...',
+                    hintText: 'Write a reply (asks before sending)...',
                     isDense: true,
                   ),
                   onSubmitted: (_) => _confirmAndSendWhatsApp(),
@@ -605,7 +605,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
               FilledButton.icon(
                 onPressed: _busy ? null : _confirmAndSendWhatsApp,
                 icon: const Icon(Icons.send_rounded, size: 16),
-                label: const Text('Kirim'),
+                label: const Text('Send'),
               ),
             ],
           ),

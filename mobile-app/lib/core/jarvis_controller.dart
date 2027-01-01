@@ -183,9 +183,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
       history: history,
     );
     if (json == null) {
-      lastFailureMessage = locale.toLowerCase().startsWith('en')
-          ? 'AI server timed out. Try again in a moment.'
-          : 'Server AI lagi sibuk atau timeout. Coba lagi sebentar.';
+      lastFailureMessage = 'AI server timed out. Try again in a moment.';
       return null;
     }
 
@@ -221,9 +219,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
           prov.contains('429') ||
           prov.contains('500') ||
           prov.contains('error')) {
-        lastFailureMessage = locale.toLowerCase().startsWith('en')
-            ? 'AI server timed out. Try again in a moment.'
-            : 'Server AI lagi sibuk atau timeout. Coba lagi sebentar.';
+        lastFailureMessage = 'AI server timed out. Try again in a moment.';
       }
       return null;
     }
@@ -239,9 +235,7 @@ class AgentNaraVoiceFallback implements VoiceIntentFallback {
       return JarvisIntent(
         type: JarvisIntentType.chat,
         rawTranscript: transcript,
-        reply: serverReply.isNotEmpty
-            ? serverReply
-            : (locale.toLowerCase().startsWith('en') ? 'Done.' : 'Selesai.'),
+        reply: serverReply.isNotEmpty ? serverReply : 'Done.',
         secondaryTarget: serverReply.isNotEmpty ? serverReply : null,
       );
     }
@@ -900,7 +894,7 @@ class JarvisController extends ChangeNotifier {
   /// Enters explicit Confirmation Card state for a Nara-proposed WhatsApp send. NEVER auto-sends.
   void setPendingWaSend(WaPendingSendAction action, {String? prompt}) {
     _pendingWaSend = action;
-    _pendingWaPrompt = prompt ?? 'Kirim pesan WhatsApp ke ${action.contactName}?';
+    _pendingWaPrompt = prompt ?? 'Send WhatsApp message to ${action.contactName}?';
     _visualState = JarvisVisualState.confirming;
     _responseText = _pendingWaPrompt!;
     notifyListeners();
@@ -912,9 +906,9 @@ class JarvisController extends ChangeNotifier {
     WhatsAppApi? apiOverride,
   }) async {
     final pending = _pendingWaSend;
-    if (pending == null) return (ok: false, error: 'Tidak ada draft tertunda.');
+    if (pending == null) return (ok: false, error: 'No pending draft.');
     final finalText = (editedText ?? pending.text).trim();
-    if (finalText.isEmpty) return (ok: false, error: 'Pesan kosong.');
+    if (finalText.isEmpty) return (ok: false, error: 'Message is empty.');
 
     final api = apiOverride ?? WhatsAppService(connectionManager);
     final res = await api.sendText(pending.jid, finalText);
@@ -922,10 +916,10 @@ class JarvisController extends ChangeNotifier {
     _pendingWaPrompt = null;
     if (res.ok) {
       _visualState = JarvisVisualState.success;
-      _responseText = 'Pesan terkirim ke ${pending.contactName}.';
+      _responseText = 'Message sent to ${pending.contactName}.';
     } else {
       _visualState = JarvisVisualState.warning;
-      _responseText = res.error ?? 'Gagal mengirim pesan WhatsApp.';
+      _responseText = res.error ?? 'Failed to send WhatsApp message.';
     }
     notifyListeners();
     return (ok: res.ok, error: res.error);
@@ -936,7 +930,7 @@ class JarvisController extends ChangeNotifier {
     _pendingWaSend = null;
     _pendingWaPrompt = null;
     _visualState = JarvisVisualState.warning;
-    _responseText = 'Pengiriman WhatsApp dibatalkan.';
+    _responseText = 'WhatsApp send cancelled.';
     notifyListeners();
   }
   List<NaraChatMessage> get messages => List.unmodifiable(_messages);
@@ -1030,7 +1024,7 @@ class JarvisController extends ChangeNotifier {
     final eligible = _messages.where((m) => !m.isError && m.text.trim().isNotEmpty).toList();
     if (eligible.isEmpty) return const [];
     final start = eligible.length > maxItems ? eligible.length - maxItems : 0;
-    final actionTag = isEnglish ? 'Action' : 'Aksi';
+    const actionTag = 'Action';
     return [
       for (var i = start; i < eligible.length; i++)
         {
@@ -1420,8 +1414,8 @@ class JarvisController extends ChangeNotifier {
       _visualState = JarvisVisualState.listening;
       _liveTranscript = '';
       _responseText = isBargeIn
-          ? (isEnglish ? 'Listening (interrupted)...' : 'Mendengarkan...')
-          : (isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...');
+          ? 'Listening (interrupted)...'
+          : 'Listening (Hands-Free)...';
       _soundLevel = 0.30;
       _syncMusicDuck();
       notifyListeners();
@@ -1461,7 +1455,7 @@ class JarvisController extends ChangeNotifier {
     _startRecordingTelemetry();
     _visualState = JarvisVisualState.listening;
     _liveTranscript = '';
-    _responseText = isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...';
+    _responseText = 'Listening (Hands-Free)...';
     _soundLevel = 0.30;
     _syncMusicDuck();
     notifyListeners();
@@ -1521,7 +1515,7 @@ class JarvisController extends ChangeNotifier {
     _commitLiveInputIfNeeded();
     _liveTranscript = '';
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+    _responseText = 'Thinking...';
     _soundLevel = 0.0;
     _syncMusicDuck();
     notifyListeners();
@@ -1569,7 +1563,7 @@ class JarvisController extends ChangeNotifier {
     }
 
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Transcribing...' : 'Mentranskrip...';
+    _responseText = 'Transcribing...';
     _soundLevel = 0.0;
     notifyListeners();
 
@@ -1990,7 +1984,7 @@ class JarvisController extends ChangeNotifier {
             } else {
               _showResult(
                 JarvisVisualState.warning,
-                isEnglish ? 'No speech detected.' : 'Tidak ada suara terdeteksi.',
+                'No speech detected.',
                 speak: false,
                 recordInHistory: false,
                 gen: _sessionGen,
@@ -2044,7 +2038,7 @@ class JarvisController extends ChangeNotifier {
     // while user text lives strictly on the right-aligned user bubble.
     _liveTranscript = '';
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+    _responseText = 'Thinking...';
     notifyListeners();
 
     await _handleFinalTranscript(clean, gen, speakReply: speakReply);
@@ -2070,7 +2064,7 @@ class JarvisController extends ChangeNotifier {
     HapticFeedback.selectionClick();
     _visualState = JarvisVisualState.ready;
     _liveTranscript = '';
-    _responseText = isEnglish ? 'Hold orb to speak' : 'Tahan orb untuk bicara';
+    _responseText = 'Hold orb to speak';
     _soundLevel = 0.0;
     notifyListeners();
     _autoCollapseTimer = Timer(const Duration(seconds: 5), () {
@@ -2370,9 +2364,7 @@ class JarvisController extends ChangeNotifier {
     if (!_isHoldRecording || _isHoldLocked) return;
     _isHoldLocked = true;
     HapticFeedback.heavyImpact();
-    _responseText = isEnglish
-        ? 'Locked · tap send when done'
-        : 'Terkunci · tap kirim jika selesai';
+    _responseText = 'Locked · tap send when done';
     notifyListeners();
   }
 
@@ -2497,7 +2489,7 @@ class JarvisController extends ChangeNotifier {
       _commitLiveInputIfNeeded();
       _liveTranscript = '';
       _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+      _responseText = 'Thinking...';
       _soundLevel = 0.0;
       _syncMusicDuck();
       notifyListeners();
@@ -2562,7 +2554,7 @@ class JarvisController extends ChangeNotifier {
       _startRecordingTelemetry();
       _visualState = JarvisVisualState.listening;
       _liveTranscript = '';
-      _responseText = isEnglish ? 'Hold & speak...' : 'Tahan & bicara...';
+      _responseText = 'Hold & speak...';
       _soundLevel = 0.28;
       _syncMusicDuck();
       notifyListeners();
@@ -2583,9 +2575,7 @@ class JarvisController extends ChangeNotifier {
         _syncMusicDuck();
         _showResult(
           JarvisVisualState.warning,
-          isEnglish
-              ? 'Microphone permission required. Allow mic then try again.'
-              : 'Izin mikrofon diperlukan. Izinkan mic lalu coba lagi.',
+          'Microphone permission required. Allow mic and try again.',
           speak: false,
           recordInHistory: false,
           gen: _sessionGen,
@@ -2613,7 +2603,7 @@ class JarvisController extends ChangeNotifier {
     _livePreConnectBufferedBytes = 0;
     _visualState = JarvisVisualState.listening;
     _liveTranscript = '';
-    _responseText = isEnglish ? 'Hold & speak...' : 'Tahan & bicara...';
+    _responseText = 'Hold & speak...';
     _soundLevel = 0.28;
     _syncMusicDuck();
     notifyListeners();
@@ -2667,9 +2657,7 @@ class JarvisController extends ChangeNotifier {
         _syncMusicDuck();
         _showResult(
           JarvisVisualState.warning,
-          isEnglish
-              ? 'Microphone permission required. Allow mic then hold Nara again.'
-              : 'Izin mikrofon diperlukan. Izinkan mic lalu tahan Nara lagi.',
+          'Microphone permission required. Allow mic and hold Nara again.',
           speak: false,
           recordInHistory: false,
           gen: gen,
@@ -2709,8 +2697,7 @@ class JarvisController extends ChangeNotifier {
           _clearHoldSttPcm();
           _showResult(
             JarvisVisualState.warning,
-            liveRes.error ??
-                (isEnglish ? 'Nara connection failed.' : 'Koneksi Nara gagal.'),
+            liveRes.error ?? 'Nara connection failed.',
             speak: false,
             recordInHistory: false,
             gen: gen,
@@ -2736,7 +2723,7 @@ class JarvisController extends ChangeNotifier {
     _holdUsesGroqStt = false;
     if (pcmBytes.length < 3200) {
       _visualState = JarvisVisualState.ready;
-      _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+      _responseText = 'Hold longer to speak';
       _soundLevel = 0.0;
       notifyListeners();
       _autoCollapseTimer?.cancel();
@@ -2749,7 +2736,7 @@ class JarvisController extends ChangeNotifier {
     }
 
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Transcribing...' : 'Mentranskrip...';
+    _responseText = 'Transcribing...';
     _soundLevel = 0.0;
     notifyListeners();
 
@@ -2759,8 +2746,8 @@ class JarvisController extends ChangeNotifier {
       _showResult(
         JarvisVisualState.warning,
         sttRes?.rejectedNonLatin == true
-            ? (isEnglish ? 'Speech not clear. Try again.' : 'Suara kurang jelas. Coba lagi.')
-            : (isEnglish ? 'No speech detected.' : 'Tidak ada suara terdeteksi.'),
+            ? 'Speech unclear. Try again.'
+            : 'No speech detected.',
         speak: false,
         recordInHistory: false,
         gen: gen,
@@ -2786,7 +2773,7 @@ class JarvisController extends ChangeNotifier {
     _commitLiveInputIfNeeded();
     _liveTranscript = '';
     _visualState = JarvisVisualState.thinking;
-    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+    _responseText = 'Thinking...';
     _soundLevel = 0.0;
     notifyListeners();
 
@@ -2809,7 +2796,7 @@ class JarvisController extends ChangeNotifier {
         if (_liveSentPcmBytes < 3200) {
           _clearHoldSttPcm();
           _visualState = JarvisVisualState.ready;
-          _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+          _responseText = 'Hold longer to speak';
           _soundLevel = 0.0;
           notifyListeners();
           _autoCollapseTimer?.cancel();
@@ -2823,7 +2810,7 @@ class JarvisController extends ChangeNotifier {
         _sendLiveSilencePadAndActivityEnd(s);
         _clearHoldSttPcm();
         _visualState = JarvisVisualState.thinking;
-        _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+        _responseText = 'Thinking...';
         _soundLevel = 0.0;
         notifyListeners();
         return;
@@ -3011,9 +2998,7 @@ class JarvisController extends ChangeNotifier {
                     if (!readyCompleter.isCompleted) {
                       readyCompleter.complete((
                         started: false,
-                        error: isEnglish
-                            ? 'Microphone permission required. Allow mic then try Nara again.'
-                            : 'Izin mikrofon diperlukan. Izinkan mic lalu coba Nara lagi.',
+                        error: 'Microphone permission required. Allow mic and try Nara again.',
                         micPermissionNeeded: true,
                       ));
                     }
@@ -3051,7 +3036,7 @@ class JarvisController extends ChangeNotifier {
                       _collapseToIdle();
                     } else {
                       _visualState = JarvisVisualState.ready;
-                      _responseText = isEnglish ? 'Hold longer to speak' : 'Tahan lebih lama untuk bicara';
+                      _responseText = 'Hold longer to speak';
                       _soundLevel = 0.0;
                       notifyListeners();
                       _autoCollapseTimer?.cancel();
@@ -3067,17 +3052,17 @@ class JarvisController extends ChangeNotifier {
                     _commitLiveInputIfNeeded();
                     _liveTranscript = '';
                     _visualState = JarvisVisualState.thinking;
-                    _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+                    _responseText = 'Thinking...';
                     _soundLevel = 0.0;
                     notifyListeners();
                   }
                 } else {
                   _visualState = JarvisVisualState.listening;
                   _responseText = _isHandsFreeActiveTurn
-                      ? (isEnglish ? 'Listening (Hands-Free)...' : 'Mendengarkan (Hands-Free)...')
+                      ? 'Listening (Hands-Free)...'
                       : (_isHoldRecording
-                          ? (isEnglish ? 'Hold & speak...' : 'Tahan & bicara...')
-                          : (isEnglish ? 'Nara · Speak now' : 'Nara · Silakan bicara'));
+                          ? 'Hold & speak...'
+                          : 'Nara · Speak now');
                   _soundLevel = 0.28;
                   notifyListeners();
 
@@ -3092,9 +3077,7 @@ class JarvisController extends ChangeNotifier {
                       if (gen == _sessionGen) {
                         _showResult(
                           JarvisVisualState.warning,
-                          isEnglish
-                              ? 'Mic sent 0 bytes. Check mic permission or other apps using mic.'
-                              : 'Mic HP mengirim 0 byte. Cek izin mic atau app lain yang memakai mic.',
+                          'Mic sent 0 bytes. Check mic permission or other apps using mic.',
                           speak: false,
                           recordInHistory: false,
                           gen: gen,
@@ -3200,13 +3183,13 @@ class JarvisController extends ChangeNotifier {
                 final activeNow = map['active'] == true;
                 final id = (map['id'] ?? 'activity').toString().trim();
                 if (activeNow) {
-                  final label = (map['label'] ?? (isEnglish ? 'Running...' : 'Berjalan...'))
+                  final label = (map['label'] ?? 'Running...')
                       .toString()
                       .trim();
                   final canStop = map['canStop'] != false;
                   _activeLiveActivity = (
                     id: id.isEmpty ? 'activity' : id,
-                    label: label.isEmpty ? (isEnglish ? 'Running...' : 'Berjalan...') : label,
+                    label: label.isEmpty ? 'Running...' : label,
                     canStop: canStop,
                   );
                 } else {
@@ -3335,10 +3318,10 @@ class JarvisController extends ChangeNotifier {
                   _syncMusicDuck(delayRestore: hadLiveAudio);
                   if (_responseText.trim().isEmpty) {
                     _responseText = keepHandsFree
-                        ? (isEnglish ? 'Hands-Free ready · speak anytime' : 'Hands-Free siaga · langsung bicara')
+                        ? 'Hands-Free ready · speak anytime'
                         : (isHoldToTalk
-                            ? (isEnglish ? 'Hold orb to speak again' : 'Tahan orb untuk bicara lagi')
-                            : (isEnglish ? 'Tap orb to speak again' : 'Tap orb untuk bicara lagi'));
+                            ? 'Hold orb to speak again'
+                            : 'Tap orb to speak again');
                   }
                   notifyListeners();
                   if (keepHandsFree) {
@@ -3368,7 +3351,7 @@ class JarvisController extends ChangeNotifier {
                   }
                 }
               } else if (type == 'live_error') {
-                final msg = (map['message'] ?? 'Koneksi Nara terputus.').toString();
+                final msg = (map['message'] ?? 'Nara disconnected.').toString();
                 final wasAlreadyReady = readyCompleter.isCompleted;
                 if (!wasAlreadyReady) {
                   readyCompleter.complete((started: false, error: msg, micPermissionNeeded: false));
@@ -3389,7 +3372,7 @@ class JarvisController extends ChangeNotifier {
           if (!readyCompleter.isCompleted) {
             readyCompleter.complete((
               started: false,
-              error: isEnglish ? 'Nara connection closed.' : 'Koneksi Nara tertutup.',
+              error: 'Nara connection closed.',
               micPermissionNeeded: false,
             ));
           }
@@ -3398,7 +3381,7 @@ class JarvisController extends ChangeNotifier {
             if (gen == _sessionGen && _visualState != JarvisVisualState.idle) {
               _showResult(
                 JarvisVisualState.warning,
-                isEnglish ? 'Nara disconnected.' : 'Koneksi Nara terputus.',
+                'Nara disconnected.',
                 speak: false,
                 recordInHistory: false,
                 gen: gen,
@@ -3408,7 +3391,7 @@ class JarvisController extends ChangeNotifier {
         },
         onError: (err) {
           _liveConnecting = false;
-          final msg = isEnglish ? 'Nara connection error.' : 'Koneksi Nara gagal.';
+          final msg = 'Nara connection error.';
           if (!readyCompleter.isCompleted) {
             readyCompleter.complete((started: false, error: msg, micPermissionNeeded: false));
           }
@@ -3425,9 +3408,7 @@ class JarvisController extends ChangeNotifier {
         const Duration(seconds: 6),
         onTimeout: () => (
           started: false,
-          error: isEnglish
-              ? 'Nara timed out, switching to standard mode.'
-              : 'Nara timeout, beralih ke mode standar.',
+          error: 'Nara timed out, switching to standard mode.',
           micPermissionNeeded: false,
         ),
       );
@@ -3441,9 +3422,7 @@ class JarvisController extends ChangeNotifier {
       await _stopLiveSession();
       return (
         started: false,
-        error: isEnglish
-            ? 'Nara unavailable, using standard mode.'
-            : 'Nara tidak tersedia, memakai mode standar.',
+        error: 'Nara unavailable, using standard mode.',
         micPermissionNeeded: false,
       );
     }
@@ -3536,7 +3515,7 @@ class JarvisController extends ChangeNotifier {
     // Instant visual feedback (0ms perceived delay)
     _visualState = JarvisVisualState.listening;
     _liveTranscript = '';
-    _responseText = isEnglish ? 'Nara · Listening...' : 'Nara · Mendengarkan...';
+    _responseText = 'Nara · Listening...';
     _soundLevel = 0.24;
     _syncMusicDuck();
     notifyListeners();
@@ -3552,7 +3531,7 @@ class JarvisController extends ChangeNotifier {
       if (liveRes.micPermissionNeeded) {
         _showResult(
           JarvisVisualState.warning,
-          liveRes.error ?? 'Izin mikrofon diperlukan.',
+          liveRes.error ?? 'Microphone permission required.',
           speak: false,
           recordInHistory: false,
           gen: gen,
@@ -3578,10 +3557,7 @@ class JarvisController extends ChangeNotifier {
       } else {
         _showResult(
           JarvisVisualState.warning,
-          notice ??
-              (isEnglish
-                  ? 'Speech recognition unavailable.'
-                  : 'Speech-to-Text HP belum siap atau izin mikrofon ditolak.'),
+          notice ?? 'Speech recognition unavailable or mic permission denied.',
           speak: false,
           recordInHistory: false,
           gen: gen,
@@ -3654,7 +3630,7 @@ class JarvisController extends ChangeNotifier {
       } else {
         _showResult(
           JarvisVisualState.warning,
-          isEnglish ? 'Failed to start listening.' : 'Gagal mulai mendengarkan.',
+          'Failed to start listening.',
           speak: false,
           recordInHistory: false,
           gen: gen,
@@ -3830,7 +3806,7 @@ class JarvisController extends ChangeNotifier {
     }
     if (_visualState == JarvisVisualState.listening) {
       _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+      _responseText = 'Thinking...';
       _syncMusicDuck();
       notifyListeners();
     }
@@ -3846,7 +3822,7 @@ class JarvisController extends ChangeNotifier {
     // 2. If local parser missed (or multi-step chain), SILENTLY query Nara AI (Groq / OpenRouter / Gemini)
     if (!intent.isKnown && fallback.isEnabled) {
       _visualState = JarvisVisualState.thinking;
-      _responseText = isEnglish ? 'Thinking...' : 'Memproses...';
+      _responseText = 'Thinking...';
       notifyListeners();
 
       final resolved = await fallback.resolve(
@@ -3896,10 +3872,7 @@ class JarvisController extends ChangeNotifier {
           : null;
       _showResult(
         JarvisVisualState.warning,
-        aiFailure ??
-            (isEnglish
-                ? 'Sorry, I did not catch that command.'
-                : 'Maaf, Nara belum menangkap perintahnya.'),
+        aiFailure ?? 'Sorry, I did not catch that command.',
         speak: speakReply,
         gen: gen,
         provider: resolvedProvider,
@@ -3913,7 +3886,7 @@ class JarvisController extends ChangeNotifier {
           ? intent.reply!.trim()
           : ((intent.secondaryTarget?.trim().isNotEmpty == true)
               ? intent.secondaryTarget!.trim()
-              : (isEnglish ? 'Nara is ready.' : 'Nara siap membantu.'));
+              : 'Nara is ready.');
       _isHandlingCommand = false;
       _showResult(
         JarvisVisualState.success,
@@ -3930,9 +3903,7 @@ class JarvisController extends ChangeNotifier {
       _isHandlingCommand = false;
       _showResult(
         JarvisVisualState.warning,
-        isEnglish
-            ? 'PC is offline. Connect via USB or LAN first.'
-            : 'Laptop sedang offline. Hubungkan via USB atau LAN dulu ya.',
+        'PC is offline. Connect via USB or LAN first.',
         speak: speakReply,
         gen: gen,
         provider: 'local',
@@ -3962,7 +3933,7 @@ class JarvisController extends ChangeNotifier {
     _pendingConfirmIntent = intent;
     _confirmCountdownSec = 5;
     _visualState = JarvisVisualState.confirming;
-    _responseText = intent.confirmationPrompt ?? 'Konfirmasi perintah berat ini?';
+    _responseText = intent.confirmationPrompt ?? 'Confirm this action?';
     notifyListeners();
     if (speakPrompt) {
       _speakOnce(_responseText, gen: gen, enterSpeakingVisual: false);
@@ -3980,7 +3951,7 @@ class JarvisController extends ChangeNotifier {
         _pendingConfirmIntent = null;
         _showResult(
           JarvisVisualState.warning,
-          isEnglish ? 'Cancelled.' : 'Perintah dibatalkan.',
+          'Cancelled.',
           speak: speakPrompt,
           gen: gen,
           autoHideMs: 1800,
@@ -4008,7 +3979,7 @@ class JarvisController extends ChangeNotifier {
     HapticFeedback.selectionClick();
     _showResult(
       JarvisVisualState.warning,
-      isEnglish ? 'Command cancelled.' : 'Oke, dibatalkan.',
+      'Command cancelled.',
       speak: true,
       gen: _sessionGen,
       autoHideMs: 1600,
@@ -4053,9 +4024,7 @@ class JarvisController extends ChangeNotifier {
             ? customReply
             : (anyFailed && lastErrorMessage != null
                 ? lastErrorMessage
-                : (isEnglish
-                    ? 'Completed ${intent.actions.length} actions.'
-                    : 'Selesai menjalankan ${intent.actions.length} langkah.'));
+                : 'Completed ${intent.actions.length} actions.');
 
         _showResult(
           anyFailed ? JarvisVisualState.warning : JarvisVisualState.success,
@@ -4154,32 +4123,18 @@ class JarvisController extends ChangeNotifier {
         return rawBody;
       }
       return switch (statusCode) {
-        400 => isEnglish
-            ? 'Command could not be run because parameters are incomplete.'
-            : 'Perintah tidak dapat dijalankan karena target belum lengkap.',
-        401 || 403 => isEnglish
-            ? 'Session expired. Reconnect to your PC.'
-            : 'Sesi otorisasi tidak valid. Hubungkan ulang ke PC.',
-        404 => isEnglish
-            ? 'Requested feature is not available on the PC agent.'
-            : 'Fitur yang diminta belum tersedia di agent PC.',
-        >= 500 => isEnglish
-            ? 'PC agent encountered an internal error. Try again.'
-            : 'Agent PC mengalami kendala sementara. Coba lagi sebentar.',
-        _ => isEnglish
-            ? 'Command failed (HTTP $statusCode).'
-            : 'Perintah gagal dijalankan (HTTP $statusCode).',
+        400 => 'Command could not be run because parameters are incomplete.',
+        401 || 403 => 'Session expired. Reconnect to your PC.',
+        404 => 'Requested feature is not available on the PC agent.',
+        >= 500 => 'PC agent encountered an internal error. Try again.',
+        _ => 'Command failed (HTTP $statusCode).',
       };
     }
 
     if (rawBody.isNotEmpty && !rawBody.contains('{')) {
-      return isEnglish
-          ? 'Failed to run command: $rawBody'
-          : 'Gagal menjalankan perintah: $rawBody';
+      return 'Failed to run command: $rawBody';
     }
-    return isEnglish
-        ? 'Failed to run command. Please try again.'
-        : 'Gagal menjalankan perintah. Coba lagi ya.';
+    return 'Failed to run command. Please try again.';
   }
 
   Future<({bool ok, String label, String message})> _executeSingleAction(
@@ -4192,7 +4147,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Mute Mic',
-          message: isEnglish ? 'Microphone muted.' : 'Mikrofon dimatikan.',
+          message: 'Microphone muted.',
         );
 
       case JarvisIntentType.unmuteMic:
@@ -4200,7 +4155,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Unmute Mic',
-          message: isEnglish ? 'Microphone enabled.' : 'Mikrofon diaktifkan.',
+          message: 'Microphone enabled.',
         );
 
       case JarvisIntentType.toggleMic:
@@ -4208,9 +4163,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: muted ? 'Mute Mic' : 'Unmute Mic',
-          message: muted
-              ? (isEnglish ? 'Microphone muted.' : 'Mikrofon dimatikan.')
-              : (isEnglish ? 'Microphone enabled.' : 'Mikrofon diaktifkan.'),
+          message: muted ? 'Microphone muted.' : 'Microphone enabled.',
         );
 
       case JarvisIntentType.setVolume:
@@ -4219,7 +4172,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Volume $pct%',
-          message: isEnglish ? 'Volume set to $pct percent.' : 'Volume diatur ke $pct persen.',
+          message: 'Volume set to $pct percent.',
         );
 
       case JarvisIntentType.volumeUp:
@@ -4229,7 +4182,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Volume $next%',
-          message: isEnglish ? 'Volume raised to $next percent.' : 'Volume dinaikkan ke $next persen.',
+          message: 'Volume raised to $next percent.',
         );
 
       case JarvisIntentType.volumeDown:
@@ -4239,23 +4192,21 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Volume $next%',
-          message: isEnglish ? 'Volume lowered to $next percent.' : 'Volume diturunkan ke $next persen.',
+          message: 'Volume lowered to $next percent.',
         );
 
       case JarvisIntentType.setAudioOutput:
         final mode = _normalizeAudioOutputMode(intent.target ?? 'pc');
         _handleClientAudioOutput(mode);
         final modeLabel = switch (mode) {
-          'phone' => isEnglish ? 'Phone Speaker' : 'Speaker HP',
-          'both' => 'PC + HP',
-          _ => isEnglish ? 'PC Speaker' : 'Speaker PC',
+          'phone' => 'Phone Speaker',
+          'both' => 'PC + Phone',
+          _ => 'PC Speaker',
         };
         return (
           ok: true,
           label: 'Audio · $modeLabel',
-          message: isEnglish
-              ? 'Switched audio output to $modeLabel.'
-              : 'Output audio dipindah ke $modeLabel.',
+          message: 'Switched audio output to $modeLabel.',
         );
 
       case JarvisIntentType.reloadExtension:
@@ -4264,9 +4215,7 @@ class JarvisController extends ChangeNotifier {
           ok: res.ok,
           label: 'Reload Extension',
           message: res.ok
-              ? (isEnglish
-                  ? 'Reloading CoreDeck browser extension cleanly.'
-                  : 'Extension CoreDeck lagi direload tanpa nutup tab.')
+              ? 'Reloading CoreDeck browser extension cleanly.'
               : res.message,
         );
 
@@ -4288,25 +4237,21 @@ class JarvisController extends ChangeNotifier {
           ok: res.ok,
           label: 'AI · $provLabel',
           message: res.ok
-              ? (isEnglish
-                  ? 'Switched AI provider to $provLabel.'
-                  : 'Provider AI diganti ke $provLabel.')
-              : (isEnglish
-                  ? 'Failed to switch AI provider.'
-                  : 'Gagal mengganti provider AI.'),
+              ? 'Switched AI provider to $provLabel.'
+              : 'Failed to switch AI provider.',
         );
 
       case JarvisIntentType.togglePhoneMic:
         final state = _normalizePhoneMicAction(intent.target ?? 'toggle');
         _handleClientPhoneMic(state);
         final msg = switch (state) {
-          'on' => isEnglish ? 'Phone microphone turned on.' : 'Mic HP dinyalakan.',
-          'off' => isEnglish ? 'Phone microphone turned off.' : 'Mic HP dimatikan.',
-          _ => isEnglish ? 'Toggled phone microphone.' : 'Status mic HP diubah.',
+          'on' => 'Phone microphone turned on.',
+          'off' => 'Phone microphone turned off.',
+          _ => 'Toggled phone microphone.',
         };
         return (
           ok: true,
-          label: state == 'off' ? 'Mic HP Off' : 'Mic HP On',
+          label: state == 'off' ? 'Phone Mic Off' : 'Phone Mic On',
           message: msg,
         );
 
@@ -4331,7 +4276,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Lock PC',
-          message: isEnglish ? 'PC locked.' : 'Laptop dikunci.',
+          message: 'PC locked.',
         );
 
       case JarvisIntentType.sleepPc:
@@ -4339,7 +4284,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Sleep PC',
-          message: isEnglish ? 'Putting PC to sleep.' : 'Menidurkan laptop ke mode Sleep.',
+          message: 'Putting PC to sleep.',
         );
 
       case JarvisIntentType.shutdownPc:
@@ -4347,7 +4292,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Shutdown PC',
-          message: isEnglish ? 'Shutting down PC now.' : 'Mematikan laptop sekarang.',
+          message: 'Shutting down PC now.',
         );
 
       case JarvisIntentType.restartPc:
@@ -4355,7 +4300,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Restart PC',
-          message: isEnglish ? 'Restarting PC now.' : 'Merestart laptop sekarang.',
+          message: 'Restarting PC now.',
         );
 
       case JarvisIntentType.screenshot:
@@ -4368,7 +4313,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Screenshot',
-          message: isEnglish ? 'Screenshot saved to gallery.' : 'Screenshot disimpan ke galeri.',
+          message: 'Screenshot saved to gallery.',
         );
 
       case JarvisIntentType.screenshotAll:
@@ -4387,16 +4332,14 @@ class JarvisController extends ChangeNotifier {
         } catch (_) {}
         latestClipDropScreenshot.value = (
           bytes: bytes,
-          title: 'Semua Layar PC',
+          title: 'All PC Screens',
           seq: ++_screenshotSeq,
         );
-        onShowScreenshotPreview?.call(bytes, 'Semua Layar PC');
+        onShowScreenshotPreview?.call(bytes, 'All PC Screens');
         return (
           ok: true,
-          label: 'Screenshot Semua Layar',
-          message: isEnglish
-              ? 'All screens captured and saved to Files.'
-              : 'Screenshot semua layar disimpan ke Files.',
+          label: 'Screenshot All Screens',
+          message: 'All screens captured and saved to Files.',
         );
 
       case JarvisIntentType.applyProfile:
@@ -4426,7 +4369,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: profile.name,
-          message: '${profile.name} diaktifkan.',
+          message: '${profile.name} activated.',
         );
 
       case JarvisIntentType.mediaPlayPause:
@@ -4434,7 +4377,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Play/Pause',
-          message: isEnglish ? 'Toggled media playback.' : 'Media diputar atau dijeda.',
+          message: 'Toggled media playback.',
         );
 
       case JarvisIntentType.mediaNext:
@@ -4442,7 +4385,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Next Track',
-          message: isEnglish ? 'Next track.' : 'Lagu berikutnya.',
+          message: 'Next track.',
         );
 
       case JarvisIntentType.mediaPrev:
@@ -4450,7 +4393,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Previous Track',
-          message: isEnglish ? 'Previous track.' : 'Lagu sebelumnya.',
+          message: 'Previous track.',
         );
 
       case JarvisIntentType.switchMonitor:
@@ -4460,7 +4403,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Monitor ${idx + 1}',
-          message: isEnglish ? 'Switched to Monitor ${idx + 1}.' : 'Pindah ke Monitor ${idx + 1}.',
+          message: 'Switched to Monitor ${idx + 1}.',
         );
 
       case JarvisIntentType.openApp:
@@ -4474,9 +4417,9 @@ class JarvisController extends ChangeNotifier {
         final appName = intent.target ?? '';
         final res = await deck.executeAppAction(appName, action: act);
         final verb = switch (act) {
-          'close' => 'Tutup',
-          'focus' => 'Fokus',
-          _ => 'Buka',
+          'close' => 'Close',
+          'focus' => 'Focus',
+          _ => 'Open',
         };
         return (
           ok: res.ok,
@@ -4488,8 +4431,8 @@ class JarvisController extends ChangeNotifier {
         deck.sendKeyboardCombo(const ['CTRL', 'W']);
         return (
           ok: true,
-          label: 'Tutup Tab',
-          message: isEnglish ? 'Tab closed.' : 'Tab ditutup.',
+          label: 'Close Tab',
+          message: 'Tab closed.',
         );
 
       case JarvisIntentType.pressKey:
@@ -4499,14 +4442,14 @@ class JarvisController extends ChangeNotifier {
             .where((t) => t.isNotEmpty)
             .toList();
         if (tokens.isEmpty) {
-          return (ok: false, label: '', message: 'Tombol tidak dikenali.');
+          return (ok: false, label: '', message: 'Key not recognized.');
         }
         deck.sendKeyboardCombo(tokens);
         final combo = tokens.join('+');
         return (
           ok: true,
           label: combo,
-          message: isEnglish ? 'Pressed $combo.' : 'Tombol $combo ditekan.',
+          message: 'Pressed $combo.',
         );
 
       case JarvisIntentType.windowAction:
@@ -4523,9 +4466,7 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: 'Save Memory',
-          message: isEnglish
-              ? 'Opening Nara Memory. Name your trigger or hold mic.'
-              : 'Form Nara Memory dibuka. Beri nama trigger atau tahan mic.',
+          message: 'Opening Nara Memory. Name your trigger or hold mic.',
         );
 
       case JarvisIntentType.scanScreen:
@@ -4533,7 +4474,7 @@ class JarvisController extends ChangeNotifier {
         final appName = await deck.getActiveAppName();
         _scanningAppName = appName;
         _visualState = JarvisVisualState.scanning;
-        _responseText = isEnglish ? 'Scanning $appName...' : 'Scan $appName...';
+        _responseText = 'Scanning $appName...';
         notifyListeners();
         final scan = await deck.scanScreen(displayIndex: dispIdx);
         _scanningAppName = '';
@@ -4541,9 +4482,7 @@ class JarvisController extends ChangeNotifier {
           ok: scan.ok,
           label: 'Scan ${scan.appName} (${scan.elementCount})',
           message: scan.ok
-              ? (isEnglish
-                  ? 'Scan done (${scan.elementCount} elements)'
-                  : 'Scan selesai (${scan.elementCount} elemen)')
+              ? 'Scan done (${scan.elementCount} elements)'
               : scan.message,
         );
 
@@ -4554,8 +4493,8 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: res.ok,
           label: res.label?.isNotEmpty == true
-              ? (res.fromCache ? 'Klik ${res.label} (cache)' : 'Klik ${res.label}')
-              : 'Klik Layar',
+              ? (res.fromCache ? 'Click ${res.label} (cache)' : 'Click ${res.label}')
+              : 'Click Screen',
           message: res.message,
         );
 
@@ -4571,16 +4510,10 @@ class JarvisController extends ChangeNotifier {
         };
         final mult = (intent.numberValue ?? 1).clamp(1, 5);
         await deck.sendScroll(dir, multiplier: mult);
-        final dirLabel = switch (dir) {
-          'up' => 'atas',
-          'left' => 'kiri',
-          'right' => 'kanan',
-          _ => 'bawah',
-        };
         return (
           ok: true,
-          label: 'Scroll $dirLabel',
-          message: isEnglish ? 'Scrolled $dir.' : 'Scroll $dirLabel.',
+          label: 'Scroll $dir',
+          message: 'Scrolled $dir.',
         );
 
       case JarvisIntentType.scrollSensitivityUp:
@@ -4612,7 +4545,7 @@ class JarvisController extends ChangeNotifier {
         final engLabel = engine.toLowerCase() == 'youtube' ? 'YouTube' : 'Google';
         return (
           ok: res.ok,
-          label: query.isEmpty ? 'Buka $engLabel' : 'Cari $engLabel',
+          label: query.isEmpty ? 'Open $engLabel' : 'Search $engLabel',
           message: res.message,
         );
 
@@ -4622,7 +4555,7 @@ class JarvisController extends ChangeNotifier {
         final res = await deck.openUrlOnPc(url, browser: browser);
         return (
           ok: res.ok,
-          label: 'Buka Link',
+          label: 'Open Link',
           message: res.message,
         );
 
@@ -4631,8 +4564,8 @@ class JarvisController extends ChangeNotifier {
         onOpenDiscordSheet?.call(q);
         return (
           ok: true,
-          label: 'Cari Discord',
-          message: isEnglish ? 'Searching Discord server $q.' : 'Mencari server Discord $q.',
+          label: 'Search Discord',
+          message: 'Searching Discord server $q.',
         );
 
       case JarvisIntentType.discordJoinVoice:
@@ -4658,16 +4591,14 @@ class JarvisController extends ChangeNotifier {
         return (
           ok: true,
           label: '',
-          message: intent.secondaryTarget ?? intent.reply ?? (isEnglish ? 'Nara is ready.' : 'Nara siap.'),
+          message: intent.secondaryTarget ?? intent.reply ?? 'Nara is ready.',
         );
 
       case JarvisIntentType.unknown:
         return (
           ok: false,
           label: '',
-          message: isEnglish
-              ? 'Sorry, I did not catch that command.'
-              : 'Maaf, Nara belum menangkap perintahnya.',
+          message: 'Sorry, I did not catch that command.',
         );
     }
   }

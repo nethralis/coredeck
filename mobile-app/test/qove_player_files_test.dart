@@ -1,11 +1,103 @@
+import 'package:coredeck_mobile/core/clipdrop_service.dart';
 import 'package:coredeck_mobile/core/connection_manager.dart';
 import 'package:coredeck_mobile/core/download_manager.dart';
 import 'package:coredeck_mobile/core/native_media_bridge.dart';
+import 'package:coredeck_mobile/models/deck_models.dart';
+import 'package:coredeck_mobile/screens/clipdrop/browse_pc_tab.dart';
 import 'package:coredeck_mobile/screens/clipdrop/clipdrop_screen.dart';
+import 'package:coredeck_mobile/theme/coredeck_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeOnlineConnectionManager extends ConnectionManager {
+  @override
+  ConnectionStatusSnapshot get status => const ConnectionStatusSnapshot(
+        mode: TransportMode.usb,
+        activeBaseUrl: 'http://127.0.0.1:51820',
+        message: 'Connected via USB',
+      );
+}
+
+class _FakeClipDropService extends ClipDropService {
+  _FakeClipDropService(super.connectionManager);
+
+  @override
+  Future<List<BrowseRootItem>> listBrowseRoots() async => const [
+        BrowseRootItem(id: 'videos', label: 'Videos', path: r'C:\Videos', exists: true),
+        BrowseRootItem(id: 'pictures', label: 'Pictures', path: r'C:\Pictures', exists: true),
+      ];
+
+  @override
+  Future<
+      ({
+        String currentPath,
+        List<BrowseFileEntry> entries,
+        int totalCount,
+        bool hasMore,
+      })> browsePcFolder({
+    required String root,
+    String path = '',
+    String query = '',
+    int offset = 0,
+    int limit = 40,
+    bool refresh = false,
+  }) async {
+    if (path.isEmpty) {
+      return (
+        currentPath: '',
+        entries: const [
+          BrowseFileEntry(
+            name: 'Trips',
+            relativePath: 'Trips',
+            isDirectory: true,
+            sizeBytes: 0,
+            modifiedAtUtc: '2026-06-01T00:00:00Z',
+            mimeType: 'inode/directory',
+            category: 'folder',
+          ),
+        ],
+        totalCount: 1,
+        hasMore: false,
+      );
+    }
+    if (path == 'Trips') {
+      return (
+        currentPath: 'Trips',
+        entries: const [
+          BrowseFileEntry(
+            name: '2026',
+            relativePath: 'Trips/2026',
+            isDirectory: true,
+            sizeBytes: 0,
+            modifiedAtUtc: '2026-06-02T00:00:00Z',
+            mimeType: 'inode/directory',
+            category: 'folder',
+          ),
+        ],
+        totalCount: 1,
+        hasMore: false,
+      );
+    }
+    return (
+      currentPath: 'Trips/2026',
+      entries: const [
+        BrowseFileEntry(
+          name: 'sunset.mp4',
+          relativePath: 'Trips/2026/sunset.mp4',
+          isDirectory: false,
+          sizeBytes: 1024 * 1024,
+          modifiedAtUtc: '2026-06-03T00:00:00Z',
+          mimeType: 'video/mp4',
+          category: 'video',
+        ),
+      ],
+      totalCount: 1,
+      hasMore: false,
+    );
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -92,139 +184,243 @@ void main() {
     });
   });
 
-  group('ClipDropScreen 2/3 top vs 1/3 bottom swipe split & edge handoff', () {
-    testWidgets('locks inner PageView in bottom 1/3 to drive outer PageView and unlocks 0ms on up',
-        (tester) async {
-      final conn = ConnectionManager();
-      final outerCtrl = PageController(initialPage: 1);
-      final openDownloadsNotifier = ValueNotifier<int>(0);
-      final handoffDeltas = <int>[];
-      int outerPage = 1;
+  group('ClipDropScreen slim icon-only bottom pill & free outer horizontal swipe', () {
+    testWidgets(
+      'uses NeverScrollableScrollPhysics inner pager so entire upper area swipes outer tabs, '
+      'and slim bottom pill supports tap + horizontal drag scrub with selectionClick haptics',
+      (tester) async {
+        final conn = ConnectionManager();
+        final outerCtrl = PageController(initialPage: 1);
+        final openDownloadsNotifier = ValueNotifier<int>(0);
+        int outerPage = 1;
+        final hapticEvents = <String>[];
 
-      addTearDown(() {
-        conn.dispose();
-        outerCtrl.dispose();
-        openDownloadsNotifier.dispose();
-      });
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'HapticFeedback.vibrate') {
+            hapticEvents.add('${call.arguments}');
+          }
+          return null;
+        });
 
-      await tester.binding.setSurfaceSize(const Size(400, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+          conn.dispose();
+          outerCtrl.dispose();
+          openDownloadsNotifier.dispose();
+        });
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: PageView(
-              key: const ValueKey('outer_main_page_view'),
-              controller: outerCtrl,
-              physics: const BouncingScrollPhysics(),
-              onPageChanged: (i) => outerPage = i,
-              children: [
-                const Center(child: Text('AppsTab')),
-                ClipDropScreen(
-                  connectionManager: conn,
-                  openDownloadsRequestNotifier: openDownloadsNotifier,
-                  onRequestAdjacentMainTab: (delta) {
-                    handoffDeltas.add(delta);
-                    final target = (outerPage + delta).clamp(0, 2);
-                    outerCtrl.animateToPage(
-                      target,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                    );
-                  },
-                ),
-                const Center(child: Text('MonitorTab')),
-              ],
+        await tester.binding.setSurfaceSize(const Size(400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: CoreDeckTheme.buildTheme(AppThemePreset.charcoal),
+            home: Scaffold(
+              body: PageView(
+                key: const ValueKey('outer_main_page_view'),
+                controller: outerCtrl,
+                physics: const BouncingScrollPhysics(),
+                onPageChanged: (i) => outerPage = i,
+                children: [
+                  const Center(child: Text('AppsTab')),
+                  ClipDropScreen(
+                    connectionManager: conn,
+                    openDownloadsRequestNotifier: openDownloadsNotifier,
+                  ),
+                  const Center(child: Text('MonitorTab')),
+                ],
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      PageView findInnerPageView() =>
-          tester.widget<PageView>(find.byKey(const ValueKey('files_inner_page_view')));
+        // 1. Inner PageView MUST always use NeverScrollableScrollPhysics
+        final innerPager = tester.widget<PageView>(
+          find.byKey(const ValueKey('files_inner_page_view')),
+        );
+        expect(innerPager.physics, isA<NeverScrollableScrollPhysics>());
 
-      // Initially unlocked (BouncingScrollPhysics)
-      expect(findInnerPageView().physics, isA<BouncingScrollPhysics>());
+        // 2. Slim bottom pill geometry (~28-30dp height, icon-only, positioned at bottom)
+        final pillFinder = find.byKey(const ValueKey('files_subtab_pill'));
+        expect(pillFinder, findsOneWidget);
+        final pillRect = tester.getRect(pillFinder);
+        expect(pillRect.height, inInclusiveRange(26.0, 31.0));
+        expect(pillRect.bottom, greaterThan(840.0));
+        // Icon-only: zero visible Text descendants inside the pill
+        expect(
+          find.descendant(of: pillFinder, matching: find.byType(Text)),
+          findsNothing,
+        );
+        // Active icon 0 is Champagne Amber (#D9A773), inactive icon 1 is Warm Taupe (#8F887E)
+        final icon0 = tester.widget<Icon>(find.byKey(const ValueKey('files_subtab_icon_0')));
+        final icon1 = tester.widget<Icon>(find.byKey(const ValueKey('files_subtab_icon_1')));
+        expect(icon0.color, const Color(0xFFD9A773));
+        expect(icon1.color, const Color(0xFF8F887E));
 
-      // 1. Touch down in bottom 1/3 (y = 750 >= 600) -> immediately locks inner PageView
-      final bottomGesture = await tester.startGesture(const Offset(350, 750));
-      await tester.pump(const Duration(milliseconds: 8));
-      expect(findInnerPageView().physics, isA<NeverScrollableScrollPhysics>());
+        // 3. Swiping horizontally in the upper area drives the OUTER main PageView freely
+        final upperSwipeLeft = await tester.startGesture(const Offset(340, 260));
+        for (int i = 0; i < 8; i++) {
+          await upperSwipeLeft.moveBy(const Offset(-36, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await upperSwipeLeft.up();
+        await tester.pumpAndSettle();
+        expect(outerPage, 2); // Switched to MonitorTab
 
-      // Drag left in bottom 1/3 -> drives OUTER main PageView to MonitorTab (page 2)
-      for (int i = 0; i < 8; i++) {
-        await bottomGesture.moveBy(const Offset(-36, 0));
+        // Return to Files main tab (page 1) and swipe right in upper area -> AppsTab (page 0)
+        outerCtrl.jumpToPage(1);
+        await tester.pumpAndSettle();
+        final upperSwipeRight = await tester.startGesture(const Offset(60, 260));
+        for (int i = 0; i < 8; i++) {
+          await upperSwipeRight.moveBy(const Offset(36, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await upperSwipeRight.up();
+        await tester.pumpAndSettle();
+        expect(outerPage, 0); // Switched to AppsTab
+
+        // Return to Files main tab (page 1)
+        outerCtrl.jumpToPage(1);
+        await tester.pumpAndSettle();
+
+        // 4. Tap on Downloads icon (index 2) switches sub-tab + fires selectionClick haptic
+        hapticEvents.clear();
+        await tester.tap(find.byKey(const ValueKey('files_subtab_icon_2')));
+        await tester.pumpAndSettle();
+        expect(find.text('Download Folder'), findsOneWidget);
+        expect(hapticEvents, contains('HapticFeedbackType.selectionClick'));
+        expect(
+          tester.widget<Icon>(find.byKey(const ValueKey('files_subtab_icon_2'))).color,
+          const Color(0xFFD9A773),
+        );
+
+        // 5. Horizontal slide/scrub across the slim pill from Downloads (2) -> Files (1) -> Clip (0)
+        hapticEvents.clear();
+        final gestureRect = tester.getRect(find.byKey(const ValueKey('files_subtab_gesture')));
+        final scrub = await tester.startGesture(
+          Offset(gestureRect.right - 14, gestureRect.center.dy),
+        );
         await tester.pump(const Duration(milliseconds: 16));
-      }
-      expect(outerCtrl.page!, greaterThan(1.3));
-      await bottomGesture.up();
-      await tester.pump(); // 0ms unlock right on pointer up
-      expect(findInnerPageView().physics, isA<BouncingScrollPhysics>());
-      await tester.pumpAndSettle();
-
-      expect(outerPage, 2);
-
-      // Jump back to Files main tab (page 1) and verify cancel also unlocks at 0ms
-      outerCtrl.jumpToPage(1);
-      await tester.pumpAndSettle();
-      final cancelGesture = await tester.startGesture(const Offset(200, 780));
-      await tester.pump();
-      expect(findInnerPageView().physics, isA<NeverScrollableScrollPhysics>());
-      await cancelGesture.cancel();
-      await tester.pump();
-      expect(findInnerPageView().physics, isA<BouncingScrollPhysics>());
-
-      // 2. Bonus Left Edge Overscroll Handoff: already on Drop (sub-tab 0),
-      // swipe right in top 2/3 -> hands off to AppsTab (-1)
-      final leftEdgeGesture = await tester.startGesture(const Offset(60, 300));
-      await tester.pump(const Duration(milliseconds: 8));
-      expect(findInnerPageView().physics, isA<BouncingScrollPhysics>());
-      for (int i = 0; i < 8; i++) {
-        await leftEdgeGesture.moveBy(const Offset(36, 0));
+        // Scrub to middle (Files, index 1)
+        await scrub.moveTo(Offset(gestureRect.center.dx, gestureRect.center.dy));
         await tester.pump(const Duration(milliseconds: 16));
-      }
-      await leftEdgeGesture.up();
-      await tester.pumpAndSettle();
-      expect(handoffDeltas, contains(-1));
-      expect(outerPage, 0);
-
-      // Return to Files main tab (page 1)
-      outerCtrl.jumpToPage(1);
-      await tester.pumpAndSettle();
-
-      // 3. Touch in top 2/3 (y = 300 < 600) -> drives INNER sub-tab PageView (Drop -> Files)
-      final topGesture = await tester.startGesture(const Offset(350, 300));
-      await tester.pump(const Duration(milliseconds: 8));
-      expect(findInnerPageView().physics, isA<BouncingScrollPhysics>());
-      for (int i = 0; i < 8; i++) {
-        await topGesture.moveBy(const Offset(-36, 0));
+        // Scrub to left (Clip, index 0)
+        await scrub.moveTo(Offset(gestureRect.left + 14, gestureRect.center.dy));
         await tester.pump(const Duration(milliseconds: 16));
-      }
-      await topGesture.up();
-      await tester.pumpAndSettle();
+        await scrub.up();
+        await tester.pumpAndSettle();
 
-      // Still on Files main tab (outerPage == 1), inner sub-tab moved to Files (index 1)
-      expect(outerPage, 1);
+        // Must fire selectionClick on boundary crossings (>= 2 crossings: 2->1 and 1->0)
+        final selectionClicks = hapticEvents
+            .where((e) => e == 'HapticFeedbackType.selectionClick')
+            .length;
+        expect(selectionClicks, greaterThanOrEqualTo(2));
+        expect(find.text('Clipboard Sync'), findsOneWidget);
+        expect(outerPage, 1); // Scrubbing pill did NOT swipe outer PageView!
 
-      // 4. openDownloadsRequestNotifier jumps straight to Downloads sub-tab
-      openDownloadsNotifier.value++;
-      await tester.pumpAndSettle();
-      expect(find.text('Folder Tujuan Download'), findsOneWidget);
+        // 6. openDownloadsRequestNotifier still jumps to Downloads sub-tab
+        openDownloadsNotifier.value++;
+        await tester.pumpAndSettle();
+        expect(find.text('Download Folder'), findsOneWidget);
+      },
+    );
+  });
 
-      // 5. Bonus Right Edge Overscroll Handoff: already at rightmost Downloads sub-tab,
-      // swipe left in top 2/3 -> hands off to MonitorTab (+1)
-      final rightEdgeGesture = await tester.startGesture(const Offset(340, 300));
-      await tester.pump(const Duration(milliseconds: 8));
-      for (int i = 0; i < 8; i++) {
-        await rightEdgeGesture.moveBy(const Offset(-36, 0));
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      await rightEdgeGesture.up();
-      await tester.pumpAndSettle();
+  group('BrowsePcTab PopScope Android Back subfolder navigation', () {
+    testWidgets(
+      'intercepts Back inside nested PC subfolders to call _goUpDirectory and allows normal pop at root',
+      (tester) async {
+        final conn = _FakeOnlineConnectionManager();
+        final service = _FakeClipDropService(conn);
+        final navKey = GlobalKey<NavigatorState>();
+        bool canGoUpNotified = false;
+        int subfolderBackHandledCount = 0;
 
-      expect(handoffDeltas, contains(1));
-      expect(outerPage, 2);
-    });
+        addTearDown(conn.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: navKey,
+            theme: CoreDeckTheme.buildTheme(AppThemePreset.charcoal),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () {
+                      Navigator.of(ctx).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Scaffold(
+                            body: BrowsePcTab(
+                              connectionManager: conn,
+                              service: service,
+                              onCanGoUpChanged: (v) => canGoUpNotified = v,
+                              onSubfolderBackHandled: () => subfolderBackHandledCount++,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('OpenBrowse'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OpenBrowse'));
+        await tester.pumpAndSettle();
+
+        // At root: Trips folder visible, PopScope canPop == true
+        expect(find.text('Trips'), findsOneWidget);
+        expect(canGoUpNotified, isFalse);
+        PopScope<dynamic> findBrowsePopScope() => tester.widget<PopScope<dynamic>>(
+              find.descendant(
+                of: find.byType(BrowsePcTab),
+                matching: find.byWidgetPredicate((w) => w is PopScope),
+              ),
+            );
+        expect(findBrowsePopScope().canPop, isTrue);
+
+        // Enter Trips -> then enter 2026 (nested 2 levels deep)
+        await tester.tap(find.text('Trips'));
+        await tester.pumpAndSettle();
+        expect(find.text('2026'), findsOneWidget);
+        expect(find.text('Videos/Trips'), findsOneWidget);
+        expect(canGoUpNotified, isTrue);
+        expect(findBrowsePopScope().canPop, isFalse);
+
+        await tester.tap(find.text('2026'));
+        await tester.pumpAndSettle();
+        expect(find.text('sunset.mp4'), findsOneWidget);
+        expect(find.text('Videos/Trips/2026'), findsOneWidget);
+        expect(findBrowsePopScope().canPop, isFalse);
+
+        // 1st Back press -> goes up to Videos/Trips (does NOT pop route)
+        await navKey.currentState!.maybePop();
+        await tester.pumpAndSettle();
+        expect(find.text('2026'), findsOneWidget);
+        expect(find.text('Videos/Trips'), findsOneWidget);
+        expect(subfolderBackHandledCount, 1);
+        expect(findBrowsePopScope().canPop, isFalse);
+
+        // 2nd Back press -> goes up to root Videos (does NOT pop route)
+        await navKey.currentState!.maybePop();
+        await tester.pumpAndSettle();
+        expect(find.text('Trips'), findsOneWidget);
+        expect(find.text('Videos/Trips'), findsNothing);
+        expect(subfolderBackHandledCount, 2);
+        expect(canGoUpNotified, isFalse);
+        expect(findBrowsePopScope().canPop, isTrue);
+
+        // 3rd Back press at root -> pops route normally back to OpenBrowse!
+        await navKey.currentState!.maybePop();
+        await tester.pumpAndSettle();
+        expect(find.text('OpenBrowse'), findsOneWidget);
+      },
+    );
   });
 }

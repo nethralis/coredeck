@@ -271,6 +271,7 @@ class _VirtualGamepadEditorScreenState
                         ],
                         selected: <int>{tabIndex},
                         onSelectionChanged: (s) {
+                          HapticFeedback.selectionClick();
                           setDialogState(() => tabIndex = s.first);
                         },
                         style: ButtonStyle(
@@ -313,6 +314,7 @@ class _VirtualGamepadEditorScreenState
                             ),
                             visualDensity: VisualDensity.compact,
                             onSelected: (_) {
+                              HapticFeedback.selectionClick();
                               setDialogState(() => selectedBinding = opt);
                             },
                           );
@@ -457,7 +459,7 @@ class _VirtualGamepadEditorScreenState
             onTap: () async {
               final picked = await showGlassOptionsSheet<String>(
                 context: context,
-                title: 'Pilih Preset Virtual Pad',
+                title: 'Select Virtual Pad preset',
                 options: _ctrl.presets
                     .map(
                       (p) => GlassOptionItem<String>(
@@ -906,8 +908,10 @@ class _VirtualGamepadEditorScreenState
                           child: Switch(
                             key: const ValueKey('vpad_editor_visible_switch'),
                             value: cfg.visible,
-                            onChanged: (v) =>
-                                _ctrl.updateControl(cfg.copyWith(visible: v)),
+                            onChanged: (v) {
+                              HapticFeedback.selectionClick();
+                              _ctrl.updateControl(cfg.copyWith(visible: v));
+                            },
                           ),
                         ),
 
@@ -991,7 +995,10 @@ class _VirtualGamepadEditorScreenState
       VirtualButtonBehavior.turbo => 'Turbo',
     };
     return InkWell(
-      onTap: () => _ctrl.updateControl(cfg.copyWith(behavior: behavior)),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _ctrl.updateControl(cfg.copyWith(behavior: behavior));
+      },
       borderRadius: BorderRadius.circular(6),
       child: Container(
         height: 26,
@@ -1053,7 +1060,16 @@ class _VirtualGamepadEditorScreenState
               value: value.clamp(min, max),
               min: min,
               max: max,
-              onChanged: onChanged,
+              onChangeStart: (_) => HapticFeedback.selectionClick(),
+              onChanged: (v) {
+                final span = (max - min).abs();
+                final prevBucket = span > 0 ? (((value - min) / span) * 20).round() : 0;
+                final nextBucket = span > 0 ? (((v - min) / span) * 20).round() : 0;
+                if (nextBucket != prevBucket) {
+                  HapticFeedback.selectionClick();
+                }
+                onChanged(v);
+              },
             ),
           ),
         ),
@@ -1091,7 +1107,10 @@ class _VirtualGamepadEditorScreenState
               scale: 0.76,
               child: Switch(
                 value: value,
-                onChanged: onChanged,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  onChanged(v);
+                },
               ),
             ),
           ],
@@ -1144,7 +1163,16 @@ class _VirtualGamepadEditorScreenState
               value: value.clamp(min, max),
               min: min,
               max: max,
-              onChanged: onChanged,
+              onChangeStart: (_) => HapticFeedback.selectionClick(),
+              onChanged: (v) {
+                final span = (max - min).abs();
+                final prevBucket = span > 0 ? (((value - min) / span) * 20).round() : 0;
+                final nextBucket = span > 0 ? (((v - min) / span) * 20).round() : 0;
+                if (nextBucket != prevBucket) {
+                  HapticFeedback.selectionClick();
+                }
+                onChanged(v);
+              },
             ),
           ),
         ],
@@ -1197,7 +1225,7 @@ class _VirtualGamepadEditorScreenState
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               children: [
                 Text(
-                  'Mode Shoulder',
+                  'Shoulder mode',
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: 0.78),
                     fontSize: 11.5,
@@ -1213,7 +1241,7 @@ class _VirtualGamepadEditorScreenState
                     segments: const [
                       ButtonSegment<String>(
                         value: VirtualPadSettings.shoulderModeNormal,
-                        label: Text('Biasa (4)'),
+                        label: Text('Standard (4)'),
                       ),
                       ButtonSegment<String>(
                         value: VirtualPadSettings.shoulderModeSlide,
@@ -1222,6 +1250,7 @@ class _VirtualGamepadEditorScreenState
                     ],
                     selected: <String>{settings.shoulderMode},
                     onSelectionChanged: (set) {
+                      HapticFeedback.selectionClick();
                       _ctrl.updateSettings(
                         settings.copyWith(shoulderMode: set.first),
                       );

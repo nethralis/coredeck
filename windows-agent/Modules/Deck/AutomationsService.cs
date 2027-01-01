@@ -190,7 +190,7 @@ public sealed class AutomationsService : IDisposable
 
         if (batch.Count == 0)
         {
-            return (0, "Tidak ada daftar aplikasi Close All yang bisa dikembalikan.");
+            return (0, "No previously closed apps to restore.");
         }
 
         int restored = 0;
@@ -211,8 +211,8 @@ public sealed class AutomationsService : IDisposable
         }
 
         return (restored, restored > 0
-            ? $"Berhasil membuka ulang {restored} aplikasi."
-            : "Gagal membuka ulang aplikasi sebelumnya.");
+            ? $"Reopened {restored} apps."
+            : "Failed to reopen previous apps.");
     }
 
     // --- Auto-Close Duplicate Tabs / Windows ---
@@ -243,10 +243,10 @@ public sealed class AutomationsService : IDisposable
 
         if (closed > 0)
         {
-            return (closed, $"Menutup {closed} window/tab browser duplikat.");
+            return (closed, $"Closed {closed} duplicate browser windows.");
         }
 
-        return (0, "Tidak ditemukan tab/window browser duplikat yang identik.");
+        return (0, "No duplicate browser windows found.");
     }
 
     // --- Smart Read Later ---
@@ -268,14 +268,14 @@ public sealed class AutomationsService : IDisposable
     {
         if (!AppLauncherService.TryValidateSafeHttpsUrl(rawUrl, out var uri) || uri is null)
         {
-            return (false, null, "Hanya URL https:// valid yang bisa disimpan ke Read Later.");
+            return (false, null, "Only valid https:// URLs can be saved to Read Later.");
         }
 
         var list = ListReadLater().ToList();
         var existing = list.FirstOrDefault(i => string.Equals(i.Url, uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
         {
-            return (true, existing, "Link sudah ada di daftar Read Later.");
+            return (true, existing, "Link is already in Read Later.");
         }
 
         var title = string.IsNullOrWhiteSpace(rawTitle) ? uri.Host : rawTitle.Trim();
@@ -286,7 +286,7 @@ public sealed class AutomationsService : IDisposable
         if (list.Count > 40) list.RemoveRange(40, list.Count - 40);
 
         _db.SetPref(ReadLaterPrefKey, JsonSerializer.Serialize(list));
-        return (true, item, "Tersimpan ke Read Later.");
+        return (true, item, "Saved to Read Later.");
     }
 
     public bool RemoveReadLater(string? id)
@@ -306,23 +306,23 @@ public sealed class AutomationsService : IDisposable
     {
         if (pid <= 4 || pid == Environment.ProcessId)
         {
-            return (false, "Proses sistem/CoreDeck dilindungi whitelist.");
+            return (false, "System and Qove processes are protected by the allowlist.");
         }
         try
         {
             using var proc = Process.GetProcessById(pid);
             if (WindowManagerService.IsProtectedProcess(proc.ProcessName))
             {
-                return (false, $"Proses {proc.ProcessName} dilindungi whitelist.");
+                return (false, $"Process {proc.ProcessName} is protected by the allowlist.");
             }
             var name = proc.ProcessName;
             proc.Kill(entireProcessTree: false);
             lock (_gate) _reportedHungPids.Remove(pid);
-            return (true, $"Aplikasi hang '{name}' berhasil ditutup.");
+            return (true, $"Closed unresponsive app '{name}'.");
         }
         catch (Exception ex)
         {
-            return (false, $"Gagal menutup aplikasi: {ex.Message}");
+            return (false, $"Failed to close app: {ex.Message}");
         }
     }
 

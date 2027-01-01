@@ -64,7 +64,7 @@ class _WhatsAppNaraConfirmCardState extends State<WhatsAppNaraConfirmCard> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Konfirmasi kirim ke ${widget.pending.contactName}',
+                  'Confirm send to ${widget.pending.contactName}',
                   style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -81,7 +81,7 @@ class _WhatsAppNaraConfirmCardState extends State<WhatsAppNaraConfirmCard> {
               controller: _textCtrl,
               maxLines: 3,
               style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
-              decoration: const InputDecoration(labelText: 'Isi pesan'),
+              decoration: const InputDecoration(labelText: 'Message'),
             )
           else
             Container(
@@ -103,12 +103,12 @@ class _WhatsAppNaraConfirmCardState extends State<WhatsAppNaraConfirmCard> {
               TextButton(
                 key: const ValueKey('wa_confirm_cancel_btn'),
                 onPressed: _sending ? null : widget.onCancel,
-                child: const Text('Batal'),
+                child: const Text('Cancel'),
               ),
               TextButton(
                 key: const ValueKey('wa_confirm_edit_btn'),
                 onPressed: _sending ? null : () => setState(() => _editing = !_editing),
-                child: Text(_editing ? 'Selesai edit' : 'Edit'),
+                child: Text(_editing ? 'Done' : 'Edit'),
               ),
               const Spacer(),
               FilledButton(
@@ -125,7 +125,7 @@ class _WhatsAppNaraConfirmCardState extends State<WhatsAppNaraConfirmCard> {
                           if (mounted) setState(() => _sending = false);
                         }
                       },
-                child: Text(_sending ? 'Mengirim...' : 'Konfirmasi kirim'),
+                child: Text(_sending ? 'Sending...' : 'Confirm send'),
               ),
             ],
           ),
@@ -157,7 +157,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Ringkasan ${summary.chatName}',
+                    'Summary: ${summary.chatName}',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
@@ -168,7 +168,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Tutup',
+                  tooltip: 'Close',
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.close, size: 18),
                 ),
@@ -185,7 +185,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
                   border: Border.all(color: const Color(0x66F87171)),
                 ),
                 child: Text(
-                  summary.error ?? 'Gagal meringkas chat.',
+                  summary.error ?? 'Failed to summarize chat.',
                   style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 13),
                 ),
               )
@@ -197,7 +197,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
               if (summary.actionItems.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 const Text(
-                  'Tindak lanjut',
+                  'Action items',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: GlassDialogTokens.textMuted),
                 ),
                 const SizedBox(height: 8),
@@ -222,7 +222,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
               if (summary.links.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 const Text(
-                  'Tautan terkait',
+                  'Extracted links',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: GlassDialogTokens.textMuted),
                 ),
                 const SizedBox(height: 8),
@@ -233,7 +233,7 @@ class WhatsAppSummarySheet extends StatelessWidget {
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: link));
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Tautan disalin.')),
+                          const SnackBar(content: Text('Link copied.')),
                         );
                       },
                       child: Text(
@@ -307,18 +307,18 @@ class _WhatsAppUnreadDigestSheetState extends State<WhatsAppUnreadDigestSheet> {
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
-                    'Ringkasan belum dibaca',
+                    'Unread digest',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
                   ),
                 ),
                 IconButton(
                   key: const ValueKey('wa_digest_tts_btn'),
-                  tooltip: _speaking ? 'Hentikan suara' : 'Bacakan ringkasan',
+                  tooltip: _speaking ? 'Stop reading' : 'Read aloud',
                   onPressed: _toggleSpeak,
                   icon: Icon(_speaking ? Icons.stop_circle_outlined : Icons.volume_up_outlined, color: accent),
                 ),
                 IconButton(
-                  tooltip: 'Tutup',
+                  tooltip: 'Close',
                   onPressed: () => Navigator.of(context).pop(),
                   icon: const Icon(Icons.close, size: 18),
                 ),
@@ -326,7 +326,7 @@ class _WhatsAppUnreadDigestSheetState extends State<WhatsAppUnreadDigestSheet> {
             ),
             const SizedBox(height: 12),
             Text(
-              widget.digest.summary.isNotEmpty ? widget.digest.summary : 'Semua pesan sudah dibaca.',
+              widget.digest.summary.isNotEmpty ? widget.digest.summary : 'All messages are read.',
               style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14, height: 1.45),
             ),
             if (widget.digest.skippedPrivacyCount > 0) ...[
@@ -336,7 +336,7 @@ class _WhatsAppUnreadDigestSheetState extends State<WhatsAppUnreadDigestSheet> {
                   const Icon(Icons.lock_outline, size: 14, color: GlassDialogTokens.textMuted),
                   const SizedBox(width: 6),
                   Text(
-                    '${widget.digest.skippedPrivacyCount} chat dikunci dari Nara AI dilewati.',
+                    '${widget.digest.skippedPrivacyCount} chats excluded from Nara AI skipped.',
                     style: const TextStyle(fontSize: 12, color: GlassDialogTokens.textMuted),
                   ),
                 ],
@@ -366,7 +366,7 @@ class _WhatsAppUnreadDigestSheetState extends State<WhatsAppUnreadDigestSheet> {
                             ),
                           ),
                           Text(
-                            '${item.unreadCount} baru',
+                            '${item.unreadCount} new',
                             style: TextStyle(fontSize: 12, color: accent),
                           ),
                         ],
@@ -431,7 +431,7 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
             children: [
               const Expanded(
                 child: Text(
-                  'Teruskan pesan',
+                  'Forward message',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
                 ),
               ),
@@ -450,7 +450,7 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
           if (limitReached) ...[
             const SizedBox(height: 6),
             const Text(
-              'Batas maksimal 5 chat tercapai.',
+              'Maximum 5 chats selected.',
               style: TextStyle(fontSize: 12, color: Color(0xFFD9A773)),
             ),
           ],
@@ -469,7 +469,12 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
                   dense: true,
                   visualDensity: VisualDensity.compact,
                   value: checked,
-                  onChanged: disabled ? null : (_) => _toggle(c.jid),
+                  onChanged: disabled
+                      ? null
+                      : (_) {
+                          HapticFeedback.selectionClick();
+                          _toggle(c.jid);
+                        },
                   title: Text(
                     c.displayName,
                     style: TextStyle(
@@ -487,7 +492,7 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
             children: [
               TextButton(
                 onPressed: _submitting ? null : () => Navigator.of(context).pop(),
-                child: const Text('Batal'),
+                child: const Text('Cancel'),
               ),
               const SizedBox(width: 8),
               FilledButton(
@@ -503,7 +508,7 @@ class _WhatsAppForwardSheetState extends State<WhatsAppForwardSheet> {
                           if (mounted) setState(() => _submitting = false);
                         }
                       },
-                child: Text(_submitting ? 'Mengirim...' : 'Teruskan (${_selected.length})'),
+                child: Text(_submitting ? 'Sending...' : 'Forward (${_selected.length})'),
               ),
             ],
           ),
@@ -597,12 +602,12 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Hapus pesan',
+          'Delete message',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
         ),
         const SizedBox(height: 8),
         const Text(
-          'Pilih apakah pesan dihapus hanya di perangkat ini atau untuk semua peserta chat.',
+          'Delete this message only on this device or for everyone in the chat?',
           style: TextStyle(fontSize: 13, color: GlassDialogTokens.textMuted),
         ),
         const SizedBox(height: 16),
@@ -615,7 +620,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
             children: [
               TextButton(
                 onPressed: () => setState(() => _confirmingDelete = false),
-                child: const Text('Batal'),
+                child: const Text('Cancel'),
               ),
               OutlinedButton(
                 key: const ValueKey('wa_delete_for_me_btn'),
@@ -623,7 +628,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
                   Navigator.of(context).pop();
                   await widget.onDelete(false);
                 },
-                child: const Text('Hapus untuk saya'),
+                child: const Text('Delete for me'),
               ),
               if (widget.message.fromMe)
                 FilledButton(
@@ -633,7 +638,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
                     Navigator.of(context).pop();
                     await widget.onDelete(true);
                   },
-                  child: const Text('Untuk semua'),
+                  child: const Text('Delete for everyone'),
                 ),
             ],
           ),
@@ -667,7 +672,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
         ListTile(
           dense: true,
           leading: const Icon(Icons.reply_outlined),
-          title: const Text('Balas'),
+          title: const Text('Reply'),
           onTap: () {
             Navigator.of(context).pop();
             widget.onReply();
@@ -679,7 +684,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
             dense: true,
             enabled: canEdit,
             leading: const Icon(Icons.edit_outlined),
-            title: Text(canEdit ? 'Edit pesan (${_fmtCountdown(_editRemainSec)})' : 'Edit kedaluwarsa (batas 15m)'),
+            title: Text(canEdit ? 'Edit message (${_fmtCountdown(_editRemainSec)})' : 'Edit expired (15m limit)'),
             onTap: canEdit
                 ? () {
                     Navigator.of(context).pop();
@@ -691,7 +696,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
           key: const ValueKey('wa_action_forward_tile'),
           dense: true,
           leading: const Icon(Icons.forward_outlined),
-          title: const Text('Teruskan (maks 5 chat)'),
+          title: const Text('Forward (max 5 chats)'),
           onTap: () {
             Navigator.of(context).pop();
             widget.onForward();
@@ -700,7 +705,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
         ListTile(
           dense: true,
           leading: Icon(widget.message.starred ? Icons.star : Icons.star_border),
-          title: Text(widget.message.starred ? 'Hapus bintang' : 'Bintangi pesan'),
+          title: Text(widget.message.starred ? 'Unstar message' : 'Star message'),
           onTap: () {
             Navigator.of(context).pop();
             widget.onToggleStar();
@@ -710,7 +715,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
           ListTile(
             dense: true,
             leading: const Icon(Icons.copy_outlined),
-            title: const Text('Salin teks'),
+            title: const Text('Copy text'),
             onTap: () {
               Navigator.of(context).pop();
               widget.onCopy();
@@ -720,7 +725,7 @@ class _WhatsAppMessageActionsSheetState extends State<WhatsAppMessageActionsShee
           key: const ValueKey('wa_action_delete_tile'),
           dense: true,
           leading: const Icon(Icons.delete_outline, color: Color(0xFFD16969)),
-          title: const Text('Hapus pesan', style: TextStyle(color: Color(0xFFD16969))),
+          title: const Text('Delete message', style: TextStyle(color: Color(0xFFD16969))),
           onTap: () => setState(() => _confirmingDelete = true),
         ),
       ],
@@ -780,7 +785,7 @@ class _WhatsAppVoiceNoteBubbleState extends State<WhatsAppVoiceNoteBubble> {
               key: ValueKey('wa_vn_play_${widget.message.id}'),
               constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
               padding: EdgeInsets.zero,
-              tooltip: playing ? 'Hentikan voice note' : 'Putar voice note',
+              tooltip: playing ? 'Stop voice note' : 'Play voice note',
               onPressed: () => widget.onPlayToggle(speed),
               icon: Icon(playing ? Icons.stop_circle : Icons.play_circle_filled, color: accent, size: 30),
             ),
@@ -865,7 +870,7 @@ class _WhatsAppVoiceNoteBubbleState extends State<WhatsAppVoiceNoteBubble> {
                     }
                   },
             icon: const Icon(Icons.subtitles_outlined, size: 14),
-            label: Text(_transcribing ? 'Mentranskrip...' : 'Transkrip via Nara', style: const TextStyle(fontSize: 12)),
+            label: Text(_transcribing ? 'Transcribing...' : 'Transcribe with Nara', style: const TextStyle(fontSize: 12)),
           ),
       ],
     );
@@ -911,7 +916,7 @@ class _WhatsAppPcFilePickerSheetState extends State<WhatsAppPcFilePickerSheet> {
       final creds = widget.connectionManager.credentials;
       if (base == null || creds == null) {
         setState(() {
-          _error = 'PC sedang offline.';
+          _error = 'PC is offline.';
           _loading = false;
         });
         return;
@@ -954,12 +959,12 @@ class _WhatsAppPcFilePickerSheetState extends State<WhatsAppPcFilePickerSheet> {
             children: [
               const Expanded(
                 child: Text(
-                  'Lampirkan file PC',
+                  'Attach PC file',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: GlassDialogTokens.textPrimary),
                 ),
               ),
               IconButton(
-                tooltip: 'Tutup',
+                tooltip: 'Close',
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close, size: 18),
               ),
@@ -977,6 +982,7 @@ class _WhatsAppPcFilePickerSheetState extends State<WhatsAppPcFilePickerSheet> {
                       label: Text(r.$2),
                       selected: _root == r.$1,
                       onSelected: (_) {
+                        HapticFeedback.selectionClick();
                         _root = r.$1;
                         _subPath = '';
                         _load();
@@ -1248,7 +1254,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
       if (!mounted) return;
       setState(() {
         _result = res;
-        _error = res.ok ? null : (res.error ?? 'Gagal mengimpor file chat.');
+        _error = res.ok ? null : (res.error ?? 'Failed to import chat file.');
         _busy = false;
       });
     } catch (e) {
@@ -1316,7 +1322,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Import Chat WhatsApp',
+                  'Import WhatsApp chat',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -1325,7 +1331,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
                 ),
               ),
               IconButton(
-                tooltip: 'Tutup',
+                tooltip: 'Close',
                 onPressed: _busy ? null : () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close, size: 18),
               ),
@@ -1344,7 +1350,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'Cara ekspor dari WhatsApp',
+                  'How to export from WhatsApp',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -1352,9 +1358,9 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                _buildStep(1, 'Buka percakapan yang ingin diekspor di WhatsApp'),
-                _buildStep(2, 'Ketuk menu ⋮ → Lainnya → Ekspor chat'),
-                _buildStep(3, 'Simpan file .txt atau .zip ke folder Download, lalu pilih di bawah'),
+                _buildStep(1, 'Open the chat you want to export in WhatsApp'),
+                _buildStep(2, 'Tap menu ⋮ -> More -> Export chat'),
+                _buildStep(3, 'Save the .txt or .zip file to Downloads, then select it below'),
               ],
             ),
           ),
@@ -1370,7 +1376,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
                 border: Border.all(color: accent.withValues(alpha: 0.35)),
               ),
               child: Text(
-                'Berhasil mengimpor ${_result!.importedCount} pesan ke ${_result!.displayName.isNotEmpty ? _result!.displayName : _result!.chatJid} (${_result!.skippedDuplicates} duplikat dilewati).',
+                'Imported ${_result!.importedCount} messages into ${_result!.displayName.isNotEmpty ? _result!.displayName : _result!.chatJid} (${_result!.skippedDuplicates} duplicates skipped).',
                 style: const TextStyle(fontSize: 13, color: GlassDialogTokens.textPrimary),
               ),
             ),
@@ -1393,7 +1399,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
               children: [
                 TextButton(
                   onPressed: _busy ? null : () => Navigator.of(context).pop(),
-                  child: Text(_result?.ok == true ? 'Selesai' : 'Batal'),
+                  child: Text(_result?.ok == true ? 'Done' : 'Cancel'),
                 ),
                 FilledButton.icon(
                   key: const ValueKey('wa_import_pick_file_btn'),
@@ -1405,7 +1411,7 @@ class _WhatsAppImportChatDialogState extends State<WhatsAppImportChatDialog> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.folder_open_rounded, size: 17),
-                  label: Text(_busy ? 'Mengimpor...' : 'Pilih File (.txt / .zip)'),
+                  label: Text(_busy ? 'Importing...' : 'Choose file (.txt / .zip)'),
                 ),
               ],
             ),
@@ -1466,7 +1472,7 @@ class _WhatsAppStickerPickerPanelState extends State<WhatsAppStickerPickerPanel>
               children: [
                 _buildTabButton(
                   key: const ValueKey('wa_sticker_tab_recent'),
-                  label: 'Terbaru',
+                  label: 'Recent',
                   selected: _tabIndex == 0,
                   accent: accent,
                   onTap: () => setState(() => _tabIndex = 0),
@@ -1474,7 +1480,7 @@ class _WhatsAppStickerPickerPanelState extends State<WhatsAppStickerPickerPanel>
                 const SizedBox(width: 8),
                 _buildTabButton(
                   key: const ValueKey('wa_sticker_tab_favorite'),
-                  label: 'Favorit',
+                  label: 'Favorites',
                   selected: _tabIndex == 1,
                   accent: accent,
                   onTap: () => setState(() => _tabIndex = 1),
@@ -1488,7 +1494,7 @@ class _WhatsAppStickerPickerPanelState extends State<WhatsAppStickerPickerPanel>
                 : items.isEmpty
                     ? Center(
                         child: Text(
-                          _tabIndex == 0 ? 'Belum ada stiker terbaru.' : 'Belum ada stiker favorit.',
+                          _tabIndex == 0 ? 'No recent stickers yet.' : 'No favorite stickers yet.',
                           style: const TextStyle(fontSize: 12.5, color: GlassDialogTokens.textMuted),
                         ),
                       )

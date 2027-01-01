@@ -33,7 +33,7 @@ class DisplayDescriptorModel {
   }
 
   String get displayLabel {
-    final tag = isPrimary ? 'Utama' : (isVirtualLikely ? '2nd / Virtual' : 'Eksternal');
+    final tag = isPrimary ? 'Primary' : (isVirtualLikely ? '2nd / Virtual' : 'External');
     return 'Monitor ${index + 1} ($tag · ${width}x$height)';
   }
 }
@@ -47,7 +47,7 @@ class MediaService {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      throw CoreDeckApiException(0, 'PC sedang offline.');
+      throw CoreDeckApiException(0, 'PC is offline.');
     }
     return (baseUrl, creds);
   }
@@ -76,7 +76,7 @@ class MediaService {
       creds: creds,
       payload: const {},
     );
-    return (json['message'] ?? 'OBS dijalankan').toString();
+    return (json['message'] ?? 'OBS launched').toString();
   }
 
   Future<WebSocketChannel> connectWebcamIngest() {

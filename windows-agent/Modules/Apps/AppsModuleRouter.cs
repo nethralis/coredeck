@@ -188,7 +188,7 @@ public sealed class AppsModuleRouter : IDisposable
             var cmd = (req.Command ?? string.Empty).Trim().ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(cmd) || cmd == "whatsapp_send")
             {
-                return Results.BadRequest(new { ok = false, error = "Perintah tidak diizinkan lewat endpoint ini." });
+                return Results.BadRequest(new { ok = false, error = "Command is not allowed on this endpoint." });
             }
 
             var (ok, data, err) = await _browser.SendCommandAsync(cmd, req.Payload, 9000, ct);
@@ -216,7 +216,7 @@ public sealed class AppsModuleRouter : IDisposable
             var (ok, data, err) = await _browser.SendCommandAsync("extract_page", new { tabId = req?.TabId }, 7000, ct);
             if (!ok || data is null)
             {
-                return Results.Ok(new { ok = false, summary = (string?)null, error = err ?? "Gagal mengambil teks halaman." });
+                return Results.Ok(new { ok = false, summary = (string?)null, error = err ?? "Failed to extract page text." });
             }
 
             var title = data.Value.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "";
@@ -224,13 +224,13 @@ public sealed class AppsModuleRouter : IDisposable
             var text = data.Value.TryGetProperty("text", out var txtEl) ? txtEl.GetString() ?? "" : "";
             if (string.IsNullOrWhiteSpace(text))
             {
-                return Results.Ok(new { ok = false, title, url, summary = (string?)null, error = "Halaman ini tidak memiliki teks yang bisa dirangkum." });
+                return Results.Ok(new { ok = false, title, url, summary = (string?)null, error = "This page has no text to summarize." });
             }
 
             var clipped = text.Length > 3500 ? text[..3500] : text;
             var aiRes = await _nara.ResolveIntentAsync(
-                $"Ringkas isi halaman web berikut dalam 3-4 poin singkat Bahasa Indonesia (tanpa markdown rumit). Judul: {title}. Isi:\n{clipped}",
-                "id-ID",
+                $"Summarize the following web page in 3-4 concise bullet points (plain text, no complex markdown). Title: {title}. Content:\n{clipped}",
+                "en-US",
                 null,
                 ct);
 
@@ -253,7 +253,7 @@ public sealed class AppsModuleRouter : IDisposable
             var (ok, data, err) = await _browser.SendCommandAsync("whatsapp_read", null, 6000, ct);
             if (!ok || data is null)
             {
-                return Results.Ok(new { ok = false, error = err ?? "Tab WhatsApp Web tidak ditemukan." });
+                return Results.Ok(new { ok = false, error = err ?? "WhatsApp Web tab not found." });
             }
             return Results.Ok(new
             {
@@ -268,12 +268,12 @@ public sealed class AppsModuleRouter : IDisposable
             // Guardrail: NEVER send WhatsApp messages without explicit Confirmed == true from user!
             if (!req.Confirmed)
             {
-                return Results.BadRequest(new { ok = false, error = "Konfirmasi Kirim wajib sebelum mengirim pesan WhatsApp." });
+                return Results.BadRequest(new { ok = false, error = "Explicit send confirmation is required before sending WhatsApp messages." });
             }
             var msg = (req.Text ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(msg) || msg.Length > 1500)
             {
-                return Results.BadRequest(new { ok = false, error = "Pesan kosong atau terlalu panjang." });
+                return Results.BadRequest(new { ok = false, error = "Message is empty or too long." });
             }
 
             var (ok, data, err) = await _browser.SendCommandAsync("whatsapp_send", new { text = msg }, 6000, ct);

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/audio_routing_controller.dart';
 import '../../core/deck_service.dart';
@@ -53,7 +54,9 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
   Timer? _masterDebounce;
   final Map<int, Timer> _appDebounces = {};
   bool _draggingMaster = false;
+  int? _lastMasterHapticBucket;
   final Set<int> _draggingAppPids = {};
+  final Map<int, int> _lastAppHapticBuckets = {};
   DateTime _lastLocalMutationAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
@@ -205,7 +208,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal ganti output: $e')),
+        SnackBar(content: Text('Failed to switch output: $e')),
       );
     }
   }
@@ -286,7 +289,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                     : const Icon(Icons.refresh_rounded, size: 20),
               ),
               IconButton(
-                tooltip: 'Tutup',
+                tooltip: 'Close',
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close_rounded, size: 20),
               ),
@@ -302,7 +305,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                       child: Padding(
                         padding: const EdgeInsets.all(20),
                         child: Text(
-                          _error ?? 'Gagal memuat audio.',
+                          _error ?? 'Failed to load audio.',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: theme.colorScheme.secondary),
                         ),
@@ -337,7 +340,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                           const SizedBox(width: 8),
                                           const Expanded(
                                             child: Text(
-                                              'Audio Routing (PC & HP)',
+                                              'Audio Routing (PC & Phone)',
                                               style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                                             ),
                                           ),
@@ -517,8 +520,8 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                       _AudioPadToggle(
                                         key: const ValueKey('audio_mixer_mic_toggle'),
                                         tooltip: snap.micMuted
-                                            ? 'Nyalakan Mic PC'
-                                            : 'Matikan Mic PC',
+                                            ? 'Unmute PC Mic'
+                                            : 'Mute PC Mic',
                                         icon: snap.micMuted
                                             ? Icons.mic_off_rounded
                                             : Icons.mic_rounded,
@@ -547,8 +550,20 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                     value: snap.masterVolumePercent.toDouble(),
                                     min: 0,
                                     max: 100,
-                                    onChangeStart: (_) => _draggingMaster = true,
-                                    onChanged: (v) => _updateMasterVolume(v.round()),
+                                    onChangeStart: (v) {
+                                      _draggingMaster = true;
+                                      _lastMasterHapticBucket = v.round() ~/ 5;
+                                      HapticFeedback.selectionClick();
+                                    },
+                                    onChanged: (v) {
+                                      final pct = v.round();
+                                      final bucket = pct ~/ 5;
+                                      if (bucket != _lastMasterHapticBucket) {
+                                        _lastMasterHapticBucket = bucket;
+                                        HapticFeedback.selectionClick();
+                                      }
+                                      _updateMasterVolume(pct);
+                                    },
                                     onChangeEnd: (_) => _draggingMaster = false,
                                   ),
                                 ),
@@ -560,7 +575,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
 
                         // Output Switcher (Headset / Speaker)
                         Text(
-                          'Output Audio',
+                          'Audio Output',
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
@@ -595,7 +610,12 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                               trailing: dev.isDefault
                                   ? Icon(Icons.check_circle_rounded, color: accent, size: 20)
                                   : null,
-                              onTap: dev.isDefault ? null : () => _switchOutput(dev.id),
+                              onTap: dev.isDefault
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      _switchOutput(dev.id);
+                                    },
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -617,7 +637,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                             child: Padding(
                               padding: const EdgeInsets.all(16),
                               child: Text(
-                                'Belum ada aplikasi yang sedang memutar audio.',
+                                'No apps are currently playing audio.',
                                 style: TextStyle(fontSize: 13, color: theme.colorScheme.secondary),
                               ),
                             ),
@@ -685,8 +705,20 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                         value: app.volumePercent.toDouble(),
                                         min: 0,
                                         max: 100,
-                                        onChangeStart: (_) => _draggingAppPids.add(app.pid),
-                                        onChanged: (v) => _updateAppVolume(app.pid, v.round()),
+                                        onChangeStart: (v) {
+                                          _draggingAppPids.add(app.pid);
+                                          _lastAppHapticBuckets[app.pid] = v.round() ~/ 5;
+                                          HapticFeedback.selectionClick();
+                                        },
+                                        onChanged: (v) {
+                                          final pct = v.round();
+                                          final bucket = pct ~/ 5;
+                                          if (_lastAppHapticBuckets[app.pid] != bucket) {
+                                            _lastAppHapticBuckets[app.pid] = bucket;
+                                            HapticFeedback.selectionClick();
+                                          }
+                                          _updateAppVolume(app.pid, pct);
+                                        },
                                         onChangeEnd: (_) => _draggingAppPids.remove(app.pid),
                                       ),
                                     ),

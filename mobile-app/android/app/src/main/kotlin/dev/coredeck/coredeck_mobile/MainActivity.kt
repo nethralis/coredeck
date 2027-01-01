@@ -560,7 +560,7 @@ class MainActivity : FlutterActivity() {
                     val url = call.argument<String>("url")?.trim() ?: ""
                     val lower = url.lowercase()
                     if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-                        result.error("INVALID_URL", "Hanya URL http/https yang didukung", null)
+                        result.error("INVALID_URL", "Only http/https URLs are supported", null)
                         return@setMethodCallHandler
                     }
                     try {
@@ -570,7 +570,7 @@ class MainActivity : FlutterActivity() {
                         startActivity(intent)
                         result.success(true)
                     } catch (e: Exception) {
-                        result.error("OPEN_URL_FAILED", e.message ?: "Gagal membuka link", null)
+                        result.error("OPEN_URL_FAILED", e.message ?: "Failed to open link", null)
                     }
                 }
 
@@ -723,7 +723,7 @@ class MainActivity : FlutterActivity() {
 
                 "openVideoStream" -> {
                     val url = call.argument<String>("url")?.trim() ?: ""
-                    val title = call.argument<String>("title")?.trim() ?: "Video PC"
+                    val title = call.argument<String>("title")?.trim() ?: "PC Video"
                     val filePath = call.argument<String>("filePath")?.trim() ?: ""
                     val originalUrl = call.argument<String>("originalUrl")?.trim() ?: ""
                     val hlsBaseUrl = call.argument<String>("hlsBaseUrl")?.trim() ?: ""
@@ -894,7 +894,7 @@ class MainActivity : FlutterActivity() {
 
                 "showLocalNotification" -> {
                     val title = call.argument<String>("title")?.trim() ?: "CoreDeck"
-                    val body = call.argument<String>("body")?.trim() ?: "Proses di PC selesai."
+                    val body = call.argument<String>("body")?.trim() ?: "PC process completed."
                     val notifId = call.argument<Int>("id") ?: 5182
                     val shown = showWatchDoneNotification(title, body, notifId)
                     result.success(shown)
@@ -1190,7 +1190,7 @@ class MainActivity : FlutterActivity() {
                     "CoreDeck Process Watcher",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
-                    description = "Notifikasi saat proses atau build di PC selesai."
+                    description = "Notifications when a PC process or build finishes."
                 }
                 nm.createNotificationChannel(channel)
             }

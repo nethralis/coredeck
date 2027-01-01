@@ -175,7 +175,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _imageErrors[key] = 'Gagal memuat gambar: $e');
+      setState(() => _imageErrors[key] = 'Failed to load image: $e');
     } finally {
       _loadingKeys.remove(key);
     }
@@ -227,7 +227,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
       if (!ok) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Gagal membuka player video.')),
+            const SnackBar(content: Text('Failed to open video player.')),
           );
         }
         return;
@@ -242,7 +242,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal memulai stream video: $e')),
+          SnackBar(content: Text('Failed to start video stream: $e')),
         );
       }
     } finally {
@@ -268,12 +268,12 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Tersimpan di Galeri ($saved)')),
+        SnackBar(content: Text('Saved to Gallery ($saved)')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+        SnackBar(content: Text('Failed to save to Gallery: $e')),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -285,7 +285,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     HapticFeedback.lightImpact();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Mengunduh ${entry.name} di latar belakang...'),
+        content: Text('Downloading ${entry.name} in background...'),
         duration: const Duration(milliseconds: 1600),
       ),
     );
@@ -303,7 +303,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Tersimpan di ${DownloadManager.instance.shortFolderName}',
+              'Saved to ${DownloadManager.instance.shortFolderName}',
             ),
             duration: const Duration(milliseconds: 1800),
           ),
@@ -312,7 +312,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal mengunduh: $e')),
+        SnackBar(content: Text('Download failed: $e')),
       );
     }
   }
@@ -335,7 +335,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal share file: $e')),
+        SnackBar(content: Text('Failed to share file: $e')),
       );
     }
   }
@@ -467,7 +467,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                       child: Row(
                         children: [
                           IconButton(
-                            tooltip: 'Kembali',
+                            tooltip: 'Back',
                             color: CoreDeckTheme.charcoalText,
                             icon: const Icon(Icons.arrow_back_rounded),
                             onPressed: () => Navigator.of(context).pop(),
@@ -520,7 +520,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                           ),
                           if (entry.category == 'image')
                             IconButton(
-                              tooltip: 'Simpan ke Galeri',
+                              tooltip: 'Save to Gallery',
                               color: CoreDeckTheme.charcoalText,
                               onPressed: _saving ? null : _saveCurrentImage,
                               icon: _saving
@@ -605,8 +605,8 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                 ),
                                 label: Text(
                                   _launchingVideo
-                                      ? 'Membuka...'
-                                      : 'Putar Stream',
+                                      ? 'Opening...'
+                                      : 'Play Stream',
                                 ),
                               ),
                             )
@@ -627,7 +627,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                   size: 18,
                                 ),
                                 label: Text(
-                                  _saving ? 'Menyimpan...' : 'Save to Gallery',
+                                  _saving ? 'Saving...' : 'Save to Gallery',
                                 ),
                               ),
                             ),
@@ -802,7 +802,7 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
                   ),
                   onPressed: widget.onRetry,
                   icon: const Icon(Icons.refresh_rounded, size: 17),
-                  label: const Text('Muat Ulang'),
+                  label: const Text('Reload'),
                 ),
               ],
             ),

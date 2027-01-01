@@ -120,7 +120,7 @@ void main() {
       );
 
       // 2. Collapse Monitor Toolbar -> verify collapsed mini strip paints cleanly
-      await tester.tap(find.byTooltip('Ciutkan Toolbar ke Tepi'));
+      await tester.tap(find.byTooltip('Collapse Toolbar to Edge'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.byKey(const ValueKey('toolbar_mini_strip')), findsOneWidget);
 

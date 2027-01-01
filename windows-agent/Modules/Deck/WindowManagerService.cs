@@ -184,16 +184,16 @@ public sealed class WindowManagerService
         var screens = Screen.AllScreens;
         if (screens.Length == 0)
         {
-            return (false, "Monitor tidak terdeteksi.");
+            return (false, "No monitors detected.");
         }
         var targetIdx = Math.Clamp(displayIndex, 0, screens.Length - 1);
         if (displayIndex >= screens.Length)
         {
-            return (false, $"Monitor {displayIndex + 1} belum aktif (saat ini ada {screens.Length} monitor).");
+            return (false, $"Monitor {displayIndex + 1} is not active ({screens.Length} monitors connected).");
         }
 
         long targetHwnd = 0;
-        string targetLabel = "window aktif";
+        string targetLabel = "active window";
         if (!string.IsNullOrWhiteSpace(appQuery))
         {
             var q = appQuery.Trim();
@@ -202,7 +202,7 @@ public sealed class WindowManagerService
                 w.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
             if (match is null)
             {
-                return (false, $"Window '{q}' tidak ditemukan.");
+                return (false, $"Window '{q}' not found.");
             }
             targetHwnd = match.Hwnd;
             targetLabel = match.ProcessName;
@@ -210,13 +210,13 @@ public sealed class WindowManagerService
         else
         {
             var fg = GetForegroundWindowMeta();
-            if (fg.Hwnd == 0) return (false, "Tidak ada window aktif.");
+            if (fg.Hwnd == 0) return (false, "No active window.");
             targetHwnd = fg.Hwnd;
             targetLabel = fg.AppName;
         }
 
         var hWnd = new IntPtr(targetHwnd);
-        if (!IsWindow(hWnd)) return (false, $"Window '{targetLabel}' sudah tertutup.");
+        if (!IsWindow(hWnd)) return (false, $"Window '{targetLabel}' is already closed.");
 
         var wasMaximized = IsZoomed(hWnd);
         if (wasMaximized || IsIconic(hWnd))
@@ -248,8 +248,8 @@ public sealed class WindowManagerService
         BringWindowToTop(hWnd);
         SetForegroundWindow(hWnd);
         return (moved, moved
-            ? $"{targetLabel} udah dipindah ke Monitor {targetIdx + 1}."
-            : $"Gagal mindahin {targetLabel} ke Monitor {targetIdx + 1}.");
+            ? $"Moved {targetLabel} to Monitor {targetIdx + 1}."
+            : $"Failed to move {targetLabel} to Monitor {targetIdx + 1}.");
     }
 
     /// <summary>
@@ -260,7 +260,7 @@ public sealed class WindowManagerService
     {
         var act = (action ?? string.Empty).Trim().ToLowerInvariant();
         long targetHwnd = 0;
-        string targetLabel = "window aktif";
+        string targetLabel = "active window";
 
         if (!string.IsNullOrWhiteSpace(appQuery))
         {
@@ -270,7 +270,7 @@ public sealed class WindowManagerService
                 w.ProcessName.Contains(q, StringComparison.OrdinalIgnoreCase));
             if (match is null)
             {
-                return (false, $"Window '{q}' tidak ditemukan.");
+                return (false, $"Window '{q}' not found.");
             }
             targetHwnd = match.Hwnd;
             targetLabel = string.IsNullOrWhiteSpace(match.Title) ? match.ProcessName : match.ProcessName;
@@ -278,7 +278,7 @@ public sealed class WindowManagerService
         else
         {
             var fg = GetForegroundWindowMeta();
-            if (fg.Hwnd == 0) return (false, "Tidak ada window aktif.");
+            if (fg.Hwnd == 0) return (false, "No active window.");
             targetHwnd = fg.Hwnd;
             targetLabel = fg.AppName;
         }
@@ -287,24 +287,24 @@ public sealed class WindowManagerService
         {
             case "minimize":
             case "min":
-                return (MinimizeWindow(targetHwnd), $"{targetLabel} diminimize.");
+                return (MinimizeWindow(targetHwnd), $"Minimized {targetLabel}.");
             case "maximize":
             case "max":
-                return (MaximizeWindow(targetHwnd), $"{targetLabel} dimaximize.");
+                return (MaximizeWindow(targetHwnd), $"Maximized {targetLabel}.");
             case "restore":
             case "unmaximize":
-                return (RestoreWindow(targetHwnd), $"{targetLabel} dikembalikan ukurannya.");
+                return (RestoreWindow(targetHwnd), $"Restored {targetLabel}.");
             case "focus":
             case "show":
-                return (FocusWindow(targetHwnd), $"{targetLabel} difokuskan.");
+                return (FocusWindow(targetHwnd), $"Focused {targetLabel}.");
             case "close":
             {
                 var (closed, wasProtected) = CloseWindowPolitely(targetHwnd);
-                if (wasProtected) return (false, $"{targetLabel} dilindungi sistem.");
-                return (closed, closed ? $"{targetLabel} ditutup." : $"Gagal menutup {targetLabel}.");
+                if (wasProtected) return (false, $"{targetLabel} is system-protected.");
+                return (closed, closed ? $"Closed {targetLabel}." : $"Failed to close {targetLabel}.");
             }
             default:
-                return (false, $"Aksi window '{action}' tidak dikenal.");
+                return (false, $"Unknown window action '{action}'.");
         }
     }
 

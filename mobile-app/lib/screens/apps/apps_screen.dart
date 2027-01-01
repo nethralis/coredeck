@@ -133,7 +133,7 @@ class _AppsScreenState extends State<AppsScreen> {
           padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 112),
         children: [
           Text(
-            'Integrasi Aplikasi PC',
+            'PC app integrations',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -146,7 +146,7 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.headset_mic_rounded,
             title: 'Discord',
-            subtitle: 'Server favorit, channel voice, mute & deafen',
+            subtitle: 'Favorite servers, voice channels, mute & deafen',
             accent: accent,
             enabled: online,
             onTap: () => showDiscordControlSheet(context, _deckService),
@@ -169,7 +169,7 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.forum_rounded,
             title: 'WhatsApp',
-            subtitle: 'Client penuh (QR/Code, FTS5 Search, VN/PTT, ClipDrop & Nara AI)',
+            subtitle: 'Full client (QR/code, FTS5 search, VN/PTT, ClipDrop & Nara AI)',
             liveBadge: 'v0.23',
             accent: accent,
             enabled: online,
@@ -188,8 +188,8 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.public_rounded,
             title: 'Helium / Browser',
-            subtitle: 'Kontrol tab, klik elemen, Like/Next & rangkum halaman',
-            liveBadge: _browserExtConnected ? 'Terhubung' : null,
+            subtitle: 'Tab controls, element clicks, like/next & page summaries',
+            liveBadge: _browserExtConnected ? 'Connected' : null,
             accent: accent,
             enabled: online,
             onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 0),
@@ -199,8 +199,8 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.chat_bubble_outline_rounded,
             title: 'WhatsApp Web',
-            subtitle: 'Baca pesan terbaru & balas dengan konfirmasi Kirim',
-            liveBadge: _browserExtConnected ? 'Siap' : null,
+            subtitle: 'Read recent messages & reply with send confirmation',
+            liveBadge: _browserExtConnected ? 'Ready' : null,
             accent: accent,
             enabled: online,
             onTap: () => showBrowserAppsSheet(context, widget.connectionManager, initialSegment: 1),
@@ -210,7 +210,7 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.memory_rounded,
             title: 'Task Manager',
-            subtitle: 'Proses terberat, Not Responding & Force Close aman',
+            subtitle: 'Top processes, not responding & safe force close',
             accent: accent,
             enabled: online,
             onTap: () => showTaskManagerSheet(context, widget.connectionManager),
@@ -220,7 +220,7 @@ class _AppsScreenState extends State<AppsScreen> {
           _AppIntegrationTile(
             icon: Icons.videocam_rounded,
             title: 'OBS Studio',
-            subtitle: 'Virtual Cam, copy URL webcam & Start/Stop Stream',
+            subtitle: 'Virtual cam, copy webcam URL & start/stop stream',
             accent: accent,
             enabled: online,
             onTap: () => showObsControlSheet(context, widget.connectionManager),
@@ -228,7 +228,7 @@ class _AppsScreenState extends State<AppsScreen> {
 
           const SizedBox(height: 20),
           Text(
-            'Perangkat Audio',
+            'Audio devices',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -278,7 +278,7 @@ class _AppsScreenState extends State<AppsScreen> {
                                 Text(
                                   active
                                       ? '${mic.deviceName} (${mic.loopbackEnabled ? "Loopback ON" : "No loopback"})'
-                                      : 'Mic HP sebagai input laptop tanpa gema speaker',
+                                      : 'Use phone mic as PC input without speaker echo',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 11.5, color: active ? accent : muted),
@@ -332,13 +332,13 @@ class _AppsScreenState extends State<AppsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text(
-                                  'Loopback ke Speaker PC',
+                                  'Loopback to PC speaker',
                                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                                 ),
                                 Text(
                                   mic.loopbackEnabled
-                                      ? 'Suara mic dipantau langsung di speaker PC'
-                                      : 'Mati (input murni tanpa echo speaker)',
+                                      ? 'Monitor mic audio live through PC speakers'
+                                      : 'Off (clean input without speaker echo)',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 11, color: muted),

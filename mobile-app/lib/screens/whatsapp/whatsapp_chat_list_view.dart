@@ -95,8 +95,8 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
       SnackBar(
         content: Text(
           res.ok
-              ? 'Sinkronisasi selesai: ${res.updatedContacts} kontak, ${res.updatedGroups} grup, ${res.updatedPinned} sematan.'
-              : (res.error ?? 'Gagal menyinkronkan kontak & grup.'),
+              ? 'Sync complete: ${res.updatedContacts} contacts, ${res.updatedGroups} groups, ${res.updatedPinned} pinned.'
+              : (res.error ?? 'Failed to sync contacts & groups.'),
         ),
       ),
     );
@@ -119,8 +119,8 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (!mounted) return;
     showUndoBar(
       context,
-      message: nextPinned ? 'Disematkan' : 'Sematan dilepas',
-      actionLabel: 'Batal',
+      message: nextPinned ? 'Pinned' : 'Unpinned',
+      actionLabel: 'Undo',
       icon: nextPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
       onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, pinned: !nextPinned)),
     );
@@ -134,8 +134,8 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (!mounted) return;
     showUndoBar(
       context,
-      message: markAsRead ? 'Ditandai dibaca' : 'Ditandai belum dibaca',
-      actionLabel: 'Batal',
+      message: markAsRead ? 'Marked as read' : 'Marked as unread',
+      actionLabel: 'Undo',
       icon: markAsRead ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
       onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, unreadCount: prevUnread)),
     );
@@ -147,8 +147,8 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (!mounted) return;
     showUndoBar(
       context,
-      message: nextMuted ? 'Dibisukan' : 'Notifikasi dibunyikan',
-      actionLabel: 'Batal',
+      message: nextMuted ? 'Muted' : 'Unmuted',
+      actionLabel: 'Undo',
       icon: nextMuted ? Icons.notifications_off_outlined : Icons.notifications_active_outlined,
       onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, muted: !nextMuted)),
     );
@@ -160,8 +160,8 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (!mounted) return;
     showUndoBar(
       context,
-      message: nextArchived ? 'Diarsipkan' : 'Dikeluarkan dari arsip',
-      actionLabel: 'Batal',
+      message: nextArchived ? 'Archived' : 'Unarchived',
+      actionLabel: 'Undo',
       icon: nextArchived ? Icons.archive_outlined : Icons.unarchive_outlined,
       onUndo: () => unawaited(widget.controller.toggleChatFlag(chat, archived: !nextArchived)),
     );
@@ -195,7 +195,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 leading: Icon(
                   chat.unreadCount > 0 ? Icons.mark_chat_read_outlined : Icons.mark_chat_unread_outlined,
                 ),
-                title: Text(chat.unreadCount > 0 ? 'Tandai sudah dibaca' : 'Tandai belum dibaca'),
+                title: Text(chat.unreadCount > 0 ? 'Mark as read' : 'Mark as unread'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   unawaited(_toggleReadWithUndo(chat));
@@ -204,7 +204,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
               ListTile(
                 dense: true,
                 leading: Icon(chat.pinned ? Icons.push_pin : Icons.push_pin_outlined),
-                title: Text(chat.pinned ? 'Lepas sematan' : 'Sematkan chat'),
+                title: Text(chat.pinned ? 'Unpin chat' : 'Pin chat'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   unawaited(_togglePinWithUndo(chat));
@@ -215,7 +215,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 leading: Icon(
                   chat.muted ? Icons.notifications_active_outlined : Icons.notifications_off_outlined,
                 ),
-                title: Text(chat.muted ? 'Bunyikan notifikasi' : 'Bisukan notifikasi'),
+                title: Text(chat.muted ? 'Unmute notifications' : 'Mute notifications'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   unawaited(_toggleMuteWithUndo(chat));
@@ -224,7 +224,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
               ListTile(
                 dense: true,
                 leading: Icon(chat.archived ? Icons.unarchive_outlined : Icons.archive_outlined),
-                title: Text(chat.archived ? 'Keluarkan dari arsip' : 'Arsipkan chat'),
+                title: Text(chat.archived ? 'Unarchive chat' : 'Archive chat'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   unawaited(_toggleArchiveWithUndo(chat));
@@ -236,6 +236,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 title: const Text('Exclude from Nara AI'),
                 value: chat.excludeFromNara,
                 onChanged: (v) {
+                  HapticFeedback.selectionClick();
                   Navigator.of(ctx).pop();
                   unawaited(widget.controller.toggleChatFlag(chat, excludeFromNara: v));
                 },
@@ -389,11 +390,11 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                     onChanged: _onSearchChanged,
                     style: const TextStyle(color: GlassDialogTokens.textPrimary, fontSize: 14),
                     decoration: InputDecoration(
-                      hintText: 'Cari kontak atau isi pesan',
+                      hintText: 'Search contacts or messages',
                       prefixIcon: const Icon(Icons.search_rounded, size: 18),
                       suffixIcon: _searchCtrl.text.isNotEmpty
                           ? IconButton(
-                              tooltip: 'Bersihkan pencarian',
+                              tooltip: 'Clear search',
                               icon: const Icon(Icons.close, size: 16),
                               onPressed: () {
                                 _searchCtrl.clear();
@@ -416,12 +417,12 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
                   ),
                   icon: const Icon(Icons.summarize_outlined, size: 16),
-                  label: Text(_loadingDigest ? 'Memuat...' : 'Ringkas'),
+                  label: Text(_loadingDigest ? 'Loading...' : 'Digest'),
                 ),
                 const SizedBox(width: 2),
                 IconButton(
                   key: const ValueKey('wa_chat_list_overflow_btn'),
-                  tooltip: 'Menu lainnya',
+                  tooltip: 'More options',
                   icon: ctrl.syncingMetadata
                       ? const SizedBox(
                           width: 18,
@@ -433,20 +434,20 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                     _swipeCoordinator.closeAll();
                     final value = await showGlassOptionsSheet<String>(
                       context: context,
-                      title: 'Menu WhatsApp',
+                      title: 'WhatsApp menu',
                       options: const [
                         GlassOptionItem<String>(
                           itemKey: ValueKey('wa_menu_sync_metadata'),
                           value: 'sync',
-                          label: 'Sync Kontak & Grup',
-                          subtitle: 'Segarkan daftar kontak dan nama grup terbaru',
+                          label: 'Sync contacts & groups',
+                          subtitle: 'Refresh contacts and group names',
                           icon: Icons.sync_rounded,
                         ),
                         GlassOptionItem<String>(
                           itemKey: ValueKey('wa_menu_import_chat'),
                           value: 'import',
-                          label: 'Import Chat (.txt/.zip)',
-                          subtitle: 'Impor arsip ekspor WhatsApp ke Qove',
+                          label: 'Import chat (.txt/.zip)',
+                          subtitle: 'Import WhatsApp chat exports into Qove',
                           icon: Icons.upload_file_outlined,
                         ),
                       ],
@@ -480,7 +481,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (res == null || (res.chats.isEmpty && res.messages.isEmpty)) {
       return const Center(
         child: Text(
-          'Tidak ada chat atau pesan yang cocok.',
+          'No matching chats or messages.',
           style: TextStyle(color: GlassDialogTokens.textMuted, fontSize: 13),
         ),
       );
@@ -571,7 +572,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     if (ctrl.chats.isEmpty) {
       return const Center(
         child: Text(
-          'Belum ada percakapan di filter ini.',
+          'No chats in this filter.',
           style: TextStyle(color: GlassDialogTokens.textMuted, fontSize: 13),
         ),
       );
@@ -603,7 +604,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                 WhatsAppSwipeAction(
                   key: ValueKey('wa_swipe_pin_${chat.jid}'),
                   icon: chat.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                  label: chat.pinned ? 'Lepas' : 'Sematkan',
+                  label: chat.pinned ? 'Unpin' : 'Pin',
                   backgroundColor: const Color(0xFF1D4ED8),
                   onTap: () => unawaited(_togglePinWithUndo(chat)),
                 ),
@@ -612,7 +613,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                   icon: chat.unreadCount > 0
                       ? Icons.mark_chat_read_outlined
                       : Icons.mark_chat_unread_outlined,
-                  label: chat.unreadCount > 0 ? 'Dibaca' : 'Belum',
+                  label: chat.unreadCount > 0 ? 'Read' : 'Unread',
                   backgroundColor: const Color(0xFF0F766E),
                   onTap: () => unawaited(_toggleReadWithUndo(chat)),
                 ),
@@ -623,14 +624,14 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
                   icon: chat.muted
                       ? Icons.notifications_active_outlined
                       : Icons.notifications_off_outlined,
-                  label: chat.muted ? 'Bunyikan' : 'Bisukan',
+                  label: chat.muted ? 'Unmute' : 'Mute',
                   backgroundColor: const Color(0xFF475569),
                   onTap: () => unawaited(_toggleMuteWithUndo(chat)),
                 ),
                 WhatsAppSwipeAction(
                   key: ValueKey('wa_swipe_archive_${chat.jid}'),
                   icon: chat.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
-                  label: chat.archived ? 'Buka arsip' : 'Arsipkan',
+                  label: chat.archived ? 'Unarchive' : 'Archive',
                   backgroundColor: const Color(0xFF334155),
                   onTap: () => unawaited(_toggleArchiveWithUndo(chat)),
                 ),
@@ -650,7 +651,7 @@ class _WhatsAppChatListViewState extends State<WhatsAppChatListView> {
     final preview = typing ??
         (chat.lastMessagePreview.isNotEmpty
             ? chat.lastMessagePreview
-            : (chat.phone.isNotEmpty ? chat.phone : 'Belum ada pesan'));
+            : (chat.phone.isNotEmpty ? chat.phone : 'No messages yet'));
 
     return Column(
       key: ValueKey('wa_chat_tile_${chat.jid}'),

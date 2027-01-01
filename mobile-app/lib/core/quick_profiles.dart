@@ -192,7 +192,7 @@ class QuickProfilesStore {
   static const List<DeckQuickProfile> defaults = [
     DeckQuickProfile(
       id: 'work',
-      name: 'Mode Kerja',
+      name: 'Work',
       subtitle: 'Headset · Mic On',
       iconKey: 'work',
       audioKeywords: ['headset', 'headphone', 'earphone', 'buds', 'hands-free', 'usb audio'],
@@ -212,7 +212,7 @@ class QuickProfilesStore {
     ),
     DeckQuickProfile(
       id: 'watch',
-      name: 'Nonton',
+      name: 'Watch',
       subtitle: 'Speaker · Mic Mute',
       iconKey: 'watch',
       audioKeywords: ['speaker', 'realtek', 'hdmi', 'display', 'monitor'],

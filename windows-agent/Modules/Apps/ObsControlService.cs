@@ -65,7 +65,7 @@ public sealed class ObsControlService
         if (act == "launch")
         {
             if (!File.Exists(PhoneWebcamService.ObsExePath))
-                return (false, "OBS Studio tidak ditemukan di PC.");
+                return (false, "OBS Studio not found on this PC.");
             try
             {
                 Process.Start(new ProcessStartInfo
@@ -74,11 +74,11 @@ public sealed class ObsControlService
                     WorkingDirectory = Path.GetDirectoryName(PhoneWebcamService.ObsExePath)!,
                     UseShellExecute = true
                 });
-                return (true, "OBS Studio dibuka.");
+                return (true, "OBS Studio opened.");
             }
             catch (Exception ex)
             {
-                return (false, $"Gagal membuka OBS: {ex.Message}");
+                return (false, $"Failed to open OBS: {ex.Message}");
             }
         }
 
@@ -90,14 +90,14 @@ public sealed class ObsControlService
             "toggle_vcam" => "ToggleVirtualCam",
             _ => null
         };
-        if (reqType is null) return (false, "Aksi OBS tidak dikenali.");
+        if (reqType is null) return (false, "Unknown OBS action.");
 
         var (ok, err) = await SendObsWsRequestAsync(reqType, ct);
         if (ok)
         {
-            return (true, $"Perintah OBS '{reqType}' berhasil dikirim.");
+            return (true, $"OBS command '{reqType}' sent.");
         }
-        return (false, err ?? "Aktifkan OBS WebSocket Server (Tools -> WebSocket Server Settings, port 4455 tanpa password) untuk kontrol Start/Stop Stream.");
+        return (false, err ?? "Enable OBS WebSocket Server (Tools -> WebSocket Server Settings, port 4455 without password) to control Start/Stop Stream.");
     }
 
     private static async Task<(bool Reachable, bool Streaming, bool VirtualCam)> ProbeObsWebSocketAsync(CancellationToken ct)
@@ -147,7 +147,7 @@ public sealed class ObsControlService
             var idResp = await RecvJsonAsync(ws, cts.Token);
             if (idResp is null || !idResp.Contains("\"op\":2"))
             {
-                return (false, "OBS WebSocket meminta autentikasi. Matikan password lokal (127.0.0.1) di OBS WebSocket Settings.");
+                return (false, "OBS WebSocket requires authentication. Disable local password (127.0.0.1) in OBS WebSocket Settings.");
             }
             var reqId = Guid.NewGuid().ToString("N")[..8];
             await SendJsonAsync(ws, $"{{\"op\":6,\"d\":{{\"requestType\":\"{requestType}\",\"requestId\":\"{reqId}\"}}}}", cts.Token);

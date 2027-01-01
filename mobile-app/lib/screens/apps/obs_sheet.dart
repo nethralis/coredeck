@@ -71,7 +71,7 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
     }
   }
 
@@ -79,7 +79,7 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
     Clipboard.setData(ClipboardData(text: url));
     HapticFeedback.selectionClick();
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('URL OBS disalin ke clipboard.'), duration: Duration(seconds: 2)),
+      const SnackBar(content: Text('OBS URL copied to clipboard.'), duration: Duration(seconds: 2)),
     );
   }
 
@@ -136,23 +136,23 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
                                 _StatusRow(
                                   label: 'OBS Studio',
                                   value: st!.obsRunning
-                                      ? 'Berjalan'
-                                      : (st.obsInstalled ? 'Terpasang (Belum Dibuka)' : 'Tidak Terpasang'),
+                                      ? 'Running'
+                                      : (st.obsInstalled ? 'Installed (not running)' : 'Not installed'),
                                   highlight: st.obsRunning ? accent : muted,
                                 ),
                                 _StatusRow(
                                   label: 'Phone Webcam',
-                                  value: st.webcamStreaming ? 'Streaming Aktif' : 'Standby',
+                                  value: st.webcamStreaming ? 'Streaming' : 'Standby',
                                   highlight: st.webcamStreaming ? accent : muted,
                                 ),
                                 _StatusRow(
                                   label: 'OBS Virtual Cam',
-                                  value: st.virtualCamActive ? 'Aktif' : 'Mati / Tidak Terdeteksi',
+                                  value: st.virtualCamActive ? 'Active' : 'Off / not detected',
                                   highlight: st.virtualCamActive ? accent : muted,
                                 ),
                                 _StatusRow(
                                   label: 'OBS WebSocket (4455)',
-                                  value: st.obsWebSocketReachable ? 'Terhubung' : 'Belum Aktif',
+                                  value: st.obsWebSocketReachable ? 'Connected' : 'Not active',
                                   highlight: st.obsWebSocketReachable ? accent : muted,
                                 ),
                               ],
@@ -169,12 +169,12 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text(
-                                  'URL Browser Source (Phone Webcam)',
+                                  'Browser Source URL (Phone Webcam)',
                                   style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  st.localViewerUrl ?? 'Mulai Phone Webcam dulu untuk membuat URL lokal OBS.',
+                                  st.localViewerUrl ?? 'Start Phone Webcam first to generate a local OBS URL.',
                                   style: TextStyle(fontSize: 11.5, color: muted),
                                 ),
                                 const SizedBox(height: 10),
@@ -186,7 +186,7 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
                                             ? () => _copyUrl(st.localViewerUrl!)
                                             : null,
                                         icon: const Icon(Icons.copy_rounded, size: 16),
-                                        label: const Text('Copy URL 1-Tap'),
+                                        label: const Text('Copy URL'),
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -240,7 +240,7 @@ class _ObsSheetBodyState extends State<_ObsSheetBody> {
                                   st.obsRunning ? Icons.switch_video_rounded : Icons.open_in_new_rounded,
                                   size: 18,
                                 ),
-                                label: Text(st.obsRunning ? 'Toggle VCam' : 'Buka OBS'),
+                                label: Text(st.obsRunning ? 'Toggle VCam' : 'Launch OBS'),
                               ),
                             ),
                           ],

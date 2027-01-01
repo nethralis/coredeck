@@ -130,7 +130,7 @@ class _GuardScreenState extends State<GuardScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _config = prev);
-      _snack('Gagal update Guard Mode: $e');
+      _snack('Failed to update Guard Mode: $e');
     }
   }
 
@@ -140,9 +140,9 @@ class _GuardScreenState extends State<GuardScreen> {
       final ringing = await _service.setAlarm(active: !_alarmRinging);
       if (!mounted) return;
       setState(() => _alarmRinging = ringing);
-      _snack(ringing ? 'Alarm PC dibunyikan!' : 'Alarm dimatikan.');
+      _snack(ringing ? 'PC alarm triggered.' : 'Alarm stopped.');
     } catch (e) {
-      _snack('Gagal kontrol alarm: $e');
+      _snack('Failed to control alarm: $e');
     }
   }
 
@@ -150,9 +150,9 @@ class _GuardScreenState extends State<GuardScreen> {
     try {
       HapticFeedback.mediumImpact();
       await _service.lockPc();
-      _snack('Windows dikunci.');
+      _snack('Windows locked.');
     } catch (e) {
-      _snack('Gagal mengunci PC: $e');
+      _snack('Failed to lock PC: $e');
     }
   }
 
@@ -169,7 +169,7 @@ class _GuardScreenState extends State<GuardScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _capturingWebcam = false);
-      _snack('Gagal jepret webcam: $e');
+      _snack('Failed to capture webcam: $e');
     }
   }
 
@@ -206,9 +206,9 @@ class _GuardScreenState extends State<GuardScreen> {
         bytes: bytes,
         fileName: 'CoreDeck_Guard_${DateTime.now().millisecondsSinceEpoch}.jpg',
       );
-      _snack('Foto webcam disimpan ke Galeri ($saved)');
+      _snack('Webcam photo saved to Gallery ($saved)');
     } catch (e) {
-      _snack('Gagal simpan ke Galeri: $e');
+      _snack('Failed to save to Gallery: $e');
     }
   }
 
@@ -221,7 +221,7 @@ class _GuardScreenState extends State<GuardScreen> {
       await file.writeAsBytes(bytes, flush: true);
       await Share.shareXFiles([XFile(file.path)], text: 'Qove Guard Webcam');
     } catch (e) {
-      _snack('Gagal share foto: $e');
+      _snack('Failed to share photo: $e');
     }
   }
 
@@ -281,7 +281,7 @@ class _GuardScreenState extends State<GuardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _config.enabled ? 'Guard Mode Aktif' : 'Guard Mode Nonaktif',
+                          _config.enabled ? 'Guard Mode Active' : 'Guard Mode Off',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
@@ -292,8 +292,8 @@ class _GuardScreenState extends State<GuardScreen> {
                         const SizedBox(height: 2),
                           Text(
                             _config.enabled
-                                ? 'Aktif memantau (Unlock, USB baru, Charger dicabut)'
-                                : 'Aktifkan saat meninggalkan laptop',
+                                ? 'Monitoring unlock, new USB, and charger unplug'
+                                : 'Enable when stepping away from your PC',
                             style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
                           ),
                       ],
@@ -301,7 +301,12 @@ class _GuardScreenState extends State<GuardScreen> {
                   ),
                   Switch(
                     value: _config.enabled,
-                    onChanged: online ? (v) => _saveConfig(_config.copyWith(enabled: v)) : null,
+                    onChanged: online
+                        ? (v) {
+                            HapticFeedback.lightImpact();
+                            _saveConfig(_config.copyWith(enabled: v));
+                          }
+                        : null,
                   ),
                 ],
               ),
@@ -352,7 +357,7 @@ class _GuardScreenState extends State<GuardScreen> {
           const SizedBox(height: 20),
           // 3. Trigger Settings
           Text(
-            'Pemicu Alert',
+            'Alert Triggers',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -368,34 +373,54 @@ class _GuardScreenState extends State<GuardScreen> {
               children: [
                 SwitchListTile(
                   dense: true,
-                  title: const Text('Alert saat Windows Unlock', style: TextStyle(fontSize: 13.5)),
+                  title: const Text('Alert on Windows Unlock', style: TextStyle(fontSize: 13.5)),
                   value: _config.alertOnUnlock,
-                  onChanged: online ? (v) => _saveConfig(_config.copyWith(alertOnUnlock: v)) : null,
+                  onChanged: online
+                      ? (v) {
+                          HapticFeedback.selectionClick();
+                          _saveConfig(_config.copyWith(alertOnUnlock: v));
+                        }
+                      : null,
                 ),
                 Divider(height: 1, color: theme.dividerColor),
                 SwitchListTile(
                   dense: true,
-                  title: const Text('Alert saat Colok USB Baru', style: TextStyle(fontSize: 13.5)),
+                  title: const Text('Alert on New USB Device', style: TextStyle(fontSize: 13.5)),
                   value: _config.alertOnUsbArrival,
-                  onChanged: online ? (v) => _saveConfig(_config.copyWith(alertOnUsbArrival: v)) : null,
+                  onChanged: online
+                      ? (v) {
+                          HapticFeedback.selectionClick();
+                          _saveConfig(_config.copyWith(alertOnUsbArrival: v));
+                        }
+                      : null,
                 ),
                 Divider(height: 1, color: theme.dividerColor),
                 SwitchListTile(
                   dense: true,
-                  title: const Text('Alert saat Cabut Charger', style: TextStyle(fontSize: 13.5)),
+                  title: const Text('Alert on Charger Unplug', style: TextStyle(fontSize: 13.5)),
                   value: _config.alertOnChargerUnplug,
-                  onChanged: online ? (v) => _saveConfig(_config.copyWith(alertOnChargerUnplug: v)) : null,
+                  onChanged: online
+                      ? (v) {
+                          HapticFeedback.selectionClick();
+                          _saveConfig(_config.copyWith(alertOnChargerUnplug: v));
+                        }
+                      : null,
                 ),
                 Divider(height: 1, color: theme.dividerColor),
                 SwitchListTile(
                   dense: true,
-                  title: const Text('Auto-jepret Webcam saat Alert', style: TextStyle(fontSize: 13.5)),
+                  title: const Text('Auto-capture Webcam on Alert', style: TextStyle(fontSize: 13.5)),
                   subtitle: Text(
-                    'Webcam tetap mati total saat idle',
+                    'Webcam stays completely off while idle',
                     style: TextStyle(fontSize: 11.5, color: theme.colorScheme.secondary),
                   ),
                   value: _config.autoCaptureWebcam,
-                  onChanged: online ? (v) => _saveConfig(_config.copyWith(autoCaptureWebcam: v)) : null,
+                  onChanged: online
+                      ? (v) {
+                          HapticFeedback.selectionClick();
+                          _saveConfig(_config.copyWith(autoCaptureWebcam: v));
+                        }
+                      : null,
                 ),
               ],
             ),
@@ -404,7 +429,7 @@ class _GuardScreenState extends State<GuardScreen> {
           const SizedBox(height: 20),
           // 4. On-Demand Webcam Snapshot & Live Camera
           Text(
-            'Kamera Laptop',
+            'Laptop Camera',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -444,7 +469,7 @@ class _GuardScreenState extends State<GuardScreen> {
                                 )
                               : const Icon(Icons.camera_alt_outlined, size: 17),
                           label: Text(
-                            _capturingWebcam ? 'Menjepret...' : 'Jepret Foto',
+                            _capturingWebcam ? 'Capturing...' : 'Take Photo',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -461,7 +486,7 @@ class _GuardScreenState extends State<GuardScreen> {
                           style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                           onPressed: _saveWebcamToGallery,
                           icon: const Icon(Icons.save_alt_rounded, size: 17),
-                          label: const Text('Galeri', style: TextStyle(fontSize: 12)),
+                          label: const Text('Gallery', style: TextStyle(fontSize: 12)),
                         ),
                         const SizedBox(width: 4),
                         TextButton.icon(
@@ -501,7 +526,7 @@ class _GuardScreenState extends State<GuardScreen> {
                                 Icon(Icons.fullscreen_rounded, color: Colors.white, size: 15),
                                 SizedBox(width: 4),
                                 Text(
-                                  'Tap untuk zoom',
+                                  'Tap to zoom',
                                   style: TextStyle(color: Colors.white, fontSize: 11),
                                 ),
                               ],
@@ -521,7 +546,7 @@ class _GuardScreenState extends State<GuardScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Riwayat Alert (${_alerts.length})',
+                  'Alert History (${_alerts.length})',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -533,7 +558,7 @@ class _GuardScreenState extends State<GuardScreen> {
               if (_alerts.isNotEmpty)
                 TextButton(
                   onPressed: online ? _clearAlerts : null,
-                  child: const Text('Bersihkan'),
+                  child: const Text('Clear'),
                 ),
             ],
           ),
@@ -542,7 +567,7 @@ class _GuardScreenState extends State<GuardScreen> {
               borderRadius: BorderRadius.circular(18),
               padding: const EdgeInsets.all(16),
               child: Text(
-                'Belum ada alert keamanan.',
+                'No security alerts yet.',
                 style: TextStyle(fontSize: 12.5, color: theme.colorScheme.secondary),
               ),
             )

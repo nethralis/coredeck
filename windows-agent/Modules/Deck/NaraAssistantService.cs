@@ -511,11 +511,11 @@ public static class NaraToolRegistry
                 new("query", "string", "Visible label or button text to click."),
                 new("clickRef", "string", "Optional clickRef ID from get_page_snapshot.")
             }),
-        new("show_screen_numbers", "browser_extension", "Display persistent frosted-glass Set-of-Mark number badges [1..24] over visible clickable items on the browser page ('kasih nomor') until dismissed.",
+        new("show_screen_numbers", "browser_extension", "Display persistent frosted-glass Set-of-Mark number badges [1..24] over visible clickable items on the browser page ('show numbers') until dismissed.",
             Array.Empty<NaraToolParamSpec>()),
-        new("hide_screen_numbers", "browser_extension", "Hide/dismiss Set-of-Mark number badges on the browser page ('matikan angka', 'tutup nomor', 'hide numbers').",
+        new("hide_screen_numbers", "browser_extension", "Hide/dismiss Set-of-Mark number badges on the browser page ('hide numbers', 'close numbers').",
             Array.Empty<NaraToolParamSpec>()),
-        new("click_numbered_element", "browser_extension", "Click a Set-of-Mark numbered item previously shown by show_screen_numbers ('buka nomor 9').",
+        new("click_numbered_element", "browser_extension", "Click a Set-of-Mark numbered item previously shown by show_screen_numbers ('open number 9').",
             new NaraToolParamSpec[]
             {
                 new("number", "integer", "1-based badge number to click.", Required: true)
@@ -531,7 +531,7 @@ public static class NaraToolRegistry
                 new("app", "string", "Optional app/window name (defaults to foreground window)."),
                 new("displayIndex", "integer", "Target 0-based monitor index (0 or 1).", Required: true)
             }),
-        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = mode nonton; 'sleep' = mode tidur with minutes sleep timer; 'cancel_sleep' = cancel sleep timer).",
+        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = Watch Mode; 'sleep' = Sleep Mode with minutes sleep timer; 'cancel_sleep' = cancel sleep timer).",
             new NaraToolParamSpec[]
             {
                 new("routine", "string", "watch, sleep, or cancel_sleep", Required: true),
@@ -1287,9 +1287,7 @@ public sealed class NaraAssistantService
                             string.Equals(toolName, "get_page_snapshot", StringComparison.OrdinalIgnoreCase))
                         {
                             var shortTitle = pageTitle.Length > 64 ? pageTitle[..61] + "..." : pageTitle;
-                            return isEn
-                                ? $"Read active page: {shortTitle}."
-                                : (isNeutral ? $"Halaman aktif terbaca: {shortTitle}." : $"Udah gue baca halaman {shortTitle}.");
+                            return $"Read active page: {shortTitle}.";
                         }
                     }
 
@@ -1374,77 +1372,33 @@ public sealed class NaraAssistantService
         {
             return tool switch
             {
-                "switch_tab" => isEn
-                    ? "Couldn't switch to that tab right now."
-                    : (isNeutral ? "Belum berhasil berpindah tab." : "Belum bisa pindah ke tab itu nih."),
-                "open_url" => isEn
-                    ? "Couldn't open that page right now."
-                    : (isNeutral ? "Gagal membuka halaman tersebut." : "Gagal buka halamannya nih."),
-                "player_control" => isEn
-                    ? "Couldn't control the media player right now."
-                    : (isNeutral ? "Belum berhasil mengatur pemutar video." : "Player-nya belum bisa diatur nih."),
-                "refryt_control" or "refryt_get_state" => isEn
-                    ? "Couldn't reach Refryt right now."
-                    : (isNeutral ? "Belum berhasil mengakses Refryt." : "Refryt belum bisa diakses nih."),
-                _ => isEn
-                    ? "Couldn't finish that right now."
-                    : (isNeutral ? "Aksi tersebut belum berhasil dijalankan." : "Belum berhasil nih, coba bentar lagi ya.")
+                "switch_tab" => "Could not switch to that tab right now.",
+                "open_url" => "Could not open that page right now.",
+                "player_control" => "Could not control the media player right now.",
+                "refryt_control" or "refryt_get_state" => "Could not reach Refryt right now.",
+                _ => "Could not finish that action right now."
             };
         }
 
         return tool switch
         {
-            "player_control" => isEn
-                ? "Done, updated the player."
-                : (isNeutral ? "Pemutar video sudah diatur." : "Sip, player-nya udah gue atur."),
-            "refryt_control" => isEn
-                ? "Updated Refryt playback."
-                : (isNeutral ? "Pemutar musik Refryt sudah diatur." : "Sip, Refryt udah gue atur."),
-            "refryt_get_state" => isEn
-                ? "Checked Refryt status."
-                : (isNeutral ? "Status Refryt sudah diperiksa." : "Status Refryt udah gue cek."),
-            "switch_tab" => isEn
-                ? "Switched browser tab."
-                : (isNeutral ? "Tab browser sudah dipindahkan." : "Sip, tab-nya udah gue pindahin."),
-            "open_url" => isEn
-                ? "Opened the page."
-                : (isNeutral ? "Halaman sudah dibuka." : "Sip, halamannya udah gue bukain."),
-            "click_element" or "click_video" or "click_numbered_element" => isEn
-                ? "Clicked it."
-                : (isNeutral ? "Elemen sudah diklik." : "Udah gue klik ya."),
-            "get_page_snapshot" or "read_page_text" or "read_video_info" => isEn
-                ? "Checked the active page."
-                : (isNeutral ? "Halaman aktif sudah dibaca." : "Halaman aktif udah gue cek."),
-            "list_videos" => isEn
-                ? "Checked the videos on screen."
-                : (isNeutral ? "Daftar video sudah dicek." : "Daftar videonya udah gue cek."),
-            "show_screen_numbers" => isEn
-                ? "Numbers are shown on screen. Say 'hide numbers' or click × to dismiss."
-                : (isNeutral ? "Nomor elemen sudah ditampilkan di layar." : "Nomornya udah gue tampilin di layar. Bilang 'matikan angka' atau klik × buat tutup."),
-            "reload_extension" => isEn
-                ? "Reloading browser extension."
-                : (isNeutral ? "Ekstensi browser sedang dimuat ulang." : "Extension browser lagi gue reload."),
-            "list_coredeck_status" => isEn
-                ? "Checked CoreDeck status."
-                : (isNeutral ? "Status CoreDeck sudah dicek." : "Status CoreDeck udah gue cek."),
-            "desktop_ui_inspect" => isEn
-                ? "Inspected active app controls."
-                : (isNeutral ? "Kontrol aplikasi aktif sudah diperiksa." : "Tombol-tombol di app aktif udah gue cek."),
-            "list_memories" => isEn
-                ? "Loaded saved memories."
-                : (isNeutral ? "Daftar memory sudah dimuat." : "Daftar memory udah gue cek."),
-            "list_deck_shortcuts" => isEn
-                ? "Loaded Deck shortcuts."
-                : (isNeutral ? "Daftar shortcut Deck sudah dimuat." : "Daftar shortcut Deck udah gue cek."),
-            "search_pc_files" => isEn
-                ? "Searched PC files."
-                : (isNeutral ? "Pencarian file selesai." : "File di PC udah gue cariin."),
-            "get_capabilities" => isEn
-                ? "Ready to help with CoreDeck."
-                : (isNeutral ? "Daftar fitur CoreDeck siap." : "Fitur CoreDeck udah siap dipakai."),
-            _ => isEn
-                ? "Done."
-                : (isNeutral ? "Sudah selesai." : "Sip, udah beres.")
+            "player_control" => isNeutral ? "Media player updated." : "Done, updated the player.",
+            "refryt_control" => isNeutral ? "Refryt playback updated." : "Updated Refryt playback.",
+            "refryt_get_state" => isNeutral ? "Refryt status checked." : "Checked Refryt status.",
+            "switch_tab" => isNeutral ? "Browser tab switched." : "Switched browser tab.",
+            "open_url" => isNeutral ? "Page opened." : "Opened the page.",
+            "click_element" or "click_video" or "click_numbered_element" => isNeutral ? "Element clicked." : "Clicked it.",
+            "get_page_snapshot" or "read_page_text" or "read_video_info" => isNeutral ? "Active page checked." : "Checked the active page.",
+            "list_videos" => isNeutral ? "Video list checked." : "Checked the videos on screen.",
+            "show_screen_numbers" => "Numbers shown on screen. Say 'hide numbers' or click × to dismiss.",
+            "reload_extension" => "Reloading browser extension.",
+            "list_coredeck_status" => isNeutral ? "CoreDeck status checked." : "Checked CoreDeck status.",
+            "desktop_ui_inspect" => isNeutral ? "Active app controls inspected." : "Inspected active app controls.",
+            "list_memories" => "Loaded saved memories.",
+            "list_deck_shortcuts" => "Loaded Deck shortcuts.",
+            "search_pc_files" => "Searched PC files.",
+            "get_capabilities" => "Ready to help with CoreDeck.",
+            _ => "Done."
         };
     }
 
@@ -1571,13 +1525,13 @@ public sealed class NaraAssistantService
 
         if (audioBytes is null || audioBytes.Length < 64)
         {
-            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Audio kosong atau terlalu pendek.");
+            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Audio is empty or too short.");
         }
 
         var groqKey = _secretStore.GetSecret(GroqSecretKey)?.Trim();
         if (string.IsNullOrWhiteSpace(groqKey))
         {
-            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Groq API key belum diatur di Settings.");
+            return new NaraSttResult(false, string.Empty, langHint, 0, "groq", GroqWhisperModel, false, "Groq API key is not configured in Settings.");
         }
 
         bool isAlreadyWav = (!string.IsNullOrWhiteSpace(mimeType) && mimeType.Contains("wav", StringComparison.OrdinalIgnoreCase)) ||
@@ -1648,9 +1602,7 @@ public sealed class NaraAssistantService
                     Provider: "groq",
                     Model: GroqWhisperModel,
                     RejectedNonLatin: true,
-                    Error: langHint == "en"
-                        ? "Speech contained unsupported non-Latin script. Please repeat."
-                        : "Transkripsi mengandung aksara non-Latin. Coba ulangi lagi.");
+                    Error: "Speech contained unsupported non-Latin script. Please repeat.");
             }
 
             AppendAiLog($"STT_GROQ ok ms={sw.ElapsedMilliseconds} lang={detectedLang} len={text.Length}");
@@ -1948,7 +1900,7 @@ public sealed class NaraAssistantService
                             role = "user",
                             parts = new object[]
                             {
-                                new { text = "Transkrip audio voice note WhatsApp ini dengan akurat dalam Bahasa Indonesia (atau bahasa aslinya). Kembalikan hanya teks transkrip tanpa komentar tambahan." },
+                                new { text = "Accurately transcribe this WhatsApp voice note in its spoken language. Return only the transcript text with no extra commentary." },
                                 new { inlineData = new { mimeType = cleanMime, data = Convert.ToBase64String(audioBytes) } }
                             }
                         }
@@ -1975,7 +1927,7 @@ public sealed class NaraAssistantService
             catch { }
         }
 
-        return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "unconfigured", "", false, "Provider STT (Groq/Gemini) belum dikonfigurasi.");
+        return new NaraSttResult(false, string.Empty, langHint, sw.ElapsedMilliseconds, "unconfigured", "", false, "STT provider (Groq or Gemini) is not configured.");
     }
 
     /// <summary>
@@ -2077,9 +2029,7 @@ public sealed class NaraAssistantService
                 @"\b(saved|done|executed|completed|opened|closed|switched|turned on|turned off|tersimpan|berhasil|selesai|sudah dibuka|sudah ditutup|sudah disimpan|sudah diatur)\b",
                 RegexOptions.IgnoreCase))
         {
-            return isEn
-                ? "That action could not be executed."
-                : "Aksi itu belum berhasil dijalankan nih.";
+            return "That action could not be executed.";
         }
         return reply;
     }
@@ -2526,7 +2476,7 @@ public sealed class NaraAssistantService
         var voice = ResolveVoiceForLocale(locale);
         if (string.IsNullOrWhiteSpace(text))
         {
-            return (false, Array.Empty<byte>(), voice, "Teks kosong.");
+            return (false, Array.Empty<byte>(), voice, "Text is empty.");
         }
 
         var cacheKey = $"{voice}|{text}";
@@ -2557,13 +2507,13 @@ public sealed class NaraAssistantService
             var launched = await RunEdgeTtsProcessAsync(voice, text, tempMp3, ct);
             if (!launched || !File.Exists(tempMp3))
             {
-                return (false, Array.Empty<byte>(), voice, "Edge Neural TTS tidak tersedia saat ini.");
+                return (false, Array.Empty<byte>(), voice, "Edge Neural TTS is currently unavailable.");
             }
 
             var bytes = await File.ReadAllBytesAsync(tempMp3, ct);
             if (bytes.Length < 128)
             {
-                return (false, Array.Empty<byte>(), voice, "Audio TTS kosong.");
+                return (false, Array.Empty<byte>(), voice, "TTS audio is empty.");
             }
 
             CacheTtsAudio(cacheKey, bytes);
@@ -2733,9 +2683,7 @@ public sealed class NaraAssistantService
         if (Regex.IsMatch(clean, @"\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|coredeck\s+)?(?:extension|ekstensi|ext)\b") ||
             Regex.IsMatch(clean, @"\b(?:extension|ekstensi)\s+(?:reload|refresh|restart)\b"))
         {
-            var reply = isEn
-                ? "Reloading CoreDeck browser extension cleanly."
-                : "Extension CoreDeck lagi direload tanpa nutup tab.";
+            var reply = "Reloading CoreDeck browser extension.";
             var step = new NaraActionStep("reloadExtension", null, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -2777,9 +2725,7 @@ public sealed class NaraAssistantService
                 "openrouter" => "OpenRouter",
                 _ => "Auto (Smart Hybrid)"
             };
-            var reply = isEn
-                ? $"Switched AI provider to {label}."
-                : $"Provider AI diganti ke {label}.";
+            var reply = $"Switched AI provider to {label}.";
             var step = new NaraActionStep("setAiProvider", targetProvider, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -2815,9 +2761,9 @@ public sealed class NaraAssistantService
 
             var reply = state switch
             {
-                "on" => isEn ? "Phone microphone turned on." : "Mic HP udah gue nyalain.",
-                "off" => isEn ? "Phone microphone turned off." : "Mic HP udah gue matiin.",
-                _ => isEn ? "Toggled phone microphone." : "Status mic HP udah gue ubah."
+                "on" => "Phone microphone turned on.",
+                "off" => "Phone microphone turned off.",
+                _ => "Toggled phone microphone."
             };
             var step = new NaraActionStep("togglePhoneMic", state, null, null);
             return new NaraResolveResult(
@@ -2859,13 +2805,11 @@ public sealed class NaraAssistantService
             {
                 var label = audioMode switch
                 {
-                    "phone" => isEn ? "Phone speaker" : "speaker HP",
-                    "both" => isEn ? "PC + Phone" : "PC + HP",
-                    _ => isEn ? "PC speaker" : "speaker PC"
+                    "phone" => "Phone speaker",
+                    "both" => "PC + Phone",
+                    _ => "PC speaker"
                 };
-                var reply = isEn
-                    ? $"Switched audio output to {label}."
-                    : $"Output audio dipindah ke {label}.";
+                var reply = $"Switched audio output to {label}.";
                 var step = new NaraActionStep("setAudioOutput", audioMode, null, null);
                 return new NaraResolveResult(
                     Ok: true,
@@ -2883,9 +2827,7 @@ public sealed class NaraAssistantService
         // 5. Undo Last Action ("undo", "batalkan aksi terakhir", "buka lagi tab tadi")
         if (Regex.IsMatch(clean, @"^(?:undo(?:\s+last(?:\s+action)?)?|batalkan\s+(?:aksi\s+)?(?:terakhir|tadi)|balikin\s+(?:yang\s+)?tadi|buka\s+(?:lagi|ulang)\s+tab\s+(?:tadi|terakhir)|reopen\s+(?:last\s+)?tab)$"))
         {
-            var reply = isEn
-                ? "Undoing the last action."
-                : "Membatalkan aksi terakhir.";
+            var reply = "Undoing the last action.";
             var step = new NaraActionStep("undoLastAction", null, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -2902,9 +2844,7 @@ public sealed class NaraAssistantService
         // 6. System Status ("cek status sistem", "suhu laptop", "status pc", "system status", "cek baterai", "cek ram")
         if (Regex.IsMatch(clean, @"^(?:(?:cek|lihat|check|get|show)\s+)?(?:status\s+(?:sistem|system|pc|laptop)|system\s+status|suhu\s+(?:laptop|pc|cpu|gpu)|cek\s+(?:suhu|ram|baterai|battery|cpu|dgpu))$"))
         {
-            var reply = isEn
-                ? "Checking PC system status."
-                : "Bentar, gue cek status PC dulu.";
+            var reply = "Checking PC system status.";
             var step = new NaraActionStep("getSystemStatus", null, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -2922,7 +2862,7 @@ public sealed class NaraAssistantService
         // Routes deterministically to player_control("fullscreen") + F fallback — NEVER Vision click_on_screen!
         if (Regex.IsMatch(clean, @"^(?:(?:bikin|jadiin|buat|make|go|enter|exit|keluar|toggle|kasih|tolong|coba)\s+)*(?:it\s+)?(?:full\s*screen|layar\s+penuh(?:in)?|penuhin\s+layar)(?:\s+(?:it|dong|ya|please|nya|sekarang|now))?$"))
         {
-            var reply = isEn ? "Toggled fullscreen." : "Sip, udah gue toggle fullscreen.";
+            var reply = "Toggled fullscreen.";
             var step = new NaraActionStep("playerControl", "fullscreen", null, null);
             return new NaraResolveResult(true, "playerControl", "fullscreen", null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -2931,7 +2871,7 @@ public sealed class NaraAssistantService
         if (Regex.IsMatch(clean, @"^(?:open|buka|bukain)\s+(?:yt|youtube)(?:\s+(?:dong|ya|please))?$"))
         {
             const string ytUrl = "https://www.youtube.com/";
-            var reply = isEn ? "Opening YouTube." : "Sip, gue bukain YouTube.";
+            var reply = "Opening YouTube.";
             var step = new NaraActionStep("openUrl", ytUrl, null, null);
             return new NaraResolveResult(true, "openUrl", ytUrl, null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -2939,20 +2879,20 @@ public sealed class NaraAssistantService
         // 9. Smart Switch Tab ("next tab", "tab selanjutnya", "prev tab", "tab sebelumnya", "pindah ke tab 2", "pindah ke tab youtube")
         if (Regex.IsMatch(clean, @"^(?:(?:pindah|geser|ganti|switch|go)\s+(?:ke\s+|to\s+)?)?(?:next\s+tab|tab\s+(?:selanjutnya|berikutnya|kanan|next))$"))
         {
-            var reply = isEn ? "Switching to the next tab." : "Sip, pindah ke tab selanjutnya.";
+            var reply = "Switching to the next tab.";
             var step = new NaraActionStep("switchTab", "next", null, null);
             return new NaraResolveResult(true, "switchTab", "next", null, null, reply, "local", new[] { step }, "fast-path");
         }
         if (Regex.IsMatch(clean, @"^(?:(?:pindah|geser|ganti|switch|go)\s+(?:ke\s+|to\s+)?)?(?:prev(?:ious)?\s+tab|tab\s+(?:sebelumnya|kiri|prev(?:ious)?))$"))
         {
-            var reply = isEn ? "Switching to the previous tab." : "Sip, pindah ke tab sebelumnya.";
+            var reply = "Switching to the previous tab.";
             var step = new NaraActionStep("switchTab", "prev", null, null);
             return new NaraResolveResult(true, "switchTab", "prev", null, null, reply, "local", new[] { step }, "fast-path");
         }
         var switchTabIdxMatch = Regex.Match(clean, @"^(?:(?:pindah|ganti|buka|bukain|switch|go)\s+(?:ke\s+|to\s+)?)?tab\s+(?:nomor\s+|no\s+|ke\s+)?(\d{1,2})(?:\s+(?:dong|ya|please))?$");
         if (switchTabIdxMatch.Success && int.TryParse(switchTabIdxMatch.Groups[1].Value, out var tabIdx) && tabIdx >= 1)
         {
-            var reply = isEn ? $"Switching to tab {tabIdx}." : $"Sip, pindah ke tab {tabIdx}.";
+            var reply = $"Switching to tab {tabIdx}.";
             var step = new NaraActionStep("switchTab", null, null, tabIdx);
             return new NaraResolveResult(true, "switchTab", null, null, tabIdx, reply, "local", new[] { step }, "fast-path");
         }
@@ -2970,7 +2910,7 @@ public sealed class NaraAssistantService
             var q = Regex.Replace(switchTabQueryMatch.Groups["q"].Value.Trim(), @"\s+(?:dong|ya|please)$", string.Empty).Trim();
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var reply = isEn ? $"Switching to the {q} tab." : $"Sip, gue pindahin ke tab {q}.";
+                var reply = $"Switching to the {q} tab.";
                 var step = new NaraActionStep("switchTab", q, null, null);
                 return new NaraResolveResult(true, "switchTab", q, null, null, reply, "local", new[] { step }, "fast-path");
             }
@@ -2979,20 +2919,20 @@ public sealed class NaraAssistantService
         // 10. Set-of-Mark ("kasih nomor" / "matikan angka" / "buka nomor 9")
         if (Regex.IsMatch(clean, @"\b(?:matikan|matiin|tutup|hilangkan|hilangin|hapus|sembunyikan|hide|close|dismiss|clear)\s+(?:nomor|angka|numbers?|badges?)\b"))
         {
-            var reply = isEn ? "Screen numbers hidden." : "Oke, nomor di layar udah dimatiin.";
+            var reply = "Screen numbers hidden.";
             var step = new NaraActionStep("hideScreenNumbers", null, null, null);
             return new NaraResolveResult(true, "hideScreenNumbers", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
         if (Regex.IsMatch(clean, @"\b(?:kasih|tampilkan|munculin|tunjukin|show)\s+(?:nomor|angka|numbers?)\b"))
         {
-            var reply = isEn ? "Showing numbered badges on screen." : "Sip, nomornya udah gue tampilin di layar.";
+            var reply = "Showing numbered badges on screen.";
             var step = new NaraActionStep("showScreenNumbers", null, null, null);
             return new NaraResolveResult(true, "showScreenNumbers", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
         var somNumMatch = Regex.Match(clean, @"\b(?:buka|klik|pilih|tekan|pencet|open|click|pick)\s+(?:nomor|angka|no|number)\s*(\d{1,2})\b");
         if (somNumMatch.Success && int.TryParse(somNumMatch.Groups[1].Value, out var somNum) && somNum >= 1)
         {
-            var reply = isEn ? $"Opening item number {somNum}." : $"Sip, gue buka nomor {somNum}.";
+            var reply = $"Opening item number {somNum}.";
             var step = new NaraActionStep("clickNumberedElement", null, null, somNum);
             return new NaraResolveResult(true, "clickNumberedElement", null, null, somNum, reply, "local", new[] { step }, "fast-path");
         }
@@ -3001,13 +2941,13 @@ public sealed class NaraAssistantService
         if (Regex.IsMatch(clean, @"\b(?:batalin|batalkan|batal|cancel|matikan|matiin|stop|hapus|off)\s+(?:mode\s+tidur|sleep\s+timer|sleep\s+mode|timer\s+tidur|tidur)\b") ||
             Regex.IsMatch(clean, @"\b(?:sleep\s+timer|timer\s+tidur|mode\s+tidur)\s+(?:batal|batalin|batalkan|cancel|off|mati|matikan|matiin|stop)\b"))
         {
-            var reply = isEn ? "Cancelled the sleep timer." : "Oke, sleep timer udah gue batalin.";
+            var reply = "Cancelled the sleep timer.";
             var step = new NaraActionStep("cancelSleepTimer", null, null, null);
             return new NaraResolveResult(true, "cancelSleepTimer", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
         if (Regex.IsMatch(clean, @"\b(?:mode\s+nonton|watch\s+mode|cinema\s+mode|movie\s+mode)\b"))
         {
-            var reply = isEn ? "Activating Watch Mode." : "Oke, mode nonton aktif.";
+            var reply = "Activating Watch Mode.";
             var step = new NaraActionStep("runVoiceRoutine", "watch", null, null);
             return new NaraResolveResult(true, "runVoiceRoutine", "watch", null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3023,7 +2963,7 @@ public sealed class NaraAssistantService
             {
                 mins = Math.Clamp(parsedMins, 1, 240);
             }
-            var reply = isEn ? $"Sleep timer set for {mins} minutes." : $"Sip, sleep timer dipasang {mins} menit lagi.";
+            var reply = $"Sleep timer set for {mins} minutes.";
             var step = new NaraActionStep("runVoiceRoutine", "sleep", null, mins);
             return new NaraResolveResult(true, "runVoiceRoutine", "sleep", null, mins, reply, "local", new[] { step }, "fast-path");
         }
@@ -3031,7 +2971,7 @@ public sealed class NaraAssistantService
         // 12. Local Resume History ("lanjutin anime", "lanjut nonton")
         if (Regex.IsMatch(clean, @"\b(?:lanjutin|lanjut|resume)\s+(?:anime|nonton|film|video|episode|tontonan)\b"))
         {
-            var reply = isEn ? "Opening your last watched video." : "Oke, gue bukain tontonan lo yang tadi.";
+            var reply = "Opening your last watched video.";
             var step = new NaraActionStep("resumeLastWatched", null, null, null);
             return new NaraResolveResult(true, "resumeLastWatched", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3048,7 +2988,7 @@ public sealed class NaraAssistantService
         if (TryParseDeterministicHotkey(clean, out var hotkeyTokens))
         {
             var combo = string.Join("+", hotkeyTokens);
-            var reply = isEn ? $"Pressed {combo}." : $"Udah gue pencet {combo}.";
+            var reply = $"Pressed {combo}.";
             var step = new NaraActionStep("pressKey", combo, null, null);
             return new NaraResolveResult(true, "pressKey", combo, null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3078,7 +3018,7 @@ public sealed class NaraAssistantService
              Regex.IsMatch(clean, @"^(?:cek|check|lihat|status|info|state)\s+(?:refryt|(?:my\s+)?music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)$") ||
              Regex.IsMatch(clean, @"^(?:refryt|(?:my\s+)?music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)\s+(?:status|state|info|lagi\s+apa|muter\s+apa|lagi\s+muter\s+apa)$")))
         {
-            var reply = isEn ? "Checking what's playing on Refryt." : "Bentar, gue cek Refryt dulu.";
+            var reply = "Checking what is playing on Refryt.";
             var step = new NaraActionStep("refrytGetState", null, null, null);
             return new NaraResolveResult(true, "refrytGetState", null, null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3090,7 +3030,7 @@ public sealed class NaraAssistantService
             !hasPlayVerb &&
             Regex.IsMatch(clean, @"^(?:tolong\s+|coba\s+)?(?:close|quit|exit|kill|stop|tutup|matikan|matiin|keluar)\b|\b(?:refryt|music\s+app|aplikasi\s+musik(?:\s+(?:gue|gua|ku))?)\s+(?:close|quit|exit|kill|stop|tutup|matikan|matiin)$"))
         {
-            var reply = isEn ? "Closing Refryt." : "Sip, gue tutup Refryt.";
+            var reply = "Closing Refryt.";
             var step = new NaraActionStep("refrytControl", "close", null, null);
             return new NaraResolveResult(true, "refrytControl", "close", null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3100,7 +3040,7 @@ public sealed class NaraAssistantService
             Regex.IsMatch(clean, @"^(?:tolong\s+|coba\s+)?(?:open|launch|start|buka|bukain|nyalain|nyalakan|jalanin|jalankan)\b") &&
             !Regex.IsMatch(clean, @"\b(?:lagu|song|track|play|putar|puter|setel)\b"))
         {
-            var reply = isEn ? "Opening Refryt." : "Sip, gue bukain Refryt.";
+            var reply = "Opening Refryt.";
             var step = new NaraActionStep("refrytControl", "launch", null, null);
             return new NaraResolveResult(true, "refrytControl", "launch", null, null, reply, "local", new[] { step }, "fast-path");
         }
@@ -3128,12 +3068,12 @@ public sealed class NaraAssistantService
             if (!string.IsNullOrWhiteSpace(stripped) &&
                 stripped is not ("lagu" or "musik" or "song" or "music" or "track" or "di" or "in" or "on"))
             {
-                var reply = isEn ? $"Playing {stripped} in Refryt." : $"Sip, gue puter {stripped} di Refryt.";
+                var reply = $"Playing {stripped} in Refryt.";
                 var step = new NaraActionStep("refrytControl", "play_track", stripped, null);
                 return new NaraResolveResult(true, "refrytControl", "play_track", stripped, null, reply, "local", new[] { step }, "fast-path");
             }
 
-            var playReply = isEn ? "Playing music in Refryt." : "Sip, gue puter musik di Refryt.";
+            var playReply = "Playing music in Refryt.";
             var playStep = new NaraActionStep("refrytControl", "play", null, null);
             return new NaraResolveResult(true, "refrytControl", "play", null, null, playReply, "local", new[] { playStep }, "fast-path");
         }
@@ -3145,49 +3085,49 @@ public sealed class NaraAssistantService
             {
                 var step = new NaraActionStep("refrytControl", "pause", null, null);
                 return new NaraResolveResult(true, "refrytControl", "pause", null, null,
-                    isEn ? "Paused Refryt." : "Refryt udah dijeda.", "local", new[] { step }, "fast-path");
+                    "Paused Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:resume|lanjut|lanjutin|play\s+pause|play)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "play", null, null);
                 return new NaraResolveResult(true, "refrytControl", "play", null, null,
-                    isEn ? "Resuming Refryt." : "Refryt udah dilanjutin.", "local", new[] { step }, "fast-path");
+                    "Resuming Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:next|skip|berikutnya|selanjutnya|ganti\s+lagu)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "next", null, null);
                 return new NaraResolveResult(true, "refrytControl", "next", null, null,
-                    isEn ? "Skipping to next track in Refryt." : "Pindah ke lagu berikutnya di Refryt.", "local", new[] { step }, "fast-path");
+                    "Skipping to the next track in Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:prev|previous|sebelumnya|mundur\s+lagu|balik\s+lagu)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "prev", null, null);
                 return new NaraResolveResult(true, "refrytControl", "prev", null, null,
-                    isEn ? "Going to previous track in Refryt." : "Balik ke lagu sebelumnya di Refryt.", "local", new[] { step }, "fast-path");
+                    "Going to the previous track in Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:shuffle|acak)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "shuffle", null, null);
                 return new NaraResolveResult(true, "refrytControl", "shuffle", null, null,
-                    isEn ? "Toggling shuffle in Refryt." : "Toggle shuffle di Refryt.", "local", new[] { step }, "fast-path");
+                    "Toggling shuffle in Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:repeat|ulang|loop)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "repeat", null, null);
                 return new NaraResolveResult(true, "refrytControl", "repeat", null, null,
-                    isEn ? "Updating repeat mode in Refryt." : "Ubah mode repeat di Refryt.", "local", new[] { step }, "fast-path");
+                    "Updating repeat mode in Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\bunmute\b"))
             {
                 var step = new NaraActionStep("refrytControl", "unmute", null, null);
                 return new NaraResolveResult(true, "refrytControl", "unmute", null, null,
-                    isEn ? "Unmuting Refryt." : "Unmute Refryt.", "local", new[] { step }, "fast-path");
+                    "Unmuting Refryt.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:mute|bisukan|senyap)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "mute", null, null);
                 return new NaraResolveResult(true, "refrytControl", "mute", null, null,
-                    isEn ? "Muting Refryt." : "Mute Refryt.", "local", new[] { step }, "fast-path");
+                    "Muting Refryt.", "local", new[] { step }, "fast-path");
             }
             var volNumMatch = Regex.Match(clean, @"\b(?:volume|vol|suara)\b.*?\b(\d{1,3})\b|\b(\d{1,3})\s*(?:%|persen|percent)\b");
             if (volNumMatch.Success)
@@ -3198,7 +3138,7 @@ public sealed class NaraAssistantService
                     volPct = Math.Clamp(volPct, 0, 100);
                     var step = new NaraActionStep("refrytControl", "set_volume", null, volPct);
                     return new NaraResolveResult(true, "refrytControl", "set_volume", null, volPct,
-                        isEn ? $"Setting Refryt volume to {volPct}%." : $"Volume Refryt gue set ke {volPct}%.",
+                        $"Setting Refryt volume to {volPct}%.",
                         "local", new[] { step }, "fast-path");
                 }
             }
@@ -3206,13 +3146,13 @@ public sealed class NaraAssistantService
             {
                 var step = new NaraActionStep("refrytControl", "vol_up", null, null);
                 return new NaraResolveResult(true, "refrytControl", "vol_up", null, null,
-                    isEn ? "Turning up Refryt volume." : "Volume Refryt dinaikin.", "local", new[] { step }, "fast-path");
+                    "Turning up Refryt volume.", "local", new[] { step }, "fast-path");
             }
             if (Regex.IsMatch(clean, @"\b(?:vol(?:ume)?\s*down|turun(?:in|kan)?|kecil(?:in|kan)?|pelan(?:in|kan)?|quieter|down)\b"))
             {
                 var step = new NaraActionStep("refrytControl", "vol_down", null, null);
                 return new NaraResolveResult(true, "refrytControl", "vol_down", null, null,
-                    isEn ? "Turning down Refryt volume." : "Volume Refryt dikecilin.", "local", new[] { step }, "fast-path");
+                    "Turning down Refryt volume.", "local", new[] { step }, "fast-path");
             }
         }
 
@@ -3233,23 +3173,19 @@ public sealed class NaraAssistantService
             if (!snap.IsRunning)
             {
                 var lastTitle = snap.NowPlaying?.Title;
-                reply = isEn
-                    ? (lastTitle is not null ? $"Refryt is closed. Last track was {lastTitle}." : "Refryt is not running right now.")
-                    : (lastTitle is not null ? $"Refryt lagi tutup. Lagu terakhir: {lastTitle}." : "Refryt lagi nggak jalan sekarang.");
+                reply = lastTitle is not null
+                    ? $"Refryt is closed. Last track was {lastTitle}."
+                    : "Refryt is not running right now.";
             }
             else if (snap.NowPlaying is not null)
             {
                 var np = snap.NowPlaying;
-                var stateWord = snap.IsPlaying ? (isEn ? "Playing" : "Lagi muter") : (isEn ? "Paused on" : "Dijeda di");
-                reply = isEn
-                    ? $"{stateWord} {np.Title} by {np.Artist} on Refryt (volume {snap.VolumePercent}%)."
-                    : $"{stateWord} {np.Title} dari {np.Artist} di Refryt (volume {snap.VolumePercent}%).";
+                var stateWord = snap.IsPlaying ? "Playing" : "Paused on";
+                reply = $"{stateWord} {np.Title} by {np.Artist} on Refryt (volume {snap.VolumePercent}%).";
             }
             else
             {
-                reply = isEn
-                    ? $"Refryt is running ({snap.PlaybackStatus}), volume {snap.VolumePercent}%."
-                    : $"Refryt lagi jalan ({snap.PlaybackStatus}), volume {snap.VolumePercent}%.";
+                reply = $"Refryt is running ({snap.PlaybackStatus}), volume {snap.VolumePercent}%.";
             }
             return fastHit with { Ok = true, Reply = reply, Actions = Array.Empty<NaraActionStep>() };
         }
@@ -3273,9 +3209,9 @@ public sealed class NaraAssistantService
                 var matched = FindRefrytTrackByQuery(snap, q);
                 res = matched is not null
                     ? await _refryt.PlayTrackAsync(matched.VideoId, matched.Title, matched.Artist, ct)
-                    : new RefrytActionResult(false, isEn
-                        ? $"Couldn't find \"{q}\" in Refryt Queue, Liked, or Recent."
-                        : $"Lagu \"{q}\" nggak ketemu di Queue, Liked, atau Recent Refryt.", IsRunning: snap.IsRunning);
+                    : new RefrytActionResult(false,
+                        $"Could not find \"{q}\" in Refryt Queue, Liked, or Recent.",
+                        IsRunning: snap.IsRunning);
                 break;
             }
             case "play":
@@ -3522,7 +3458,7 @@ public sealed class NaraAssistantService
                 Target: null,
                 SecondaryTarget: null,
                 NumberValue: null,
-                Reply: isEn ? "Didn't catch that clearly. Mind saying it again?" : "Tadi kurang jelas, bisa diulang?",
+                Reply: "Did not catch that clearly. Please say it again.",
                 Provider: "guard:unclear_speech",
                 Actions: Array.Empty<NaraActionStep>(),
                 Model: null,
@@ -3616,7 +3552,7 @@ public sealed class NaraAssistantService
         {
             AppendAiLog($"RESOLVE unconfigured locale={locale} len={transcript.Length}");
             return new NaraResolveResult(false, "unknown", null, null, null,
-                isEn ? "No AI provider API key is configured in Settings." : "API key provider AI belum diatur di Settings.",
+                "No AI provider API key is configured in Settings.",
                 "unconfigured", Array.Empty<NaraActionStep>(), null);
         }
 
@@ -3644,7 +3580,7 @@ public sealed class NaraAssistantService
         if (attempts.Count == 0)
         {
             return new NaraResolveResult(false, "unknown", null, null, null,
-                isEn ? $"Selected provider '{routingMode}' is not configured." : $"Provider '{routingMode}' belum diatur.",
+                $"Selected provider '{routingMode}' is not configured.",
                 "unconfigured", Array.Empty<NaraActionStep>(), null);
         }
 
@@ -3735,9 +3671,7 @@ public sealed class NaraAssistantService
                  p.Contains("http_429", StringComparison.OrdinalIgnoreCase) ||
                  p.Contains("http_500", StringComparison.OrdinalIgnoreCase)))
             {
-                safeReply = isEn
-                    ? "AI server is busy or timed out. Please try again shortly."
-                    : "Server AI sedang sibuk atau timeout, coba lagi sebentar.";
+                safeReply = "AI server is busy or timed out. Please try again shortly.";
             }
             return lastFailure with { Ok = false, Reply = safeReply };
         }
@@ -3748,7 +3682,7 @@ public sealed class NaraAssistantService
             null,
             null,
             null,
-            isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
+            "AI server is busy or timed out.",
             "ai_error",
             Array.Empty<NaraActionStep>(),
             null);
@@ -3900,9 +3834,7 @@ public sealed class NaraAssistantService
         {
             return lastResult with
             {
-                Reply = isEn
-                    ? "AI server is busy or timed out. Please try again shortly."
-                    : "Server AI sedang sibuk atau timeout, coba lagi sebentar."
+                Reply = "AI server is busy or timed out. Please try again shortly."
             };
         }
 
@@ -3912,7 +3844,7 @@ public sealed class NaraAssistantService
             null,
             null,
             null,
-            isEn ? "AI server is busy or timed out." : "Server AI sedang sibuk atau timeout.",
+            "AI server is busy or timed out.",
             "gemini:error",
             Array.Empty<NaraActionStep>(),
             primary);
@@ -4741,7 +4673,7 @@ public sealed class NaraAssistantService
         string? pinnedContextBlock = null,
         string? hiddenActiveContext = null)
     {
-        var defaultLang = isEnglish ? "short, casual English" : "short, casual Indonesian (natural daily speech)";
+        var defaultLang = "short, natural English";
         var pinnedSection = string.IsNullOrWhiteSpace(pinnedContextBlock)
             ? string.Empty
             : $"\n            Pinned session context (reuse while user stays on this page/window):\n            {pinnedContextBlock}\n";
@@ -4750,10 +4682,9 @@ public sealed class NaraAssistantService
             : $"\n            Hidden live window context (internal reference only, NEVER echo '[Active: ...]' in reply):\n            {hiddenActiveContext}\n";
         return $$"""
             You are Nara, CoreDeck's quick, grounded Windows PC assistant.
-            STRICT LANGUAGE RULE: Only understand and reply in Bahasa Indonesia or English. Never output Hindi, Devanagari, Arabic, CJK, Cyrillic, Thai, or Hangul.
-            LANGUAGE MATCH: Reply in English when the user speaks English, and in casual Indonesian when the user speaks Indonesian.
-            HUMAN TONE (NO AI SLOP): Keep replies short (1 sentence when possible), direct, and active voice. Never use stiff passive phrases ("difokuskan ke depan", "telah diminimalkan", "berhasil dieksekusi"), filler openers ("Tentu!", "Baik, saya akan..."), em dashes, or emojis. Say things like "Udah diminimize.", "Chrome udah dibuka.", or "Done, minimized.".
-            ANTI-HALLUCINATION: If the user's speech is unclear, cut off, empty, or gibberish, ask back briefly ("Tadi kurang jelas, mau ngapain?" or "Didn't catch that, say again?") with "intent": "reply" and "actions": []. Never guess destructive actions like closeTab, closeApp, or mute.
+            STRICT LANGUAGE RULE: Understand English and bilingual commands, and reply in concise, natural English. Never output Hindi, Devanagari, Arabic, CJK, Cyrillic, Thai, or Hangul.
+            HUMAN TONE (NO AI SLOP): Keep replies short (1 sentence when possible), direct, and active voice. Never use stiff passive phrases, filler openers ("Sure!", "Certainly!"), em dashes, or emojis. Say things like "Minimized.", "Opened Chrome.", or "Done.".
+            ANTI-HALLUCINATION: If the user's speech is unclear, cut off, empty, or gibberish, ask back briefly ("Did not catch that. Please say it again.") with "intent": "reply" and "actions": []. Never guess destructive actions like closeTab, closeApp, or mute.
             DIRECT CONTEXT RULE: When the user asks to explain, summarize, translate, or clarify text already in conversation or pinned context, answer directly using "intent": "reply" with "actions": []. Never trigger webSearch or browser actions for explaining prior context.
             TRUTHFULNESS & PROACTIVE SUGGESTION: Wait for actual tool execution before claiming done, and never output <think> blocks. If a command cannot run or a faster/more accurate tool exists (e.g. search_on_page, read_page_text, desktop_ui_click, or a keyboard shortcut instead of Vision), add 1 short sentence suggesting that better path.
 
@@ -4779,10 +4710,10 @@ public sealed class NaraAssistantService
             - switchDisplay / switchMonitor (numberValue: 0 for Monitor 1, 1 for Monitor 2)
             - runDeckShortcut (target: shortcut id or label), listDeckShortcuts
             - lockPc, sleepPc, shutdownPc, restartPc, screenshot, screenshotAll, applyProfile (target: "gaming"|"work"|"watch")
-            - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute" — UNIVERSAL PLAY 4-LAYER: (1) visible <video>/player iframe, never hidden/tiny <audio> -> (2) prominent Play/Watch/Tonton/Mulai CTA -> (3) geometric Play icon overlay >=32px in center/hero viewport -> (4) Vision fallback; UNIVERSAL FULLSCREEN: ALWAYS use playerControl("fullscreen") — exact button -> F key -> OS double-click at player center, NEVER clickOnScreen!)
-            - refrytControl (target: "play_pause"|"play"|"pause"|"next"|"prev"|"shuffle"|"repeat"|"vol_up"|"vol_down"|"set_volume"|"mute"|"unmute"|"seek"|"launch"|"close"|"play_track", secondaryTarget: optional song query, numberValue: optional volume 0..100 or seek sec) and refrytGetState (inspect live Refryt state, nowPlaying, Queue, Liked, Recent) — PRIMARY MUSIC APP RULE: Refryt (`refryt.exe`) is the user's PRIMARY music app! Commands like "open my music app", "buka aplikasi musik gue", "buka music app", "play song not in helium", "puter lagu di luar browser/youtube", "putar lagu di refryt", or "lagu apa yang lagi diputer di refryt" MUST route strictly to refrytControl / refrytGetState, NEVER to Helium/Chrome/YouTube!
+            - mediaPlayPause, mediaNext, mediaPrev, playerControl (target: "fullscreen"|"play"|"pause"|"toggle_play"|"mute"|"unmute", UNIVERSAL PLAY 4-LAYER: (1) visible <video>/player iframe, never hidden/tiny <audio> -> (2) prominent Play/Watch CTA -> (3) geometric Play icon overlay >=32px in center/hero viewport -> (4) Vision fallback; UNIVERSAL FULLSCREEN: ALWAYS use playerControl("fullscreen") - exact button -> F key -> OS double-click at player center, NEVER clickOnScreen!)
+            - refrytControl (target: "play_pause"|"play"|"pause"|"next"|"prev"|"shuffle"|"repeat"|"vol_up"|"vol_down"|"set_volume"|"mute"|"unmute"|"seek"|"launch"|"close"|"play_track", secondaryTarget: optional song query, numberValue: optional volume 0..100 or seek sec) and refrytGetState (inspect live Refryt state, nowPlaying, Queue, Liked, Recent) - PRIMARY MUSIC APP RULE: Refryt (`refryt.exe`) is the user's PRIMARY music app! Commands like "open my music app", "play song outside browser", "play song in Refryt", or "what is playing on Refryt" MUST route strictly to refrytControl / refrytGetState, NEVER to Helium/Chrome/YouTube!
             - switchTab (target: tab keyword or "next"/"prev", numberValue: optional 1-based unpinned tab index; skips pinned tabs unless explicitly named; NEVER ask for a URL!)
-            - pressKey (target: keyboard key or '+'-separated hotkey combo e.g. "ALT+F4", "CTRL+W", "CTRL+SHIFT+T", "F11", "ESC"; ALWAYS use pressKey for explicit keyboard/hotkey commands like "do alt f4", "alt f4", "press ctrl w" — NEVER map hotkeys to closeApp with an empty target!)
+            - pressKey (target: keyboard key or '+'-separated hotkey combo e.g. "ALT+F4", "CTRL+W", "CTRL+SHIFT+T", "F11", "ESC"; ALWAYS use pressKey for explicit keyboard/hotkey commands like "do alt f4", "alt f4", "press ctrl w" - NEVER map hotkeys to closeApp with an empty target!)
             - windowAction (target: "minimize"|"maximize"|"restore"|"focus"|"close", secondaryTarget: optional app/window name)
             - openApp, focusApp, closeApp (target: any safe installed Windows app name e.g. "helium", "chrome", "discord", "spotify", "refryt", "vscode", "antigravity", "obs", "explorer", "settings"; dangerous shells like cmd/powershell/regedit are blocked)
             - closeTab (closes only active browser tab via Ctrl+W, never the whole browser)
@@ -4795,7 +4726,7 @@ public sealed class NaraAssistantService
             - unknown (only if unparseable)
 
             Rules:
-            - Use full conversation history, pinned context, and hidden active window context for follow-ups ("explain it in Indo/English", "close it", "slower").
+            - Use full conversation history, pinned context, and hidden active window context for follow-ups ("explain it", "close it", "slower").
             - For multi-step commands, put each step in "actions" (max 3-6 steps) and top-level fields = first step.
             - No emojis, em dashes, or markdown asterisks in "reply". Output ONLY raw valid JSON.
             """;
@@ -5083,7 +5014,7 @@ public sealed class NaraAssistantService
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
         if (string.IsNullOrWhiteSpace(geminiKey))
         {
-            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:unconfigured", "Gemini API key belum diatur di Settings.");
+            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:unconfigured", "Gemini API key is not configured in Settings.");
         }
 
         ScreenshotCaptureResult capture;
@@ -5094,7 +5025,7 @@ public sealed class NaraAssistantService
         catch (Exception ex)
         {
             AppendAiLog($"SCAN capture_error msg={ex.Message}");
-            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:capture_error", "Gagal membaca layar PC.");
+            return new NaraScanScreenResult(false, activeWindow.AppName, activeWindow.Title, 0, Array.Empty<NaraScannedElement>(), "vision:capture_error", "Failed to capture PC screen.");
         }
 
         var base64Jpeg = Convert.ToBase64String(capture.JpegBytes);
@@ -5108,14 +5039,14 @@ public sealed class NaraAssistantService
             "- (0.0, 0.0) is top-left corner, (0.5, 0.5) is exact screen center, (1.0, 1.0) is bottom-right corner.\n" +
             "- x = element_center_pixel_x / image_width, y = element_center_pixel_y / image_height.\n" +
             "- Target the exact visual center of each icon/button/thumbnail (including small icons like Heart/Like, Comment, Share, Down Arrow).\n" +
-            "- Put useful short English & Indonesian aliases in \"aliases\" (e.g. name \"Like\", aliases [\"heart\", \"love\", \"suka\", \"hati\"]).\n" +
-            "- STRICT LANGUAGE RULE: All names and aliases MUST be strictly in English or Bahasa Indonesia only (NEVER Hindi/Devanagari or other scripts).\n" +
+            "- Put useful short aliases in \"aliases\" (e.g. name \"Like\", aliases [\"heart\", \"love\"]).\n" +
+            "- STRICT LANGUAGE RULE: All names and aliases MUST be strictly in English or Latin script only (NEVER Hindi/Devanagari or other scripts).\n" +
             "- Output ONLY raw JSON.";
 
         var ordered = BuildVisionModelOrder();
         AppendAiLog($"SCAN start app=\"{activeWindow.AppName}\" disp={displayIndex} res={capture.Width}x{capture.Height} bytes={capture.JpegBytes.Length}");
 
-        string lastReason = "Gagal memindai layar.";
+        string lastReason = "Failed to scan screen.";
         string lastProvider = "vision:error";
 
         for (int i = 0; i < ordered.Count; i++)
@@ -5227,7 +5158,7 @@ public sealed class NaraAssistantService
                     ElementCount: elements.Count,
                     Elements: elements,
                     Provider: providerTag,
-                    Message: $"Scan selesai ({elements.Count} elemen)");
+                    Message: $"Scan complete ({elements.Count} elements).");
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -5237,7 +5168,7 @@ public sealed class NaraAssistantService
                     TripGeminiPrimaryCircuit(408, "vision_scan_timeout");
                 }
                 _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
-                lastReason = "Timeout menghubungi Gemini Vision.";
+                lastReason = "Timed out reaching Gemini Vision.";
             }
             catch (Exception ex)
             {
@@ -5318,13 +5249,13 @@ public sealed class NaraAssistantService
         var desc = (rawElementDescription ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(desc) || desc.Length > 240)
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Deskripsi elemen layar kosong.", "vision:invalid");
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Screen element description is empty.", "vision:invalid");
         }
 
         var geminiKey = _secretStore.GetSecret(GeminiSecretKey);
         if (string.IsNullOrWhiteSpace(geminiKey))
         {
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Gemini API key belum diatur di Settings.", "vision:unconfigured");
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Gemini API key is not configured in Settings.", "vision:unconfigured");
         }
 
         // 1. Capture active monitor strictly in RAM at sharp full-HD quality so small icons are crisp!
@@ -5336,7 +5267,7 @@ public sealed class NaraAssistantService
         catch (Exception ex)
         {
             AppendAiLog($"VISION capture_error msg={ex.Message}");
-            return new NaraVisionClickResult(false, false, 0, 0, null, "Gagal membaca layar PC.", "vision:capture_error");
+            return new NaraVisionClickResult(false, false, 0, 0, null, "Failed to capture PC screen.", "vision:capture_error");
         }
 
         var base64Jpeg = Convert.ToBase64String(capture.JpegBytes);
@@ -5477,7 +5408,7 @@ public sealed class NaraAssistantService
                     TripGeminiPrimaryCircuit(408, "vision_click_timeout");
                 }
                 _visionCooldownUntil[model] = DateTimeOffset.UtcNow.AddMinutes(5);
-                lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, "Timeout menghubungi Gemini Vision.", $"{providerTag}:timeout");
+                lastFailure = new NaraVisionClickResult(false, false, 0, 0, null, "Timed out reaching Gemini Vision.", $"{providerTag}:timeout");
             }
             catch (Exception ex)
             {
@@ -5487,7 +5418,7 @@ public sealed class NaraAssistantService
             }
         }
 
-        return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Elemennya nggak ketemu di layar nih.", "vision:error");
+        return lastFailure ?? new NaraVisionClickResult(false, false, 0, 0, null, "Element not found on screen.", "vision:error");
     }
 
     private static readonly Regex VisionFractionTokenRegex = new(
@@ -6069,7 +6000,7 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "Gemini API key belum diatur",
+                Detail: "Gemini API key not configured",
                 RemainingPercent: null);
         }
 
@@ -6090,7 +6021,7 @@ public sealed class NaraAssistantService
             TokensUsed: dailyTokens,
             RequestsUsed: dailyReqs,
             LimitLabel: $"{GeminiEstimatedRpmLimit} RPM · {GeminiEstimatedRpdLimit} RPD (est.)",
-            RemainingLabel: $"{remainingDaily} req tersisa hari ini",
+            RemainingLabel: $"{remainingDaily} req remaining today",
             ResetAtUtc: resetAt.ToString("O"),
             ResetInSeconds: resetIn,
             Detail: detail,
@@ -6111,7 +6042,7 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "OpenRouter API key belum diatur",
+                Detail: "OpenRouter API key not configured",
                 RemainingPercent: null);
         }
 
@@ -6167,7 +6098,7 @@ public sealed class NaraAssistantService
                     remainingPct = Math.Round(Math.Clamp(rem / limit.Value * 100.0, 0.0, 100.0), 1);
                     usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
                     limitLabel = $"${limit.Value:0.####}";
-                    remainingLabel = $"${rem:0.####} tersisa";
+                    remainingLabel = $"${rem:0.####} remaining";
                     detail = $"OpenRouter credit: ${spent:0.####} / ${limit.Value:0.####}{(isFreeTier ? " (Free Tier)" : "")}";
                 }
                 else
@@ -6176,10 +6107,10 @@ public sealed class NaraAssistantService
                     remainingPct = Math.Round(Math.Clamp((double)remReqs / OpenRouterEstimatedFreeRpd * 100.0, 0.0, 100.0), 1);
                     usedPct = Math.Round(Math.Clamp(100.0 - remainingPct, 0.0, 100.0), 1);
                     limitLabel = isFreeTier ? $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)" : "No hard credit limit";
-                    remainingLabel = isFreeTier ? $"{remReqs} req tersisa hari ini" : $"Usage ${(usage ?? 0):0.####}";
+                    remainingLabel = isFreeTier ? $"{remReqs} req remaining today" : $"Usage ${(usage ?? 0):0.####}";
                     detail = isFreeTier
-                        ? $"Free tier (:free models) · {localReqs}/{OpenRouterEstimatedFreeRpd} req lokal · Reset 00:00 UTC"
-                        : $"OpenRouter usage ${(usage ?? 0):0.####} · {localReqs} req lokal";
+                        ? $"Free tier (:free models) · {localReqs}/{OpenRouterEstimatedFreeRpd} local req · Resets 00:00 UTC"
+                        : $"OpenRouter usage ${(usage ?? 0):0.####} · {localReqs} local req";
                 }
 
                 var result = new NaraProviderUsage(
@@ -6221,10 +6152,10 @@ public sealed class NaraAssistantService
             TokensUsed: localTokens,
             RequestsUsed: localReqs,
             LimitLabel: $"Free tier ({OpenRouterEstimatedFreeRpd} RPD est.)",
-            RemainingLabel: $"{Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs)} req lokal tersisa",
+            RemainingLabel: $"{Math.Max(0, OpenRouterEstimatedFreeRpd - localReqs)} local req remaining",
             ResetAtUtc: nextUtcMidnight.ToString("O"),
             ResetInSeconds: midnightResetSec,
-            Detail: $"Tracking lokal ({localReqs} req, {localTokens} tok)",
+            Detail: $"Local tracking ({localReqs} req, {localTokens} tok)",
             RemainingPercent: fallbackRemPct);
     }
 
@@ -6242,7 +6173,7 @@ public sealed class NaraAssistantService
                 RemainingLabel: null,
                 ResetAtUtc: null,
                 ResetInSeconds: null,
-                Detail: "Groq API key belum diatur",
+                Detail: "Groq API key not configured",
                 RemainingPercent: null);
         }
 
@@ -6298,20 +6229,20 @@ public sealed class NaraAssistantService
             (int lr, int lt) => $"{lr} req · {lt} tok",
             (int lr, null) => $"{lr} req",
             (null, int lt) => $"{lt} tok",
-            _ => "Menunggu header rate-limit Groq"
+            _ => "Waiting for Groq rate-limit headers"
         };
 
         string? remainingLabel = (remReq, remTok) switch
         {
-            (int rr, int rt) => $"{rr} req · {rt} tok tersisa",
-            (int rr, null) => $"{rr} req tersisa",
-            (null, int rt) => $"{rt} tok tersisa",
-            _ => $"{localReqs} req lokal"
+            (int rr, int rt) => $"{rr} req · {rt} tok remaining",
+            (int rr, null) => $"{rr} req remaining",
+            (null, int rt) => $"{rt} tok remaining",
+            _ => $"{localReqs} local req"
         };
 
         string detail = limitReq.HasValue || limitTok.HasValue
             ? $"Groq headers: Req {remReq}/{limitReq}, Tok {remTok}/{limitTok}"
-            : "Belum ada request Groq di sesi ini";
+            : "No Groq requests in this session yet";
 
         return new NaraProviderUsage(
             Provider: "groq",

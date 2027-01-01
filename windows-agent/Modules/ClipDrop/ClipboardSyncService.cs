@@ -75,11 +75,11 @@ public sealed class ClipboardSyncService : IDisposable
     {
         if (imageBytes is null || imageBytes.Length == 0)
         {
-            return (false, 0, 0, 0, "Data gambar kosong.");
+            return (false, 0, 0, 0, "Image data is empty.");
         }
         if (imageBytes.Length > MaxClipboardImageBytes)
         {
-            return (false, 0, 0, 0, "Ukuran gambar melebihi batas 20 MB.");
+            return (false, 0, 0, 0, "Image exceeds the 20 MB limit.");
         }
 
         Bitmap? decodedBitmap = null;
@@ -92,7 +92,7 @@ public sealed class ClipboardSyncService : IDisposable
         catch
         {
             decodedBitmap?.Dispose();
-            return (false, 0, 0, 0, "Format gambar tidak didukung.");
+            return (false, 0, 0, 0, "Unsupported image format.");
         }
 
         using (decodedBitmap)
@@ -121,7 +121,7 @@ public sealed class ClipboardSyncService : IDisposable
 
             if (!TrySetWindowsClipboardImage(decodedBitmap))
             {
-                return (false, 0, 0, 0, "Gagal menulis gambar ke Windows Clipboard.");
+                return (false, 0, 0, 0, "Failed to write image to Windows Clipboard.");
             }
 
             return (true, width, height, imageBytes.Length, null);
@@ -142,7 +142,7 @@ public sealed class ClipboardSyncService : IDisposable
     {
         if (string.IsNullOrEmpty(text))
         {
-            return (false, null, "Teks clipboard kosong.");
+            return (false, null, "Clipboard text is empty.");
         }
 
         var normalized = text.Length > MaxClipboardTextLength
@@ -158,7 +158,7 @@ public sealed class ClipboardSyncService : IDisposable
 
         if (!TrySetWindowsClipboardText(normalized))
         {
-            return (false, null, "Gagal menulis ke Windows Clipboard.");
+            return (false, null, "Failed to write to Windows Clipboard.");
         }
 
         var entry = RecordEntry(normalized, hash, "remote");

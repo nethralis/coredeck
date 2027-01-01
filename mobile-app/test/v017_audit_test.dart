@@ -84,12 +84,12 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
 
-        for (final label in ['Umum', 'Nara AI', 'Monitor UI', 'Sistem']) {
+        for (final label in ['General', 'Nara AI', 'Monitor UI', 'System']) {
           expect(find.text(label), findsWidgets,
               reason: 'Missing Settings tab: $label');
         }
 
-        for (final label in ['Nara AI', 'Monitor UI', 'Sistem', 'Umum']) {
+        for (final label in ['Nara AI', 'Monitor UI', 'System', 'General']) {
           await tester.tap(find.text(label).first);
           await tester.pump(const Duration(milliseconds: 350));
         }

@@ -79,12 +79,12 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Tersimpan di Galeri ($savedPath)')),
+        SnackBar(content: Text('Saved to Gallery ($savedPath)')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal simpan ke Galeri: $e')),
+        SnackBar(content: Text('Failed to save to Gallery: $e')),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -103,7 +103,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal share gambar: $e')),
+        SnackBar(content: Text('Failed to share image: $e')),
       );
     }
   }
@@ -170,7 +170,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                           child: Row(
                             children: [
                               IconButton(
-                                tooltip: 'Kembali',
+                                tooltip: 'Back',
                                 color: Colors.white,
                                 icon: const Icon(Icons.arrow_back_rounded),
                                 onPressed: () => Navigator.of(context).pop(),
@@ -189,7 +189,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                                 ),
                               ),
                               IconButton(
-                                tooltip: 'Simpan ke Galeri',
+                                tooltip: 'Save to Gallery',
                                 color: Colors.white,
                                 onPressed: _saving ? null : _saveToGallery,
                                 icon: _saving
@@ -246,7 +246,7 @@ class _ImagePreviewScreenState extends State<ImagePreviewScreen> {
                                 child: FilledButton.icon(
                                   onPressed: _saving ? null : _saveToGallery,
                                   icon: const Icon(Icons.photo_library_outlined, size: 18),
-                                  label: Text(_saving ? 'Menyimpan...' : 'Save to Gallery'),
+                                  label: Text(_saving ? 'Saving...' : 'Save to Gallery'),
                                 ),
                               ),
                               const SizedBox(width: 10),

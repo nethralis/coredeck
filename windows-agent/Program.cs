@@ -43,7 +43,7 @@ internal static class Program
         {
             if (args.Contains("--console", StringComparer.OrdinalIgnoreCase))
             {
-                Console.WriteLine("CoreDeck Agent sudah berjalan di instance lain.");
+                Console.WriteLine("Qove Agent is already running in another instance.");
             }
             return;
         }
@@ -284,7 +284,7 @@ internal static class Program
                 Console.WriteLine($"Active IP: {(ips.Count > 0 ? string.Join(", ", ips) : "(none)")}");
                 Console.WriteLine($"DB Path  : {dbStore.DbPath}");
                 Console.WriteLine($"DPAPI    : {secretStore.FilePath} ({secretStore.Count} paired device)");
-                Console.WriteLine("Tekan Ctrl+C untuk berhenti.");
+                Console.WriteLine("Press Ctrl+C to stop.");
 
                 var exitEvent = new ManualResetEventSlim(false);
                 Console.CancelKeyPress += (_, e) =>

@@ -175,7 +175,7 @@ public sealed class AppsModulesTests
             .GetString()!;
 
         Assert.Contains("Devanagari", sysText);
-        Assert.Contains("Bahasa Indonesia", sysText);
+        Assert.Contains("English", sysText);
         Assert.Contains("YouTube:", sysText);
         Assert.Contains("Shift+N", sysText);
         Assert.Contains("TikTok:", sysText);
@@ -319,7 +319,7 @@ public sealed class AppsModulesTests
             using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
             var (badKeyOk, badKeyMsg) = await proxy.ExecuteLiveToolAsync("press_key", badKeyArgs.RootElement, CancellationToken.None, sid);
             Assert.False(badKeyOk);
-            Assert.Contains("ketik", badKeyMsg, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("typing", badKeyMsg, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("type_text", badKeyMsg);
 
             // 9. close_tabs with specific indices when extension is offline does NOT fire blind Ctrl+W

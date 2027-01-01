@@ -708,7 +708,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   bool _showKeyboard = false;
   DateTime _lastManualKeyboardClose = DateTime.fromMillisecondsSinceEpoch(0);
   bool _pausedForGame = false;
-  String? _statusMessage = 'Menghubungkan ke layar PC...';
+  String? _statusMessage = 'Connecting to PC display...';
   String? _transitionMessage;
 
   bool get _hasRenderedFrame => _h264TextureId != null || _currentJpegFrame != null;
@@ -841,9 +841,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         if (!mounted || !_usingNativeDisplayStream) return;
         setState(() {
           if (_hasRenderedFrame) {
-            _transitionMessage = 'Stream terhenti, menyambung...';
+            _transitionMessage = 'Stream paused, reconnecting...';
           } else {
-            _statusMessage = 'Stream layar terputus.';
+            _statusMessage = 'Display stream disconnected.';
           }
         });
       },
@@ -1189,7 +1189,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       _lastTransportMode = currentMode;
       if (currentOnline) {
         final modeLabel = currentMode == TransportMode.usb ? 'USB' : 'LAN';
-        _openStream(_selectedDisplay, transitionLabel: 'Menyambung via $modeLabel...');
+        _openStream(_selectedDisplay, transitionLabel: 'Connecting via $modeLabel...');
       }
     }
     if (onlineChanged) {
@@ -1215,12 +1215,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _pendingDisposeOldH264OnJpeg = true;
     setState(() {
       if (_hasRenderedFrame) {
-        _transitionMessage = 'Beralih ke mode aman...';
+        _transitionMessage = 'Switching to safe mode...';
       } else {
-        _statusMessage = 'Beralih ke mode MJPEG aman...';
+        _statusMessage = 'Switching to safe MJPEG mode...';
       }
     });
-    _openStream(_selectedDisplay, transitionLabel: 'Beralih ke mode aman...');
+    _openStream(_selectedDisplay, transitionLabel: 'Switching to safe mode...');
   }
 
   void _scheduleToolbarAutoHide() {
@@ -1763,7 +1763,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       await _openStream(primaryIdx);
     } catch (e) {
       if (!mounted) return;
-      setState(() => _statusMessage = 'Gagal memuat daftar layar: $e');
+      setState(() => _statusMessage = 'Failed to load display list: $e');
     }
   }
 
@@ -1865,7 +1865,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   Future<void> _openStream(int displayIndex, {String? transitionLabel}) async {
     await _closeStream();
     final profile = _resolveStreamProfile();
-    final label = transitionLabel ?? 'Menyambung Monitor ${displayIndex + 1}...';
+    final label = transitionLabel ?? 'Connecting Monitor ${displayIndex + 1}...';
 
     // Anti White-Screen: NEVER wipe _h264TextureId or _currentJpegFrame!
     // Hold the last valid rendered frame on screen with only a subtle corner pill.
@@ -1880,7 +1880,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           _transitionMessage = label;
           _statusMessage = null;
         } else {
-          _statusMessage = 'Menyambung Monitor ${displayIndex + 1} (${profile.fps} FPS)...';
+          _statusMessage = 'Connecting Monitor ${displayIndex + 1} (${profile.fps} FPS)...';
         }
       });
     }
@@ -1889,7 +1889,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       final baseUrl = widget.connectionManager.status.activeBaseUrl;
       final creds = widget.connectionManager.credentials;
       if (baseUrl == null || creds == null || !widget.connectionManager.status.isOnline) {
-        throw Exception('PC sedang offline.');
+        throw Exception('PC is offline.');
       }
       final resolvedTransport = widget.connectionManager.status.mode == TransportMode.usb
           ? 'usb'
@@ -1988,9 +1988,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           if (!mounted) return;
           setState(() {
             if (_hasRenderedFrame) {
-              _transitionMessage = 'Menyambung ulang...';
+              _transitionMessage = 'Reconnecting...';
             } else {
-              _statusMessage = 'Stream layar terputus.';
+              _statusMessage = 'Display stream disconnected.';
             }
           });
         },
@@ -1998,9 +1998,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           if (!mounted) return;
           setState(() {
             if (_hasRenderedFrame) {
-              _transitionMessage = 'Stream terhenti, menyambung...';
+              _transitionMessage = 'Stream paused, reconnecting...';
             } else {
-              _statusMessage = 'Stream layar dihentikan.';
+              _statusMessage = 'Display stream stopped.';
             }
           });
         },
@@ -2009,9 +2009,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       if (!mounted) return;
       setState(() {
         if (_hasRenderedFrame) {
-          _transitionMessage = 'Menyambung ulang...';
+          _transitionMessage = 'Reconnecting...';
         } else {
-          _statusMessage = 'Gagal konek stream: $e';
+          _statusMessage = 'Failed to connect stream: $e';
         }
       });
     }
@@ -2112,7 +2112,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           setState(() {
             _pausedForGame = true;
             _transitionMessage = null;
-            _statusMessage = 'Auto-paused saat game fullscreen aktif (hemat GPU/FPS).';
+            _statusMessage = 'Auto-paused while fullscreen game is active (saves GPU/FPS).';
           });
         }
       } else if (type == 'display_resumed') {
@@ -2181,7 +2181,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     setState(() {
       _selectedDisplay = index;
       if (_hasRenderedFrame) {
-        _transitionMessage = 'Menyambung Monitor ${index + 1}...';
+        _transitionMessage = 'Connecting Monitor ${index + 1}...';
       }
       if (disp != null && disp.width > 0 && disp.height > 0) {
         _sourceSize = Size(disp.width.toDouble(), disp.height.toDouble());
@@ -2316,7 +2316,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final nextProfile = _resolveStreamProfile();
     await _openStream(
       _selectedDisplay,
-      transitionLabel: 'Mengatur ${nextProfile.fps} FPS...',
+      transitionLabel: 'Setting ${nextProfile.fps} FPS...',
     );
   }
 
@@ -2329,7 +2329,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _scheduleToolbarAutoHide();
     await _openStream(
       _selectedDisplay,
-      transitionLabel: 'Beralih ke $normalized...',
+      transitionLabel: 'Switching to $normalized...',
     );
   }
 
@@ -2358,7 +2358,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final result = await showGeneralDialog<T>(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'Tutup menu',
+      barrierLabel: 'Close menu',
       barrierColor: Colors.black.withValues(alpha: 0.24),
       transitionDuration: const Duration(milliseconds: 170),
       pageBuilder: (ctx, _, __) {
@@ -2489,12 +2489,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     _toolbarAutoHideTimer?.cancel();
     final shouldExit = await showGlassConfirmDialog(
       context: context,
-      title: 'Keluar dari Monitor?',
+      title: 'Exit Monitor?',
       message:
-          'Stream layar ke HP akan dihentikan dan tampilan PC dikembalikan.',
+          'Display streaming to your phone will stop and PC display mode will be restored.',
       icon: Icons.cast_connected_rounded,
-      cancelLabel: 'Batal',
-      confirmLabel: 'Keluar',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Exit',
     );
     if (shouldExit == true && mounted) {
       Navigator.of(context).pop();
@@ -2818,7 +2818,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         color: Colors.black,
         child: Center(
           child: Text(
-            _statusMessage ?? 'Menunggu frame...',
+            _statusMessage ?? 'Waiting for frames...',
             style: const TextStyle(color: Colors.white70, fontSize: 13),
           ),
         ),
@@ -2894,7 +2894,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
 
     return Builder(
       builder: (triggerCtx) => Tooltip(
-        message: 'Pilih Monitor',
+        message: 'Select Monitor',
         child: TactilePress(
           pressedScale: 0.95,
           haptic: TactileHaptic.selection,
@@ -2908,7 +2908,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   (
                     value: d.index,
                     title:
-                        'Monitor ${d.index + 1} (${d.isPrimary ? "Utama" : (d.isVirtualLikely ? "Virtual" : "Eksternal")})',
+                        'Monitor ${d.index + 1} (${d.isPrimary ? "Primary" : (d.isVirtualLikely ? "Virtual" : "External")})',
                     subtitle: '${d.width}x${d.height}',
                     selected: d.index == safeIdx,
                   ),
@@ -2965,19 +2965,19 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               (
                 value: DisplayFitMode.fit,
                 title: 'Fit',
-                subtitle: '16:9 utuh',
+                subtitle: 'Full 16:9',
                 selected: _fitMode == DisplayFitMode.fit,
               ),
               (
                 value: DisplayFitMode.fill,
                 title: 'Fill',
-                subtitle: 'Penuhi layar',
+                subtitle: 'Fill screen',
                 selected: _fitMode == DisplayFitMode.fill,
               ),
               (
                 value: DisplayFitMode.stretch,
                 title: 'Stretch',
-                subtitle: 'Regangkan penuh',
+                subtitle: 'Full stretch',
                 selected: _fitMode == DisplayFitMode.stretch,
               ),
             ],
@@ -3017,13 +3017,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 (
                   value: DisplayFpsOverride.fps30,
                   title: '30 FPS',
-                  subtitle: 'Hemat baterai',
+                  subtitle: 'Battery saver',
                   selected: _fpsOverride == DisplayFpsOverride.fps30,
                 ),
                 (
                   value: DisplayFpsOverride.fps60,
                   title: '60 FPS',
-                  subtitle: 'Responsif penuh',
+                  subtitle: 'Full smoothness',
                   selected: _fpsOverride == DisplayFpsOverride.fps60,
                 ),
               ],
@@ -3041,7 +3041,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     final currentRes = AutoHideTabController.instance.monitorResolution;
     return Builder(
       builder: (triggerCtx) => Tooltip(
-        message: 'Resolusi Stream ($currentRes)',
+        message: 'Stream Resolution ($currentRes)',
         child: _CompactToolbarChip(
           key: const ValueKey('monitor_resolution_picker'),
           label: currentRes,
@@ -3202,12 +3202,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         children: [
           zoomBtn(
             symbol: '+',
-            tooltip: 'Perbesar Teks (Ctrl +)',
+            tooltip: 'Zoom In Text (Ctrl +)',
             onTap: () => _sendAppTextZoom('PLUS'),
           ),
           SizedBox(height: gap),
           Tooltip(
-            message: _rightUtilityOpen ? 'Tutup Quick Controls' : 'Buka Quick Controls',
+            message: _rightUtilityOpen ? 'Close Quick Controls' : 'Open Quick Controls',
             child: TactilePress(
               pressedScale: 0.94,
               haptic: TactileHaptic.selection,
@@ -3255,7 +3255,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           ),
           SizedBox(height: gap),
           Tooltip(
-            message: _smartActionsOpen ? 'Tutup Smart Actions' : 'Buka Smart Actions',
+            message: _smartActionsOpen ? 'Close Smart Actions' : 'Open Smart Actions',
             child: TactilePress(
               pressedScale: 0.94,
               haptic: TactileHaptic.selection,
@@ -3290,7 +3290,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           SizedBox(height: gap),
           zoomBtn(
             symbol: '−',
-            tooltip: 'Perkecil Teks (Ctrl -)',
+            tooltip: 'Zoom Out Text (Ctrl -)',
             onTap: () => _sendAppTextZoom('MINUS'),
           ),
         ],
@@ -3428,7 +3428,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
               ),
             ),
             (
-              label: 'Angka',
+              label: 'Numbers',
               icon: Icons.pin_outlined,
               onTap: () => unawaited(
                 _deckService.showScreenNumbers().catchError((_) => (ok: false, message: '')),
@@ -3523,7 +3523,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
                       Tooltip(
-                        message: 'Tutup Smart Actions',
+                        message: 'Close Smart Actions',
                         child: TactilePress(
                           pressedScale: 0.90,
                           haptic: TactileHaptic.selection,
@@ -3729,7 +3729,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                               ),
                             ),
                             Tooltip(
-                              message: 'Mixer Per-Aplikasi',
+                              message: 'Per-App Mixer',
                               child: TactilePress(
                                 pressedScale: 0.94,
                                 haptic: TactileHaptic.selection,
@@ -3822,7 +3822,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   ),
                                 ),
                                 Tooltip(
-                                  message: 'Batalkan Sleep Timer',
+                                  message: 'Cancel Sleep Timer',
                                   child: InkWell(
                                     key: const ValueKey('quick_controls_sleep_timer_cancel'),
                                     borderRadius: BorderRadius.circular(999),
@@ -3864,8 +3864,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                         final active = mode != AudioRoutingMode.pc;
                                         final label = switch (mode) {
                                           AudioRoutingMode.pc => 'PC',
-                                          AudioRoutingMode.phone => 'HP',
-                                          AudioRoutingMode.both => 'PC+HP',
+                                          AudioRoutingMode.phone => 'Phone',
+                                          AudioRoutingMode.both => 'PC+Phone',
                                         };
                                         final icon = switch (mode) {
                                           AudioRoutingMode.pc => Icons.desktop_windows_rounded,
@@ -3878,7 +3878,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           active: active,
                                           busy: routingCtrl.isBusy,
                                           activeColor: amber,
-                                          tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                          tooltip: 'Switch Output: PC / Phone / Both',
                                           onTap: routingCtrl.isBusy
                                               ? null
                                               : () => routingCtrl.cycleMode(),
@@ -3891,7 +3891,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       active: false,
                                       busy: false,
                                       activeColor: amber,
-                                      tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                      tooltip: 'Switch Output: PC / Phone / Both',
                                       onTap: () {
                                         final ctrl = _ensureAudioRouting();
                                         setState(() {});
@@ -3917,8 +3917,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           activeColor: amber,
                                           offDanger: true,
                                           tooltip: active
-                                              ? 'Matikan Mic HP'
-                                              : 'Aktifkan Mic HP ke PC',
+                                              ? 'Disable Phone Mic'
+                                              : 'Enable Phone Mic to PC',
                                           onTap: () => phoneMicCtrl.toggle(),
                                         );
                                       },
@@ -3930,7 +3930,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       busy: false,
                                       activeColor: amber,
                                       offDanger: true,
-                                      tooltip: 'Aktifkan Mic HP ke PC',
+                                      tooltip: 'Enable Phone Mic to PC',
                                       onTap: () {
                                         final ctrl = _ensurePhoneMic();
                                         setState(() {});
@@ -4075,6 +4075,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
                                     min: 0,
                                     max: 100,
+                                    onChangeStart: (_) => HapticFeedback.selectionClick(),
                                     onChanged: _onSideVolumeChanged,
                                   ),
                                 ),
@@ -4124,13 +4125,13 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   _buildMiniMediaIcon(
-                                    tooltip: 'Sebelumnya',
+                                    tooltip: 'Previous',
                                     icon: Icons.skip_previous_rounded,
                                     onTap: () =>
                                         _deckService.sendKeyboardCombo(const ['MEDIA_PREV']),
                                   ),
                                   _buildMiniMediaIcon(
-                                    tooltip: 'Putar / Jeda',
+                                    tooltip: 'Play / Pause',
                                     icon: _mediaIsPlaying
                                         ? Icons.pause_rounded
                                         : Icons.play_arrow_rounded,
@@ -4143,7 +4144,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     },
                                   ),
                                   _buildMiniMediaIcon(
-                                    tooltip: 'Berikutnya',
+                                    tooltip: 'Next',
                                     icon: Icons.skip_next_rounded,
                                     onTap: () =>
                                         _deckService.sendKeyboardCombo(const ['MEDIA_NEXT']),
@@ -4189,7 +4190,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
-                                    _altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold Alt+Tab',
+                                    _altTabHoldActive ? 'Slide Left/Right' : 'Hold Alt+Tab',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -4774,7 +4775,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
             children: [
               const Expanded(
                 child: Text(
-                  'Mixer Per-Aplikasi',
+                  'Per-App Mixer',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -4835,7 +4836,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 ),
                 const SizedBox(width: 4),
                 Tooltip(
-                  message: 'Muat ulang sesi audio',
+                  message: 'Reload audio sessions',
                   child: TactilePress(
                     pressedScale: 0.92,
                     onTap: () => _loadAudioQuickState(showLoading: true),
@@ -4851,7 +4852,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           const SizedBox(height: 6),
           if (_audioSessions.isEmpty)
             Text(
-              _loadingAudioSessions ? 'Memuat sesi audio...' : 'Tidak ada aplikasi aktif.',
+              _loadingAudioSessions ? 'Loading audio sessions...' : 'No active apps.',
               style: const TextStyle(color: _kMatteMuted, fontSize: 10.5),
             )
           else
@@ -4941,6 +4942,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           value: session.volumePercent.clamp(0, 100).toDouble(),
                           min: 0,
                           max: 100,
+                          onChangeStart: (_) => HapticFeedback.selectionClick(),
                           onChanged: (v) => _onAppVolumeChanged(session, v),
                         ),
                       ),
@@ -5258,7 +5260,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 duration: const Duration(milliseconds: 180),
                                 opacity: showExit ? exitOpacity : 0.0,
                                 child: Tooltip(
-                                  message: 'Keluar ke Deck',
+                                  message: 'Exit to Deck',
                                   child: Material(
                                     color: Colors.transparent,
                                     child: InkWell(
@@ -5708,7 +5710,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 Icon(Icons.sports_esports_rounded, color: accent, size: 36),
                                 const SizedBox(height: 10),
                                 Text(
-                                  _statusMessage ?? 'Auto-paused untuk gaming.',
+                                  _statusMessage ?? 'Auto-paused for gaming.',
                                   style: const TextStyle(color: _kMatteText, fontWeight: FontWeight.w600),
                                 ),
                               ],
@@ -5955,7 +5957,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                     children: [
                                                       // Left collapse control -> collapses toolbar flush to edge tab
                                                       Tooltip(
-                                                        message: 'Ciutkan Toolbar ke Tepi',
+                                                        message: 'Collapse Toolbar to Edge',
                                                         child: InkWell(
                                                           borderRadius: BorderRadius.circular(8),
                                                           onTap: () {
@@ -6014,8 +6016,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       // Icon-only Cursor / Touch toggle (zero text label!)
                                                       _CompactToolbarIconBtn(
                                                         tooltip: _inputMode == DisplayInputMode.cursor
-                                                            ? 'Mode Cursor (Trackpad)'
-                                                            : 'Mode Touch (Sentuh Langsung)',
+                                                            ? 'Cursor Mode (Trackpad)'
+                                                            : 'Touch Mode (Direct Touch)',
                                                         icon: _inputMode == DisplayInputMode.cursor
                                                             ? Icons.mouse_rounded
                                                             : Icons.touch_app_rounded,
@@ -6030,8 +6032,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       _buildToolbarDivider(),
                                                       Tooltip(
                                                         message: _gpuMode == DisplayGpuMode.eco
-                                                            ? 'Mode Eco: Intel UHD (hemat daya)'
-                                                            : 'Mode Turbo: GPU Diskrit 60 FPS Low-Latency',
+                                                            ? 'Eco Mode: Intel UHD (power saving)'
+                                                            : 'Turbo Mode: Discrete GPU 60 FPS Low-Latency',
                                                         child: _CompactToolbarChip(
                                                           label: _gpuMode == DisplayGpuMode.eco
                                                               ? 'Eco'
@@ -6050,8 +6052,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                       _buildToolbarDivider(),
                                                       _CompactToolbarIconBtn(
                                                         tooltip: _showKeyboard
-                                                            ? 'Tutup Keyboard'
-                                                            : 'Buka Keyboard',
+                                                            ? 'Close Keyboard'
+                                                            : 'Open Keyboard',
                                                         icon: _showKeyboard
                                                             ? Icons.keyboard_hide_rounded
                                                             : Icons.keyboard_rounded,
@@ -6211,7 +6213,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       cursorColor: accent,
                                       textInputAction: TextInputAction.send,
                                       decoration: InputDecoration(
-                                        hintText: 'Ketik pesan untuk dikirim ke PC...',
+                                        hintText: 'Type message to send to PC...',
                                         hintStyle: const TextStyle(color: _kMatteMuted, fontSize: 12),
                                         filled: true,
                                         fillColor: _kMatteCanvas,
@@ -6255,7 +6257,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       _sendKeyboardText(withEnter: true);
                                     },
                                     child: const Text(
-                                      'Kirim',
+                                      'Send',
                                       style: TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
@@ -6264,7 +6266,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                   ),
                                   const SizedBox(width: 2),
                                   IconButton(
-                                    tooltip: 'Tutup Keyboard',
+                                    tooltip: 'Close Keyboard',
                                     visualDensity: VisualDensity.compact,
                                     color: _kMatteMuted,
                                     icon: const Icon(Icons.keyboard_hide_rounded, size: 19),

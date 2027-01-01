@@ -141,6 +141,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         private val COLOR_PARCHMENT = Color.parseColor("#EDE6DA")
         private val COLOR_TAUPE = Color.parseColor("#8F887E")
         private val COLOR_SUBTITLE_BG = Color.parseColor("#CC1C1B1A")
+        private val COLOR_CENTER_CONTROL_BG = Color.parseColor("#CC1C1B1A") // 80% opacity warm charcoal
         private val COLOR_BARRIER = Color.argb(170, 12, 11, 10)
 
         @Volatile
@@ -435,7 +436,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun currentItem(): VideoPlaylistItem {
         if (playlist.isEmpty()) {
             return VideoPlaylistItem(
-                title = "Video PC",
+                title = "PC Video",
                 filePath = "",
                 url = currentStreamUrl,
                 originalUrl = currentStreamUrl,
@@ -499,31 +500,10 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
 
-    private fun buildTranslucentCenterControlCircle(isPrimary: Boolean = false): Drawable {
-        val colors = if (isPrimary) {
-            intArrayOf(
-                Color.parseColor("#9933312E"),
-                Color.parseColor("#91262523"),
-                Color.parseColor("#8C22211F"),
-            )
-        } else {
-            intArrayOf(
-                Color.parseColor("#942C2A28"),
-                Color.parseColor("#8C262523"),
-                Color.parseColor("#8522211F"),
-            )
-        }
-        val strokeColor = if (isPrimary) {
-            Color.argb(120, 217, 167, 115) // ~47% Champagne Amber rim
-        } else {
-            Color.argb(115, 143, 136, 126) // ~45% Warm Taupe hairline
-        }
-        return GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            colors,
-        ).apply {
+    private fun buildTranslucentCenterControlCircle(): Drawable {
+        return GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setStroke(dp(1).coerceAtLeast(1), strokeColor)
+            setColor(COLOR_CENTER_CONTROL_BG)
         }
     }
 
@@ -627,7 +607,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             if (isPlayingState) R.drawable.ic_qove_pause else R.drawable.ic_qove_play_arrow,
             COLOR_AMBER,
         )
-        playPauseBtn.contentDescription = if (isPlayingState) "Jeda" else "Putar"
+        playPauseBtn.contentDescription = if (isPlayingState) "Pause" else "Play"
     }
 
     private fun syncPlaylistControls() {
@@ -920,12 +900,12 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         val item = currentItem()
         tickHaptic(ccBtn)
         if (item.subtitleUrl.isEmpty()) {
-            showMatteToast("Tidak ada subtitle untuk video ini")
+            showMatteToast("No subtitles available")
             return
         }
         subtitlesEnabled = !subtitlesEnabled
         syncSubtitleUi()
-        showMatteToast(if (subtitlesEnabled) "Subtitle aktif" else "Subtitle nonaktif")
+        showMatteToast(if (subtitlesEnabled) "Subtitles on" else "Subtitles off")
         scheduleAutoHide()
     }
 
@@ -941,10 +921,10 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         val hasHls = item.hlsBaseUrl.isNotEmpty()
         val options = mutableListOf<Triple<String, String, String>>()
         if (hasHls) {
-            options.add(Triple(QUALITY_720P, "720p", "Cepat · HLS adaptif"))
-            options.add(Triple(QUALITY_1080P, "1080p", "Full HD · HLS"))
+            options.add(Triple(QUALITY_720P, "720p", "Fast adaptive HLS"))
+            options.add(Triple(QUALITY_1080P, "1080p", "Full HD HLS"))
         }
-        options.add(Triple(QUALITY_ORIGINAL, "Original", "File asli tanpa transcode"))
+        options.add(Triple(QUALITY_ORIGINAL, "Original", "Original file, no transcoding"))
 
         for ((index, opt) in options.withIndex()) {
             val (key, name, desc) = opt
@@ -988,7 +968,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
                 if (selected) {
                     val activePill = TextView(context).apply {
-                        text = "Aktif"
+                        text = "Active"
                         setTextColor(COLOR_AMBER)
                         textSize = 11f
                         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -1065,7 +1045,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         hasAutoFallenBackToOriginal = (nextQuality == QUALITY_ORIGINAL)
         syncQualityChip()
         tickHaptic(qualityChip)
-        showMatteToast("Kualitas: ${if (nextQuality == QUALITY_ORIGINAL) "Original" else nextQuality}")
+        showMatteToast("Quality: ${if (nextQuality == QUALITY_ORIGINAL) "Original" else nextQuality}")
 
         loadMediaIntoPlayer(
             streamUrl = targetUrl,
@@ -1086,7 +1066,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         tickHaptic(downloadBtn, strong = true)
         if (downloadUrl.isEmpty() && item.filePath.isEmpty()) {
-            showMatteToast("URL video original tidak tersedia")
+            showMatteToast("Original video URL unavailable")
             return
         }
         val rawName = item.filePath.substringAfterLast('/').substringAfterLast('\\')
@@ -1102,7 +1082,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         )
         if (dispatched) {
             showMatteToast(
-                message = "Mengunduh ke Downloads",
+                message = "Downloading to Downloads",
                 durationMs = 4500L,
                 actionLabel = "View",
                 actionContentDescription = "Show in Downloads",
@@ -1113,7 +1093,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             }
             scheduleAutoHide()
         } else {
-            showMatteToast("Gagal memulai unduhan di Qove")
+            showMatteToast("Failed to start download")
         }
     }
 
@@ -1177,7 +1157,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
         currentIndex = nextIndex
         val item = currentItem()
-        titleTv.text = item.title.ifEmpty { "Video PC" }
+        titleTv.text = item.title.ifEmpty { "PC Video" }
         syncPlaylistControls()
 
         // Hide thumbnail placeholder from previous video & arm zero-stretch reveal gate
@@ -1277,7 +1257,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         pendingDeferredUrl = null
         val resolvedUrl = initialIntentUrl.ifEmpty { deferred }
 
-        val title = intent.getStringExtra(EXTRA_TITLE)?.trim().orEmpty().ifEmpty { "Video PC" }
+        val title = intent.getStringExtra(EXTRA_TITLE)?.trim().orEmpty().ifEmpty { "PC Video" }
         val filePath = intent.getStringExtra(EXTRA_FILE_PATH)?.trim().orEmpty()
         val originalUrl = intent.getStringExtra(EXTRA_ORIGINAL_URL)?.trim().orEmpty()
             .ifEmpty { pendingDeferredOriginalUrl.orEmpty() }
@@ -1577,7 +1557,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) }
         }
         swipeNavDirection = TextView(this).apply {
-            text = "Berikutnya"
+            text = "Next"
             setTextColor(COLOR_AMBER)
             textSize = 11f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -1628,7 +1608,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
             }
             val label = TextView(context).apply {
-                text = "Memuat..."
+                text = "Loading..."
                 setTextColor(COLOR_PARCHMENT)
                 textSize = 12f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -1674,7 +1654,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
         val backBtn = FrameLayout(this).apply {
             background = buildDoubleBezelCircle()
-            contentDescription = "Kembali"
+            contentDescription = "Back"
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
             addView(createVectorIcon(R.drawable.ic_qove_arrow_back, COLOR_PARCHMENT).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
@@ -1687,7 +1667,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         titleTv = TextView(this).apply {
-            text = initialItem.title.ifEmpty { "Video PC" }
+            text = initialItem.title.ifEmpty { "PC Video" }
             setTextColor(COLOR_PARCHMENT)
             textSize = 15f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -1713,7 +1693,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             gravity = Gravity.CENTER_VERTICAL
             background = buildDoubleBezelPill(radiusDp = 12f)
             setPadding(dp(10), dp(7), dp(10), dp(7))
-            contentDescription = "Pilih kualitas video"
+            contentDescription = "Select video quality"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 dp(36),
@@ -1729,7 +1709,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         // Download Original Button directly in top bar
         downloadBtn = FrameLayout(this).apply {
             background = buildDoubleBezelCircle()
-            contentDescription = "Unduh video original"
+            contentDescription = "Download original video"
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                 marginEnd = dp(6)
             }
@@ -1749,7 +1729,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             gravity = Gravity.CENTER
             background = buildDoubleBezelPill(radiusDp = 12f)
             setPadding(dp(10), dp(7), dp(10), dp(7))
-            contentDescription = "Kecepatan putar"
+            contentDescription = "Playback speed"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 dp(36),
@@ -1765,7 +1745,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         val lockBtn = FrameLayout(this).apply {
             background = buildDoubleBezelCircle()
-            contentDescription = "Kunci layar"
+            contentDescription = "Lock screen"
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
             addView(lockIconView)
             attachTactilePress(this)
@@ -1795,8 +1775,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         }
         prevVideoBtn = FrameLayout(this).apply {
-            background = buildTranslucentCenterControlCircle(isPrimary = false)
-            contentDescription = "Video sebelumnya"
+            background = buildTranslucentCenterControlCircle()
+            contentDescription = "Previous video"
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                 marginEnd = dp(10)
             }
@@ -1811,8 +1791,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         val rewBtn = FrameLayout(this).apply {
-            background = buildTranslucentCenterControlCircle(isPrimary = false)
-            contentDescription = "Mundur 10 detik"
+            background = buildTranslucentCenterControlCircle()
+            contentDescription = "Rewind 10 seconds"
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             addView(createVectorIcon(R.drawable.ic_qove_replay_10, COLOR_PARCHMENT).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
@@ -1825,8 +1805,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
         }
         playPauseBtn = FrameLayout(this).apply {
-            background = buildTranslucentCenterControlCircle(isPrimary = true)
-            contentDescription = "Putar atau Jeda"
+            background = buildTranslucentCenterControlCircle()
+            contentDescription = "Play or Pause"
             layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
                 marginStart = dp(16)
                 marginEnd = dp(16)
@@ -1837,8 +1817,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         val fwdBtn = FrameLayout(this).apply {
-            background = buildTranslucentCenterControlCircle(isPrimary = false)
-            contentDescription = "Maju 10 detik"
+            background = buildTranslucentCenterControlCircle()
+            contentDescription = "Forward 10 seconds"
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             addView(createVectorIcon(R.drawable.ic_qove_forward_10, COLOR_PARCHMENT).apply {
                 layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
@@ -1851,8 +1831,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         }
         nextVideoBtn = FrameLayout(this).apply {
-            background = buildTranslucentCenterControlCircle(isPrimary = false)
-            contentDescription = "Video berikutnya"
+            background = buildTranslucentCenterControlCircle()
+            contentDescription = "Next video"
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                 marginStart = dp(10)
             }
@@ -1990,7 +1970,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             gravity = Gravity.CENTER_VERTICAL
             background = buildDoubleBezelPill(radiusDp = 12f)
             setPadding(dp(10), dp(7), dp(12), dp(7))
-            contentDescription = "Mode Fit atau Fill"
+            contentDescription = "Toggle Fit or Fill"
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 dp(34),
@@ -2008,7 +1988,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         val fullscreenBtn = FrameLayout(this).apply {
             background = buildDoubleBezelPill(radiusDp = 12f)
-            contentDescription = "Putar layar penuh"
+            contentDescription = "Toggle fullscreen"
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(34))
             addView(fullscreenIcon)
             attachTactilePress(this)
@@ -2047,7 +2027,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) }
             })
             addView(TextView(context).apply {
-                text = "Buka Kunci"
+                text = "Unlock"
                 setTextColor(COLOR_PARCHMENT)
                 textSize = 12.5f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -2143,7 +2123,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 Gravity.CENTER,
             )
             addView(TextView(context).apply {
-                text = "Kualitas Video"
+                text = "Video Quality"
                 setTextColor(COLOR_PARCHMENT)
                 textSize = 15.5f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -2360,7 +2340,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (goingNext) R.drawable.ic_qove_skip_next else R.drawable.ic_qove_skip_previous,
                 COLOR_AMBER,
             )
-            swipeNavDirection.text = if (goingNext) "Berikutnya" else "Sebelumnya"
+            swipeNavDirection.text = if (goingNext) "Next" else "Previous"
             swipeNavDirection.setTextColor(COLOR_AMBER)
             swipeNavTitle.text = targetItem.title.ifEmpty { "Video ${targetIdx + 1}" }
             swipeNavTitle.setTextColor(COLOR_PARCHMENT)
@@ -2387,7 +2367,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 if (goingNext) R.drawable.ic_qove_skip_next else R.drawable.ic_qove_skip_previous,
                 COLOR_TAUPE,
             )
-            swipeNavDirection.text = if (goingNext) "Video terakhir" else "Video pertama"
+            swipeNavDirection.text = if (goingNext) "Last video" else "First video"
             swipeNavDirection.setTextColor(COLOR_TAUPE)
             swipeNavTitle.text = currentItem().title
             swipeNavTitle.setTextColor(COLOR_TAUPE)
@@ -2438,7 +2418,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
         if (clean.isEmpty()) {
             bufferingPill.visibility = View.GONE
-            showMatteToast("Gagal menyiapkan stream video.")
+            showMatteToast("Failed to prepare video stream.")
             return
         }
         if (playlist.isNotEmpty()) {
@@ -2698,7 +2678,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                         currentQuality = QUALITY_ORIGINAL
                         currentStreamUrl = orig
                         syncQualityChip()
-                        showMatteToast("HLS tidak tersedia, beralih ke Original")
+                        showMatteToast("HLS unavailable, switching to Original")
                         val fallbackPos = player.currentPosition.coerceAtLeast(0L)
                         loadMediaIntoPlayer(
                             streamUrl = orig,
@@ -2710,7 +2690,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                         return
                     }
                     bufferingPill.visibility = View.GONE
-                    showMatteToast("Gagal memutar stream (${error.errorCodeName}).", 3200L)
+                    showMatteToast("Playback failed (${error.errorCodeName}).", 3200L)
                 }
             })
 

@@ -219,7 +219,7 @@ public sealed class DiscordIpcService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(guildId))
         {
-            return (false, Array.Empty<DiscordChannelInfo>(), "Guild ID kosong.");
+            return (false, Array.Empty<DiscordChannelInfo>(), "Guild ID is empty.");
         }
 
         await _ipcLock.WaitAsync(ct);
@@ -291,12 +291,12 @@ public sealed class DiscordIpcService : IDisposable
                 if (!TryGetData(leaveResp, out _, out var err))
                 {
                     _lastError = err;
-                    return new DiscordVoiceActionResult(false, "leave", null, null, null, err ?? "Gagal keluar voice.");
+                    return new DiscordVoiceActionResult(false, "leave", null, null, null, err ?? "Failed to leave voice.");
                 }
 
                 _currentVoiceChannelId = null;
                 _currentVoiceChannelName = null;
-                return new DiscordVoiceActionResult(true, "leave", null, null, null, "Berhasil keluar dari voice channel Discord.");
+                return new DiscordVoiceActionResult(true, "leave", null, null, null, "Left Discord voice channel.");
             }
 
             string? resolvedGuildName = null;
@@ -309,7 +309,7 @@ public sealed class DiscordIpcService : IDisposable
                 var guildsResp = await SendRpcCommandLockedAsync("GET_GUILDS", new { }, ct);
                 if (!TryGetData(guildsResp, out var guildsData, out var gErr))
                 {
-                    return new DiscordVoiceActionResult(false, "join", null, null, null, gErr ?? "Gagal membaca daftar server Discord.");
+                    return new DiscordVoiceActionResult(false, "join", null, null, null, gErr ?? "Failed to load Discord server list.");
                 }
 
                 var guilds = new List<DiscordGuildInfo>();
@@ -333,7 +333,7 @@ public sealed class DiscordIpcService : IDisposable
                 if (candidateGuilds.Count == 0)
                 {
                     return new DiscordVoiceActionResult(false, "join", guildQuery, null, channelQuery,
-                        $"Server Discord '{guildQuery}' tidak ditemukan.");
+                        $"Discord server '{guildQuery}' not found.");
                 }
 
                 DiscordChannelInfo? matchedChannel = null;
@@ -375,7 +375,7 @@ public sealed class DiscordIpcService : IDisposable
                 if (string.IsNullOrWhiteSpace(resolvedChannelId))
                 {
                     return new DiscordVoiceActionResult(false, "join", candidateGuilds[0].Name, null, channelQuery,
-                        $"Voice channel '{channelQuery}' tidak ditemukan.");
+                        $"Voice channel '{channelQuery}' not found.");
                 }
             }
 
@@ -388,7 +388,7 @@ public sealed class DiscordIpcService : IDisposable
             {
                 _lastError = jErr;
                 return new DiscordVoiceActionResult(false, "join", resolvedGuildName, resolvedChannelId, resolvedChannelName,
-                    jErr ?? "Gagal masuk voice channel.");
+                    jErr ?? "Failed to join voice channel.");
             }
 
             if (joinData.TryGetProperty("name", out var nameEl) && !string.IsNullOrWhiteSpace(nameEl.GetString()))
@@ -405,8 +405,8 @@ public sealed class DiscordIpcService : IDisposable
                 ChannelId: resolvedChannelId,
                 ChannelName: resolvedChannelName,
                 Message: resolvedGuildName is not null
-                    ? $"Masuk voice {resolvedChannelName} di {resolvedGuildName}."
-                    : $"Masuk voice {resolvedChannelName ?? resolvedChannelId}.");
+                    ? $"Joined voice {resolvedChannelName} in {resolvedGuildName}."
+                    : $"Joined voice {resolvedChannelName ?? resolvedChannelId}.");
         }
         catch (Exception ex)
         {
@@ -430,7 +430,7 @@ public sealed class DiscordIpcService : IDisposable
             if (!TryGetData(resp, out var data, out var err))
             {
                 _lastError = err;
-                return new DiscordVoiceSettingsResult(false, false, false, err ?? "Gagal membaca status voice Discord.");
+                return new DiscordVoiceSettingsResult(false, false, false, err ?? "Failed to read Discord voice status.");
             }
             bool mute = data.TryGetProperty("mute", out var mEl) && mEl.ValueKind == JsonValueKind.True;
             bool deaf = data.TryGetProperty("deaf", out var dEl) && dEl.ValueKind == JsonValueKind.True;
@@ -465,11 +465,11 @@ public sealed class DiscordIpcService : IDisposable
             if (!TryGetData(resp, out var data, out var err))
             {
                 _lastError = err;
-                return new DiscordVoiceSettingsResult(false, mute ?? false, deaf ?? false, err ?? "Gagal mengubah voice settings Discord.");
+                return new DiscordVoiceSettingsResult(false, mute ?? false, deaf ?? false, err ?? "Failed to update Discord voice settings.");
             }
             bool resMute = data.TryGetProperty("mute", out var mEl) && mEl.ValueKind == JsonValueKind.True;
             bool resDeaf = data.TryGetProperty("deaf", out var dEl) && dEl.ValueKind == JsonValueKind.True;
-            return new DiscordVoiceSettingsResult(true, resMute, resDeaf, "Voice settings Discord diperbarui.");
+            return new DiscordVoiceSettingsResult(true, resMute, resDeaf, "Discord voice settings updated.");
         }
         catch (Exception ex)
         {
@@ -558,7 +558,7 @@ public sealed class DiscordIpcService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(_config.ClientId))
         {
-            throw new InvalidOperationException("Discord Client ID belum dikonfigurasi. Buka menu Discord di tab Deck untuk setup OAuth2.");
+            throw new InvalidOperationException("Discord Client ID is not configured. Open Discord in the Deck tab to set up OAuth2.");
         }
 
         if (_pipe is null || !_pipe.IsConnected)
@@ -584,7 +584,7 @@ public sealed class DiscordIpcService : IDisposable
 
             if (connected is null)
             {
-                throw new InvalidOperationException("Aplikasi Discord Desktop belum berjalan di PC (pipe discord-ipc-0 tidak ditemukan).");
+                throw new InvalidOperationException("Discord desktop app is not running on this PC (pipe discord-ipc-0 not found).");
             }
 
             _pipe = connected;
@@ -595,7 +595,7 @@ public sealed class DiscordIpcService : IDisposable
             if (readyDoc.RootElement.TryGetProperty("evt", out var evtEl) &&
                 string.Equals(evtEl.GetString(), "ERROR", StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("Handshake Discord IPC ditolak (cek Client ID).");
+                throw new InvalidOperationException("Discord IPC handshake rejected (check Client ID).");
             }
             _authenticated = false;
         }
@@ -631,7 +631,7 @@ public sealed class DiscordIpcService : IDisposable
 
         if (!allowInteractiveAuthorize)
         {
-            throw new InvalidOperationException("Discord belum terautentikasi. Tap 'Hubungkan / Authorize' di menu Discord terlebih dahulu.");
+            throw new InvalidOperationException("Discord is not authenticated. Tap 'Connect / Authorize' in the Discord menu first.");
         }
 
         // 2. Official Discord in-app OAuth2 AUTHORIZE consent modal
@@ -649,25 +649,25 @@ public sealed class DiscordIpcService : IDisposable
             !authData.TryGetProperty("code", out var codeEl) ||
             string.IsNullOrWhiteSpace(codeEl.GetString()))
         {
-            throw new InvalidOperationException(authErr ?? "Otorisasi Discord dibatalkan atau gagal.");
+            throw new InvalidOperationException(authErr ?? "Discord authorization canceled or failed.");
         }
 
         var code = codeEl.GetString()!;
         if (string.IsNullOrWhiteSpace(_config.ClientSecret))
         {
-            throw new InvalidOperationException("Kode OAuth2 diterima, tapi Client Secret belum diisi untuk menukar access token.");
+            throw new InvalidOperationException("OAuth2 code received, but Client Secret is missing to exchange for an access token.");
         }
 
         var exchanged = await TryExchangeTokenAsync("authorization_code", code, ct);
         if (!exchanged)
         {
-            throw new InvalidOperationException("Gagal menukar kode OAuth2 Discord menjadi access token (cek Client Secret & Redirect URI).");
+            throw new InvalidOperationException("Failed to exchange Discord OAuth2 code for an access token (check Client Secret and Redirect URI).");
         }
 
         var finalAuth = await SendRpcCommandLockedAsync("AUTHENTICATE", new { access_token = _config.AccessToken }, ct);
         if (!TryGetData(finalAuth, out _, out var finalErr))
         {
-            throw new InvalidOperationException(finalErr ?? "AUTHENTICATE Discord IPC gagal.");
+            throw new InvalidOperationException(finalErr ?? "Discord IPC AUTHENTICATE failed.");
         }
 
         _authenticated = true;
@@ -742,7 +742,7 @@ public sealed class DiscordIpcService : IDisposable
             if (op == OpClose)
             {
                 DisconnectPipe();
-                throw new InvalidOperationException("Koneksi Discord IPC ditutup oleh Discord.");
+                throw new InvalidOperationException("Discord IPC connection closed by Discord.");
             }
 
             using var doc = JsonDocument.Parse(json);
@@ -753,14 +753,14 @@ public sealed class DiscordIpcService : IDisposable
             }
         }
 
-        throw new TimeoutException($"Timeout menunggu respons Discord IPC untuk {cmd}.");
+        throw new TimeoutException($"Timed out waiting for Discord IPC response for {cmd}.");
     }
 
     private async Task WriteIpcFrameLockedAsync(int opcode, string json, CancellationToken ct)
     {
         if (_pipe is null || !_pipe.IsConnected)
         {
-            throw new InvalidOperationException("Pipe Discord IPC tidak terhubung.");
+            throw new InvalidOperationException("Discord IPC pipe is not connected.");
         }
         var frame = EncodeIpcFrame(opcode, json);
         await _pipe.WriteAsync(frame, ct);
@@ -771,7 +771,7 @@ public sealed class DiscordIpcService : IDisposable
     {
         if (_pipe is null || !_pipe.IsConnected)
         {
-            throw new InvalidOperationException("Pipe Discord IPC terputus.");
+            throw new InvalidOperationException("Discord IPC pipe disconnected.");
         }
 
         var header = new byte[8];
@@ -780,7 +780,7 @@ public sealed class DiscordIpcService : IDisposable
         var len = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
         if (len < 0 || len > 4 * 1024 * 1024)
         {
-            throw new InvalidDataException($"Frame Discord IPC tidak valid (length={len}).");
+            throw new InvalidDataException($"Invalid Discord IPC frame (length={len}).");
         }
 
         var payload = new byte[len];
@@ -797,7 +797,7 @@ public sealed class DiscordIpcService : IDisposable
         while (readTotal < count)
         {
             int n = await stream.ReadAsync(buffer.AsMemory(readTotal, count - readTotal), ct);
-            if (n == 0) throw new EndOfStreamException("Pipe Discord IPC ditutup.");
+            if (n == 0) throw new EndOfStreamException("Discord IPC pipe closed.");
             readTotal += n;
         }
     }

@@ -58,7 +58,7 @@ public sealed class PowerService
             "shutdown" => ScheduleShutdownOrRestart("shutdown", "/s", clampedDelay),
             "restart" => ScheduleShutdownOrRestart("restart", "/r", clampedDelay),
             "cancel" => CancelTimer(),
-            _ => new PowerActionResult(false, $"Aksi power tidak dikenal: {action}", GetStatus())
+            _ => new PowerActionResult(false, $"Unknown power action: {action}", GetStatus())
         };
     }
 
@@ -67,7 +67,7 @@ public sealed class PowerService
         var ok = LockWorkStation();
         return new PowerActionResult(
             ok,
-            ok ? "Windows dikunci." : "Gagal mengunci Windows.",
+            ok ? "Windows locked." : "Failed to lock Windows.",
             GetStatus());
     }
 
@@ -80,7 +80,7 @@ public sealed class PowerService
             SetSuspendState(hibernate: false, forceCritical: false, disableWakeEvent: false);
         });
 
-        return new PowerActionResult(true, "Laptop masuk mode Sleep (S3).", GetStatus());
+        return new PowerActionResult(true, "PC entering Sleep mode (S3).", GetStatus());
     }
 
     private PowerActionResult ScheduleShutdownOrRestart(string actionName, string flag, int delaySeconds)
@@ -92,7 +92,7 @@ public sealed class PowerService
         var (ok, err) = RunShutdownExe($"{flag} /t {effectiveDelay}");
         if (!ok)
         {
-            return new PowerActionResult(false, $"Gagal menjadwalkan {actionName}: {err}", GetStatus());
+            return new PowerActionResult(false, $"Failed to schedule {actionName}: {err}", GetStatus());
         }
 
         lock (_gate)
@@ -102,8 +102,8 @@ public sealed class PowerService
         }
 
         var msg = delaySeconds > 0
-            ? $"{char.ToUpper(actionName[0])}{actionName[1..]} dijadwalkan dalam {effectiveDelay} detik."
-            : $"{char.ToUpper(actionName[0])}{actionName[1..]} dimulai.";
+            ? $"{char.ToUpper(actionName[0])}{actionName[1..]} scheduled in {effectiveDelay}s."
+            : $"{char.ToUpper(actionName[0])}{actionName[1..]} started.";
         return new PowerActionResult(true, msg, GetStatus());
     }
 
@@ -118,7 +118,7 @@ public sealed class PowerService
 
         return new PowerActionResult(
             true,
-            ok ? "Timer shutdown/restart dibatalkan." : "Tidak ada timer aktif (status dibersihkan).",
+            ok ? "Shutdown/restart timer canceled." : "No active timer (status cleared).",
             GetStatus());
     }
 
@@ -135,7 +135,7 @@ public sealed class PowerService
                 RedirectStandardError = true
             };
             using var proc = Process.Start(psi);
-            if (proc is null) return (false, "Process gagal dijalankan.");
+            if (proc is null) return (false, "Failed to start process.");
             var err = proc.StandardError.ReadToEnd().Trim();
             proc.WaitForExit(3000);
             return (proc.ExitCode == 0, err);

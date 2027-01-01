@@ -277,8 +277,8 @@ void main() {
     expect(find.byKey(const ValueKey('wa_qr_box')), findsOneWidget);
 
     // Switch to 8-digit Pairing Code mode & request code
-    await tester.ensureVisible(find.text('Kode 8 digit'));
-    await tester.tap(find.text('Kode 8 digit'));
+    await tester.ensureVisible(find.text('8-digit code'));
+    await tester.tap(find.text('8-digit code'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('wa_phone_input')), '6281234567890');
     await tester.ensureVisible(find.byKey(const ValueKey('wa_request_code_btn')));

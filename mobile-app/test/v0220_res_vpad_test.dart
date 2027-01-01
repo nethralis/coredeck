@@ -417,7 +417,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(defaultAllSwitch, findsOneWidget);
-      expect(find.text('Mode Default (Tampilkan Semua VPad)'), findsOneWidget);
+      expect(find.text('Default mode (show all VPad)'), findsOneWidget);
 
       final autoHideSwitch = find.byKey(const Key('vpad_autohide_physical_switch'));
       await tester.scrollUntilVisible(
@@ -427,7 +427,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(autoHideSwitch, findsOneWidget);
-      expect(find.text('Auto-hide saat controller fisik nyambung'), findsOneWidget);
+      expect(find.text('Auto-hide with physical controller'), findsOneWidget);
 
       final shoulderSelector = find.byKey(const Key('vpad_shoulder_mode_selector'));
       await tester.scrollUntilVisible(

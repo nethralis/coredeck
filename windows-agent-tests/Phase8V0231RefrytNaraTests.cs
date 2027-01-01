@@ -338,7 +338,7 @@ public sealed class Phase8V0231RefrytNaraTests : IDisposable
         var liveSetupId = NaraLiveProxyService.BuildSetupPayload("models/gemini-2.5-flash-native-audio-preview-12-2025", isEn: false);
         var liveSetupEn = NaraLiveProxyService.BuildSetupPayload("models/gemini-2.5-flash-native-audio-preview-12-2025", isEn: true);
         Assert.Contains("refryt_get_state", liveSetupId);
-        Assert.Contains("APLIKASI MUSIK UTAMA = Refryt", liveSetupId);
+        Assert.Contains("PRIMARY MUSIC APP = Refryt", liveSetupId);
         Assert.Contains("PRIMARY MUSIC APP = Refryt", liveSetupEn);
 
         var restPrompt = NaraAssistantService.BuildIntentSystemPrompt(isEnglish: false);

@@ -18,11 +18,11 @@ function setConnectedState(connected, detail) {
   if (connected) {
     badgeEl.classList.add('online');
     badgeTextEl.textContent = 'Online';
-    setStatus(detail || 'Terhubung ke CoreDeck Agent lokal.', 'ok');
+    setStatus(detail || 'Connected to local Qove Agent.', 'ok');
   } else {
     badgeEl.classList.remove('online');
     badgeTextEl.textContent = 'Offline';
-    setStatus(detail || 'Belum terhubung ke Agent PC.', detail ? 'err' : '');
+    setStatus(detail || 'Not connected to PC agent.', detail ? 'err' : '');
   }
 }
 
@@ -39,13 +39,13 @@ async function refresh() {
 
   chrome.runtime.sendMessage({ type: 'get_status' }, (res) => {
     if (chrome.runtime.lastError || !res) {
-      setConnectedState(false, 'Service worker belum siap.');
+      setConnectedState(false, 'Service worker not ready.');
       return;
     }
     if (brandSubEl && res.version) {
       brandSubEl.textContent = `127.0.0.1:51820 · v${res.version}`;
     }
-    setConnectedState(Boolean(res.connected), res.connected ? '' : (res.lastError || 'Belum terhubung.'));
+    setConnectedState(Boolean(res.connected), res.connected ? '' : (res.lastError || 'Not connected.'));
   });
 }
 
@@ -59,25 +59,25 @@ saveBtn.addEventListener('click', async () => {
   const token = tokenEl.value.trim();
   const browserName = (browserEl.value || 'Helium').trim();
   if (!token) {
-    setStatus('Token wajib diisi dulu.', 'err');
+    setStatus('Token is required.', 'err');
     tokenEl.focus();
     return;
   }
   await chrome.storage.local.set({ token, browserName });
-  setStatus('Menghubungkan ke 127.0.0.1:51820...');
+  setStatus('Connecting to 127.0.0.1:51820...');
   chrome.runtime.sendMessage({ type: 'reconnect' }, () => {
     if (chrome.runtime.lastError) {
-      setStatus('Menunggu service worker siap...', '');
+      setStatus('Waiting for service worker...', '');
     }
     setTimeout(refresh, 650);
   });
 });
 
 reconnectBtn.addEventListener('click', () => {
-  setStatus('Menyambung ulang...');
+  setStatus('Reconnecting...');
   chrome.runtime.sendMessage({ type: 'reconnect' }, () => {
     if (chrome.runtime.lastError) {
-      setStatus('Menunggu service worker siap...', '');
+      setStatus('Waiting for service worker...', '');
     }
     setTimeout(refresh, 650);
   });
@@ -88,10 +88,10 @@ if (mediaGuardianToggle) {
     const enabled = !!mediaGuardianToggle.checked;
     chrome.runtime.sendMessage({ type: 'set_media_guardian', enabled }, () => {
       if (chrome.runtime.lastError) {
-        setStatus('Gagal mengubah Media Guardian, coba lagi.', 'err');
+        setStatus('Failed to update Media Guardian. Try again.', 'err');
         return;
       }
-      setStatus(enabled ? 'Media Guardian aktif (0-token auto skip).' : 'Media Guardian dimatikan.', enabled ? 'ok' : '');
+      setStatus(enabled ? 'Media Guardian enabled (0-token auto-skip).' : 'Media Guardian disabled.', enabled ? 'ok' : '');
     });
   });
 }

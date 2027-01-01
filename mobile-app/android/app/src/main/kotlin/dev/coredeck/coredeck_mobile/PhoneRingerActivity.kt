@@ -86,7 +86,7 @@ class PhoneRingerActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "HP Ditemukan?"
+            text = "Found Your Phone?"
             setTextColor(Color.parseColor("#F5F2EE"))
             textSize = 26f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -95,7 +95,7 @@ class PhoneRingerActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Alarm dipicu dari $host\n(Melewati mode Senyap / Getar)"
+            text = "Alarm triggered from $host\n(Bypasses Silent and Vibrate modes)"
             setTextColor(Color.parseColor("#A8A29E"))
             textSize = 14f
             gravity = Gravity.CENTER

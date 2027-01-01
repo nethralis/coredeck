@@ -207,7 +207,7 @@ public sealed class BrowserBridgeService
                 {
                     if (_pendingRpcs.TryRemove(kv.Key, out var tcs))
                     {
-                        tcs.TrySetException(new WebSocketException("Browser Extension WebSocket terputus."));
+                        tcs.TrySetException(new WebSocketException("Browser Extension WebSocket disconnected."));
                     }
                 }
             }
@@ -219,7 +219,7 @@ public sealed class BrowserBridgeService
         var (ok, data, err) = await SendCommandAsync("reload_extension", null, timeoutMs: 4000, ct: ct);
         if (!ok)
         {
-            return (false, err ?? "Gagal reload extension browser nih.", err ?? "Gagal reload extension browser nih.");
+            return (false, err ?? "Failed to reload browser extension.", err ?? "Failed to reload browser extension.");
         }
         var msg = data.HasValue && data.Value.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String
             ? mEl.GetString() ?? "Extension reloading..."
@@ -309,7 +309,7 @@ public sealed class BrowserBridgeService
         {
             // Only wait/retry if we expect a live reconnect (or if retry wait is configured)
             var shouldRetry = hadPriorConnection || ReconnectRetryWaitMs > 0;
-            return (false, null, "Extension CoreDeck belum nyambung nih. Pastiin extension-nya aktif di Helium/Chrome ya.", shouldRetry, ws);
+            return (false, null, "Qove browser extension is not connected. Ensure it is enabled in Helium or Chrome.", shouldRetry, ws);
         }
 
         // Enforce 2.8-3s fast timeout cap on interactive media/click commands so Nara never stalls
@@ -336,7 +336,7 @@ public sealed class BrowserBridgeService
                 if (ws.State != WebSocketState.Open)
                 {
                     _pendingRpcs.TryRemove(reqId, out _);
-                    return (false, null, "Koneksi extension browser kepotong pas ngirim perintah.", true, ws);
+                    return (false, null, "Browser extension connection dropped while sending command.", true, ws);
                 }
                 await ws.SendAsync(Encoding.UTF8.GetBytes(wire), WebSocketMessageType.Text, true, ct);
             }
@@ -365,12 +365,12 @@ public sealed class BrowserBridgeService
             var allowRetry = !isFastMediaCmd
                              && !string.Equals(command, "reload_extension", StringComparison.OrdinalIgnoreCase)
                              && !string.Equals(command, "whatsapp_send", StringComparison.OrdinalIgnoreCase);
-            return (false, null, "Extension browser kelamaan bales nih (timeout).", allowRetry, ws);
+            return (false, null, "Browser extension response timed out.", allowRetry, ws);
         }
         catch (OperationCanceledException)
         {
             _pendingRpcs.TryRemove(reqId, out _);
-            return (false, null, "Perintah ke browser dibatalin.", false, ws);
+            return (false, null, "Browser command canceled.", false, ws);
         }
         catch (Exception ex)
         {
