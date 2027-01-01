@@ -49,6 +49,7 @@ class MainActivity : FlutterActivity() {
         private const val MIC_PCM_CHANNEL = "dev.coredeck/mic_pcm"
         private const val REQ_RECORD_AUDIO = 4401
         private const val REQ_POST_NOTIFICATIONS = 4402
+        private const val REQ_MEDIA_IMAGES = 4403
         private const val WATCH_DONE_CHANNEL_ID = "coredeck_watch_done"
     }
 
@@ -845,6 +846,116 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
 
+                "updateNativeBridgeConfig" -> {
+                    val baseUrl = call.argument<String>("baseUrl")
+                    val clientId = call.argument<String>("clientId")
+                    val clientSecret = call.argument<String>("clientSecret")
+                    QovePcBridgeClient.saveBridgeConfig(this, baseUrl, clientId, clientSecret)
+                    result.success(true)
+                }
+
+                "copyImageToClipboard" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val fileName = call.argument<String>("fileName") ?: "Qove_Clip_${System.currentTimeMillis()}.jpg"
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(QovePcBridgeClient.copyImageBytesToAndroidClipboard(this, bytes, fileName))
+                    }
+                }
+
+                "showClipboardImageNotification" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val fileName = call.argument<String>("fileName") ?: "PC_Clipboard.jpg"
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        ensureNotificationPermission()
+                        result.success(QovePcBridgeClient.showClipboardImageNotification(this, bytes, fileName))
+                    }
+                }
+
+                "getSyncUtilsNativeStatus" -> {
+                    val shizuku = QovePcBridgeClient.checkShizukuStatus(this)
+                    result.success(
+                        mapOf(
+                            "autoSyncScreenshot" to QovePcBridgeClient.isAutoSyncScreenshotEnabled(this),
+                            "screenshotServiceRunning" to ScreenshotSyncService.isRunning,
+                            "autoCopyOtp" to QovePcBridgeClient.isAutoCopyOtpEnabled(this),
+                            "notificationListenerEnabled" to QovePcBridgeClient.isNotificationListenerEnabled(this),
+                            "shizukuInstalled" to (shizuku["installed"] == true),
+                            "shizukuVersion" to shizuku["versionName"],
+                            "shizukuBgClip" to QovePcBridgeClient.isShizukuBgClipEnabled(this),
+                            "imageSyncPcToHp" to QovePcBridgeClient.isImageSyncPcToHpEnabled(this),
+                            "hasMediaImagesPermission" to hasMediaImagesPermission(),
+                        ),
+                    )
+                }
+
+                "setImageSyncPcToHpEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") != false
+                    QovePcBridgeClient.setImageSyncPcToHpEnabled(this, enabled)
+                    result.success(true)
+                }
+
+                "setAutoSyncScreenshotEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    if (!enabled) {
+                        QovePcBridgeClient.setAutoSyncScreenshotEnabled(this, false)
+                        ScreenshotSyncService.stop(this)
+                        result.success(mapOf("ok" to true, "permissionRequired" to false))
+                    } else if (!hasMediaImagesPermission()) {
+                        requestMediaImagesPermission()
+                        result.success(mapOf("ok" to false, "permissionRequired" to true))
+                    } else {
+                        ensureNotificationPermission()
+                        QovePcBridgeClient.setAutoSyncScreenshotEnabled(this, true)
+                        ScreenshotSyncService.start(this)
+                        result.success(mapOf("ok" to true, "permissionRequired" to false))
+                    }
+                }
+
+                "setAutoCopyOtpEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    QovePcBridgeClient.setAutoCopyOtpEnabled(this, enabled)
+                    result.success(
+                        mapOf(
+                            "ok" to true,
+                            "notificationListenerEnabled" to QovePcBridgeClient.isNotificationListenerEnabled(this),
+                        ),
+                    )
+                }
+
+                "openNotificationListenerSettings" -> {
+                    try {
+                        val intent = Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+
+                "setShizukuBgClipEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    QovePcBridgeClient.setShizukuBgClipEnabled(this, enabled)
+                    result.success(true)
+                }
+
+                "startRingPhone" -> {
+                    val fromHost = call.argument<String>("fromHost") ?: "PC"
+                    ensureNotificationPermission()
+                    PhoneRingerService.start(this, fromHost)
+                    result.success(true)
+                }
+
+                "stopRingPhone" -> {
+                    PhoneRingerService.stop(this)
+                    result.success(true)
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -943,6 +1054,24 @@ class MainActivity : FlutterActivity() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasMediaImagesPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestMediaImagesPermission() {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        ActivityCompat.requestPermissions(this, perms, REQ_MEDIA_IMAGES)
     }
 
     private fun ensureNotificationPermission(): Boolean {

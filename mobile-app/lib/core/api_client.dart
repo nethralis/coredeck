@@ -109,21 +109,25 @@ class CoreDeckApiClient {
     );
   }
 
+  static String _canonicalPathAndQuery(Uri uri) =>
+      uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path;
+
   Future<Map<String, dynamic>> signedGet({
     required String baseUrl,
     required String pathAndQuery,
     required PairedHostCredentials creds,
     Duration timeout = const Duration(seconds: 4),
   }) async {
+    final uri = Uri.parse('$baseUrl$pathAndQuery');
     final headers = HmacSigner.buildAuthHeaders(
       clientId: creds.clientId,
       clientSecretBase64: creds.clientSecretBase64,
       method: 'GET',
-      pathAndQuery: pathAndQuery,
+      pathAndQuery: _canonicalPathAndQuery(uri),
     );
 
     final resp = await _http
-        .get(Uri.parse('$baseUrl$pathAndQuery'), headers: headers)
+        .get(uri, headers: headers)
         .timeout(timeout);
 
     return _decodeOrThrow(resp);
@@ -136,6 +140,7 @@ class CoreDeckApiClient {
     required Map<String, dynamic> payload,
     Duration timeout = const Duration(seconds: 5),
   }) async {
+    final uri = Uri.parse('$baseUrl$pathAndQuery');
     final bodyString = jsonEncode(payload);
     final bodyBytes = utf8.encode(bodyString);
     final headers = {
@@ -144,13 +149,13 @@ class CoreDeckApiClient {
         clientId: creds.clientId,
         clientSecretBase64: creds.clientSecretBase64,
         method: 'POST',
-        pathAndQuery: pathAndQuery,
+        pathAndQuery: _canonicalPathAndQuery(uri),
         bodyBytes: bodyBytes,
       ),
     };
 
     final resp = await _http
-        .post(Uri.parse('$baseUrl$pathAndQuery'), headers: headers, body: bodyBytes)
+        .post(uri, headers: headers, body: bodyBytes)
         .timeout(timeout);
 
     return _decodeOrThrow(resp);
@@ -212,15 +217,16 @@ class CoreDeckApiClient {
     required PairedHostCredentials creds,
     Duration timeout = const Duration(seconds: 15),
   }) async {
+    final uri = Uri.parse('$baseUrl$pathAndQuery');
     final headers = HmacSigner.buildAuthHeaders(
       clientId: creds.clientId,
       clientSecretBase64: creds.clientSecretBase64,
       method: 'GET',
-      pathAndQuery: pathAndQuery,
+      pathAndQuery: _canonicalPathAndQuery(uri),
     );
 
     final resp = await _http
-        .get(Uri.parse('$baseUrl$pathAndQuery'), headers: headers)
+        .get(uri, headers: headers)
         .timeout(timeout);
 
     if (resp.statusCode >= 200 && resp.statusCode < 300) {

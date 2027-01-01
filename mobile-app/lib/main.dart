@@ -15,6 +15,7 @@ import 'core/jarvis_controller.dart';
 import 'core/native_media_bridge.dart';
 import 'core/phone_mic_controller.dart';
 import 'core/quick_access_prefs.dart';
+import 'core/sync_utils_controller.dart';
 import 'core/ui_style_prefs.dart';
 import 'core/wallpaper_prefs.dart';
 import 'screens/apps/apps_screen.dart';
@@ -71,6 +72,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
 
   void _onConnectionChangedForPrewarm() {
     final online = _connectionManager.status.isOnline;
+    unawaited(SyncUtilsController.instance.syncNativeBridgeConfig(_connectionManager));
     if (online && !_wasOnlineForAudioPrewarm) {
       unawaited(DeckService(_connectionManager).prewarmAudioSnapshot());
     }
@@ -90,6 +92,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     UiStyleController.instance.load();
     WallpaperPrefs.load();
     DownloadManager.instance.init();
+    SyncUtilsController.instance.load();
     _jarvisController.attachDeckControllers(
       onSetAudioOutput: (mode) => _audioRoutingController.setMode(
         AudioRoutingModeExt.parse(mode),
@@ -161,6 +164,35 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _globalWsSub = _connectionManager.wsEvents.listen((event) {
       final type = event['type']?.toString() ?? '';
       final evtName = event['event']?.toString() ?? '';
+      if (type == 'ring_phone') {
+        final action = (event['action'] ?? 'start').toString().toLowerCase();
+        if (action == 'stop') {
+          unawaited(NativeMediaBridge.stopRingPhone());
+        } else {
+          final host = (event['fromHost'] ?? 'PC').toString();
+          unawaited(NativeMediaBridge.startRingPhone(fromHost: host));
+        }
+        return;
+      }
+
+      if (type == 'auto_clip_screenshot') {
+        final fileName = (event['fileName'] ?? '').toString().trim();
+        if (fileName.isNotEmpty) {
+          unawaited(
+            SyncUtilsController.instance.handleIncomingPcClipboardImage(
+              _connectionManager,
+              fileName,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (type == 'clipboard_update') {
+        SyncUtilsController.instance.recordPcClipboardText(event['text']?.toString());
+        return;
+      }
+
       if (type == 'watcher_finished' || type == 'watch_done' || evtName == 'watch_done') {
         final procName = (event['processName'] ?? event['title'] ?? 'Proses PC').toString().trim();
         final autoSleep = event['autoSleepTriggered'] == true;
@@ -211,6 +243,10 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     final fg = state == AppLifecycleState.resumed;
     _connectionManager.setAppForeground(fg);
     _jarvisController.setAppForeground(fg);
+    if (fg) {
+      unawaited(SyncUtilsController.instance.syncPhoneClipboardOnResume(_connectionManager));
+      unawaited(SyncUtilsController.instance.refreshNativeStatus());
+    }
   }
 
   @override

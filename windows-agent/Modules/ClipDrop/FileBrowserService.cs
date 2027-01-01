@@ -55,8 +55,10 @@ public sealed class FileBrowserService
     private const int MaxListEntries = 500;
     private const int MaxSearchEntries = 160;
     private const int MaxMemThumbs = 220;
+    private const int MaxMemPreviews = 48;
     private const int MaxCachedFolders = 64;
     public const int DefaultThumbSizePx = 240;
+    public const int DefaultPreviewMaxWidthPx = 1920;
 
     private static readonly string[] BlockedTopLevelDirectoryNames =
     {
@@ -80,11 +82,16 @@ public sealed class FileBrowserService
     private readonly ConcurrentDictionary<string, string> _pathToToken = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAtUtc, string CurrentPath, IReadOnlyList<BrowseEntryInfo> AllEntries)> _listingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte[]> _thumbMemCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte[]> _previewMemCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _videoThumbGate = new(2, 2);
     private readonly string _thumbCacheDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Qove",
         "thumbs");
+    private readonly string _previewCacheDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Qove",
+        "previews");
 
     private static string[] BuildBlockedSpecialDirectories()
     {
@@ -270,7 +277,6 @@ public sealed class FileBrowserService
         foreach (var seg in segments)
         {
             if (seg is "." or "..") return null;
-            if (seg.Contains("..", StringComparison.Ordinal)) return null;
         }
 
         try
@@ -464,6 +470,79 @@ public sealed class FileBrowserService
         return generated;
     }
 
+    /// <summary>
+    /// Generates or serves a cached high-quality JPEG preview (default max 1920px, ~150-250KB)
+    /// under %LOCALAPPDATA%\Qove\previews for instant gallery viewing &amp; swiping without
+    /// transferring or decoding 50MP original photos.
+    /// </summary>
+    public async Task<byte[]?> GetOrGeneratePreviewAsync(
+        string? rootId,
+        string? relativePath,
+        int maxSize = DefaultPreviewMaxWidthPx,
+        int quality = 82,
+        CancellationToken ct = default)
+    {
+        var fullPath = ResolveSafePath(rootId, relativePath, out _);
+        if (fullPath is null || !File.Exists(fullPath)) return null;
+
+        if (!string.Equals(GetCategory(fullPath), "image", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        FileInfo fi;
+        try { fi = new FileInfo(fullPath); } catch { return null; }
+
+        var clampedMax = Math.Clamp(maxSize, 640, 2560);
+        var clampedQuality = Math.Clamp(quality, 60, 92);
+        var keyRaw = $"{fullPath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{clampedMax}|{clampedQuality}";
+        var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(keyRaw))).ToLowerInvariant()[..24];
+
+        if (_previewMemCache.TryGetValue(keyHash, out var memBytes))
+        {
+            return memBytes;
+        }
+
+        var diskPath = Path.Combine(_previewCacheDir, keyHash + ".jpg");
+        if (File.Exists(diskPath))
+        {
+            try
+            {
+                var diskBytes = await File.ReadAllBytesAsync(diskPath, ct);
+                if (diskBytes.Length > 0)
+                {
+                    CachePreviewInMemory(keyHash, diskBytes);
+                    return diskBytes;
+                }
+            }
+            catch { }
+        }
+
+        var generated = await Task.Run(() => GenerateResizedJpeg(fullPath, clampedMax, clampedQuality, highQuality: true), ct);
+        if (generated is { Length: > 0 })
+        {
+            CachePreviewInMemory(keyHash, generated);
+            try
+            {
+                Directory.CreateDirectory(_previewCacheDir);
+                var tmpPath = diskPath + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
+                await File.WriteAllBytesAsync(tmpPath, generated, ct);
+                File.Move(tmpPath, diskPath, overwrite: true);
+            }
+            catch { }
+        }
+        return generated;
+    }
+
+    private void CachePreviewInMemory(string key, byte[] bytes)
+    {
+        if (_previewMemCache.Count >= MaxMemPreviews)
+        {
+            _previewMemCache.Clear();
+        }
+        _previewMemCache[key] = bytes;
+    }
+
     private void CacheThumbInMemory(string key, byte[] bytes)
     {
         if (_thumbMemCache.Count >= MaxMemThumbs)
@@ -474,10 +553,44 @@ public sealed class FileBrowserService
     }
 
     private static byte[]? GenerateImageThumbnail(string fullPath, int maxSize)
+        => GenerateResizedJpeg(fullPath, maxSize, quality: 72, highQuality: false);
+
+    private static void ApplyExifOrientation(Image img)
+    {
+        const int exifOrientationId = 0x0112;
+        try
+        {
+            if (!img.PropertyIdList.Contains(exifOrientationId)) return;
+            var prop = img.GetPropertyItem(exifOrientationId);
+            if (prop?.Value is null || prop.Value.Length < 2) return;
+            int orientation = BitConverter.ToUInt16(prop.Value, 0);
+            var flip = orientation switch
+            {
+                2 => RotateFlipType.RotateNoneFlipX,
+                3 => RotateFlipType.Rotate180FlipNone,
+                4 => RotateFlipType.Rotate180FlipX,
+                5 => RotateFlipType.Rotate90FlipX,
+                6 => RotateFlipType.Rotate90FlipNone,
+                7 => RotateFlipType.Rotate270FlipX,
+                8 => RotateFlipType.Rotate270FlipNone,
+                _ => RotateFlipType.RotateNoneFlipNone
+            };
+            if (flip != RotateFlipType.RotateNoneFlipNone)
+            {
+                img.RotateFlip(flip);
+            }
+        }
+        catch { }
+    }
+
+    private static byte[]? GenerateResizedJpeg(string fullPath, int maxSize, int quality, bool highQuality)
     {
         try
         {
-            using var src = Image.FromFile(fullPath);
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var src = Image.FromStream(fs, useEmbeddedColorManagement: false, validateImageData: false);
+            ApplyExifOrientation(src);
+
             int w = src.Width;
             int h = src.Height;
             if (w <= 0 || h <= 0) return null;
@@ -486,12 +599,13 @@ public sealed class FileBrowserService
             int dstW = Math.Max(1, (int)Math.Round(w * scale));
             int dstH = Math.Max(1, (int)Math.Round(h * scale));
 
-            using var bmp = new Bitmap(dstW, dstH);
+            using var bmp = new Bitmap(dstW, dstH, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                g.CompositingQuality = CompositingQuality.HighSpeed;
-                g.InterpolationMode = InterpolationMode.Bilinear;
-                g.SmoothingMode = SmoothingMode.HighSpeed;
+                g.CompositingQuality = highQuality ? CompositingQuality.HighQuality : CompositingQuality.HighSpeed;
+                g.InterpolationMode = highQuality ? InterpolationMode.HighQualityBicubic : InterpolationMode.Bilinear;
+                g.SmoothingMode = highQuality ? SmoothingMode.HighQuality : SmoothingMode.HighSpeed;
+                g.PixelOffsetMode = highQuality ? PixelOffsetMode.HighQuality : PixelOffsetMode.Default;
                 g.DrawImage(src, 0, 0, dstW, dstH);
             }
 
@@ -500,7 +614,7 @@ public sealed class FileBrowserService
             if (jpegCodec is not null)
             {
                 using var ep = new EncoderParameters(1);
-                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 72L);
+                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
                 bmp.Save(ms, jpegCodec, ep);
             }
             else
@@ -777,7 +891,7 @@ public sealed class FileBrowserService
         var ext = Path.GetExtension(fileName).ToLowerInvariant();
         return ext switch
         {
-            ".mp4" or ".mkv" or ".webm" or ".mov" or ".avi" or ".m4v" => "video",
+            ".mp4" or ".mkv" or ".webm" or ".mov" or ".avi" or ".m4v" or ".m2ts" or ".mts" or ".3gp" or ".flv" or ".wmv" => "video",
             ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp" => "image",
             ".pdf" or ".txt" or ".md" or ".json" or ".log" or ".csv" or ".xml" or ".yaml" or ".yml" or ".ini" or ".cs" or ".dart" or ".py" or ".js" or ".ts" or ".html" or ".css" => "document",
             ".mp3" or ".wav" or ".flac" or ".m4a" or ".ogg" or ".aac" => "audio",
@@ -796,6 +910,10 @@ public sealed class FileBrowserService
             ".mkv" => "video/x-matroska",
             ".mov" => "video/quicktime",
             ".avi" => "video/x-msvideo",
+            ".ts" => "video/mp2t",
+            ".3gp" => "video/3gpp",
+            ".flv" => "video/x-flv",
+            ".wmv" => "video/x-ms-wmv",
             ".jpg" or ".jpeg" => "image/jpeg",
             ".png" => "image/png",
             ".webp" => "image/webp",

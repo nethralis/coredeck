@@ -53,6 +53,7 @@ public sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
 
         var pairItem = new ToolStripMenuItem("Pair New Device (QR)...", null, (_, _) => ShowPairingForm());
+        var ringPhoneItem = new ToolStripMenuItem("Ring Phone", null, (_, _) => TriggerRingPhone());
         var usbItem = new ToolStripMenuItem("Setup USB Bridge (adb reverse)", null, async (_, _) => await RunUsbBridgeAsync());
         var filesFolderItem = new ToolStripMenuItem("Open Qove Files Folder", null, (_, _) => OpenClipDropFolder());
         var sendToItem = new ToolStripMenuItem("Enable 'Send to Qove' Right-Click Menu")
@@ -73,6 +74,7 @@ public sealed class TrayAppContext : ApplicationContext
         var exitItem = new ToolStripMenuItem("Exit Qove", null, (_, _) => ExitThread());
 
         menu.Items.Add(pairItem);
+        menu.Items.Add(ringPhoneItem);
         menu.Items.Add(usbItem);
         menu.Items.Add(filesFolderItem);
         menu.Items.Add(sendToItem);
@@ -91,6 +93,33 @@ public sealed class TrayAppContext : ApplicationContext
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => ShowPairingForm();
+    }
+
+    private void TriggerRingPhone()
+    {
+        if (_apiHost.ConnectedWebSocketCount <= 0)
+        {
+            _trayIcon.ShowBalloonTip(
+                2800,
+                "Qove Ring Phone",
+                "HP tidak terhubung (WebSocket offline). Pastikan Qove aktif di jaringan yang sama.",
+                ToolTipIcon.Warning);
+            return;
+        }
+
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            type = "ring_phone",
+            action = "start",
+            fromHost = Environment.MachineName,
+            timestampUtc = DateTimeOffset.UtcNow
+        });
+        _apiHost.BroadcastState(payload);
+        _trayIcon.ShowBalloonTip(
+            3000,
+            "Qove Ring Phone",
+            "Membunyikan alarm di HP... Tekan Stop di HP untuk mematikan.",
+            ToolTipIcon.Info);
     }
 
     private void ShowPairingForm()

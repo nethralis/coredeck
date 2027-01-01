@@ -15,6 +15,7 @@ import '../../core/deck_service.dart';
 import '../../core/download_manager.dart';
 import '../../core/jarvis_controller.dart';
 import '../../core/native_media_bridge.dart';
+import '../../core/sync_utils_controller.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
@@ -157,8 +158,14 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     final type = event['type']?.toString();
     if (type == 'auto_clip_screenshot') {
       final fname = event['fileName']?.toString() ?? 'Screenshot';
-      _snack('Auto-Clip tersimpan di Drop: $fname');
+      _snack('Gambar dari Clipboard PC siap: $fname');
       if (widget.connectionManager.status.isOnline) {
+        unawaited(
+          SyncUtilsController.instance.handleIncomingPcClipboardImage(
+            widget.connectionManager,
+            fname,
+          ),
+        );
         _refreshAll();
       }
       return;
@@ -625,6 +632,52 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     _snack('Kode OTP $code disalin ke HP!');
   }
 
+  Future<void> _copyPcClipboardImageToPhone(PcClipboardImage img) async {
+    HapticFeedback.lightImpact();
+    final ok = await NativeMediaBridge.copyImageToClipboard(
+      bytes: img.bytes,
+      fileName: img.fileName,
+    );
+    _snack(ok ? 'Gambar disalin ke Clipboard HP!' : 'Gagal menyalin gambar ke Clipboard HP.');
+  }
+
+  Future<void> _savePcClipboardImageToGallery(PcClipboardImage img) async {
+    HapticFeedback.lightImpact();
+    try {
+      final saved = await NativeMediaBridge.saveJpegToGallery(
+        bytes: img.bytes,
+        fileName: img.fileName,
+      );
+      _snack('Disimpan ke Galeri ($saved)');
+    } catch (e) {
+      _snack('Gagal simpan ke Galeri: $e');
+    }
+  }
+
+  Future<void> _pickAndPushImageToPcClipboard() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: false,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      final file = picked.files.first;
+      Uint8List? bytes = file.bytes;
+      if (bytes == null && file.path != null) {
+        bytes = await File(file.path!).readAsBytes();
+      }
+      if (bytes == null || bytes.isEmpty) {
+        _snack('Gagal membaca file gambar.');
+        return;
+      }
+      await _service.pushClipboardImage(bytes: bytes, fileName: file.name);
+      _snack('Gambar disalin ke Clipboard PC! (Siap Ctrl+V)');
+    } catch (e) {
+      _snack('Gagal kirim gambar ke Clipboard PC: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -928,6 +981,15 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                                   ),
                                 ],
                               ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: online ? _pickAndPushImageToPcClipboard : null,
+                                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 17),
+                                  label: const Text('Kirim Gambar ke Clipboard PC'),
+                                ),
+                              ),
                               const SizedBox(height: 10),
                               Row(
                                 children: [
@@ -1027,7 +1089,105 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                         ),
                       ),
 
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+          // 1b. Live PC Clipboard Image Card (PC -> HP)
+          ValueListenableBuilder<PcClipboardImage?>(
+            valueListenable: SyncUtilsController.instance.latestPcImage,
+            builder: (context, pcImg, _) {
+              if (pcImg == null) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Gambar Clipboard PC',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.1,
+                              color: muted,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Tutup pratinjau',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(Icons.close_rounded, size: 17, color: muted),
+                          onPressed: () {
+                            SyncUtilsController.instance.latestPcImage.value = null;
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    GlassSurface(
+                      enableBlur: false,
+                      borderRadius: BorderRadius.circular(18),
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          GestureDetector(
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => ImagePreviewScreen(
+                                    imageBytes: pcImg.bytes,
+                                    title: pcImg.fileName,
+                                    filePrefix: 'Qove_Clip',
+                                  ),
+                                ),
+                              );
+                            },
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.memory(
+                                pcImg.bytes,
+                                width: double.infinity,
+                                height: 180,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            pcImg.fileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: muted),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: FilledButton.icon(
+                                  onPressed: () => _copyPcClipboardImageToPhone(pcImg),
+                                  icon: const Icon(Icons.content_copy_rounded, size: 16),
+                                  label: const Text('Copy ke Clipboard HP'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: () => _savePcClipboardImageToGallery(pcImg),
+                                icon: const Icon(Icons.save_alt_rounded, size: 16),
+                                label: const Text('Save'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+
           // 2. 1-Tap Screenshot Card
           Text(
             'Screenshot PC',
