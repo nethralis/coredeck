@@ -345,6 +345,67 @@ class DownloadManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Parses a Browse PC combined path like `videos/Subfolder/clip.mp4` into
+  /// `(root: 'videos', relativePath: 'Subfolder/clip.mp4')`.
+  static ({String root, String relativePath})? parseBrowseFilePath(String rawFilePath) {
+    final normalized = rawFilePath.trim().replaceAll('\\', '/');
+    final slashIdx = normalized.indexOf('/');
+    if (slashIdx <= 0 || slashIdx >= normalized.length - 1) return null;
+    final root = normalized.substring(0, slashIdx).trim();
+    final rel = normalized.substring(slashIdx + 1).trim();
+    if (root.isEmpty || rel.isEmpty) return null;
+    return (root: root, relativePath: rel);
+  }
+
+  static String inferVideoMimeType(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.mkv')) return 'video/x-matroska';
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    if (lower.endsWith('.avi')) return 'video/x-msvideo';
+    return 'video/mp4';
+  }
+
+  /// Downloads an original-quality video triggered from native `VideoStreamActivity`,
+  /// routing into Qove's `Downloads` tab with live progress, speed, and completed history.
+  Future<DownloadedFileRecord?> downloadVideoOriginal({
+    required ConnectionManager connectionManager,
+    String url = '',
+    String filePath = '',
+    String title = '',
+  }) {
+    final parsed = parseBrowseFilePath(filePath);
+    final rawName = title.trim().isNotEmpty
+        ? title.trim()
+        : (parsed != null
+            ? parsed.relativePath.split('/').last
+            : 'Qove_Video_${DateTime.now().millisecondsSinceEpoch}.mp4');
+    final fileName = rawName.contains('.') ? rawName : '$rawName.mp4';
+    final mimeType = inferVideoMimeType(fileName);
+
+    if (parsed != null && connectionManager.status.isOnline) {
+      return downloadFile(
+        connectionManager: connectionManager,
+        root: parsed.root,
+        relativePath: parsed.relativePath,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+    }
+
+    final cleanUrl = url.trim();
+    if (cleanUrl.isNotEmpty) {
+      return _downloadFromDirectUrl(
+        url: cleanUrl,
+        fileName: fileName,
+        sourceLabel: parsed?.root ?? 'Videos',
+        mimeType: mimeType,
+      );
+    }
+
+    throw Exception('URL video original tidak tersedia.');
+  }
+
   /// Streams a file from Browse PC (`/api/v1/files/browse/content`) directly to
   /// disk with HMAC authentication and throttled real-time byte progress.
   Future<DownloadedFileRecord?> downloadFile({
@@ -402,6 +463,51 @@ class DownloadManager extends ChangeNotifier {
       throw Exception('PC sedang offline. Hubungkan via USB atau LAN.');
     }
 
+    final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    final uri = Uri.parse('$cleanBase$pathAndQuery');
+    final headers = HmacSigner.buildAuthHeaders(
+      clientId: creds.clientId,
+      clientSecretBase64: creds.clientSecretBase64,
+      method: 'GET',
+      pathAndQuery: pathAndQuery,
+    );
+    return _executeStreamingDownload(
+      uri: uri,
+      headers: headers,
+      fileName: fileName,
+      sourceLabel: sourceLabel,
+      expectedBytes: expectedBytes,
+      mimeType: mimeType,
+    );
+  }
+
+  Future<DownloadedFileRecord?> _downloadFromDirectUrl({
+    required String url,
+    required String fileName,
+    required String sourceLabel,
+    int expectedBytes = 0,
+    String mimeType = 'application/octet-stream',
+  }) async {
+    await init();
+    final uri = Uri.parse(url);
+    return _executeStreamingDownload(
+      uri: uri,
+      headers: const {},
+      fileName: fileName,
+      sourceLabel: sourceLabel,
+      expectedBytes: expectedBytes,
+      mimeType: mimeType,
+    );
+  }
+
+  Future<DownloadedFileRecord?> _executeStreamingDownload({
+    required Uri uri,
+    required Map<String, String> headers,
+    required String fileName,
+    required String sourceLabel,
+    int expectedBytes = 0,
+    String mimeType = 'application/octet-stream',
+  }) async {
     final dir = await resolveDownloadDirectory();
     final destFile = await _uniqueDestinationFile(dir, fileName);
     final taskId = '${DateTime.now().microsecondsSinceEpoch}_${fileName.hashCode}';
@@ -424,16 +530,10 @@ class DownloadManager extends ChangeNotifier {
     final client = http.Client();
     IOSink? sink;
     try {
-      final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
-      final req = http.Request('GET', Uri.parse('$cleanBase$pathAndQuery'));
-      req.headers.addAll(
-        HmacSigner.buildAuthHeaders(
-          clientId: creds.clientId,
-          clientSecretBase64: creds.clientSecretBase64,
-          method: 'GET',
-          pathAndQuery: pathAndQuery,
-        ),
-      );
+      final req = http.Request('GET', uri);
+      if (headers.isNotEmpty) {
+        req.headers.addAll(headers);
+      }
 
       final streamedResp = await client.send(req).timeout(const Duration(seconds: 30));
       if (streamedResp.statusCode < 200 || streamedResp.statusCode >= 300) {

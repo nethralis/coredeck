@@ -435,37 +435,42 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
     final pillBody = Material(
       color: Colors.transparent,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+        padding: const EdgeInsets.all(2.2),
         decoration: BoxDecoration(
-          color: enableBackdropBlur
-              ? GlassDialogTokens.sheetBase
-              : const Color.fromRGBO(16, 19, 26, 0.88),
-          gradient: enableBackdropBlur
-              ? const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    GlassDialogTokens.surfaceTop,
-                    GlassDialogTokens.sheetBase,
-                    GlassDialogTokens.surfaceBottom,
-                  ],
-                  stops: [0.0, 0.48, 1.0],
-                )
-              : null,
+          color: GlassDialogTokens.bezelWell,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: accent.withValues(alpha: 0.42),
-            width: 1.0,
+            color: GlassDialogTokens.outerRim,
+            width: 0.85,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.46),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Row(
+              color: Colors.black.withValues(alpha: 0.42),
+              blurRadius: 14,
+              offset: const Offset(0, 5),
+            ),
+          ],
+        ),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                GlassDialogTokens.surfaceTop,
+                GlassDialogTokens.sheetBase,
+                GlassDialogTokens.surfaceBottom,
+              ],
+              stops: [0.0, 0.48, 1.0],
+            ),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.50),
+              width: 0.9,
+            ),
+          ),
+          child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
@@ -526,8 +531,9 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                   ],
                 ],
               ),
-            ),
-          );
+        ),
+      ),
+    );
     return RepaintBoundary(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(999),
@@ -914,18 +920,32 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                   const SizedBox(height: 6),
                                 ],
                                 RepaintBoundary(
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(
-                                      state == JarvisVisualState.confirming ? 18 : 22,
-                                    ),
-                                    child: Material(
-                                      color: Colors.transparent,
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2.4),
+                                      decoration: BoxDecoration(
+                                        color: GlassDialogTokens.bezelWell,
+                                        borderRadius: BorderRadius.circular(
+                                          state == JarvisVisualState.confirming ? 18 : 22,
+                                        ),
+                                        border: Border.all(
+                                          color: GlassDialogTokens.outerRim,
+                                          width: 0.85,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(alpha: 0.40),
+                                            blurRadius: 14,
+                                            offset: const Offset(0, 5),
+                                          ),
+                                        ],
+                                      ),
                                       child: AnimatedContainer(
                                         duration: const Duration(milliseconds: 180),
                                         curve: _emilEaseOut,
                                         padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
                                         decoration: BoxDecoration(
-                                          color: GlassDialogTokens.sheetBase,
                                           gradient: const LinearGradient(
                                             begin: Alignment.topCenter,
                                             end: Alignment.bottomCenter,
@@ -937,21 +957,14 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                             stops: [0.0, 0.45, 1.0],
                                           ),
                                           borderRadius: BorderRadius.circular(
-                                            state == JarvisVisualState.confirming ? 18 : 22,
+                                            state == JarvisVisualState.confirming ? 15.5 : 19.5,
                                           ),
                                           border: Border.all(
                                             color: isAmber
-                                                ? const Color(0xFFD9A773).withValues(alpha: 0.55)
-                                                : GlassDialogTokens.hairline,
-                                            width: 1.0,
+                                                ? const Color(0xFFD9A773).withValues(alpha: 0.65)
+                                                : GlassDialogTokens.catchLight,
+                                            width: 0.9,
                                           ),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: Colors.black.withValues(alpha: 0.42),
-                                              blurRadius: 16,
-                                              offset: const Offset(0, 6),
-                                            ),
-                                          ],
                                         ),
                                         child: _buildAdaptivePillContent(
                                           context: context,
@@ -993,7 +1006,7 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                       ? Alignment.centerRight
                                       : Alignment.centerLeft,
                                   colors: [
-                                    const Color(0xFF2DD4BF).withValues(alpha: 0.28),
+                                    const Color(0xFFD9A773).withValues(alpha: 0.24),
                                     Colors.transparent,
                                   ],
                                 ),
@@ -1027,8 +1040,8 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                         shape: BoxShape.circle,
                                         gradient: RadialGradient(
                                           colors: [
-                                            const Color(0xFF2DD4BF).withValues(alpha: 0.58),
-                                            const Color(0xFF7FA1C3).withValues(alpha: 0.22),
+                                            const Color(0xFFD9A773).withValues(alpha: 0.46),
+                                            const Color(0xFF8F887E).withValues(alpha: 0.18),
                                             Colors.transparent,
                                           ],
                                           stops: const [0.0, 0.58, 1.0],
@@ -1320,16 +1333,31 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                                 : const ValueKey('nara_orb_expanded_body'),
                             duration: _morphDuration,
                             curve: Curves.easeOutCubic,
+                            padding: hiddenToEdgeStrip
+                                ? EdgeInsets.fromLTRB(
+                                    snappedLeft ? 0.0 : 2.0,
+                                    2.0,
+                                    snappedLeft ? 2.0 : 0.0,
+                                    2.0,
+                                  )
+                                : EdgeInsets.zero,
                             decoration: hiddenToEdgeStrip
                                 ? BoxDecoration(
-                                    color: const Color(0xC70F1726),
+                                    color: GlassDialogTokens.bezelWell,
                                     borderRadius: snappedLeft
                                         ? BorderRadius.horizontal(right: Radius.circular(hiddenTabW))
                                         : BorderRadius.horizontal(left: Radius.circular(hiddenTabW)),
                                     border: Border.all(
-                                      color: const Color(0xFF5EEAD4).withValues(alpha: 0.44),
-                                      width: 1.0,
+                                      color: GlassDialogTokens.outerRim,
+                                      width: 0.85,
                                     ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(alpha: 0.32),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ],
                                   )
                                 : BoxDecoration(
                                     color: Colors.transparent,
@@ -1338,26 +1366,48 @@ class _JarvisOverlayState extends State<JarvisOverlay> with TickerProviderStateM
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                // Slim edge pill indicator bar (fades in smoothly during morph ciut)
+                                // Double-Bezel Warm Charcoal Matte edge tab (matches Monitor Toolbar 100%)
                                 IgnorePointer(
                                   child: AnimatedOpacity(
                                     duration: const Duration(milliseconds: 240),
                                     curve: Curves.easeOutCubic,
                                     opacity: hiddenToEdgeStrip ? hiddenTabOpacity : 0.0,
-                                    child: Center(
-                                      child: Container(
-                                        width: (hiddenTabW * 0.26).clamp(2.4, 4.0),
-                                        height: (hiddenTabH * 0.44).clamp(14.0, 32.0),
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            begin: Alignment.topCenter,
-                                            end: Alignment.bottomCenter,
-                                            colors: [
-                                              const Color(0xFF7FA1C3).withValues(alpha: 0.92),
-                                              themePrimary.withValues(alpha: 0.94),
-                                            ],
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            GlassDialogTokens.surfaceTop,
+                                            GlassDialogTokens.sheetBase,
+                                            GlassDialogTokens.surfaceBottom,
+                                          ],
+                                          stops: [0.0, 0.48, 1.0],
+                                        ),
+                                        borderRadius: snappedLeft
+                                            ? BorderRadius.horizontal(
+                                                right: Radius.circular(
+                                                  math.max(4.0, hiddenTabW - 2.0),
+                                                ),
+                                              )
+                                            : BorderRadius.horizontal(
+                                                left: Radius.circular(
+                                                  math.max(4.0, hiddenTabW - 2.0),
+                                                ),
+                                              ),
+                                        border: Border.all(
+                                          color: GlassDialogTokens.catchLight,
+                                          width: 0.75,
+                                        ),
+                                      ),
+                                      child: Center(
+                                        child: Container(
+                                          width: (hiddenTabW * 0.24).clamp(2.4, 3.4),
+                                          height: (hiddenTabH * 0.42).clamp(14.0, 30.0),
+                                          decoration: BoxDecoration(
+                                            color: themePrimary,
+                                            borderRadius: BorderRadius.circular(999),
                                           ),
-                                          borderRadius: BorderRadius.circular(999),
                                         ),
                                       ),
                                     ),

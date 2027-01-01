@@ -1,12 +1,21 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../core/audio_routing_controller.dart';
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
+import '../../theme/coredeck_theme.dart';
 import '../../widgets/glass_dialog.dart';
+import '../../widgets/tactile_press.dart';
+
+const Color _kMixerSurface = Color(0xFF262523);
+const Color _kMixerElevated = Color(0xFF2E2D2B);
+const Color _kMixerTrack = Color(0xFF3A3835);
+const Color _kMixerText = Color(0xFFEDE6DA);
+const Color _kMixerMuted = Color(0xFF8F887E);
+const Color _kMixerTerracotta = QoveSemanticColors.danger; // #D16969
+const Cubic _kMixerEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
 
 Future<void> showAudioMixerSheet(
   BuildContext context,
@@ -373,28 +382,33 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                           for (final mode in AudioRoutingMode.values) ...[
                                             if (mode.index > 0) const SizedBox(width: 6),
                                             Expanded(
-                                              child: InkWell(
-                                                borderRadius: BorderRadius.circular(9),
+                                              child: TactilePress(
+                                                enabled: !ctrl.isBusy,
+                                                pressedScale: 0.96,
+                                                haptic: TactileHaptic.selection,
                                                 onTap: ctrl.isBusy
                                                     ? null
                                                     : () async {
-                                                        HapticFeedback.selectionClick();
                                                         await ctrl.setMode(mode);
                                                         await _load(silent: _snapshot != null);
                                                       },
                                                 child: AnimatedContainer(
                                                   duration: const Duration(milliseconds: 160),
+                                                  curve: _kMixerEaseOut,
                                                   padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
                                                   decoration: BoxDecoration(
                                                     color: current == mode
-                                                        ? accent.withValues(alpha: 0.16)
-                                                        : GlassDialogTokens.cardFill,
-                                                    borderRadius: BorderRadius.circular(9),
+                                                        ? Color.alphaBlend(
+                                                            accent.withValues(alpha: 0.11),
+                                                            _kMixerSurface,
+                                                          )
+                                                        : _kMixerElevated,
+                                                    borderRadius: BorderRadius.circular(10),
                                                     border: Border.all(
                                                       color: current == mode
                                                           ? accent
                                                           : GlassDialogTokens.hairline,
-                                                      width: current == mode ? 1.3 : 1,
+                                                      width: current == mode ? 1.25 : 1.0,
                                                     ),
                                                   ),
                                                   child: Column(
@@ -409,7 +423,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                                         size: 16,
                                                         color: current == mode
                                                             ? accent
-                                                            : theme.colorScheme.secondary,
+                                                            : _kMixerMuted,
                                                       ),
                                                       const SizedBox(height: 3),
                                                       Text(
@@ -421,7 +435,9 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                                           fontWeight: current == mode
                                                               ? FontWeight.w700
                                                               : FontWeight.w500,
-                                                          color: current == mode ? accent : null,
+                                                          color: current == mode
+                                                              ? accent
+                                                              : _kMixerText,
                                                         ),
                                                       ),
                                                     ],
@@ -450,49 +466,91 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                               children: [
                                 Row(
                                   children: [
-                                    IconButton(
-                                      onPressed: _toggleMasterMute,
-                                      icon: Icon(
-                                        snap.masterMuted
-                                            ? Icons.volume_off_rounded
-                                            : Icons.volume_up_rounded,
-                                        color: snap.masterMuted ? theme.colorScheme.error : accent,
-                                      ),
+                                    _AudioPadToggle(
+                                      tooltip: snap.masterMuted
+                                          ? 'Unmute Speaker'
+                                          : 'Mute Speaker',
+                                      icon: snap.masterMuted
+                                          ? Icons.volume_off_rounded
+                                          : Icons.volume_up_rounded,
+                                      isOffOrMuted: snap.masterMuted,
+                                      accent: accent,
+                                      width: 38,
+                                      height: 38,
+                                      iconSize: 19,
+                                      onTap: _toggleMasterMute,
                                     ),
+                                    const SizedBox(width: 11),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           const Text(
                                             'Master Volume',
-                                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: _kMixerText,
+                                            ),
                                           ),
+                                          const SizedBox(height: 1),
                                           Text(
-                                            snap.masterMuted ? 'Muted' : '${snap.masterVolumePercent}%',
-                                            style: TextStyle(fontSize: 12, color: theme.colorScheme.secondary),
+                                            snap.masterMuted
+                                                ? 'Muted'
+                                                : '${snap.masterVolumePercent}%',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: snap.masterMuted
+                                                  ? _kMixerTerracotta
+                                                  : _kMixerMuted,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
                                           ),
                                         ],
                                       ),
                                     ),
-                                    if (snap.hasMicrophone)
-                                      FilledButton.tonalIcon(
-                                        onPressed: _toggleMicMute,
-                                        icon: Icon(
-                                          snap.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                                          size: 18,
-                                          color: snap.micMuted ? theme.colorScheme.error : accent,
-                                        ),
-                                        label: Text(snap.micMuted ? 'Mic Off' : 'Mic On'),
+                                    if (snap.hasMicrophone) ...[
+                                      const SizedBox(width: 8),
+                                      _AudioPadToggle(
+                                        key: const ValueKey('audio_mixer_mic_toggle'),
+                                        tooltip: snap.micMuted
+                                            ? 'Nyalakan Mic PC'
+                                            : 'Matikan Mic PC',
+                                        icon: snap.micMuted
+                                            ? Icons.mic_off_rounded
+                                            : Icons.mic_rounded,
+                                        label: snap.micMuted ? 'Mic Off' : 'Mic On',
+                                        isOffOrMuted: snap.micMuted,
+                                        accent: accent,
+                                        height: 38,
+                                        iconSize: 16,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                                        onTap: _toggleMicMute,
                                       ),
+                                    ],
                                   ],
                                 ),
-                                Slider(
-                                  value: snap.masterVolumePercent.toDouble(),
-                                  min: 0,
-                                  max: 100,
-                                  onChangeStart: (_) => _draggingMaster = true,
-                                  onChanged: (v) => _updateMasterVolume(v.round()),
-                                  onChangeEnd: (_) => _draggingMaster = false,
+                                const SizedBox(height: 6),
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    activeTrackColor: snap.masterMuted
+                                        ? const Color(0xFF4A4743)
+                                        : accent,
+                                    inactiveTrackColor: _kMixerTrack,
+                                    thumbColor: snap.masterMuted ? _kMixerMuted : accent,
+                                    overlayColor: accent.withValues(alpha: 0.14),
+                                  ),
+                                  child: Slider(
+                                    value: snap.masterVolumePercent.toDouble(),
+                                    min: 0,
+                                    max: 100,
+                                    onChangeStart: (_) => _draggingMaster = true,
+                                    onChanged: (v) => _updateMasterVolume(v.round()),
+                                    onChangeEnd: (_) => _draggingMaster = false,
+                                  ),
                                 ),
                               ],
                             ),
@@ -573,17 +631,20 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                   children: [
                                     Row(
                                       children: [
-                                        IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () => _toggleAppMute(app),
-                                            icon: Icon(
-                                              app.muted
-                                                  ? Icons.volume_off_rounded
-                                                  : Icons.volume_up_rounded,
-                                              size: 20,
-                                              color: app.muted ? theme.colorScheme.error : accent,
-                                            ),
+                                        _AudioPadToggle(
+                                          tooltip: app.muted ? 'Unmute ${app.name}' : 'Mute ${app.name}',
+                                          icon: app.muted
+                                              ? Icons.volume_off_rounded
+                                              : Icons.volume_up_rounded,
+                                          isOffOrMuted: app.muted,
+                                          accent: accent,
+                                          width: 32,
+                                          height: 32,
+                                          iconSize: 16,
+                                          borderRadius: 9,
+                                          onTap: () => _toggleAppMute(app),
                                         ),
+                                        const SizedBox(width: 10),
                                         Expanded(
                                           child: Text(
                                             app.name,
@@ -592,6 +653,7 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                             style: const TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w600,
+                                              color: _kMixerText,
                                             ),
                                           ),
                                         ),
@@ -599,18 +661,34 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                                           app.muted ? 'Muted' : '${app.volumePercent}%',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: theme.colorScheme.secondary,
+                                            fontWeight: FontWeight.w600,
+                                            color: app.muted
+                                                ? _kMixerTerracotta
+                                                : _kMixerMuted,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
                                           ),
                                         ),
                                       ],
                                     ),
-                                    Slider(
-                                      value: app.volumePercent.toDouble(),
-                                      min: 0,
-                                      max: 100,
-                                      onChangeStart: (_) => _draggingAppPids.add(app.pid),
-                                      onChanged: (v) => _updateAppVolume(app.pid, v.round()),
-                                      onChangeEnd: (_) => _draggingAppPids.remove(app.pid),
+                                    SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        activeTrackColor: app.muted
+                                            ? const Color(0xFF4A4743)
+                                            : accent,
+                                        inactiveTrackColor: _kMixerTrack,
+                                        thumbColor: app.muted ? _kMixerMuted : accent,
+                                        overlayColor: accent.withValues(alpha: 0.14),
+                                      ),
+                                      child: Slider(
+                                        value: app.volumePercent.toDouble(),
+                                        min: 0,
+                                        max: 100,
+                                        onChangeStart: (_) => _draggingAppPids.add(app.pid),
+                                        onChanged: (v) => _updateAppVolume(app.pid, v.round()),
+                                        onChangeEnd: (_) => _draggingAppPids.remove(app.pid),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -622,6 +700,96 @@ class _AudioMixerSheetBodyState extends State<_AudioMixerSheetBody> {
                     ),
         ),
       ],
+    );
+  }
+}
+
+/// Unified Warm Charcoal Matte toggle pad matching the Audio Routing
+/// (`Laptop` / `Phone` / `Both`) pad visual language:
+/// - Active / On: warm charcoal fill + subtle Champagne Amber tint (~11%),
+///   `#D9A773` border, sharp `#D9A773` icon & text.
+/// - Off / Muted: warm charcoal fill + soft Terracotta `#D16969` tint & border,
+///   crisp `mic_off` / `volume_off` icon & text.
+class _AudioPadToggle extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final String? label;
+  final bool isOffOrMuted;
+  final Color accent;
+  final double? width;
+  final double height;
+  final double iconSize;
+  final double borderRadius;
+  final EdgeInsetsGeometry? padding;
+  final VoidCallback onTap;
+
+  const _AudioPadToggle({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    this.label,
+    required this.isOffOrMuted,
+    required this.accent,
+    this.width,
+    this.height = 38,
+    this.iconSize = 18,
+    this.borderRadius = 10,
+    this.padding,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final Color stateColor = isOffOrMuted ? _kMixerTerracotta : accent;
+    final Color fill = Color.alphaBlend(
+      stateColor.withValues(alpha: isOffOrMuted ? 0.12 : 0.11),
+      _kMixerSurface,
+    );
+    final Color border = isOffOrMuted
+        ? _kMixerTerracotta.withValues(alpha: 0.85)
+        : accent;
+
+    return Tooltip(
+      message: tooltip,
+      child: TactilePress(
+        pressedScale: 0.96,
+        haptic: TactileHaptic.selection,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: _kMixerEaseOut,
+          width: width,
+          height: height,
+          padding: padding,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(borderRadius),
+            border: Border.all(
+              color: border,
+              width: 1.25,
+            ),
+          ),
+          child: label == null
+              ? Icon(icon, size: iconSize, color: stateColor)
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: iconSize, color: stateColor),
+                    const SizedBox(width: 6),
+                    Text(
+                      label!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: stateColor,
+                        letterSpacing: -0.1,
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
     );
   }
 }

@@ -27,12 +27,16 @@ class ClipDropScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final JarvisController? jarvisController;
   final ValueNotifier<String?>? sharedTextNotifier;
+  final ValueNotifier<int>? openDownloadsRequestNotifier;
+  final ValueChanged<int>? onRequestAdjacentMainTab;
 
   const ClipDropScreen({
     super.key,
     required this.connectionManager,
     this.jarvisController,
     this.sharedTextNotifier,
+    this.openDownloadsRequestNotifier,
+    this.onRequestAdjacentMainTab,
   });
 
   @override
@@ -49,6 +53,11 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
   int _subTabIndex = 0; // 0 = Drop, 1 = Files, 2 = Downloads
   int? _programmaticSubTabTarget;
   bool _edgeHapticFired = false;
+  bool _lockInnerSwipe = false;
+  final Set<int> _bottomZonePointers = <int>{};
+  bool _dragStartedAtLeftEdge = false;
+  bool _dragStartedAtRightEdge = false;
+  bool _edgeHandoffTriggered = false;
   String? _pcClipboardText;
   List<ClipboardHistoryItem> _clipboardHistory = const [];
   bool _historyExpanded = false;
@@ -72,11 +81,15 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     super.initState();
     _service = ClipDropService(widget.connectionManager);
     _deckService = DeckService(widget.connectionManager);
+    if ((widget.openDownloadsRequestNotifier?.value ?? 0) > 0) {
+      _subTabIndex = 2;
+    }
     _subTabPageCtrl = PageController(initialPage: _subTabIndex);
     DownloadManager.instance.init();
     widget.connectionManager.addListener(_onConnectionChanged);
     widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.addListener(_onSharedHandoffUpdated);
+    widget.openDownloadsRequestNotifier?.addListener(_onOpenDownloadsRequested);
     _wsSub = widget.connectionManager.wsEvents.listen(_onWsEvent);
     if (widget.sharedTextNotifier?.value != null) {
       _incomingHandoffText = widget.sharedTextNotifier!.value;
@@ -91,6 +104,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     _wsSub?.cancel();
     widget.jarvisController?.latestClipDropScreenshot.removeListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.removeListener(_onSharedHandoffUpdated);
+    widget.openDownloadsRequestNotifier?.removeListener(_onOpenDownloadsRequested);
     widget.connectionManager.removeListener(_onConnectionChanged);
     _subTabPageCtrl.dispose();
     _clipInputCtrl.dispose();
@@ -116,6 +130,30 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
       });
     } else {
       _programmaticSubTabTarget = null;
+    }
+  }
+
+  void _onOpenDownloadsRequested() {
+    if (!mounted) return;
+    _selectSubTab(2);
+  }
+
+  void _handleZonePointerDown(PointerDownEvent event, double splitY) {
+    final isBottomThird = event.localPosition.dy >= splitY;
+    if (isBottomThird) {
+      _bottomZonePointers.add(event.pointer);
+      if (!_lockInnerSwipe) {
+        setState(() => _lockInnerSwipe = true);
+      }
+    } else if (_bottomZonePointers.isEmpty && _lockInnerSwipe) {
+      setState(() => _lockInnerSwipe = false);
+    }
+  }
+
+  void _handleZonePointerUpOrCancel(PointerEvent event) {
+    _bottomZonePointers.remove(event.pointer);
+    if (_bottomZonePointers.isEmpty && _lockInnerSwipe) {
+      setState(() => _lockInnerSwipe = false);
     }
   }
 
@@ -691,57 +729,102 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
     final topPad = MediaQuery.paddingOf(context).top;
 
-    return Padding(
-      padding: EdgeInsets.only(top: topPad),
-      child: Column(
-        children: [
-        // Sub-tab Segmented Switcher: Drop | Browse PC | Downloads
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: AnimatedBuilder(
-            animation: DownloadManager.instance,
-            builder: (_, __) {
-              final activeDownloads = DownloadManager.instance.activeCount;
-              return _FilesSegmentedBar(
-                selectedIndex: _subTabIndex,
-                activeDownloadCount: activeDownloads,
-                accent: accent,
-                muted: muted,
-                onSelected: (idx) {
-                  _selectSubTab(idx);
-                },
-              );
-            },
-          ),
-        ),
-        Expanded(
-          child: NotificationListener<ScrollNotification>(
-            onNotification: (notification) {
-              if (notification.depth != 0) return false;
-              if (notification is ScrollStartNotification) {
-                _edgeHapticFired = false;
-              } else if (notification is ScrollUpdateNotification &&
-                  notification.dragDetails != null) {
-                final m = notification.metrics;
-                final overscrolled =
-                    m.pixels < m.minScrollExtent - 18 || m.pixels > m.maxScrollExtent + 18;
-                if (overscrolled && !_edgeHapticFired) {
-                  _edgeHapticFired = true;
-                  HapticFeedback.selectionClick();
-                } else if (!overscrolled &&
-                    m.pixels >= m.minScrollExtent &&
-                    m.pixels <= m.maxScrollExtent) {
-                  _edgeHapticFired = false;
-                }
-              } else if (notification is ScrollEndNotification) {
-                _edgeHapticFired = false;
-              }
-              return false;
-            },
-            child: PageView(
-              controller: _subTabPageCtrl,
-              physics: const BouncingScrollPhysics(),
-              onPageChanged: (idx) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewportHeight =
+            constraints.maxHeight.isFinite && constraints.maxHeight > 0
+                ? constraints.maxHeight
+                : MediaQuery.sizeOf(context).height;
+        final splitY = viewportHeight * (2.0 / 3.0);
+
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (event) => _handleZonePointerDown(event, splitY),
+          onPointerUp: _handleZonePointerUpOrCancel,
+          onPointerCancel: _handleZonePointerUpOrCancel,
+          child: Padding(
+            padding: EdgeInsets.only(top: topPad),
+            child: Column(
+              children: [
+                // Sub-tab Segmented Switcher: Drop | Browse PC | Downloads
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                  child: AnimatedBuilder(
+                    animation: DownloadManager.instance,
+                    builder: (_, __) {
+                      final activeDownloads = DownloadManager.instance.activeCount;
+                      return _FilesSegmentedBar(
+                        selectedIndex: _subTabIndex,
+                        activeDownloadCount: activeDownloads,
+                        accent: accent,
+                        muted: muted,
+                        onSelected: (idx) {
+                          _selectSubTab(idx);
+                        },
+                      );
+                    },
+                  ),
+                ),
+                Expanded(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification.depth != 0) return false;
+                      if (notification is ScrollStartNotification) {
+                        _edgeHapticFired = false;
+                        _edgeHandoffTriggered = false;
+                        if (notification.dragDetails != null && !_lockInnerSwipe) {
+                          final m = notification.metrics;
+                          _dragStartedAtLeftEdge =
+                              _subTabIndex == 0 && m.pixels <= m.minScrollExtent + 1.0;
+                          _dragStartedAtRightEdge =
+                              _subTabIndex == 2 && m.pixels >= m.maxScrollExtent - 1.0;
+                        } else {
+                          _dragStartedAtLeftEdge = false;
+                          _dragStartedAtRightEdge = false;
+                        }
+                      } else if (notification is ScrollUpdateNotification &&
+                          notification.dragDetails != null &&
+                          !_lockInnerSwipe) {
+                        final m = notification.metrics;
+                        final overscrolledLeft = m.pixels < m.minScrollExtent - 18;
+                        final overscrolledRight = m.pixels > m.maxScrollExtent + 18;
+                        final overscrolled = overscrolledLeft || overscrolledRight;
+                        if (overscrolled && !_edgeHapticFired) {
+                          _edgeHapticFired = true;
+                          HapticFeedback.selectionClick();
+                        } else if (!overscrolled &&
+                            m.pixels >= m.minScrollExtent &&
+                            m.pixels <= m.maxScrollExtent) {
+                          _edgeHapticFired = false;
+                        }
+
+                        if (!_edgeHandoffTriggered &&
+                            widget.onRequestAdjacentMainTab != null) {
+                          if (_dragStartedAtLeftEdge &&
+                              m.pixels < m.minScrollExtent - 36.0) {
+                            _edgeHandoffTriggered = true;
+                            widget.onRequestAdjacentMainTab!(-1);
+                          } else if (_dragStartedAtRightEdge &&
+                              m.pixels > m.maxScrollExtent + 36.0) {
+                            _edgeHandoffTriggered = true;
+                            widget.onRequestAdjacentMainTab!(1);
+                          }
+                        }
+                      } else if (notification is ScrollEndNotification) {
+                        _edgeHapticFired = false;
+                        _dragStartedAtLeftEdge = false;
+                        _dragStartedAtRightEdge = false;
+                        _edgeHandoffTriggered = false;
+                      }
+                      return false;
+                    },
+                    child: PageView(
+                      key: const ValueKey('files_inner_page_view'),
+                      controller: _subTabPageCtrl,
+                      physics: _lockInnerSwipe
+                          ? const NeverScrollableScrollPhysics()
+                          : const BouncingScrollPhysics(),
+                      onPageChanged: (idx) {
                 if (_programmaticSubTabTarget != null) {
                   if (idx == _programmaticSubTabTarget) {
                     _programmaticSubTabTarget = null;
@@ -1628,6 +1711,9 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         ),
       ],
     ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1922,7 +2008,10 @@ class _DownloadsTabView extends StatelessWidget {
     final lower = rec.fileName.toLowerCase();
     if (lower.endsWith('.pdf')) return Icons.picture_as_pdf_outlined;
     if (rec.isDocument) return Icons.description_outlined;
-    if (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov')) {
+    if (lower.endsWith('.mp4') ||
+        lower.endsWith('.mkv') ||
+        lower.endsWith('.mov') ||
+        lower.endsWith('.webm')) {
       return Icons.play_circle_outline_rounded;
     }
     if (lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.flac')) {

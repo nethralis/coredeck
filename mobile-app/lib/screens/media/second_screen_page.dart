@@ -28,9 +28,12 @@ import '../../widgets/status_badge.dart';
 import '../../widgets/tactile_press.dart';
 import '../../widgets/virtual_gamepad_overlay.dart';
 
-// Unified 100% Solid Warm Charcoal Matte tokens for Qove 2nd Monitor Mode
+// Unified 100% Solid Warm Charcoal Matte + Double-Bezel tokens for Qove 2nd Monitor Mode
+const Color _kMatteBezelWell = Color(0xFF151413);
 const Color _kMatteCanvas = Color(0xFF1C1B1A);
+const Color _kMatteSurfaceTop = Color(0xFF2C2A28);
 const Color _kMatteSurface = Color(0xFF262523);
+const Color _kMatteSurfaceBot = Color(0xFF22211F);
 const Color _kMatteElevated = Color(0xFF2E2D2B);
 const Color _kMatteField = Color(0xFF1E1D1C);
 const Color _kMatteText = Color(0xFFEDE6DA);
@@ -40,7 +43,8 @@ const Color _kMatteSage = Color(0xFF8FB573);
 const Color _kMatteRed = Color(0xFFD16969);
 const Color _kMatteBlue = Color(0xFF7FA1C3);
 const Color _kMatteHairline = Color.fromRGBO(237, 230, 218, 0.08);
-const Color _kMatteHairlineMed = Color.fromRGBO(237, 230, 218, 0.12);
+const Color _kMatteHairlineMed = Color.fromRGBO(237, 230, 218, 0.13);
+const Color _kMatteCatchLight = Color.fromRGBO(255, 247, 235, 0.14);
 
 enum DisplayFitMode {
   fit,
@@ -3095,18 +3099,70 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     );
   }
 
-  /// Right black bar vertical cluster: `+` (Ctrl+), 3-dot vertical `More` handle, and `−` (Ctrl-).
-  /// Exact match to `monitor_drawer_preview.html`. Parent `Positioned` stays a direct child of `Stack`.
+  /// Right black bar vertical cluster: `+` (Ctrl+), 3-dot vertical `More` handle,
+  /// `bolt` Smart Actions, and `−` (Ctrl-). Unified Double-Bezel Warm Charcoal Matte.
   Widget _buildRightBlackBarControls({
     required double scale,
     required double opacity,
     required Color accent,
   }) {
-    final btnSize = (28.0 * scale).clamp(22.0, 38.0);
-    final handleW = (26.0 * scale).clamp(20.0, 36.0);
-    final handleH = (48.0 * scale).clamp(36.0, 64.0);
-    final gap = (8.0 * scale).clamp(6.0, 12.0);
-    final dotSize = (4.0 * scale).clamp(3.0, 5.5);
+    final btnSize = (28.0 * scale).clamp(24.0, 38.0);
+    final handleW = (26.0 * scale).clamp(22.0, 36.0);
+    final handleH = (48.0 * scale).clamp(38.0, 64.0);
+    final gap = (7.0 * scale).clamp(5.0, 11.0);
+    final dotSize = (3.8 * scale).clamp(3.0, 5.2);
+
+    Widget wrapControlBezel({
+      Key? key,
+      required double width,
+      required double height,
+      required double outerRadius,
+      required bool active,
+      required Widget child,
+    }) {
+      const double inset = 1.8;
+      final innerRadius = math.max(4.0, outerRadius - inset);
+      return AnimatedContainer(
+        key: key,
+        duration: const Duration(milliseconds: 160),
+        curve: _emilEaseOut,
+        width: width,
+        height: height,
+        padding: const EdgeInsets.all(inset),
+        decoration: BoxDecoration(
+          color: _kMatteBezelWell,
+          borderRadius: BorderRadius.circular(outerRadius),
+          border: Border.all(
+            color: active ? accent.withValues(alpha: 0.45) : _kMatteHairline,
+            width: 0.85,
+          ),
+        ),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: _emilEaseOut,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active
+                ? Color.alphaBlend(accent.withValues(alpha: 0.12), _kMatteSurface)
+                : null,
+            gradient: active
+                ? null
+                : const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [_kMatteSurfaceTop, _kMatteSurface, _kMatteSurfaceBot],
+                    stops: [0.0, 0.48, 1.0],
+                  ),
+            borderRadius: BorderRadius.circular(innerRadius),
+            border: Border.all(
+              color: active ? accent : _kMatteCatchLight,
+              width: active ? 1.1 : 0.8,
+            ),
+          ),
+          child: child,
+        ),
+      );
+    }
 
     Widget zoomBtn({
       required String symbol,
@@ -3119,23 +3175,16 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           pressedScale: 0.92,
           haptic: TactileHaptic.selection,
           onTap: onTap,
-          child: Container(
+          child: wrapControlBezel(
             width: btnSize,
             height: btnSize,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _kMatteSurface,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: _kMatteHairlineMed,
-                width: 1,
-              ),
-            ),
+            outerRadius: 9,
+            active: false,
             child: Text(
               symbol,
               style: TextStyle(
                 color: _kMatteText,
-                fontSize: (14.0 * scale).clamp(11.0, 18.0),
+                fontSize: (13.5 * scale).clamp(11.0, 18.0),
                 fontFamily: 'monospace',
                 fontWeight: FontWeight.w600,
                 height: 1.0,
@@ -3180,22 +3229,12 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   _scheduleToolbarAutoHide();
                 }
               },
-              child: AnimatedContainer(
+              child: wrapControlBezel(
                 key: const ValueKey('monitor_quick_controls_btn'),
-                duration: const Duration(milliseconds: 180),
-                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                 width: handleW,
                 height: handleH,
-                decoration: BoxDecoration(
-                  color: _rightUtilityOpen ? _kMatteElevated : _kMatteSurface,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: _rightUtilityOpen
-                        ? accent.withValues(alpha: 0.72)
-                        : _kMatteHairlineMed,
-                    width: 1,
-                  ),
-                ),
+                outerRadius: 999,
+                active: _rightUtilityOpen,
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -3203,7 +3242,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                       Container(
                         width: dotSize,
                         height: dotSize,
-                        margin: EdgeInsets.symmetric(vertical: (2.2 * scale).clamp(1.6, 3.2)),
+                        margin: EdgeInsets.symmetric(vertical: (2.0 * scale).clamp(1.5, 3.0)),
                         decoration: BoxDecoration(
                           color: _rightUtilityOpen ? accent : _kMatteText,
                           shape: BoxShape.circle,
@@ -3234,26 +3273,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   }
                 });
               },
-              child: AnimatedContainer(
+              child: wrapControlBezel(
                 key: const ValueKey('monitor_smart_actions_btn'),
-                duration: const Duration(milliseconds: 180),
-                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
                 width: btnSize,
                 height: btnSize,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _smartActionsOpen ? _kMatteElevated : _kMatteSurface,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(
-                    color: _smartActionsOpen
-                        ? accent.withValues(alpha: 0.72)
-                        : _kMatteHairlineMed,
-                    width: 1,
-                  ),
-                ),
+                outerRadius: 9,
+                active: _smartActionsOpen,
                 child: Icon(
                   Icons.bolt_rounded,
-                  size: (15.5 * scale).clamp(12.5, 20.0),
+                  size: (15.0 * scale).clamp(12.5, 19.5),
                   color: _smartActionsOpen ? accent : _kMatteText,
                 ),
               ),
@@ -3306,36 +3334,6 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       MonitorIconStyle.plain => BorderRadius.circular(13),
       MonitorIconStyle.glassOutline => BorderRadius.circular(14),
       MonitorIconStyle.solidPill => BorderRadius.circular(999),
-    };
-  }
-
-  BoxDecoration _toolbarDecorationFor(MonitorIconStyle style) {
-    final radius = _toolbarBorderRadiusFor(style);
-    return switch (style) {
-      MonitorIconStyle.plain => BoxDecoration(
-          color: _matteSurfaceFill,
-          borderRadius: radius,
-          border: Border.all(
-            color: _kMatteHairline,
-            width: 1,
-          ),
-        ),
-      MonitorIconStyle.glassOutline => BoxDecoration(
-          color: _matteSurfaceFill,
-          borderRadius: radius,
-          border: Border.all(
-            color: _kMatteHairlineMed,
-            width: 1,
-          ),
-        ),
-      MonitorIconStyle.solidPill => BoxDecoration(
-          color: _matteSurfaceFill,
-          borderRadius: radius,
-          border: Border.all(
-            color: _kMatteHairline,
-            width: 1,
-          ),
-        ),
     };
   }
 
@@ -3462,26 +3460,39 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
       width: panelW,
       height: panelH,
       child: RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: _matteSurfaceFill,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: _kMatteHairline,
-                  width: 1,
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              color: _kMatteBezelWell,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: _kMatteHairline,
+                width: 0.9,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.44),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.48),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
+              ],
+            ),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [_kMatteSurfaceTop, _kMatteSurface, _kMatteSurfaceBot],
+                  stops: [0.0, 0.46, 1.0],
+                ),
+                borderRadius: BorderRadius.circular(15.5),
+                border: Border.all(
+                  color: _kMatteCatchLight,
+                  width: 0.85,
+                ),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -3620,969 +3631,1013 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }) {
     final routingCtrl = widget.audioRoutingController ?? _fallbackAudioRouting;
     final phoneMicCtrl = widget.phoneMicController ?? _fallbackPhoneMic;
-    const emerald = _kMatteSage;
-    const cyan = _kMatteBlue;
-    // Clean minimalist muted warm taupe for muted state (no loud red icons)
-    const mutedMono = _kMatteMuted;
+    const Color amber = _kMatteAmber;
+    const Color terracotta = _kMatteRed;
 
-    final bool micLoopbackRowVisible = phoneMicCtrl?.isActive == true;
-    final bool sleepTimerVisible = _sleepTimer.active && _sleepTimer.remainingSeconds > 0;
-    final double targetW = _audioSectionExpanded ? 264.0 : 256.0;
-    final double panelW = targetW.clamp(196.0, math.max(196.0, safeVideo.width - 16.0));
+    final double targetW = _audioSectionExpanded ? 268.0 : 258.0;
+    final double panelW = targetW.clamp(200.0, math.max(200.0, safeVideo.width - 16.0));
     final double panelLeft = dockOnLeft
         ? (safeVideo.left + 8.0).clamp(
             safeVideo.left + 4.0,
             math.max(safeVideo.left + 4.0, safeVideo.right - panelW - 4.0),
           )
         : (safeVideo.right - 8.0 - panelW).clamp(safeVideo.left + 4.0, safeVideo.right);
-    final double panelMaxH = (safeVideo.height - 16.0).clamp(172.0, 368.0);
-    final double baseH = _audioSectionExpanded ? 336.0 : 246.0;
-    final double panelH = math.min(
-      panelMaxH,
-      baseH +
-          (micLoopbackRowVisible ? 38.0 : 0.0) +
-          (sleepTimerVisible ? 38.0 : 0.0),
-    );
-    final double panelTop =
-        (safeVideo.top + (safeVideo.height - panelH) / 2.0).clamp(
-      safeVideo.top + 6.0,
-      math.max(safeVideo.top + 6.0, safeVideo.bottom - panelH - 6.0),
-    );
+    final double panelMaxH = (safeVideo.height - 12.0).clamp(180.0, 420.0);
+    final bool sleepTimerVisible = _sleepTimer.active && _sleepTimer.remainingSeconds > 0;
     final bool isEffectiveMuted = _pcMasterMuted || _pcVolumePercent == 0;
+    final Color speakerStateColor = isEffectiveMuted ? terracotta : amber;
+    final Color speakerFill = Color.alphaBlend(
+      speakerStateColor.withValues(alpha: isEffectiveMuted ? 0.12 : 0.11),
+      _kMatteSurface,
+    );
 
-    return AnimatedPositioned(
+    return Positioned(
       key: const ValueKey('monitor_quick_controls_drawer'),
-      duration: const Duration(milliseconds: 180),
-      curve: _emilEaseOut,
       left: panelLeft,
-      top: panelTop,
+      top: safeVideo.top + 6.0,
+      bottom: (boxSize.height - safeVideo.bottom + 6.0).clamp(0.0, boxSize.height),
       width: panelW,
-      height: panelH,
-      child: RepaintBoundary(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: Material(
-            color: Colors.transparent,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: _emilEaseOut,
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: _matteSurfaceFill,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: _kMatteHairline,
-                  width: 1,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.48),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: panelMaxH),
+          child: RepaintBoundary(
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: _kMatteBezelWell,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: _kMatteHairline,
+                    width: 0.9,
                   ),
-                ],
-              ),
-              child: SingleChildScrollView(
-                  physics: const ClampingScrollPhysics(),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Mini Header (NO Tutup button: tap display outside drawer to dismiss smoothly)
-                      Row(
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            margin: const EdgeInsets.only(right: 7),
-                            decoration: BoxDecoration(
-                              color: accent,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const Expanded(
-                            child: Text(
-                              'Quick Controls',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: GlassDialogTokens.textPrimary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -0.1,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.44),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: _emilEaseOut,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [_kMatteSurfaceTop, _kMatteSurface, _kMatteSurfaceBot],
+                      stops: [0.0, 0.46, 1.0],
+                    ),
+                    borderRadius: BorderRadius.circular(15.5),
+                    border: Border.all(
+                      color: _kMatteCatchLight,
+                      width: 0.85,
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Mini Header (NO Tutup button: tap display outside drawer to dismiss smoothly)
+                        Row(
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              margin: const EdgeInsets.only(right: 7),
+                              decoration: const BoxDecoration(
+                                color: amber,
+                                shape: BoxShape.circle,
                               ),
                             ),
-                          ),
-                          Tooltip(
-                            message: 'Mixer Per-Aplikasi',
-                            child: TactilePress(
-                              pressedScale: 0.92,
-                              onTap: () {
-                                final willExpand = !_audioSectionExpanded;
-                                setState(() => _audioSectionExpanded = willExpand);
-                                if (willExpand) {
-                                  _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
-                                }
-                              },
-                              child: Container(
-                                constraints: const BoxConstraints(minWidth: 36, minHeight: 28),
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: _audioSectionExpanded
-                                      ? accent.withValues(alpha: 0.18)
-                                      : GlassDialogTokens.cardFill,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: _audioSectionExpanded
-                                        ? accent.withValues(alpha: 0.48)
-                                        : GlassDialogTokens.hairline,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.tune_rounded,
-                                      size: 14,
-                                      color: _audioSectionExpanded
-                                          ? accent
-                                          : GlassDialogTokens.textPrimary,
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      'Mixer',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: _audioSectionExpanded
-                                            ? accent
-                                            : GlassDialogTokens.textPrimary,
-                                      ),
-                                    ),
-                                  ],
+                            const Expanded(
+                              child: Text(
+                                'Quick Controls',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _kMatteText,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -0.1,
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 8),
-
-                      // Slim frosted Sleep Timer countdown chip (ONLY when active && remainingSeconds > 0)
-                      if (sleepTimerVisible) ...[
-                        Container(
-                          key: const ValueKey('quick_controls_sleep_timer_chip'),
-                          height: 30,
-                          padding: const EdgeInsets.fromLTRB(9, 0, 4, 0),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.13),
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(
-                              color: accent.withValues(alpha: 0.42),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.bedtime_outlined, size: 13.5, color: accent),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Sleep ${_sleepTimer.formattedRemaining}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: GlassDialogTokens.textPrimary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                  ),
-                                ),
-                              ),
-                              Tooltip(
-                                message: 'Batalkan Sleep Timer',
-                                child: InkWell(
-                                  key: const ValueKey('quick_controls_sleep_timer_cancel'),
-                                  borderRadius: BorderRadius.circular(999),
-                                  onTap: _cancellingSleepTimer ? null : _cancelSleepTimer,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(4),
-                                    child: _cancellingSleepTimer
-                                        ? SizedBox(
-                                            width: 11,
-                                            height: 11,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 1.5,
-                                              color: accent,
-                                            ),
-                                          )
-                                        : const Icon(
-                                            Icons.close_rounded,
-                                            size: 14,
-                                            color: Color(0xFFEDE6DA),
-                                          ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                      ],
-
-                      // Row 1: Output cycle pill (PC / HP / PC+HP) + Mic pill
-                      Row(
-                        children: [
-                          Expanded(
-                            child: routingCtrl != null
-                                ? AnimatedBuilder(
-                                    animation: routingCtrl,
-                                    builder: (_, __) {
-                                      final mode = routingCtrl.mode;
-                                      final active = mode != AudioRoutingMode.pc;
-                                      final label = switch (mode) {
-                                        AudioRoutingMode.pc => 'PC',
-                                        AudioRoutingMode.phone => 'HP',
-                                        AudioRoutingMode.both => 'PC+HP',
-                                      };
-                                      final icon = switch (mode) {
-                                        AudioRoutingMode.pc => Icons.desktop_windows_rounded,
-                                        AudioRoutingMode.phone => Icons.smartphone_rounded,
-                                        AudioRoutingMode.both => Icons.devices_rounded,
-                                      };
-                                      return _buildQuickTogglePill(
-                                        icon: icon,
-                                        label: label,
-                                        active: active,
-                                        busy: routingCtrl.isBusy,
-                                        activeColor: emerald,
-                                        tooltip: 'Ganti Output: PC / HP / PC+HP',
-                                        onTap: routingCtrl.isBusy
-                                            ? null
-                                            : () => routingCtrl.cycleMode(),
-                                      );
-                                    },
-                                  )
-                                : _buildQuickTogglePill(
-                                    icon: Icons.desktop_windows_rounded,
-                                    label: 'PC',
-                                    active: false,
-                                    busy: false,
-                                    activeColor: emerald,
-                                    tooltip: 'Ganti Output: PC / HP / PC+HP',
-                                    onTap: () {
-                                      final ctrl = _ensureAudioRouting();
-                                      setState(() {});
-                                      ctrl.cycleMode();
-                                    },
-                                  ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: phoneMicCtrl != null
-                                ? AnimatedBuilder(
-                                    animation: phoneMicCtrl,
-                                    builder: (_, __) {
-                                      final active = phoneMicCtrl.isActive;
-                                      final busy = phoneMicCtrl.isConnecting;
-                                      return _buildQuickTogglePill(
-                                        icon: active
-                                            ? Icons.mic_rounded
-                                            : Icons.mic_none_rounded,
-                                        label: 'Mic',
-                                        active: active || busy,
-                                        busy: busy,
-                                        activeColor: cyan,
-                                        tooltip: active
-                                            ? 'Matikan Mic HP'
-                                            : 'Aktifkan Mic HP ke PC',
-                                        onTap: () => phoneMicCtrl.toggle(),
-                                      );
-                                    },
-                                  )
-                                : _buildQuickTogglePill(
-                                    icon: Icons.mic_none_rounded,
-                                    label: 'Mic',
-                                    active: false,
-                                    busy: false,
-                                    activeColor: cyan,
-                                    tooltip: 'Aktifkan Mic HP ke PC',
-                                    onTap: () {
-                                      final ctrl = _ensurePhoneMic();
-                                      setState(() {});
-                                      ctrl.toggle();
-                                    },
-                                  ),
-                          ),
-                        ],
-                      ),
-
-                      // Subtle Phone Mic Loopback indicator/toggle (ONLY when Phone Mic is active)
-                      if (phoneMicCtrl != null)
-                        AnimatedBuilder(
-                          animation: phoneMicCtrl,
-                          builder: (_, __) {
-                            if (!phoneMicCtrl.isActive) {
-                              return const SizedBox.shrink();
-                            }
-                            final loopbackOn = phoneMicCtrl.loopbackEnabled;
-                            return Padding(
-                              padding: const EdgeInsets.only(top: 8),
+                            Tooltip(
+                              message: 'Mixer Per-Aplikasi',
                               child: TactilePress(
-                                enabled: !phoneMicCtrl.isLoopbackBusy,
-                                pressedScale: 0.97,
+                                pressedScale: 0.94,
                                 haptic: TactileHaptic.selection,
-                                onTap: () => phoneMicCtrl.setLoopback(!loopbackOn),
+                                onTap: () {
+                                  final willExpand = !_audioSectionExpanded;
+                                  setState(() => _audioSectionExpanded = willExpand);
+                                  if (willExpand) {
+                                    _loadAudioQuickState(showLoading: _audioSessions.isEmpty);
+                                  }
+                                },
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 160),
                                   curve: _emilEaseOut,
-                                  height: 30,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  constraints: const BoxConstraints(minWidth: 36, minHeight: 26),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
-                                    color: loopbackOn
-                                        ? cyan.withValues(alpha: 0.14)
-                                        : _kMatteField,
+                                    color: _audioSectionExpanded
+                                        ? Color.alphaBlend(
+                                            amber.withValues(alpha: 0.11),
+                                            _kMatteSurface,
+                                          )
+                                        : _kMatteElevated,
                                     borderRadius: BorderRadius.circular(9),
                                     border: Border.all(
-                                      color: loopbackOn
-                                          ? cyan.withValues(alpha: 0.50)
-                                          : _kMatteHairlineMed,
-                                      width: 1,
+                                      color: _audioSectionExpanded
+                                          ? amber
+                                          : GlassDialogTokens.hairline,
+                                      width: _audioSectionExpanded ? 1.2 : 1.0,
                                     ),
                                   ),
                                   child: Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(
-                                        Icons.hearing_rounded,
+                                        Icons.tune_rounded,
                                         size: 13.5,
-                                        color: loopbackOn ? cyan : _kMatteMuted,
+                                        color: _audioSectionExpanded ? amber : _kMatteText,
                                       ),
-                                      const SizedBox(width: 6),
-                                      const Expanded(
-                                        child: Text(
-                                          'Loopback',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _kMatteText,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
+                                      const SizedBox(width: 4),
                                       Text(
-                                        loopbackOn ? 'On' : 'Off',
+                                        'Mixer',
                                         style: TextStyle(
-                                          color: loopbackOn ? cyan : _kMatteMuted,
                                           fontSize: 10.5,
                                           fontWeight: FontWeight.w600,
+                                          color: _audioSectionExpanded ? amber : _kMatteText,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
-                            );
-                          },
+                            ),
+                          ],
                         ),
 
-                      const SizedBox(height: 8),
+                        const SizedBox(height: 6),
 
-                      // Row 2: Thin Volume slider with integrated clean monochrome speaker Mute button
-                      Row(
-                        children: [
-                          Tooltip(
-                            message: isEffectiveMuted ? 'Unmute PC' : 'Mute PC',
-                            child: TactilePress(
-                              pressedScale: 0.92,
-                              haptic: TactileHaptic.none,
-                              onTap: _toggleSideMasterMute,
-                              child: Container(
-                                width: 30,
-                                height: 30,
-                                decoration: BoxDecoration(
-                                  color: isEffectiveMuted ? _kMatteField : _kMatteElevated,
-                                  borderRadius: BorderRadius.circular(9),
-                                  border: Border.all(
-                                    color: isEffectiveMuted
-                                        ? _kMatteHairlineMed
-                                        : _kMatteHairline,
-                                    width: 1,
-                                  ),
-                                ),
-                                child: Center(
-                                  child: Icon(
-                                    isEffectiveMuted
-                                        ? Icons.volume_off_rounded
-                                        : Icons.volume_up_rounded,
-                                    size: 15,
-                                    color: isEffectiveMuted ? mutedMono : _kMatteText,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 4,
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 6,
-                                ),
-                                overlayShape: const RoundSliderOverlayShape(
-                                  overlayRadius: 11,
-                                ),
-                                activeTrackColor:
-                                    isEffectiveMuted ? const Color(0xFF45423E) : emerald,
-                                inactiveTrackColor: _kMatteField,
-                                thumbColor: isEffectiveMuted ? mutedMono : _kMatteText,
-                              ),
-                              child: Slider(
-                                value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
-                                min: 0,
-                                max: 100,
-                                onChanged: _onSideVolumeChanged,
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 32,
-                            child: Text(
-                              isEffectiveMuted ? '0%' : '$_pcVolumePercent%',
-                              textAlign: TextAlign.right,
-                              style: TextStyle(
-                                color: isEffectiveMuted
-                                    ? mutedMono
-                                    : const Color(0xFFEDE6DA),
-                                fontSize: 10.5,
-                                fontFamily: 'monospace',
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      if (_audioSectionExpanded) ...[
-                        const SizedBox(height: 8),
-                        _buildExpandablePerAppMixer(accent, mutedMono),
-                      ],
-
-                      const SizedBox(height: 8),
-                      const Divider(height: 1, color: _kMatteHairline),
-                      const SizedBox(height: 8),
-
-                      // Row 3: Mini Media Controls (Prev / Play-Pause / Next) + Hold Alt+Tab
-                      Row(
-                        children: [
+                        // Slim Sleep Timer countdown chip (ONLY when active && remainingSeconds > 0)
+                        if (sleepTimerVisible) ...[
                           Container(
-                            height: 36,
-                            padding: const EdgeInsets.all(3),
+                            key: const ValueKey('quick_controls_sleep_timer_chip'),
+                            height: 28,
+                            padding: const EdgeInsets.fromLTRB(9, 0, 4, 0),
                             decoration: BoxDecoration(
-                              color: _kMatteField,
-                              borderRadius: BorderRadius.circular(11),
+                              color: Color.alphaBlend(
+                                amber.withValues(alpha: 0.11),
+                                _kMatteSurface,
+                              ),
+                              borderRadius: BorderRadius.circular(9),
                               border: Border.all(
-                                color: _kMatteHairline,
+                                color: amber.withValues(alpha: 0.50),
                                 width: 1,
                               ),
                             ),
                             child: Row(
-                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                _buildMiniMediaIcon(
-                                  tooltip: 'Sebelumnya',
-                                  icon: Icons.skip_previous_rounded,
-                                  onTap: () =>
-                                      _deckService.sendKeyboardCombo(const ['MEDIA_PREV']),
+                                const Icon(Icons.bedtime_outlined, size: 13, color: amber),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Sleep ${_sleepTimer.formattedRemaining}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _kMatteText,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
                                 ),
-                                _buildMiniMediaIcon(
-                                  tooltip: 'Putar / Jeda',
-                                  icon: _mediaIsPlaying
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  highlighted: true,
-                                  onTap: () {
-                                    setState(() => _mediaIsPlaying = !_mediaIsPlaying);
-                                    _deckService.sendKeyboardCombo(
-                                      const ['MEDIA_PLAY_PAUSE'],
-                                    );
-                                  },
-                                ),
-                                _buildMiniMediaIcon(
-                                  tooltip: 'Berikutnya',
-                                  icon: Icons.skip_next_rounded,
-                                  onTap: () =>
-                                      _deckService.sendKeyboardCombo(const ['MEDIA_NEXT']),
+                                Tooltip(
+                                  message: 'Batalkan Sleep Timer',
+                                  child: InkWell(
+                                    key: const ValueKey('quick_controls_sleep_timer_cancel'),
+                                    borderRadius: BorderRadius.circular(999),
+                                    onTap: _cancellingSleepTimer ? null : _cancelSleepTimer,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(4),
+                                      child: _cancellingSleepTimer
+                                          ? const SizedBox(
+                                              width: 11,
+                                              height: 11,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 1.5,
+                                                color: amber,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.close_rounded,
+                                              size: 14,
+                                              color: _kMatteText,
+                                            ),
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: LiquidHoldButton(
-                              borderRadius: BorderRadius.circular(11),
-                              liquidColor: emerald,
-                              holdScale: 1.035,
-                              cancelOnHorizontalDrag: false,
-                              haptic: TactileHaptic.selection,
-                              onTap: () =>
-                                  _deckService.sendKeyboardCombo(const ['ALT', 'TAB']),
-                              onLongPressStart: (details) =>
-                                  _startMonitorAltTab(details.globalPosition.dx),
-                              onLongPressMoveUpdate: (details) =>
-                                  _updateMonitorAltTab(details.globalPosition.dx),
-                              onLongPressEnd: (_) => _endMonitorAltTab(),
-                              onLongPressCancel: _endMonitorAltTab,
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 150),
-                                curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-                                height: 36,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                                decoration: BoxDecoration(
-                                  color: _altTabHoldActive
-                                      ? emerald.withValues(alpha: 0.22)
-                                      : _kMatteElevated,
-                                  borderRadius: BorderRadius.circular(11),
-                                  border: Border.all(
-                                    color: _altTabHoldActive
-                                        ? emerald
-                                        : emerald.withValues(alpha: 0.38),
-                                    width: 1,
+                          const SizedBox(height: 6),
+                        ],
+
+                        // Row 1: Output cycle pill (PC / HP / PC+HP) + Mic pill (unified pad style)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: routingCtrl != null
+                                  ? AnimatedBuilder(
+                                      animation: routingCtrl,
+                                      builder: (_, __) {
+                                        final mode = routingCtrl.mode;
+                                        final active = mode != AudioRoutingMode.pc;
+                                        final label = switch (mode) {
+                                          AudioRoutingMode.pc => 'PC',
+                                          AudioRoutingMode.phone => 'HP',
+                                          AudioRoutingMode.both => 'PC+HP',
+                                        };
+                                        final icon = switch (mode) {
+                                          AudioRoutingMode.pc => Icons.desktop_windows_rounded,
+                                          AudioRoutingMode.phone => Icons.smartphone_rounded,
+                                          AudioRoutingMode.both => Icons.devices_rounded,
+                                        };
+                                        return _buildQuickTogglePill(
+                                          icon: icon,
+                                          label: label,
+                                          active: active,
+                                          busy: routingCtrl.isBusy,
+                                          activeColor: amber,
+                                          tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                          onTap: routingCtrl.isBusy
+                                              ? null
+                                              : () => routingCtrl.cycleMode(),
+                                        );
+                                      },
+                                    )
+                                  : _buildQuickTogglePill(
+                                      icon: Icons.desktop_windows_rounded,
+                                      label: 'PC',
+                                      active: false,
+                                      busy: false,
+                                      activeColor: amber,
+                                      tooltip: 'Ganti Output: PC / HP / PC+HP',
+                                      onTap: () {
+                                        final ctrl = _ensureAudioRouting();
+                                        setState(() {});
+                                        ctrl.cycleMode();
+                                      },
+                                    ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: phoneMicCtrl != null
+                                  ? AnimatedBuilder(
+                                      animation: phoneMicCtrl,
+                                      builder: (_, __) {
+                                        final active = phoneMicCtrl.isActive;
+                                        final busy = phoneMicCtrl.isConnecting;
+                                        return _buildQuickTogglePill(
+                                          icon: active
+                                              ? Icons.mic_rounded
+                                              : Icons.mic_off_rounded,
+                                          label: active ? 'Mic On' : 'Mic Off',
+                                          active: active || busy,
+                                          busy: busy,
+                                          activeColor: amber,
+                                          offDanger: true,
+                                          tooltip: active
+                                              ? 'Matikan Mic HP'
+                                              : 'Aktifkan Mic HP ke PC',
+                                          onTap: () => phoneMicCtrl.toggle(),
+                                        );
+                                      },
+                                    )
+                                  : _buildQuickTogglePill(
+                                      icon: Icons.mic_off_rounded,
+                                      label: 'Mic Off',
+                                      active: false,
+                                      busy: false,
+                                      activeColor: amber,
+                                      offDanger: true,
+                                      tooltip: 'Aktifkan Mic HP ke PC',
+                                      onTap: () {
+                                        final ctrl = _ensurePhoneMic();
+                                        setState(() {});
+                                        ctrl.toggle();
+                                      },
+                                    ),
+                            ),
+                          ],
+                        ),
+
+                        // Subtle Phone Mic Loopback indicator/toggle (ONLY when Phone Mic is active)
+                        if (phoneMicCtrl != null)
+                          AnimatedBuilder(
+                            animation: phoneMicCtrl,
+                            builder: (_, __) {
+                              if (!phoneMicCtrl.isActive) {
+                                return const SizedBox.shrink();
+                              }
+                              final loopbackOn = phoneMicCtrl.loopbackEnabled;
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: TactilePress(
+                                  enabled: !phoneMicCtrl.isLoopbackBusy,
+                                  pressedScale: 0.97,
+                                  haptic: TactileHaptic.selection,
+                                  onTap: () => phoneMicCtrl.setLoopback(!loopbackOn),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    curve: _emilEaseOut,
+                                    height: 28,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    decoration: BoxDecoration(
+                                      color: loopbackOn
+                                          ? Color.alphaBlend(
+                                              amber.withValues(alpha: 0.11),
+                                              _kMatteSurface,
+                                            )
+                                          : _kMatteField,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: loopbackOn
+                                            ? amber.withValues(alpha: 0.65)
+                                            : _kMatteHairlineMed,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.hearing_rounded,
+                                          size: 13.5,
+                                          color: loopbackOn ? amber : _kMatteMuted,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Expanded(
+                                          child: Text(
+                                            'Loopback',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _kMatteText,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          loopbackOn ? 'On' : 'Off',
+                                          style: TextStyle(
+                                            color: loopbackOn ? amber : _kMatteMuted,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                                alignment: Alignment.center,
-                                child: Text(
-                                  _altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold Alt+Tab',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: _altTabHoldActive ? emerald : _kMatteText,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                              );
+                            },
+                          ),
+
+                        const SizedBox(height: 6),
+
+                        // Row 2: Unified Speaker Mute pad + Champagne Amber Volume slider (Audio Mixer matched)
+                        Row(
+                          children: [
+                            Tooltip(
+                              message: isEffectiveMuted ? 'Unmute PC' : 'Mute PC',
+                              child: TactilePress(
+                                pressedScale: 0.94,
+                                haptic: TactileHaptic.selection,
+                                onTap: _toggleSideMasterMute,
+                                child: AnimatedContainer(
+                                  key: const ValueKey('quick_controls_speaker_mute_btn'),
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: _emilEaseOut,
+                                  width: 32,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    color: speakerFill,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(
+                                      color: isEffectiveMuted
+                                          ? terracotta.withValues(alpha: 0.85)
+                                          : amber,
+                                      width: 1.2,
+                                    ),
+                                  ),
+                                  child: Center(
+                                    child: Icon(
+                                      isEffectiveMuted
+                                          ? Icons.volume_off_rounded
+                                          : Icons.volume_up_rounded,
+                                      size: 16,
+                                      color: speakerStateColor,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
+                            Expanded(
+                              child: SizedBox(
+                                height: 32,
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 4,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 11,
+                                    ),
+                                    activeTrackColor: isEffectiveMuted
+                                        ? const Color(0xFF4A4743)
+                                        : amber,
+                                    inactiveTrackColor: const Color(0xFF3A3835),
+                                    thumbColor: isEffectiveMuted ? _kMatteMuted : amber,
+                                    overlayColor: amber.withValues(alpha: 0.16),
+                                  ),
+                                  child: Slider(
+                                    value: (isEffectiveMuted ? 0 : _pcVolumePercent).toDouble(),
+                                    min: 0,
+                                    max: 100,
+                                    onChanged: _onSideVolumeChanged,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 32,
+                              child: Text(
+                                isEffectiveMuted ? '0%' : '$_pcVolumePercent%',
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  color: isEffectiveMuted ? terracotta : _kMatteText,
+                                  fontSize: 10.5,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        if (_audioSectionExpanded) ...[
+                          const SizedBox(height: 6),
+                          _buildExpandablePerAppMixer(amber, terracotta),
                         ],
-                      ),
 
-                      const SizedBox(height: 8),
+                        const SizedBox(height: 6),
+                        const Divider(height: 1, color: _kMatteHairline),
+                        const SizedBox(height: 6),
 
-                      // Subtle optional Auto-Hide Cursor & Gaming Companion Quick Controls
-                      AnimatedBuilder(
-                        animation: AutoHideTabController.instance,
-                        builder: (_, __) {
-                          final prefs = AutoHideTabController.instance;
-                          final autoHideOn = prefs.autoHideCursor;
-                          final gpLabel = switch (prefs.gamepadMode) {
-                            'wasd' => 'WASD+Mouse',
-                            'off' => 'Off',
-                            _ => 'Auto XInput',
-                          };
-                          final gpOn = prefs.gamepadMode != 'off';
-                          final gyroLabel = switch (prefs.gyroAimMode) {
-                            'hold_lt' => 'Hold LT',
-                            'always' => 'Always',
-                            _ => 'Off',
-                          };
-                          final gyroOn = prefs.gyroAimMode != 'off';
-                          final rumbleOn = prefs.rumbleEnabled;
-                          final hudOn = prefs.showMiniLiveHud;
-                          final vpadOn = prefs.virtualGamepadEnabled;
-
-                          return Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              TactilePress(
-                                pressedScale: 0.97,
-                                haptic: TactileHaptic.selection,
-                                onTap: () => _toggleAutoHideCursor(!autoHideOn),
-                                child: AnimatedContainer(
-                                  key: const ValueKey('quick_controls_auto_hide_cursor_toggle'),
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: _emilEaseOut,
-                                  height: 30,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                                  decoration: BoxDecoration(
-                                    color: autoHideOn
-                                        ? accent.withValues(alpha: 0.14)
-                                        : _kMatteField,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: autoHideOn
-                                          ? accent.withValues(alpha: 0.42)
-                                          : _kMatteHairlineMed,
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.near_me_outlined,
-                                        size: 13.5,
-                                        color: autoHideOn ? accent : _kMatteMuted,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      const Expanded(
-                                        child: Text(
-                                          'Auto-Hide Cursor',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _kMatteText,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        autoHideOn ? 'On' : 'Off',
-                                        style: TextStyle(
-                                          color: autoHideOn ? accent : _kMatteMuted,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                        // Row 3: Mini Media Controls (Prev / Play-Pause / Next) + Hold Alt+Tab (LiquidHoldButton)
+                        Row(
+                          children: [
+                            Container(
+                              height: 34,
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: _kMatteField,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: _kMatteHairline,
+                                  width: 1,
                                 ),
                               ),
-                              const SizedBox(height: 6),
-                              TactilePress(
-                                pressedScale: 0.97,
-                                haptic: TactileHaptic.selection,
-                                onTap: _cycleGamepadMode,
-                                child: AnimatedContainer(
-                                  key: const ValueKey('quick_controls_gamepad_mode_toggle'),
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: _emilEaseOut,
-                                  height: 30,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                                  decoration: BoxDecoration(
-                                    color: gpOn
-                                        ? accent.withValues(alpha: 0.14)
-                                        : _kMatteField,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: gpOn
-                                          ? accent.withValues(alpha: 0.42)
-                                          : _kMatteHairlineMed,
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.sports_esports_rounded,
-                                        size: 13.5,
-                                        color: gpOn ? accent : _kMatteMuted,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      const Expanded(
-                                        child: Text(
-                                          'Gamepad',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _kMatteText,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        gpLabel,
-                                        style: TextStyle(
-                                          color: gpOn ? accent : _kMatteMuted,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Row(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Expanded(
-                                    child: TactilePress(
-                                      pressedScale: 0.97,
-                                      haptic: TactileHaptic.selection,
-                                      onTap: _toggleVirtualGamepad,
-                                      child: AnimatedContainer(
-                                        key: const ValueKey('quick_controls_virtual_gamepad_toggle'),
-                                        duration: const Duration(milliseconds: 150),
-                                        curve: _emilEaseOut,
-                                        height: 30,
-                                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                                        decoration: BoxDecoration(
-                                          color: vpadOn
-                                              ? accent.withValues(alpha: 0.14)
-                                              : _kMatteField,
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(
-                                            color: vpadOn
-                                                ? accent.withValues(alpha: 0.45)
-                                                : _kMatteHairlineMed,
-                                            width: 1,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              Icons.gamepad_rounded,
-                                              size: 13.5,
-                                              color: vpadOn ? accent : _kMatteMuted,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            const Expanded(
-                                              child: Text(
-                                                'Virtual Stick',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: _kMatteText,
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w500,
-                                                ),
-                                              ),
-                                            ),
-                                            Text(
-                                              vpadOn ? 'On' : 'Off',
-                                              style: TextStyle(
-                                                color: vpadOn ? accent : _kMatteMuted,
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                  _buildMiniMediaIcon(
+                                    tooltip: 'Sebelumnya',
+                                    icon: Icons.skip_previous_rounded,
+                                    onTap: () =>
+                                        _deckService.sendKeyboardCombo(const ['MEDIA_PREV']),
+                                  ),
+                                  _buildMiniMediaIcon(
+                                    tooltip: 'Putar / Jeda',
+                                    icon: _mediaIsPlaying
+                                        ? Icons.pause_rounded
+                                        : Icons.play_arrow_rounded,
+                                    highlighted: true,
+                                    onTap: () {
+                                      setState(() => _mediaIsPlaying = !_mediaIsPlaying);
+                                      _deckService.sendKeyboardCombo(
+                                        const ['MEDIA_PLAY_PAUSE'],
+                                      );
+                                    },
+                                  ),
+                                  _buildMiniMediaIcon(
+                                    tooltip: 'Berikutnya',
+                                    icon: Icons.skip_next_rounded,
+                                    onTap: () =>
+                                        _deckService.sendKeyboardCombo(const ['MEDIA_NEXT']),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: LiquidHoldButton(
+                                borderRadius: BorderRadius.circular(10),
+                                liquidColor: amber,
+                                holdScale: 1.035,
+                                cancelOnHorizontalDrag: false,
+                                haptic: TactileHaptic.selection,
+                                onTap: () =>
+                                    _deckService.sendKeyboardCombo(const ['ALT', 'TAB']),
+                                onLongPressStart: (details) =>
+                                    _startMonitorAltTab(details.globalPosition.dx),
+                                onLongPressMoveUpdate: (details) =>
+                                    _updateMonitorAltTab(details.globalPosition.dx),
+                                onLongPressEnd: (_) => _endMonitorAltTab(),
+                                onLongPressCancel: _endMonitorAltTab,
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 150),
+                                  curve: _emilEaseOut,
+                                  height: 34,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                                  decoration: BoxDecoration(
+                                    color: _altTabHoldActive
+                                        ? Color.alphaBlend(
+                                            amber.withValues(alpha: 0.14),
+                                            _kMatteSurface,
+                                          )
+                                        : _kMatteElevated,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: _altTabHoldActive
+                                          ? amber
+                                          : amber.withValues(alpha: 0.44),
+                                      width: _altTabHoldActive ? 1.25 : 1.0,
                                     ),
                                   ),
-                                  if (vpadOn) ...[
-                                    const SizedBox(width: 6),
-                                    TactilePress(
-                                      pressedScale: 0.96,
-                                      haptic: TactileHaptic.selection,
-                                      onTap: _cycleVirtualGamepadPreset,
-                                      child: Container(
-                                        key: const ValueKey('quick_controls_virtual_gamepad_preset'),
-                                        height: 30,
-                                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                                        alignment: Alignment.center,
-                                        decoration: BoxDecoration(
-                                          color: _kMatteElevated,
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(
-                                            color: accent.withValues(alpha: 0.35),
-                                            width: 1,
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    _altTabHoldActive ? 'Geser Kiri/Kanan' : 'Hold Alt+Tab',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: _altTabHoldActive ? amber : _kMatteText,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 6),
+
+                        // Subtle optional Auto-Hide Cursor & Gaming Companion Quick Controls
+                        AnimatedBuilder(
+                          animation: AutoHideTabController.instance,
+                          builder: (_, __) {
+                            final prefs = AutoHideTabController.instance;
+                            final autoHideOn = prefs.autoHideCursor;
+                            final gpLabel = switch (prefs.gamepadMode) {
+                              'wasd' => 'WASD+Mouse',
+                              'off' => 'Off',
+                              _ => 'Auto XInput',
+                            };
+                            final gpOn = prefs.gamepadMode != 'off';
+                            final gyroLabel = switch (prefs.gyroAimMode) {
+                              'hold_lt' => 'Hold LT',
+                              'always' => 'Always',
+                              _ => 'Off',
+                            };
+                            final gyroOn = prefs.gyroAimMode != 'off';
+                            final rumbleOn = prefs.rumbleEnabled;
+                            final hudOn = prefs.showMiniLiveHud;
+                            final vpadOn = prefs.virtualGamepadEnabled;
+
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TactilePress(
+                                  pressedScale: 0.97,
+                                  haptic: TactileHaptic.selection,
+                                  onTap: () => _toggleAutoHideCursor(!autoHideOn),
+                                  child: AnimatedContainer(
+                                    key: const ValueKey('quick_controls_auto_hide_cursor_toggle'),
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: _emilEaseOut,
+                                    height: 28,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                                    decoration: BoxDecoration(
+                                      color: autoHideOn
+                                          ? Color.alphaBlend(
+                                              amber.withValues(alpha: 0.11),
+                                              _kMatteSurface,
+                                            )
+                                          : _kMatteField,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: autoHideOn
+                                            ? amber.withValues(alpha: 0.55)
+                                            : _kMatteHairlineMed,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.near_me_outlined,
+                                          size: 13,
+                                          color: autoHideOn ? amber : _kMatteMuted,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Expanded(
+                                          child: Text(
+                                            'Auto-Hide Cursor',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _kMatteText,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w500,
+                                            ),
                                           ),
                                         ),
-                                        child: Text(
-                                          VirtualGamepadLayoutController.instance.isLoaded
-                                              ? VirtualGamepadLayoutController.instance.activePreset.name
-                                              : 'Default',
+                                        Text(
+                                          autoHideOn ? 'On' : 'Off',
                                           style: TextStyle(
-                                            color: accent,
+                                            color: autoHideOn ? amber : _kMatteMuted,
                                             fontSize: 10.5,
                                             fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                TactilePress(
+                                  pressedScale: 0.97,
+                                  haptic: TactileHaptic.selection,
+                                  onTap: _cycleGamepadMode,
+                                  child: AnimatedContainer(
+                                    key: const ValueKey('quick_controls_gamepad_mode_toggle'),
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: _emilEaseOut,
+                                    height: 28,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                                    decoration: BoxDecoration(
+                                      color: gpOn
+                                          ? Color.alphaBlend(
+                                              amber.withValues(alpha: 0.11),
+                                              _kMatteSurface,
+                                            )
+                                          : _kMatteField,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: gpOn
+                                            ? amber.withValues(alpha: 0.55)
+                                            : _kMatteHairlineMed,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.sports_esports_rounded,
+                                          size: 13,
+                                          color: gpOn ? amber : _kMatteMuted,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Expanded(
+                                          child: Text(
+                                            'Gamepad',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _kMatteText,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          gpLabel,
+                                          style: TextStyle(
+                                            color: gpOn ? amber : _kMatteMuted,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TactilePress(
+                                        pressedScale: 0.97,
+                                        haptic: TactileHaptic.selection,
+                                        onTap: _toggleVirtualGamepad,
+                                        child: AnimatedContainer(
+                                          key: const ValueKey('quick_controls_virtual_gamepad_toggle'),
+                                          duration: const Duration(milliseconds: 150),
+                                          curve: _emilEaseOut,
+                                          height: 28,
+                                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                                          decoration: BoxDecoration(
+                                            color: vpadOn
+                                                ? Color.alphaBlend(
+                                                    amber.withValues(alpha: 0.11),
+                                                    _kMatteSurface,
+                                                  )
+                                                : _kMatteField,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: vpadOn
+                                                  ? amber.withValues(alpha: 0.55)
+                                                  : _kMatteHairlineMed,
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.gamepad_rounded,
+                                                size: 13,
+                                                color: vpadOn ? amber : _kMatteMuted,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              const Expanded(
+                                                child: Text(
+                                                  'Virtual Stick',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: _kMatteText,
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ),
+                                              Text(
+                                                vpadOn ? 'On' : 'Off',
+                                                style: TextStyle(
+                                                  color: vpadOn ? amber : _kMatteMuted,
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (vpadOn) ...[
+                                      const SizedBox(width: 6),
+                                      TactilePress(
+                                        pressedScale: 0.96,
+                                        haptic: TactileHaptic.selection,
+                                        onTap: _cycleVirtualGamepadPreset,
+                                        child: Container(
+                                          key: const ValueKey('quick_controls_virtual_gamepad_preset'),
+                                          height: 28,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: _kMatteElevated,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: amber.withValues(alpha: 0.45),
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            VirtualGamepadLayoutController.instance.isLoaded
+                                                ? VirtualGamepadLayoutController.instance.activePreset.name
+                                                : 'Default',
+                                            style: const TextStyle(
+                                              color: amber,
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                TactilePress(
+                                  pressedScale: 0.97,
+                                  haptic: TactileHaptic.selection,
+                                  onTap: _cycleGyroAimMode,
+                                  child: AnimatedContainer(
+                                    key: const ValueKey('quick_controls_gyro_mode_toggle'),
+                                    duration: const Duration(milliseconds: 150),
+                                    curve: _emilEaseOut,
+                                    height: 28,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                                    decoration: BoxDecoration(
+                                      color: gyroOn
+                                          ? Color.alphaBlend(
+                                              amber.withValues(alpha: 0.11),
+                                              _kMatteSurface,
+                                            )
+                                          : _kMatteField,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: gyroOn
+                                            ? amber.withValues(alpha: 0.55)
+                                            : _kMatteHairlineMed,
+                                        width: 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.screen_rotation_alt_rounded,
+                                          size: 13,
+                                          color: gyroOn ? amber : _kMatteMuted,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Expanded(
+                                          child: Text(
+                                            'Gyro Aim',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: _kMatteText,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          gyroLabel,
+                                          style: TextStyle(
+                                            color: gyroOn ? amber : _kMatteMuted,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TactilePress(
+                                        pressedScale: 0.96,
+                                        haptic: TactileHaptic.selection,
+                                        onTap: _toggleRumbleEnabled,
+                                        child: AnimatedContainer(
+                                          key: const ValueKey('quick_controls_rumble_toggle'),
+                                          duration: const Duration(milliseconds: 150),
+                                          curve: _emilEaseOut,
+                                          height: 28,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          decoration: BoxDecoration(
+                                            color: rumbleOn
+                                                ? Color.alphaBlend(
+                                                    amber.withValues(alpha: 0.11),
+                                                    _kMatteSurface,
+                                                  )
+                                                : _kMatteField,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: rumbleOn
+                                                  ? amber.withValues(alpha: 0.55)
+                                                  : _kMatteHairlineMed,
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.vibration_rounded,
+                                                size: 13,
+                                                color: rumbleOn ? amber : _kMatteMuted,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              const Expanded(
+                                                child: Text(
+                                                  'Rumble',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: _kMatteText,
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ),
+                                              Text(
+                                                rumbleOn ? 'On' : 'Off',
+                                                style: TextStyle(
+                                                  color: rumbleOn ? amber : _kMatteMuted,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: TactilePress(
+                                        pressedScale: 0.96,
+                                        haptic: TactileHaptic.selection,
+                                        onTap: _toggleMiniLiveHud,
+                                        child: AnimatedContainer(
+                                          key: const ValueKey('quick_controls_mini_hud_toggle'),
+                                          duration: const Duration(milliseconds: 150),
+                                          curve: _emilEaseOut,
+                                          height: 28,
+                                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                                          decoration: BoxDecoration(
+                                            color: hudOn
+                                                ? Color.alphaBlend(
+                                                    amber.withValues(alpha: 0.11),
+                                                    _kMatteSurface,
+                                                  )
+                                                : _kMatteField,
+                                            borderRadius: BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: hudOn
+                                                  ? amber.withValues(alpha: 0.55)
+                                                  : _kMatteHairlineMed,
+                                              width: 1,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.monitor_heart_outlined,
+                                                size: 13,
+                                                color: hudOn ? amber : _kMatteMuted,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              const Expanded(
+                                                child: Text(
+                                                  'HUD',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: _kMatteText,
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w500,
+                                                  ),
+                                                ),
+                                              ),
+                                              Text(
+                                                hudOn ? 'On' : 'Off',
+                                                style: TextStyle(
+                                                  color: hudOn ? amber : _kMatteMuted,
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),
                                     ),
                                   ],
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              TactilePress(
-                                pressedScale: 0.97,
-                                haptic: TactileHaptic.selection,
-                                onTap: _cycleGyroAimMode,
-                                child: AnimatedContainer(
-                                  key: const ValueKey('quick_controls_gyro_mode_toggle'),
-                                  duration: const Duration(milliseconds: 150),
-                                  curve: _emilEaseOut,
-                                  height: 30,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                                  decoration: BoxDecoration(
-                                    color: gyroOn
-                                        ? accent.withValues(alpha: 0.14)
-                                        : _kMatteField,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: gyroOn
-                                          ? accent.withValues(alpha: 0.42)
-                                          : _kMatteHairlineMed,
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.screen_rotation_alt_rounded,
-                                        size: 13.5,
-                                        color: gyroOn ? accent : _kMatteMuted,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      const Expanded(
-                                        child: Text(
-                                          'Gyro Aim',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: _kMatteText,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        gyroLabel,
-                                        style: TextStyle(
-                                          color: gyroOn ? accent : _kMatteMuted,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TactilePress(
-                                      pressedScale: 0.96,
-                                      haptic: TactileHaptic.selection,
-                                      onTap: _toggleRumbleEnabled,
-                                      child: AnimatedContainer(
-                                        key: const ValueKey('quick_controls_rumble_toggle'),
-                                        duration: const Duration(milliseconds: 150),
-                                        curve: _emilEaseOut,
-                                        height: 30,
-                                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                                        decoration: BoxDecoration(
-                                          color: rumbleOn
-                                              ? accent.withValues(alpha: 0.14)
-                                              : _kMatteField,
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(
-                                            color: rumbleOn
-                                                ? accent.withValues(alpha: 0.42)
-                                                : _kMatteHairlineMed,
-                                            width: 1,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              Icons.vibration_rounded,
-                                              size: 13,
-                                              color: rumbleOn ? accent : _kMatteMuted,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            const Expanded(
-                                              child: Text(
-                                                'Rumble',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: _kMatteText,
-                                                  fontSize: 10.5,
-                                                  fontWeight: FontWeight.w500,
-                                                ),
-                                              ),
-                                            ),
-                                            Text(
-                                              rumbleOn ? 'On' : 'Off',
-                                              style: TextStyle(
-                                                color: rumbleOn ? accent : _kMatteMuted,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: TactilePress(
-                                      pressedScale: 0.96,
-                                      haptic: TactileHaptic.selection,
-                                      onTap: _toggleMiniLiveHud,
-                                      child: AnimatedContainer(
-                                        key: const ValueKey('quick_controls_mini_hud_toggle'),
-                                        duration: const Duration(milliseconds: 150),
-                                        curve: _emilEaseOut,
-                                        height: 30,
-                                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                                        decoration: BoxDecoration(
-                                          color: hudOn
-                                              ? emerald.withValues(alpha: 0.15)
-                                              : _kMatteField,
-                                          borderRadius: BorderRadius.circular(9),
-                                          border: Border.all(
-                                            color: hudOn
-                                                ? emerald.withValues(alpha: 0.45)
-                                                : _kMatteHairlineMed,
-                                            width: 1,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              Icons.monitor_heart_outlined,
-                                              size: 13,
-                                              color: hudOn ? emerald : _kMatteMuted,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            const Expanded(
-                                              child: Text(
-                                                'HUD',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: _kMatteText,
-                                                  fontSize: 10.5,
-                                                  fontWeight: FontWeight.w500,
-                                                ),
-                                              ),
-                                            ),
-                                            Text(
-                                              hudOn ? 'On' : 'Off',
-                                              style: TextStyle(
-                                                color: hudOn ? emerald : _kMatteMuted,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ],
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
   }
 
   Widget _buildMiniMediaIcon({
@@ -4624,11 +4679,25 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
     required String tooltip,
     required VoidCallback? onTap,
     VoidCallback? onLongPress,
+    bool offDanger = false,
   }) {
     final bool enabled = onTap != null;
-    final fg = active
+    final bool showTerracottaOff = offDanger && !active && !busy;
+    final Color fg = active
         ? activeColor
-        : (enabled ? _kMatteText : _kMatteMuted);
+        : (showTerracottaOff
+            ? _kMatteRed
+            : (enabled ? _kMatteText : _kMatteMuted));
+    final Color bg = active
+        ? Color.alphaBlend(activeColor.withValues(alpha: 0.11), _kMatteSurface)
+        : (showTerracottaOff
+            ? Color.alphaBlend(_kMatteRed.withValues(alpha: 0.12), _kMatteSurface)
+            : _kMatteElevated);
+    final Color border = active
+        ? activeColor
+        : (showTerracottaOff
+            ? _kMatteRed.withValues(alpha: 0.85)
+            : GlassDialogTokens.hairline);
     return Tooltip(
       message: tooltip,
       child: TactilePress(
@@ -4639,15 +4708,15 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         onLongPress: onLongPress,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          curve: const Cubic(0.23, 1.0, 0.32, 1.0),
-          height: 38,
+          curve: _emilEaseOut,
+          height: 34,
           padding: const EdgeInsets.symmetric(horizontal: 6),
           decoration: BoxDecoration(
-            color: active ? activeColor.withValues(alpha: 0.16) : GlassDialogTokens.cardFill,
-            borderRadius: BorderRadius.circular(11),
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: active ? activeColor.withValues(alpha: 0.6) : GlassDialogTokens.hairline,
-              width: 1,
+              color: border,
+              width: (active || showTerracottaOff) ? 1.2 : 1.0,
             ),
           ),
           child: Row(
@@ -4670,7 +4739,9 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   style: TextStyle(
                     color: fg,
                     fontSize: 10.5,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    fontWeight: (active || showTerracottaOff)
+                        ? FontWeight.w600
+                        : FontWeight.w500,
                     letterSpacing: -0.1,
                   ),
                 ),
@@ -4683,6 +4754,11 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
   }
 
   Widget _buildExpandablePerAppMixer(Color accent, Color mutedRed) {
+    final Color pcMicColor = _pcMicMuted ? mutedRed : accent;
+    final Color pcMicBg = Color.alphaBlend(
+      pcMicColor.withValues(alpha: _pcMicMuted ? 0.12 : 0.11),
+      _kMatteSurface,
+    );
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -4718,19 +4794,46 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                 Tooltip(
                   message: _pcMicMuted ? 'Unmute Mic PC' : 'Mute Mic PC',
                   child: TactilePress(
-                    pressedScale: 0.92,
-                    haptic: TactileHaptic.none,
+                    pressedScale: 0.94,
+                    haptic: TactileHaptic.selection,
                     onTap: _toggleSideMicMute,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                      child: Icon(
-                        _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                        size: 13,
-                        color: _pcMicMuted ? mutedRed : _kMatteMuted,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: _emilEaseOut,
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: pcMicBg,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: _pcMicMuted
+                              ? mutedRed.withValues(alpha: 0.85)
+                              : accent,
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _pcMicMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                            size: 12,
+                            color: pcMicColor,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            _pcMicMuted ? 'Mic Off' : 'Mic On',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: pcMicColor,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
+                const SizedBox(width: 4),
                 Tooltip(
                   message: 'Muat ulang sesi audio',
                   child: TactilePress(
@@ -4761,23 +4864,42 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                     Row(
                       children: [
                         TactilePress(
-                          pressedScale: 0.9,
-                          haptic: TactileHaptic.none,
+                          pressedScale: 0.92,
+                          haptic: TactileHaptic.selection,
                           onTap: () => _toggleAppMute(session),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              session.muted || session.volumePercent == 0
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded,
-                              size: 13,
-                              color: session.muted || session.volumePercent == 0
-                                  ? mutedRed
-                                  : accent,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: Color.alphaBlend(
+                                ((session.muted || session.volumePercent == 0)
+                                        ? mutedRed
+                                        : accent)
+                                    .withValues(alpha: 0.12),
+                                _kMatteSurface,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: (session.muted || session.volumePercent == 0)
+                                    ? mutedRed.withValues(alpha: 0.8)
+                                    : accent.withValues(alpha: 0.85),
+                                width: 0.9,
+                              ),
+                            ),
+                            child: Center(
+                              child: Icon(
+                                session.muted || session.volumePercent == 0
+                                    ? Icons.volume_off_rounded
+                                    : Icons.volume_up_rounded,
+                                size: 12,
+                                color: session.muted || session.volumePercent == 0
+                                    ? mutedRed
+                                    : accent,
+                              ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             session.name,
@@ -4810,9 +4932,10 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                           thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
                           overlayShape: const RoundSliderOverlayShape(overlayRadius: 9),
                           activeTrackColor:
-                              session.muted ? const Color(0xFF45423E) : accent,
+                              session.muted ? const Color(0xFF4A4743) : accent,
                           inactiveTrackColor: _kMatteElevated,
-                          thumbColor: session.muted ? _kMatteMuted : _kMatteText,
+                          thumbColor: session.muted ? _kMatteMuted : accent,
+                          overlayColor: accent.withValues(alpha: 0.14),
                         ),
                         child: Slider(
                           value: session.volumePercent.clamp(0, 100).toDouble(),
@@ -5090,15 +5213,17 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                   final double exitTop =
                       exitBounds.top + tabPrefs.customExitNormPos.dy * exitAvailH;
 
-                  // Latency pill (Ping + optional Video): fits strictly inside the opposite black bar!
+                  // Unified RTSS & Ping Overlay width: fits strictly inside the opposite black bar
+                  // and keeps BOTH cards 100% width-matched.
                   final double latScale = tabPrefs.latencyScale;
-                  final bool compactStackedLat = oppBarW < 118.0;
-                  final double maxBarFitW = oppBarW > 12.0 ? (oppBarW - 6.0) : 64.0;
-                  final double estBadgeW = ((compactStackedLat ? 54.0 : 96.0) * latScale)
-                      .clamp(42.0, math.min(maxBarFitW, 124.0).clamp(42.0, 124.0));
+                  final double maxBarFitW = oppBarW > 12.0 ? (oppBarW - 6.0) : 78.0;
+                  final double unifiedHudCardW = (oppBarW >= 118.0 ? 104.0 : maxBarFitW)
+                      .clamp(62.0, 112.0);
+                  final double estBadgeW = (unifiedHudCardW * latScale)
+                      .clamp(56.0, math.max(56.0, maxBarFitW));
                   final double estBadgeH =
-                      ((tabPrefs.showVideoLatency && compactStackedLat ? 26.0 : 18.0) * latScale)
-                          .clamp(16.0, 34.0);
+                      ((tabPrefs.showVideoLatency ? 34.0 : 22.0) * latScale)
+                          .clamp(18.0, 44.0);
                   final latAvailW = (latencyBounds.width - estBadgeW).clamp(0.0, latencyBounds.width);
                   final latAvailH = (latencyBounds.height - estBadgeH).clamp(0.0, latencyBounds.height);
                   final bool latAtDefault =
@@ -5167,8 +5292,8 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                         ),
                       ),
 
-                      // Mini Live HUD (opt-in, strictly D3cold-safe when OFF) stacked directly ABOVE
-                      // the Ping/Video latency pill in the opposite black bar.
+                      // RTSS Editorial Mini Card & Ping Overlay (Bottom-Left):
+                      // Exact width match, Double-Bezel Warm Charcoal Matte surface, zero neon green.
                       // Isolated via ValueNotifiers + RepaintBoundary so 1-2Hz updates NEVER rebuild Scaffold!
                       if (tabPrefs.showLatencyBadge || tabPrefs.showMiniLiveHud)
                         Positioned(
@@ -5187,73 +5312,136 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                 final viewport = _viewportZoomNotifier.value;
                                 final latStats = _latencyStatsNotifier.value;
                                 final hudState = _miniHudNotifier.value;
-                                final latColor = latStats.pingMs != null
+                                final Color latDotColor = latStats.pingMs != null
                                     ? StatusBadge.latencyColorFor(latStats.pingMs!)
-                                    : accent;
+                                    : _kMatteSage;
                                 final showBadge = _fitMode == DisplayFitMode.fit &&
                                     viewport.scale <= 1.05 &&
                                     !_showKeyboard &&
                                     !_pausedForGame;
-                                final latLabels = DisplayTouchMapper.formatLatencyLabels(
-                                  pingMs: latStats.pingMs,
-                                  videoDecodeMs: tabPrefs.showVideoLatency
-                                      ? latStats.decodeMs
-                                      : null,
-                                  fallbackModeLabel: latStats.compactModeLabel,
-                                  rtssStyle: false,
-                                );
-                                final pingLabel = latLabels.pingText;
-                                final videoLabel = tabPrefs.showVideoLatency
-                                    ? latLabels.videoText
-                                    : null;
-                                final vidColor = latStats.decodeMs == null
+                                final String pingValText = latStats.pingMs != null
+                                    ? '${latStats.pingMs}ms'
+                                    : latStats.compactModeLabel;
+                                final String? videoValText =
+                                    (tabPrefs.showVideoLatency && latStats.decodeMs != null)
+                                        ? '${latStats.decodeMs!.toStringAsFixed(0)}ms'
+                                        : null;
+                                final Color vidValColor = latStats.decodeMs == null
                                     ? _kMatteMuted
                                     : (latStats.decodeMs! > 33.0
                                         ? _kMatteRed
                                         : (latStats.decodeMs! > 16.0
                                             ? _kMatteAmber
                                             : _kMatteText));
-                                final miniHud = tabPrefs.showMiniLiveHud
-                                    ? DisplayTouchMapper.formatMiniHudMetrics(
-                                        snapshot: hudState.snapshot,
-                                        fps: hudState.fps,
-                                      )
-                                    : null;
-                                final double hudFontSize = compactStackedLat ? 7.2 : 7.8;
-                                final double hudLetterSpacing = compactStackedLat ? -0.3 : -0.2;
-                                const EdgeInsets hudBoxPadding = EdgeInsets.symmetric(
-                                  horizontal: 5.0,
-                                  vertical: 2.5,
-                                );
-                                final double maxHudBoxW = compactStackedLat
-                                    ? (oppBarW > 10.0 ? (oppBarW - 6.0).clamp(44.0, 72.0) : 64.0)
-                                    : 210.0;
-                                Widget wrapDoubleBezelHud({Key? key, required Widget child}) {
+
+                                final snap = hudState.snapshot;
+                                final String cpuTempText = snap?.cpuTempC != null
+                                    ? '${snap!.cpuTempC!.round()}°'
+                                    : '--';
+                                final String cpuLoadText = snap != null
+                                    ? '${snap.cpuLoadPercent.round()}%'
+                                    : '--';
+                                final String gpuTempText =
+                                    (snap != null && snap.gpuPolled && snap.gpuTempC != null)
+                                        ? '${snap.gpuTempC!.round()}°'
+                                        : '--';
+                                final String vramText =
+                                    (snap != null && snap.gpuPolled && snap.vramUsedMb != null)
+                                        ? '${(snap.vramUsedMb! / 1024.0).toStringAsFixed(1)}G'
+                                        : '--';
+                                final String fpsNumText = hudState.fps != null
+                                    ? '${hudState.fps!.round()}'
+                                    : '--';
+
+                                Widget wrapDoubleBezelHud({
+                                  Key? key,
+                                  required EdgeInsets padding,
+                                  required Widget child,
+                                }) {
                                   return Container(
                                     key: key,
-                                    padding: const EdgeInsets.all(1.5),
+                                    width: unifiedHudCardW,
+                                    padding: const EdgeInsets.all(1.8),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFF151413),
-                                      borderRadius: BorderRadius.circular(7.0),
+                                      color: _kMatteBezelWell,
+                                      borderRadius: BorderRadius.circular(9.0),
                                       border: Border.all(
-                                        color: const Color.fromRGBO(237, 230, 218, 0.08),
-                                        width: 0.7,
+                                        color: _kMatteHairline,
+                                        width: 0.75,
                                       ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.34),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 3),
+                                        ),
+                                      ],
                                     ),
                                     child: Container(
-                                      padding: hudBoxPadding,
+                                      padding: padding,
                                       decoration: BoxDecoration(
-                                        color: _kMatteSurface,
-                                        borderRadius: BorderRadius.circular(5.5),
+                                        gradient: const LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            _kMatteSurfaceTop,
+                                            _kMatteSurface,
+                                            _kMatteSurfaceBot,
+                                          ],
+                                          stops: [0.0, 0.48, 1.0],
+                                        ),
+                                        borderRadius: BorderRadius.circular(7.2),
                                         border: Border.all(
-                                          color: _kMatteHairline,
-                                          width: 0.8,
+                                          color: _kMatteCatchLight,
+                                          width: 0.75,
                                         ),
                                       ),
                                       child: child,
                                     ),
                                   );
                                 }
+
+                                Widget rtssRow(
+                                  String label,
+                                  String value, {
+                                  Color valueColor = _kMatteText,
+                                  double valueSize = 7.8,
+                                  FontWeight valueWeight = FontWeight.w600,
+                                }) {
+                                  return Row(
+                                    children: [
+                                      Text(
+                                        label,
+                                        style: const TextStyle(
+                                          color: _kMatteMuted,
+                                          fontSize: 7.2,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: 0.1,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          alignment: Alignment.centerRight,
+                                          child: Text(
+                                            value,
+                                            maxLines: 1,
+                                            style: TextStyle(
+                                              color: valueColor,
+                                              fontSize: valueSize,
+                                              fontWeight: valueWeight,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }
+
                                 return IgnorePointer(
                                   ignoring: !showBadge,
                                   child: AnimatedOpacity(
@@ -5264,156 +5452,116 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                       alignment: dockOnLeft
                                           ? Alignment.bottomRight
                                           : Alignment.bottomLeft,
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxWidth: maxHudBoxW,
-                                        ),
-                                        child: IntrinsicWidth(
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                                            children: [
-                                              if (miniHud != null) ...[
-                                                wrapDoubleBezelHud(
-                                                  key: const ValueKey('monitor_mini_live_hud'),
-                                                  child: compactStackedLat
-                                                      ? Column(
-                                                          mainAxisSize: MainAxisSize.min,
-                                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                                          children: [
-                                                            for (int i = 0;
-                                                                i < miniHud.compactLines.length;
-                                                                i++) ...[
-                                                              if (i > 0) const SizedBox(height: 0.5),
-                                                              Text(
-                                                                miniHud.compactLines[i],
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
-                                                                style: TextStyle(
-                                                                  color: i == 0
-                                                                      ? _kMatteText
-                                                                      : (i == 3
-                                                                          ? _kMatteSage
-                                                                          : _kMatteMuted),
-                                                                  fontSize: hudFontSize,
-                                                                  fontFamily: 'monospace',
-                                                                  fontWeight: FontWeight.w600,
-                                                                  letterSpacing: hudLetterSpacing,
-                                                                  fontFeatures: const [
-                                                                    FontFeature.tabularFigures(),
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                            ],
-                                                          ],
-                                                        )
-                                                      : Text(
-                                                          miniHud.inlineText,
-                                                          maxLines: 1,
-                                                          overflow: TextOverflow.ellipsis,
-                                                          style: TextStyle(
-                                                            color: _kMatteText,
-                                                            fontSize: hudFontSize,
-                                                            fontFamily: 'monospace',
-                                                            fontWeight: FontWeight.w600,
-                                                            letterSpacing: hudLetterSpacing,
-                                                            fontFeatures: const [
-                                                              FontFeature.tabularFigures(),
-                                                            ],
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (tabPrefs.showMiniLiveHud) ...[
+                                            wrapDoubleBezelHud(
+                                              key: const ValueKey('monitor_mini_live_hud'),
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6.0,
+                                                vertical: 4.5,
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                                children: [
+                                                  rtssRow('CPU', '$cpuTempText $cpuLoadText'),
+                                                  const SizedBox(height: 2.0),
+                                                  rtssRow('GPU', '$gpuTempText $vramText'),
+                                                  const Padding(
+                                                    padding: EdgeInsets.symmetric(vertical: 3.0),
+                                                    child: Divider(
+                                                      height: 1,
+                                                      thickness: 0.75,
+                                                      color: _kMatteHairlineMed,
+                                                    ),
+                                                  ),
+                                                  rtssRow(
+                                                    'FPS',
+                                                    fpsNumText,
+                                                    valueColor: _kMatteAmber,
+                                                    valueSize: 9.2,
+                                                    valueWeight: FontWeight.w700,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (tabPrefs.showLatencyBadge)
+                                              const SizedBox(height: 4),
+                                          ],
+                                          if (tabPrefs.showLatencyBadge)
+                                            wrapDoubleBezelHud(
+                                              key: const ValueKey('monitor_ping_card'),
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 6.0,
+                                                vertical: 4.0,
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Container(
+                                                        width: 5.0,
+                                                        height: 5.0,
+                                                        decoration: BoxDecoration(
+                                                          color: latDotColor,
+                                                          shape: BoxShape.circle,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        latStats.pingMs != null ? 'Ping' : 'Net',
+                                                        style: const TextStyle(
+                                                          color: _kMatteMuted,
+                                                          fontSize: 7.4,
+                                                          fontWeight: FontWeight.w600,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Expanded(
+                                                        child: FittedBox(
+                                                          fit: BoxFit.scaleDown,
+                                                          alignment: Alignment.centerRight,
+                                                          child: Text(
+                                                            pingValText,
+                                                            maxLines: 1,
+                                                            style: const TextStyle(
+                                                              color: _kMatteText,
+                                                              fontSize: 8.0,
+                                                              fontWeight: FontWeight.w700,
+                                                              fontFeatures: [
+                                                                FontFeature.tabularFigures(),
+                                                              ],
+                                                            ),
                                                           ),
                                                         ),
-                                                ),
-                                                if (tabPrefs.showLatencyBadge)
-                                                  const SizedBox(height: 3),
-                                              ],
-                                              if (tabPrefs.showLatencyBadge)
-                                                wrapDoubleBezelHud(
-                                                  child: compactStackedLat
-                                                      ? Column(
-                                                          mainAxisSize: MainAxisSize.min,
-                                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                                          children: [
-                                                            Text(
-                                                              pingLabel,
-                                                              maxLines: 1,
-                                                              overflow: TextOverflow.ellipsis,
-                                                              style: TextStyle(
-                                                                color: latColor,
-                                                                fontSize: hudFontSize,
-                                                                fontFamily: 'monospace',
-                                                                fontWeight: FontWeight.w600,
-                                                                letterSpacing: hudLetterSpacing,
-                                                                fontFeatures: const [
-                                                                  FontFeature.tabularFigures(),
-                                                                ],
-                                                              ),
-                                                            ),
-                                                            if (videoLabel != null) ...[
-                                                              const SizedBox(height: 0.5),
-                                                              Text(
-                                                                videoLabel,
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
-                                                                style: TextStyle(
-                                                                  color: vidColor,
-                                                                  fontSize: hudFontSize,
-                                                                  fontFamily: 'monospace',
-                                                                  fontWeight: FontWeight.w600,
-                                                                  letterSpacing: hudLetterSpacing,
-                                                                  fontFeatures: const [
-                                                                    FontFeature.tabularFigures(),
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                            ],
-                                                          ],
-                                                        )
-                                                      : Row(
-                                                          mainAxisSize: MainAxisSize.min,
-                                                          children: [
-                                                            Flexible(
-                                                              child: Text(
-                                                                pingLabel,
-                                                                maxLines: 1,
-                                                                overflow: TextOverflow.ellipsis,
-                                                                style: TextStyle(
-                                                                  color: latColor,
-                                                                  fontSize: hudFontSize,
-                                                                  fontFamily: 'monospace',
-                                                                  fontWeight: FontWeight.w600,
-                                                                  letterSpacing: hudLetterSpacing,
-                                                                  fontFeatures: const [
-                                                                    FontFeature.tabularFigures(),
-                                                                  ],
-                                                                ),
-                                                              ),
-                                                            ),
-                                                            if (videoLabel != null) ...[
-                                                              const SizedBox(width: 6),
-                                                              Flexible(
-                                                                child: Text(
-                                                                  videoLabel,
-                                                                  maxLines: 1,
-                                                                  overflow: TextOverflow.ellipsis,
-                                                                  style: TextStyle(
-                                                                    color: vidColor,
-                                                                    fontSize: hudFontSize,
-                                                                    fontFamily: 'monospace',
-                                                                    fontWeight: FontWeight.w600,
-                                                                    letterSpacing: hudLetterSpacing,
-                                                                    fontFeatures: const [
-                                                                      FontFeature.tabularFigures(),
-                                                                    ],
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                            ],
-                                                          ],
-                                                        ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  if (videoValText != null) ...[
+                                                    const Padding(
+                                                      padding: EdgeInsets.symmetric(vertical: 2.5),
+                                                      child: Divider(
+                                                        height: 1,
+                                                        thickness: 0.75,
+                                                        color: _kMatteHairline,
+                                                      ),
+                                                    ),
+                                                    rtssRow(
+                                                      'Vid',
+                                                      videoValText,
+                                                      valueColor: vidValColor,
+                                                      valueSize: 7.8,
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -5630,15 +5778,42 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                     key: const ValueKey('toolbar_drag_bubble'),
                                     width: bubbleSize,
                                     height: bubbleSize,
+                                    padding: const EdgeInsets.all(2.5),
                                     decoration: BoxDecoration(
-                                      color: _matteSurfaceFill,
+                                      color: _kMatteBezelWell,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                        color: accent.withValues(alpha: 0.72),
-                                        width: 1.2,
+                                        color: accent.withValues(alpha: 0.45),
+                                        width: 0.9,
                                       ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.36),
+                                          blurRadius: 10,
+                                          offset: const Offset(0, 3),
+                                        ),
+                                      ],
                                     ),
-                                    child: Icon(Icons.open_with_rounded, size: 19, color: accent),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(
+                                          begin: Alignment.topCenter,
+                                          end: Alignment.bottomCenter,
+                                          colors: [
+                                            _kMatteSurfaceTop,
+                                            _kMatteSurface,
+                                            _kMatteSurfaceBot,
+                                          ],
+                                          stops: [0.0, 0.48, 1.0],
+                                        ),
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: accent,
+                                          width: 1.15,
+                                        ),
+                                      ),
+                                      child: Icon(Icons.open_with_rounded, size: 18, color: accent),
+                                    ),
                                   )
                                 : (!showFullBar
                                     ? GestureDetector(
@@ -5654,8 +5829,14 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                           child: Container(
                                             width: miniStripW,
                                             height: miniStripH,
+                                            padding: EdgeInsets.fromLTRB(
+                                              collapsedLeftEdge ? 0.0 : 2.0,
+                                              2.0,
+                                              collapsedLeftEdge ? 2.0 : 0.0,
+                                              2.0,
+                                            ),
                                             decoration: BoxDecoration(
-                                              color: _kMatteSurface,
+                                              color: _kMatteBezelWell,
                                               borderRadius: collapsedLeftEdge
                                                   ? BorderRadius.horizontal(
                                                       right: Radius.circular(miniStripW),
@@ -5663,36 +5844,54 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                                   : BorderRadius.horizontal(
                                                       left: Radius.circular(miniStripW),
                                                     ),
-                                              border: Border(
-                                                top: const BorderSide(
-                                                  color: _kMatteHairlineMed,
-                                                  width: 1,
-                                                ),
-                                                bottom: const BorderSide(
-                                                  color: _kMatteHairlineMed,
-                                                  width: 1,
-                                                ),
-                                                right: collapsedLeftEdge
-                                                    ? const BorderSide(
-                                                        color: _kMatteHairlineMed,
-                                                        width: 1,
-                                                      )
-                                                    : BorderSide.none,
-                                                left: collapsedLeftEdge
-                                                    ? BorderSide.none
-                                                    : const BorderSide(
-                                                        color: _kMatteHairlineMed,
-                                                        width: 1,
-                                                      ),
+                                              border: Border.all(
+                                                color: _kMatteHairline,
+                                                width: 0.85,
                                               ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black.withValues(alpha: 0.32),
+                                                  blurRadius: 8,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
                                             ),
-                                            child: Center(
-                                              child: Container(
-                                                width: (miniStripW * 0.24).clamp(2.2, 3.6),
-                                                height: (miniStripH * 0.44).clamp(14.0, 32.0),
-                                                decoration: BoxDecoration(
-                                                  color: _kMatteText.withValues(alpha: 0.72),
-                                                  borderRadius: BorderRadius.circular(999),
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                gradient: const LinearGradient(
+                                                  begin: Alignment.topCenter,
+                                                  end: Alignment.bottomCenter,
+                                                  colors: [
+                                                    _kMatteSurfaceTop,
+                                                    _kMatteSurface,
+                                                    _kMatteSurfaceBot,
+                                                  ],
+                                                  stops: [0.0, 0.48, 1.0],
+                                                ),
+                                                borderRadius: collapsedLeftEdge
+                                                    ? BorderRadius.horizontal(
+                                                        right: Radius.circular(
+                                                          math.max(4.0, miniStripW - 2.0),
+                                                        ),
+                                                      )
+                                                    : BorderRadius.horizontal(
+                                                        left: Radius.circular(
+                                                          math.max(4.0, miniStripW - 2.0),
+                                                        ),
+                                                      ),
+                                                border: Border.all(
+                                                  color: _kMatteCatchLight,
+                                                  width: 0.75,
+                                                ),
+                                              ),
+                                              child: Center(
+                                                child: Container(
+                                                  width: (miniStripW * 0.24).clamp(2.4, 3.4),
+                                                  height: (miniStripH * 0.42).clamp(14.0, 30.0),
+                                                  decoration: BoxDecoration(
+                                                    color: _kMatteAmber,
+                                                    borderRadius: BorderRadius.circular(999),
+                                                  ),
                                                 ),
                                               ),
                                             ),
@@ -5708,131 +5907,171 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
                                             scale: tabPrefs.toolbarScale,
                                             alignment: Alignment.topLeft,
                                             child: Container(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 7,
-                                                vertical: 5,
+                                              padding: const EdgeInsets.all(2.2),
+                                              decoration: BoxDecoration(
+                                                color: _kMatteBezelWell,
+                                                borderRadius: _toolbarBorderRadiusFor(toolbarStyle),
+                                                border: Border.all(
+                                                  color: _kMatteHairline,
+                                                  width: 0.85,
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: Colors.black.withValues(alpha: 0.36),
+                                                    blurRadius: 12,
+                                                    offset: const Offset(0, 4),
+                                                  ),
+                                                ],
                                               ),
-                                              decoration: _toolbarDecorationFor(toolbarStyle),
-                                              child: SingleChildScrollView(
-                                                scrollDirection: Axis.horizontal,
-                                                physics: const BouncingScrollPhysics(),
-                                                child: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
-                                                // Left collapse control -> collapses toolbar flush to edge tab
-                                                Tooltip(
-                                                  message: 'Ciutkan Toolbar ke Tepi',
-                                                  child: InkWell(
-                                                    borderRadius: BorderRadius.circular(8),
-                                                    onTap: () {
-                                                      HapticFeedback.selectionClick();
-                                                      _toolbarAutoHideTimer?.cancel();
-                                                      final snapLeft =
-                                                          (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
-                                                      setState(() {
-                                                        _rightUtilityOpen = false;
-                                                        _audioSectionExpanded = false;
-                                                        _showOverlay = false;
-                                                        _toolbarPos = Offset(
-                                                          snapLeft
-                                                              ? minX
-                                                              : (safeVideo.right - miniStripW)
-                                                                  .clamp(minX, maxX),
-                                                          clampedY,
-                                                        );
-                                                      });
-                                                    },
-                                                    child: Container(
-                                                      width: 28,
-                                                      height: 28,
-                                                      decoration: BoxDecoration(
-                                                        color: toolbarStyle == MonitorIconStyle.plain
-                                                            ? Colors.transparent
-                                                            : accent.withValues(alpha: 0.14),
-                                                        borderRadius: BorderRadius.circular(8),
-                                                        border: toolbarStyle == MonitorIconStyle.plain
-                                                            ? null
-                                                            : Border.all(
-                                                                color: accent.withValues(alpha: 0.42),
-                                                                width: 1,
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  gradient: const LinearGradient(
+                                                    begin: Alignment.topCenter,
+                                                    end: Alignment.bottomCenter,
+                                                    colors: [
+                                                      _kMatteSurfaceTop,
+                                                      _kMatteSurface,
+                                                      _kMatteSurfaceBot,
+                                                    ],
+                                                    stops: [0.0, 0.48, 1.0],
+                                                  ),
+                                                  borderRadius: toolbarStyle == MonitorIconStyle.solidPill
+                                                      ? BorderRadius.circular(999)
+                                                      : BorderRadius.circular(11.5),
+                                                  border: Border.all(
+                                                    color: _kMatteCatchLight,
+                                                    width: 0.8,
+                                                  ),
+                                                ),
+                                                child: SingleChildScrollView(
+                                                  scrollDirection: Axis.horizontal,
+                                                  physics: const BouncingScrollPhysics(),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      // Left collapse control -> collapses toolbar flush to edge tab
+                                                      Tooltip(
+                                                        message: 'Ciutkan Toolbar ke Tepi',
+                                                        child: InkWell(
+                                                          borderRadius: BorderRadius.circular(8),
+                                                          onTap: () {
+                                                            HapticFeedback.selectionClick();
+                                                            _toolbarAutoHideTimer?.cancel();
+                                                            final snapLeft =
+                                                                (_toolbarPos.dx - minX) < (maxX - _toolbarPos.dx);
+                                                            setState(() {
+                                                              _rightUtilityOpen = false;
+                                                              _audioSectionExpanded = false;
+                                                              _showOverlay = false;
+                                                              _toolbarPos = Offset(
+                                                                snapLeft
+                                                                    ? minX
+                                                                    : (safeVideo.right - miniStripW)
+                                                                        .clamp(minX, maxX),
+                                                                clampedY,
+                                                              );
+                                                            });
+                                                          },
+                                                          child: Container(
+                                                            width: 28,
+                                                            height: 28,
+                                                            decoration: BoxDecoration(
+                                                              color: toolbarStyle == MonitorIconStyle.plain
+                                                                  ? Colors.transparent
+                                                                  : Color.alphaBlend(
+                                                                      accent.withValues(alpha: 0.11),
+                                                                      _kMatteSurface,
+                                                                    ),
+                                                              borderRadius: BorderRadius.circular(8),
+                                                              border: toolbarStyle == MonitorIconStyle.plain
+                                                                  ? null
+                                                                  : Border.all(
+                                                                      color: accent.withValues(alpha: 0.65),
+                                                                      width: 1,
+                                                                    ),
+                                                            ),
+                                                            child: Center(
+                                                              child: Icon(
+                                                                collapsedLeftEdge
+                                                                    ? Icons.chevron_left_rounded
+                                                                    : Icons.chevron_right_rounded,
+                                                                size: 16,
+                                                                color: accent,
                                                               ),
-                                                      ),
-                                                      child: Center(
-                                                        child: Icon(
-                                                          collapsedLeftEdge
-                                                              ? Icons.chevron_left_rounded
-                                                              : Icons.chevron_right_rounded,
-                                                          size: 16,
-                                                          color: accent,
+                                                            ),
+                                                          ),
                                                         ),
                                                       ),
-                                                    ),
+                                                      _buildToolbarDivider(),
+                                                      if (_displays.isNotEmpty) ...[
+                                                        _buildMonitorPicker(accent),
+                                                        _buildToolbarDivider(),
+                                                      ],
+                                                      // Icon-only Cursor / Touch toggle (zero text label!)
+                                                      _CompactToolbarIconBtn(
+                                                        tooltip: _inputMode == DisplayInputMode.cursor
+                                                            ? 'Mode Cursor (Trackpad)'
+                                                            : 'Mode Touch (Sentuh Langsung)',
+                                                        icon: _inputMode == DisplayInputMode.cursor
+                                                            ? Icons.mouse_rounded
+                                                            : Icons.touch_app_rounded,
+                                                        color: _inputMode == DisplayInputMode.cursor
+                                                            ? _kMatteBlue
+                                                            : accent,
+                                                        highlighted: toolbarStyle != MonitorIconStyle.plain,
+                                                        onTap: _toggleInputMode,
+                                                      ),
+                                                      _buildToolbarDivider(),
+                                                      _buildFitPicker(accent),
+                                                      _buildToolbarDivider(),
+                                                      Tooltip(
+                                                        message: _gpuMode == DisplayGpuMode.eco
+                                                            ? 'Mode Eco: Intel UHD (hemat daya)'
+                                                            : 'Mode Turbo: GPU Diskrit 60 FPS Low-Latency',
+                                                        child: _CompactToolbarChip(
+                                                          label: _gpuMode == DisplayGpuMode.eco
+                                                              ? 'Eco'
+                                                              : 'Turbo',
+                                                          highlighted: _gpuMode == DisplayGpuMode.turbo,
+                                                          accent: _gpuMode == DisplayGpuMode.eco
+                                                              ? _kMatteSage
+                                                              : _kMatteAmber,
+                                                          onTap: _toggleGpuMode,
+                                                        ),
+                                                      ),
+                                                      _buildToolbarDivider(),
+                                                      _buildFpsPicker(profile.label, accent),
+                                                      _buildToolbarDivider(),
+                                                      _buildResolutionPicker(accent),
+                                                      _buildToolbarDivider(),
+                                                      _CompactToolbarIconBtn(
+                                                        tooltip: _showKeyboard
+                                                            ? 'Tutup Keyboard'
+                                                            : 'Buka Keyboard',
+                                                        icon: _showKeyboard
+                                                            ? Icons.keyboard_hide_rounded
+                                                            : Icons.keyboard_rounded,
+                                                        color: _showKeyboard
+                                                            ? accent
+                                                            : _kMatteText,
+                                                        highlighted: _showKeyboard,
+                                                        onTap: () {
+                                                          HapticFeedback.selectionClick();
+                                                          if (_showKeyboard) {
+                                                            _closeSoftKeyboard();
+                                                            _scheduleToolbarAutoHide();
+                                                          } else {
+                                                            _toolbarAutoHideTimer?.cancel();
+                                                            _openSoftKeyboard();
+                                                          }
+                                                        },
+                                                      ),
+                                                    ],
                                                   ),
-                                                ),
-                                                _buildToolbarDivider(),
-                                                if (_displays.isNotEmpty) ...[
-                                                  _buildMonitorPicker(accent),
-                                                  _buildToolbarDivider(),
-                                                ],
-                                                // Icon-only Cursor / Touch toggle (zero text label!)
-                                                _CompactToolbarIconBtn(
-                                                  tooltip: _inputMode == DisplayInputMode.cursor
-                                                      ? 'Mode Cursor (Trackpad)'
-                                                      : 'Mode Touch (Sentuh Langsung)',
-                                                  icon: _inputMode == DisplayInputMode.cursor
-                                                      ? Icons.mouse_rounded
-                                                      : Icons.touch_app_rounded,
-                                                  color: _inputMode == DisplayInputMode.cursor
-                                                      ? _kMatteBlue
-                                                      : accent,
-                                                  highlighted: toolbarStyle != MonitorIconStyle.plain,
-                                                  onTap: _toggleInputMode,
-                                                ),
-                                                _buildToolbarDivider(),
-                                                _buildFitPicker(accent),
-                                                _buildToolbarDivider(),
-                                                Tooltip(
-                                                  message: _gpuMode == DisplayGpuMode.eco
-                                                      ? 'Mode Eco: Intel UHD (hemat daya)'
-                                                      : 'Mode Turbo: GPU Diskrit 60 FPS Low-Latency',
-                                                  child: _CompactToolbarChip(
-                                                    label: _gpuMode == DisplayGpuMode.eco
-                                                        ? 'Eco'
-                                                        : 'Turbo',
-                                                    highlighted: _gpuMode == DisplayGpuMode.turbo,
-                                                    accent: _gpuMode == DisplayGpuMode.eco
-                                                        ? const Color(0xFF8FB573)
-                                                        : const Color(0xFFD9A773),
-                                                    onTap: _toggleGpuMode,
-                                                  ),
-                                                ),
-                                                _buildToolbarDivider(),
-                                                _buildFpsPicker(profile.label, accent),
-                                                _buildToolbarDivider(),
-                                                _buildResolutionPicker(accent),
-                                                _buildToolbarDivider(),
-                                                _CompactToolbarIconBtn(
-                                                  tooltip: _showKeyboard
-                                                      ? 'Tutup Keyboard'
-                                                      : 'Buka Keyboard',
-                                                  icon: _showKeyboard
-                                                      ? Icons.keyboard_hide_rounded
-                                                      : Icons.keyboard_rounded,
-                                                  color: _showKeyboard
-                                                      ? accent
-                                                      : const Color(0xFFEDE6DA),
-                                                  onTap: () {
-                                                    HapticFeedback.selectionClick();
-                                                    if (_showKeyboard) {
-                                                      _closeSoftKeyboard();
-                                                      _scheduleToolbarAutoHide();
-                                                    } else {
-                                                      _toolbarAutoHideTimer?.cancel();
-                                                      _openSoftKeyboard();
-                                                    }
-                                                  },
-                                                ),
-                                                  ],
                                                 ),
                                               ),
                                             ),

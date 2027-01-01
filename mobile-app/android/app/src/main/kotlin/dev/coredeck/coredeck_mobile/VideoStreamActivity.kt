@@ -1,7 +1,6 @@
 package dev.coredeck.coredeck_mobile
 
 import android.app.Activity
-import android.app.DownloadManager
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
@@ -20,7 +19,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -89,7 +87,7 @@ import kotlin.math.roundToInt
  * - Media3 ExoPlayer with HlsMediaSource (720p/1080p) + ProgressiveMediaSource (Original),
  *   singleton 256MB SimpleCache + CacheDataSource, SeekParameters.CLOSEST_SYNC, ultra-low startup
  *   buffer (120ms/300ms), and optimistic 0ms Play/Pause icon response.
- * - Resolution Switcher (720p / 1080p / Original), Download Original via DownloadManager to Downloads/Qove,
+ * - Resolution Switcher (720p / 1080p / Original), Download Original routed to Qove's Downloads tab,
  *   Portrait-only Horizontal Swipe Next/Prev with strict axis-lock, Hold-to-2x Speed,
  *   Resume Playback Position (SharedPreferences, >95% auto-clear), and Auto Subtitle (.srt/.vtt) + CC toggle.
  */
@@ -268,6 +266,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var swipeNavTitle: TextView
     private lateinit var matteToastPill: LinearLayout
     private lateinit var matteToastLabel: TextView
+    private lateinit var matteToastActionBtn: TextView
     private lateinit var qualityModalScrim: FrameLayout
     private lateinit var qualityModalCard: LinearLayout
     private lateinit var qualityOptionsContainer: LinearLayout
@@ -500,6 +499,34 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
 
+    private fun buildTranslucentCenterControlCircle(isPrimary: Boolean = false): Drawable {
+        val colors = if (isPrimary) {
+            intArrayOf(
+                Color.parseColor("#9933312E"),
+                Color.parseColor("#91262523"),
+                Color.parseColor("#8C22211F"),
+            )
+        } else {
+            intArrayOf(
+                Color.parseColor("#942C2A28"),
+                Color.parseColor("#8C262523"),
+                Color.parseColor("#8522211F"),
+            )
+        }
+        val strokeColor = if (isPrimary) {
+            Color.argb(120, 217, 167, 115) // ~47% Champagne Amber rim
+        } else {
+            Color.argb(115, 143, 136, 126) // ~45% Warm Taupe hairline
+        }
+        return GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            colors,
+        ).apply {
+            shape = GradientDrawable.OVAL
+            setStroke(dp(1).coerceAtLeast(1), strokeColor)
+        }
+    }
+
     private fun createVectorIcon(resId: Int, tintColor: Int): ImageView {
         return ImageView(this).apply {
             setImageResource(resId)
@@ -554,9 +581,36 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
     }
 
-    private fun showMatteToast(message: String, durationMs: Long = 2200L) {
+    private fun showMatteToast(
+        message: String,
+        durationMs: Long = 2200L,
+        actionLabel: String? = null,
+        actionContentDescription: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
         uiHandler.removeCallbacks(hideMatteToastRunnable)
         matteToastLabel.text = message
+        val hasAction = !actionLabel.isNullOrEmpty() && onAction != null
+        matteToastPill.background = buildDoubleBezelPill(
+            radiusDp = 16f,
+            topLitColor = COLOR_ELEVATED_TOP,
+            midColor = COLOR_ELEVATED,
+            botShadeColor = COLOR_ELEVATED_BOT,
+            borderColor = if (hasAction) Color.argb(125, 217, 167, 115) else COLOR_BORDER,
+            insetDp = 3,
+        )
+        if (hasAction) {
+            matteToastActionBtn.text = actionLabel
+            matteToastActionBtn.contentDescription = actionContentDescription ?: actionLabel
+            matteToastActionBtn.visibility = View.VISIBLE
+            matteToastActionBtn.setOnClickListener {
+                uiHandler.removeCallbacks(hideMatteToastRunnable)
+                onAction.invoke()
+            }
+        } else {
+            matteToastActionBtn.visibility = View.GONE
+            matteToastActionBtn.setOnClickListener(null)
+        }
         if (matteToastPill.visibility != View.VISIBLE) {
             matteToastPill.visibility = View.VISIBLE
             matteToastPill.alpha = 0f
@@ -1023,7 +1077,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     // ------------------------------------------------------------------------
-    // Download Original via Android DownloadManager -> Downloads/Qove
+    // Download Original via Flutter DownloadManager -> Qove Downloads Tab
     // ------------------------------------------------------------------------
     private fun downloadOriginalVideo() {
         val item = currentItem()
@@ -1031,31 +1085,35 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             if (!isHlsUrl(currentStreamUrl)) currentStreamUrl else ""
         }
         tickHaptic(downloadBtn, strong = true)
-        if (downloadUrl.isEmpty()) {
+        if (downloadUrl.isEmpty() && item.filePath.isEmpty()) {
             showMatteToast("URL video original tidak tersedia")
             return
         }
-        try {
-            val rawName = item.filePath.substringAfterLast('/').substringAfterLast('\\')
-                .ifEmpty { item.title }
-                .ifEmpty { "Qove_Video_${System.currentTimeMillis()}.mp4" }
-            val sanitizedBase = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-            val safeFileName = if (sanitizedBase.contains('.')) sanitizedBase else "$sanitizedBase.mp4"
+        val rawName = item.filePath.substringAfterLast('/').substringAfterLast('\\')
+            .ifEmpty { item.title }
+            .ifEmpty { "Qove_Video_${System.currentTimeMillis()}.mp4" }
+        val sanitizedBase = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        val safeTitle = if (sanitizedBase.contains('.')) sanitizedBase else "$sanitizedBase.mp4"
 
-            val request = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
-                setTitle(item.title.ifEmpty { safeFileName })
-                setDescription("Mengunduh Original ke Downloads/Qove")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Qove/$safeFileName")
-                setAllowedOverMetered(true)
-                setAllowedOverRoaming(true)
+        val dispatched = MainActivity.requestVideoOriginalDownload(
+            url = downloadUrl,
+            filePath = item.filePath,
+            title = safeTitle,
+        )
+        if (dispatched) {
+            showMatteToast(
+                message = "Mengunduh ke Downloads",
+                durationMs = 4500L,
+                actionLabel = "View",
+                actionContentDescription = "Show in Downloads",
+            ) {
+                tickHaptic(matteToastActionBtn, strong = true)
+                MainActivity.requestOpenDownloadsTab()
+                finish()
             }
-            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            showMatteToast("Mengunduh Original ke Downloads/Qove")
             scheduleAutoHide()
-        } catch (e: Exception) {
-            showMatteToast("Gagal memulai unduhan: ${e.localizedMessage ?: "error"}")
+        } else {
+            showMatteToast("Gagal memulai unduhan di Qove")
         }
     }
 
@@ -1734,13 +1792,13 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         prevVideoIcon = createVectorIcon(R.drawable.ic_qove_skip_previous, COLOR_PARCHMENT).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         }
         prevVideoBtn = FrameLayout(this).apply {
-            background = buildDoubleBezelCircle()
+            background = buildTranslucentCenterControlCircle(isPrimary = false)
             contentDescription = "Video sebelumnya"
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginEnd = dp(14)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                marginEnd = dp(10)
             }
             addView(prevVideoIcon)
             attachTactilePress(this, 0.92f)
@@ -1753,31 +1811,25 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         val rewBtn = FrameLayout(this).apply {
-            background = buildDoubleBezelCircle()
+            background = buildTranslucentCenterControlCircle(isPrimary = false)
             contentDescription = "Mundur 10 detik"
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             addView(createVectorIcon(R.drawable.ic_qove_replay_10, COLOR_PARCHMENT).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
             attachTactilePress(this, 0.92f)
             setOnClickListener { seekByDelta(-10_000, showSideFeedback = false) }
         }
 
         playPauseIconView = createVectorIcon(R.drawable.ic_qove_pause, COLOR_AMBER).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER)
         }
         playPauseBtn = FrameLayout(this).apply {
-            background = buildDoubleBezelCircle(
-                topLitColor = COLOR_ELEVATED_TOP,
-                midColor = COLOR_SURFACE,
-                botShadeColor = COLOR_SURFACE_SHADE_BOT,
-                wellFill = COLOR_WELL,
-                borderColor = COLOR_AMBER,
-            )
+            background = buildTranslucentCenterControlCircle(isPrimary = true)
             contentDescription = "Putar atau Jeda"
-            layoutParams = LinearLayout.LayoutParams(dp(68), dp(68)).apply {
-                marginStart = dp(20)
-                marginEnd = dp(20)
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
             }
             addView(playPauseIconView)
             attachTactilePress(this, 0.92f)
@@ -1785,24 +1837,24 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
 
         val fwdBtn = FrameLayout(this).apply {
-            background = buildDoubleBezelCircle()
+            background = buildTranslucentCenterControlCircle(isPrimary = false)
             contentDescription = "Maju 10 detik"
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             addView(createVectorIcon(R.drawable.ic_qove_forward_10, COLOR_PARCHMENT).apply {
-                layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
             })
             attachTactilePress(this, 0.92f)
             setOnClickListener { seekByDelta(10_000, showSideFeedback = false) }
         }
 
         nextVideoIcon = createVectorIcon(R.drawable.ic_qove_skip_next, COLOR_PARCHMENT).apply {
-            layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         }
         nextVideoBtn = FrameLayout(this).apply {
-            background = buildDoubleBezelCircle()
+            background = buildTranslucentCenterControlCircle(isPrimary = false)
             contentDescription = "Video berikutnya"
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                marginStart = dp(14)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                marginStart = dp(10)
             }
             addView(nextVideoIcon)
             attachTactilePress(this, 0.92f)
@@ -2005,7 +2057,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         rootLayout.addView(unlockPill)
 
-        // 12. Matte Double-Bezel Floating Toast Pill
+        // 12. Matte Double-Bezel Floating Toast Pill (with optional Amber Action button)
         matteToastLabel = TextView(this).apply {
             text = ""
             setTextColor(COLOR_PARCHMENT)
@@ -2014,9 +2066,33 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
+        matteToastActionBtn = TextView(this).apply {
+            text = "View"
+            contentDescription = "Show in Downloads"
+            setTextColor(COLOR_AMBER)
+            textSize = 12f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpf(999f)
+                setColor(COLOR_AMBER_SOFT)
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(120, 217, 167, 115))
+            }
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = dp(12)
+            }
+            attachTactilePress(this, 0.94f)
+        }
         matteToastPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
             background = buildDoubleBezelPill(
                 radiusDp = 16f,
                 topLitColor = COLOR_ELEVATED_TOP,
@@ -2025,7 +2101,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 borderColor = COLOR_BORDER,
                 insetDp = 3,
             )
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(16), dp(9), dp(14), dp(9))
             alpha = 0f
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
@@ -2036,6 +2112,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 bottomMargin = dp(84)
             }
             addView(matteToastLabel)
+            addView(matteToastActionBtn)
         }
         rootLayout.addView(matteToastPill)
 

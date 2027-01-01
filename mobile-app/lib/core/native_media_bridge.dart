@@ -29,6 +29,12 @@ class NativeMediaBridge {
   static void Function(double rms, double zcr)? _onMicVoiceMetrics;
   static VoidCallback? _onOfflineWakeWordDetected;
   static VoidCallback? _onWaVnDone;
+  static void Function({
+    required String url,
+    required String filePath,
+    required String title,
+  })? _onVideoPlayerDownloadOriginal;
+  static VoidCallback? _onOpenDownloadsTab;
   static bool _handlerRegistered = false;
 
   static void _ensureHandler() {
@@ -67,6 +73,18 @@ class NativeMediaBridge {
         _onOfflineWakeWordDetected?.call();
       } else if (call.method == 'waVnDone') {
         _onWaVnDone?.call();
+      } else if (call.method == 'videoPlayerDownloadOriginal' && call.arguments is Map) {
+        final m = call.arguments as Map;
+        final url = (m['url'] ?? '').toString().trim();
+        final filePath = (m['filePath'] ?? '').toString().trim();
+        final title = (m['title'] ?? '').toString().trim();
+        _onVideoPlayerDownloadOriginal?.call(
+          url: url,
+          filePath: filePath,
+          title: title,
+        );
+      } else if (call.method == 'openDownloadsTab') {
+        _onOpenDownloadsTab?.call();
       }
     });
     _micPcmChannel.setMessageHandler((ByteData? message) async {
@@ -81,6 +99,19 @@ class NativeMediaBridge {
   static void setSharedTextCallback(void Function(String sharedText)? callback) {
     _ensureHandler();
     _onSharedTextReceived = callback;
+  }
+
+  static void setVideoPlayerCallbacks({
+    void Function({
+      required String url,
+      required String filePath,
+      required String title,
+    })? onDownloadOriginal,
+    VoidCallback? onOpenDownloadsTab,
+  }) {
+    _ensureHandler();
+    _onVideoPlayerDownloadOriginal = onDownloadOriginal;
+    _onOpenDownloadsTab = onOpenDownloadsTab;
   }
 
   static Future<String?> getPendingSharedText() async {

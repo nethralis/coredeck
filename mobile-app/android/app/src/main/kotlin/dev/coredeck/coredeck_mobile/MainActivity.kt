@@ -21,6 +21,8 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.view.InputDevice
@@ -38,6 +40,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 
 class MainActivity : FlutterActivity() {
@@ -51,6 +54,42 @@ class MainActivity : FlutterActivity() {
         private const val REQ_POST_NOTIFICATIONS = 4402
         private const val REQ_MEDIA_IMAGES = 4403
         private const val WATCH_DONE_CHANNEL_ID = "coredeck_watch_done"
+
+        private val mainUiHandler = Handler(Looper.getMainLooper())
+
+        @Volatile
+        private var activeMediaChannelRef: WeakReference<MethodChannel>? = null
+
+        fun requestVideoOriginalDownload(
+            url: String,
+            filePath: String,
+            title: String,
+        ): Boolean {
+            val ch = activeMediaChannelRef?.get() ?: return false
+            mainUiHandler.post {
+                try {
+                    ch.invokeMethod(
+                        "videoPlayerDownloadOriginal",
+                        mapOf(
+                            "url" to url,
+                            "filePath" to filePath,
+                            "title" to title,
+                        ),
+                    )
+                } catch (_: Throwable) {}
+            }
+            return true
+        }
+
+        fun requestOpenDownloadsTab(): Boolean {
+            val ch = activeMediaChannelRef?.get() ?: return false
+            mainUiHandler.post {
+                try {
+                    ch.invokeMethod("openDownloadsTab", null)
+                } catch (_: Throwable) {}
+            }
+            return true
+        }
     }
 
     @Volatile
@@ -198,6 +237,7 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         val channel = MethodChannel(messenger, MEDIA_CHANNEL)
         mediaChannel = channel
+        activeMediaChannelRef = WeakReference(channel)
         micPcmChannel = BasicMessageChannel(messenger, MIC_PCM_CHANNEL, BinaryCodec.INSTANCE)
 
         // Zero-copy raw binary channel on a background TaskQueue: H.264 frames bypass the Android Main UI thread!
@@ -1267,6 +1307,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (activeMediaChannelRef?.get() === mediaChannel) {
+            activeMediaChannelRef = null
+        }
         try {
             inputManager?.unregisterInputDeviceListener(inputDeviceListener)
         } catch (_: Throwable) {}

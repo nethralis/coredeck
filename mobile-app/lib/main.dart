@@ -65,6 +65,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   );
   final QuickAccessController _quickAccessController = QuickAccessController();
   final ValueNotifier<String?> _sharedHandoffNotifier = ValueNotifier<String?>(null);
+  final ValueNotifier<int> _openDownloadsRequestNotifier = ValueNotifier<int>(0);
   StreamSubscription<Map<String, dynamic>>? _globalWsSub;
   AppThemePreset _themePreset = AppThemePreset.charcoal;
   bool _showIntro = true;
@@ -160,6 +161,29 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
         _sharedHandoffNotifier.value = pending;
       }
     });
+    NativeMediaBridge.setVideoPlayerCallbacks(
+      onDownloadOriginal: ({
+        required String url,
+        required String filePath,
+        required String title,
+      }) {
+        unawaited(
+          DownloadManager.instance
+              .downloadVideoOriginal(
+                connectionManager: _connectionManager,
+                url: url,
+                filePath: filePath,
+                title: title,
+              )
+              .catchError((_) => null),
+        );
+      },
+      onOpenDownloadsTab: () {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        _openDownloadsRequestNotifier.value =
+            _openDownloadsRequestNotifier.value + 1;
+      },
+    );
 
     _globalWsSub = _connectionManager.wsEvents.listen((event) {
       final type = event['type']?.toString() ?? '';
@@ -255,7 +279,9 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     _connectionManager.removeListener(_onConnectionChangedForPrewarm);
     _globalWsSub?.cancel();
     NativeMediaBridge.setSharedTextCallback(null);
+    NativeMediaBridge.setVideoPlayerCallbacks();
     _sharedHandoffNotifier.dispose();
+    _openDownloadsRequestNotifier.dispose();
     _phoneMicController.dispose();
     _jarvisController.dispose();
     _audioRoutingController.dispose();
@@ -355,6 +381,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
             quickAccessController: _quickAccessController,
             jarvisController: _jarvisController,
             sharedHandoffNotifier: _sharedHandoffNotifier,
+            openDownloadsRequestNotifier: _openDownloadsRequestNotifier,
             themePreset: _themePreset,
             onThemePresetChanged: _setThemePreset,
           ),
@@ -371,6 +398,7 @@ class CoreDeckShell extends StatefulWidget {
   final QuickAccessController quickAccessController;
   final JarvisController jarvisController;
   final ValueNotifier<String?> sharedHandoffNotifier;
+  final ValueNotifier<int> openDownloadsRequestNotifier;
   final AppThemePreset themePreset;
   final ValueChanged<AppThemePreset> onThemePresetChanged;
 
@@ -382,6 +410,7 @@ class CoreDeckShell extends StatefulWidget {
     required this.quickAccessController,
     required this.jarvisController,
     required this.sharedHandoffNotifier,
+    required this.openDownloadsRequestNotifier,
     required this.themePreset,
     required this.onThemePresetChanged,
   });
@@ -405,11 +434,13 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
     }
     _pageController = PageController(initialPage: _tabIndex);
     widget.sharedHandoffNotifier.addListener(_onIncomingShare);
+    widget.openDownloadsRequestNotifier.addListener(_onOpenDownloadsRequest);
   }
 
   @override
   void dispose() {
     widget.sharedHandoffNotifier.removeListener(_onIncomingShare);
+    widget.openDownloadsRequestNotifier.removeListener(_onOpenDownloadsRequest);
     _pageController.dispose();
     super.dispose();
   }
@@ -438,6 +469,21 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   void _onIncomingShare() {
     if (widget.sharedHandoffNotifier.value != null && mounted && _tabIndex != 2) {
       _selectTab(2);
+    }
+  }
+
+  void _onOpenDownloadsRequest() {
+    if (!mounted) return;
+    if (_tabIndex != 2) {
+      _selectTab(2);
+    }
+  }
+
+  void _handleFilesEdgeHandoff(int delta) {
+    final next = (_tabIndex + delta).clamp(0, 4);
+    if (next != _tabIndex) {
+      HapticFeedback.lightImpact();
+      _selectTab(next);
     }
   }
 
@@ -679,6 +725,9 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                           connectionManager: _connectionManager,
                           jarvisController: _jarvisController,
                           sharedTextNotifier: widget.sharedHandoffNotifier,
+                          openDownloadsRequestNotifier:
+                              widget.openDownloadsRequestNotifier,
+                          onRequestAdjacentMainTab: _handleFilesEdgeHandoff,
                         ),
                       ),
                       _KeepAliveTab(
