@@ -33,7 +33,15 @@ public sealed record BrowseEntryInfo(
     DateTimeOffset ModifiedAtUtc,
     string MimeType,
     string Category,
-    string? StreamUrlPath = null);
+    string? StreamUrlPath = null,
+    string? HlsPlaylistPath = null,
+    string? SubtitleUrlPath = null,
+    bool IsDirectFriendly = false);
+
+public sealed record PhotoPreviewResult(
+    byte[] Bytes,
+    string ContentType,
+    bool BypassedResize);
 
 public sealed record EphemeralStreamEntry(
     string FullPath,
@@ -58,7 +66,9 @@ public sealed class FileBrowserService
     private const int MaxMemPreviews = 48;
     private const int MaxCachedFolders = 64;
     public const int DefaultThumbSizePx = 240;
-    public const int DefaultPreviewMaxWidthPx = 1920;
+    public const int DefaultPreviewMaxWidthPx = 1440;
+    public const int DefaultPreviewQuality = 80;
+    public const long PhotoBypassThresholdBytes = 600L * 1024; // 600 KB
 
     private static readonly string[] BlockedTopLevelDirectoryNames =
     {
@@ -78,12 +88,15 @@ public sealed class FileBrowserService
     private static readonly string[] BlockedSpecialDirectories = BuildBlockedSpecialDirectories();
 
     private readonly Dictionary<string, (string Label, string FullPath)> _roots;
+    private readonly VideoHlsTranscodeService? _hlsTranscoder;
     private readonly ConcurrentDictionary<string, EphemeralStreamEntry> _streamTokens = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _pathToToken = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAtUtc, string CurrentPath, IReadOnlyList<BrowseEntryInfo> AllEntries)> _listingCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte[]> _thumbMemCache = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte[]> _previewMemCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PhotoPreviewResult> _previewMemCache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _videoThumbGate = new(2, 2);
+
+    public VideoHlsTranscodeService? HlsTranscoder => _hlsTranscoder;
     private readonly string _thumbCacheDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Qove",
@@ -197,8 +210,11 @@ public sealed class FileBrowserService
         return false;
     }
 
-    public FileBrowserService(Dictionary<string, (string Label, string FullPath)>? customRoots = null)
+    public FileBrowserService(
+        Dictionary<string, (string Label, string FullPath)>? customRoots = null,
+        VideoHlsTranscodeService? hlsTranscoder = null)
     {
+        _hlsTranscoder = hlsTranscoder;
         if (customRoots is not null)
         {
             _roots = new Dictionary<string, (string Label, string FullPath)>(StringComparer.OrdinalIgnoreCase);
@@ -471,15 +487,17 @@ public sealed class FileBrowserService
     }
 
     /// <summary>
-    /// Generates or serves a cached high-quality JPEG preview (default max 1920px, ~150-250KB)
-    /// under %LOCALAPPDATA%\Qove\previews for instant gallery viewing &amp; swiping without
-    /// transferring or decoding 50MP original photos.
+    /// Serves a photo preview:
+    /// - For lightweight photos (&lt; 600 KB in .jpg/.jpeg/.png/.webp), bypasses resize completely (0ms PC CPU)
+    ///   and returns the original raw bytes with accurate MIME type.
+    /// - For larger photos (&gt;= 600 KB), generates and caches a fast Bilinear/HighSpeed JPEG preview
+    ///   (default max 1440px, quality 80) under %LOCALAPPDATA%\Qove\previews.
     /// </summary>
-    public async Task<byte[]?> GetOrGeneratePreviewAsync(
+    public async Task<PhotoPreviewResult?> GetOrGeneratePreviewResultAsync(
         string? rootId,
         string? relativePath,
         int maxSize = DefaultPreviewMaxWidthPx,
-        int quality = 82,
+        int quality = DefaultPreviewQuality,
         CancellationToken ct = default)
     {
         var fullPath = ResolveSafePath(rootId, relativePath, out _);
@@ -493,14 +511,39 @@ public sealed class FileBrowserService
         FileInfo fi;
         try { fi = new FileInfo(fullPath); } catch { return null; }
 
+        var ext = Path.GetExtension(fullPath).ToLowerInvariant();
+        if (fi.Length > 0 &&
+            fi.Length < PhotoBypassThresholdBytes &&
+            ext is ".jpg" or ".jpeg" or ".png" or ".webp")
+        {
+            var bypassKey = $"raw|{fullPath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
+            if (_previewMemCache.TryGetValue(bypassKey, out var cachedRaw))
+            {
+                return cachedRaw;
+            }
+
+            try
+            {
+                var rawBytes = await File.ReadAllBytesAsync(fullPath, ct);
+                if (rawBytes.Length == 0) return null;
+                var rawResult = new PhotoPreviewResult(rawBytes, GetMimeType(fullPath), BypassedResize: true);
+                CachePreviewInMemory(bypassKey, rawResult);
+                return rawResult;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         var clampedMax = Math.Clamp(maxSize, 640, 2560);
         var clampedQuality = Math.Clamp(quality, 60, 92);
         var keyRaw = $"{fullPath}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}|{clampedMax}|{clampedQuality}";
         var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(keyRaw))).ToLowerInvariant()[..24];
 
-        if (_previewMemCache.TryGetValue(keyHash, out var memBytes))
+        if (_previewMemCache.TryGetValue(keyHash, out var memResult))
         {
-            return memBytes;
+            return memResult;
         }
 
         var diskPath = Path.Combine(_previewCacheDir, keyHash + ".jpg");
@@ -511,17 +554,19 @@ public sealed class FileBrowserService
                 var diskBytes = await File.ReadAllBytesAsync(diskPath, ct);
                 if (diskBytes.Length > 0)
                 {
-                    CachePreviewInMemory(keyHash, diskBytes);
-                    return diskBytes;
+                    var diskResult = new PhotoPreviewResult(diskBytes, "image/jpeg", BypassedResize: false);
+                    CachePreviewInMemory(keyHash, diskResult);
+                    return diskResult;
                 }
             }
             catch { }
         }
 
-        var generated = await Task.Run(() => GenerateResizedJpeg(fullPath, clampedMax, clampedQuality, highQuality: true), ct);
+        var generated = await Task.Run(() => GenerateResizedJpeg(fullPath, clampedMax, clampedQuality), ct);
         if (generated is { Length: > 0 })
         {
-            CachePreviewInMemory(keyHash, generated);
+            var result = new PhotoPreviewResult(generated, "image/jpeg", BypassedResize: false);
+            CachePreviewInMemory(keyHash, result);
             try
             {
                 Directory.CreateDirectory(_previewCacheDir);
@@ -530,17 +575,41 @@ public sealed class FileBrowserService
                 File.Move(tmpPath, diskPath, overwrite: true);
             }
             catch { }
+            return result;
         }
-        return generated;
+
+        // Fallback if GDI+ cannot decode (e.g., large .webp): serve original bytes with accurate MIME type.
+        try
+        {
+            var fallbackBytes = await File.ReadAllBytesAsync(fullPath, ct);
+            if (fallbackBytes.Length > 0)
+            {
+                return new PhotoPreviewResult(fallbackBytes, GetMimeType(fullPath), BypassedResize: true);
+            }
+        }
+        catch { }
+
+        return null;
     }
 
-    private void CachePreviewInMemory(string key, byte[] bytes)
+    public async Task<byte[]?> GetOrGeneratePreviewAsync(
+        string? rootId,
+        string? relativePath,
+        int maxSize = DefaultPreviewMaxWidthPx,
+        int quality = DefaultPreviewQuality,
+        CancellationToken ct = default)
+    {
+        var result = await GetOrGeneratePreviewResultAsync(rootId, relativePath, maxSize, quality, ct);
+        return result?.Bytes;
+    }
+
+    private void CachePreviewInMemory(string key, PhotoPreviewResult result)
     {
         if (_previewMemCache.Count >= MaxMemPreviews)
         {
             _previewMemCache.Clear();
         }
-        _previewMemCache[key] = bytes;
+        _previewMemCache[key] = result;
     }
 
     private void CacheThumbInMemory(string key, byte[] bytes)
@@ -553,7 +622,7 @@ public sealed class FileBrowserService
     }
 
     private static byte[]? GenerateImageThumbnail(string fullPath, int maxSize)
-        => GenerateResizedJpeg(fullPath, maxSize, quality: 72, highQuality: false);
+        => GenerateResizedJpeg(fullPath, maxSize, quality: 72);
 
     private static void ApplyExifOrientation(Image img)
     {
@@ -583,7 +652,7 @@ public sealed class FileBrowserService
         catch { }
     }
 
-    private static byte[]? GenerateResizedJpeg(string fullPath, int maxSize, int quality, bool highQuality)
+    private static byte[]? GenerateResizedJpeg(string fullPath, int maxSize, int quality)
     {
         try
         {
@@ -602,10 +671,10 @@ public sealed class FileBrowserService
             using var bmp = new Bitmap(dstW, dstH, PixelFormat.Format24bppRgb);
             using (var g = Graphics.FromImage(bmp))
             {
-                g.CompositingQuality = highQuality ? CompositingQuality.HighQuality : CompositingQuality.HighSpeed;
-                g.InterpolationMode = highQuality ? InterpolationMode.HighQualityBicubic : InterpolationMode.Bilinear;
-                g.SmoothingMode = highQuality ? SmoothingMode.HighQuality : SmoothingMode.HighSpeed;
-                g.PixelOffsetMode = highQuality ? PixelOffsetMode.HighQuality : PixelOffsetMode.Default;
+                g.CompositingQuality = CompositingQuality.HighSpeed;
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.SmoothingMode = SmoothingMode.HighSpeed;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
                 g.DrawImage(src, 0, 0, dstW, dstH);
             }
 
@@ -695,8 +764,20 @@ public sealed class FileBrowserService
             var fullPath = Path.GetFullPath(Path.Combine(rootFull, relOs));
             var created = GetOrCreateStreamTokenForPath(fullPath, entry.Name, entry.MimeType, entry.SizeBytes, entry.ModifiedAtUtc.UtcTicks);
             if (created is null) return entry;
+            var token = created.Value.Token;
             var safeUrlFile = Uri.EscapeDataString(entry.Name);
-            return entry with { StreamUrlPath = $"/api/v1/files/stream/{created.Value.Token}/{safeUrlFile}" };
+            var hasSubtitle = VideoHlsTranscodeService.FindSidecarSubtitle(fullPath) is not null;
+            var isDirectFriendly = _hlsTranscoder is not null
+                ? _hlsTranscoder.GetFastDirectFriendlyHint(fullPath, entry.SizeBytes, entry.ModifiedAtUtc.UtcTicks)
+                : VideoHlsTranscodeService.EvaluateFastDirectFriendlyHeuristic(fullPath, entry.SizeBytes);
+
+            return entry with
+            {
+                StreamUrlPath = $"/api/v1/files/stream/{token}/{safeUrlFile}",
+                HlsPlaylistPath = $"/api/v1/files/hls/{token}/index.m3u8",
+                SubtitleUrlPath = hasSubtitle ? $"/api/v1/files/subtitle/{token}" : null,
+                IsDirectFriendly = isDirectFriendly
+            };
         }
         catch
         {
@@ -925,6 +1006,8 @@ public sealed class FileBrowserService
             ".json" => "application/json; charset=utf-8",
             ".csv" => "text/csv; charset=utf-8",
             ".xml" => "application/xml; charset=utf-8",
+            ".srt" => "application/x-subrip; charset=utf-8",
+            ".vtt" => "text/vtt; charset=utf-8",
             ".mp3" => "audio/mpeg",
             ".wav" => "audio/wav",
             ".m4a" => "audio/mp4",

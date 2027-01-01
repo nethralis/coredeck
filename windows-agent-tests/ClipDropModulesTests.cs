@@ -118,12 +118,28 @@ public sealed class ClipDropModulesTests : IDisposable
         Directory.CreateDirectory(rootDir);
         var largePhoto = Path.Combine(rootDir, "camera..50mp.png");
 
-        using (var bmp = new System.Drawing.Bitmap(2800, 1400))
+        using (var bmp = new System.Drawing.Bitmap(2800, 1400, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
         {
-            using var g = System.Drawing.Graphics.FromImage(bmp);
-            g.Clear(System.Drawing.Color.FromArgb(38, 37, 35));
+            // Fill with non-repeating pixel data so the PNG exceeds the 600 KB bypass threshold.
+            var rect = new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height);
+            var data = bmp.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, bmp.PixelFormat);
+            try
+            {
+                var rowBytes = new byte[Math.Abs(data.Stride)];
+                var rng = new Random(42);
+                for (var y = 0; y < bmp.Height; y++)
+                {
+                    rng.NextBytes(rowBytes);
+                    System.Runtime.InteropServices.Marshal.Copy(rowBytes, 0, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes.Length);
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
             bmp.Save(largePhoto, System.Drawing.Imaging.ImageFormat.Png);
         }
+        Assert.True(new FileInfo(largePhoto).Length >= FileBrowserService.PhotoBypassThresholdBytes);
 
         var browser = new FileBrowserService(new Dictionary<string, (string Label, string FullPath)>
         {

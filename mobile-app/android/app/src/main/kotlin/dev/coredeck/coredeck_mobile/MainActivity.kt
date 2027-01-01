@@ -684,24 +684,72 @@ class MainActivity : FlutterActivity() {
                 "openVideoStream" -> {
                     val url = call.argument<String>("url")?.trim() ?: ""
                     val title = call.argument<String>("title")?.trim() ?: "Video PC"
+                    val filePath = call.argument<String>("filePath")?.trim() ?: ""
+                    val originalUrl = call.argument<String>("originalUrl")?.trim() ?: ""
+                    val hlsBaseUrl = call.argument<String>("hlsBaseUrl")?.trim() ?: ""
+                    val subtitleUrl = call.argument<String>("subtitleUrl")?.trim() ?: ""
+                    val defaultQuality = call.argument<String>("defaultQuality")?.trim() ?: ""
+                    val currentIndex = call.argument<Int>("currentIndex") ?: 0
                     val thumbBytes = call.argument<ByteArray>("thumbnailBytes")
+                    @Suppress("UNCHECKED_CAST")
+                    val rawPlaylist = call.argument<List<Map<String, Any?>>>("playlist")
+                    val playlistJson = if (!rawPlaylist.isNullOrEmpty()) {
+                        val arr = org.json.JSONArray()
+                        for (item in rawPlaylist) {
+                            val obj = org.json.JSONObject()
+                            obj.put("title", (item["title"] as? String)?.trim().orEmpty())
+                            obj.put("filePath", (item["filePath"] as? String)?.trim().orEmpty())
+                            obj.put("url", (item["url"] as? String)?.trim().orEmpty())
+                            obj.put("originalUrl", (item["originalUrl"] as? String)?.trim().orEmpty())
+                            obj.put("hlsBaseUrl", (item["hlsBaseUrl"] as? String)?.trim().orEmpty())
+                            obj.put("subtitleUrl", (item["subtitleUrl"] as? String)?.trim().orEmpty())
+                            obj.put("defaultQuality", (item["defaultQuality"] as? String)?.trim().orEmpty())
+                            arr.put(obj)
+                        }
+                        arr.toString()
+                    } else {
+                        ""
+                    }
                     try {
                         VideoStreamActivity.pendingThumbnailBytes = thumbBytes
                         val intent = Intent(this, VideoStreamActivity::class.java).apply {
                             putExtra(VideoStreamActivity.EXTRA_URL, url)
                             putExtra(VideoStreamActivity.EXTRA_TITLE, title)
+                            putExtra(VideoStreamActivity.EXTRA_FILE_PATH, filePath)
+                            putExtra(VideoStreamActivity.EXTRA_ORIGINAL_URL, originalUrl)
+                            putExtra(VideoStreamActivity.EXTRA_HLS_BASE_URL, hlsBaseUrl)
+                            putExtra(VideoStreamActivity.EXTRA_SUBTITLE_URL, subtitleUrl)
+                            putExtra(VideoStreamActivity.EXTRA_DEFAULT_QUALITY, defaultQuality)
+                            putExtra(VideoStreamActivity.EXTRA_CURRENT_INDEX, currentIndex)
+                            if (playlistJson.length <= 250_000) {
+                                VideoStreamActivity.pendingPlaylistJson = null
+                                putExtra(VideoStreamActivity.EXTRA_PLAYLIST_JSON, playlistJson)
+                            } else {
+                                VideoStreamActivity.pendingPlaylistJson = playlistJson
+                            }
                         }
                         startActivity(intent)
                         result.success(true)
                     } catch (_: Exception) {
                         VideoStreamActivity.pendingThumbnailBytes = null
+                        VideoStreamActivity.pendingPlaylistJson = null
                         result.success(false)
                     }
                 }
 
                 "attachVideoStreamUrl" -> {
                     val url = call.argument<String>("url")?.trim() ?: ""
-                    VideoStreamActivity.attachStreamUrlIfActive(url)
+                    val originalUrl = call.argument<String>("originalUrl")?.trim()
+                    val hlsBaseUrl = call.argument<String>("hlsBaseUrl")?.trim()
+                    val subtitleUrl = call.argument<String>("subtitleUrl")?.trim()
+                    val defaultQuality = call.argument<String>("defaultQuality")?.trim()
+                    VideoStreamActivity.attachStreamUrlIfActive(
+                        url = url,
+                        originalUrl = originalUrl,
+                        hlsBaseUrl = hlsBaseUrl,
+                        subtitleUrl = subtitleUrl,
+                        defaultQuality = defaultQuality,
+                    )
                     result.success(true)
                 }
 

@@ -96,14 +96,32 @@ class NativeMediaBridge {
   static Future<bool> openVideoStream({
     required String url,
     required String title,
+    String? originalUrl,
+    String? hlsBaseUrl,
+    String? subtitleUrl,
+    String defaultQuality = '720p',
+    String? filePath,
     Uint8List? thumbnailBytes,
+    List<Map<String, dynamic>>? playlist,
+    int? currentIndex,
   }) async {
     try {
       final ok = await _channel.invokeMethod<bool>('openVideoStream', {
         'url': url,
         'title': title,
+        if (originalUrl != null && originalUrl.isNotEmpty)
+          'originalUrl': originalUrl,
+        if (hlsBaseUrl != null && hlsBaseUrl.isNotEmpty)
+          'hlsBaseUrl': hlsBaseUrl,
+        if (subtitleUrl != null && subtitleUrl.isNotEmpty)
+          'subtitleUrl': subtitleUrl,
+        'defaultQuality': defaultQuality,
+        if (filePath != null && filePath.isNotEmpty) 'filePath': filePath,
         if (thumbnailBytes != null && thumbnailBytes.isNotEmpty)
           'thumbnailBytes': thumbnailBytes,
+        if (playlist != null && playlist.isNotEmpty) 'playlist': playlist,
+        if (currentIndex != null && currentIndex >= 0)
+          'currentIndex': currentIndex,
       });
       return ok == true;
     } catch (_) {

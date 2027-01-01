@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
 import '../models/deck_models.dart';
 import 'api_client.dart';
@@ -58,6 +64,10 @@ class BrowseFileEntry {
   final String mimeType;
   final String category;
   final String? streamUrlPath;
+  final String? hlsPlaylistPath;
+  final String? subtitleUrlPath;
+  final bool isDirectFriendly;
+  final double? durationSeconds;
 
   const BrowseFileEntry({
     required this.name,
@@ -68,10 +78,24 @@ class BrowseFileEntry {
     required this.mimeType,
     required this.category,
     this.streamUrlPath,
+    this.hlsPlaylistPath,
+    this.subtitleUrlPath,
+    this.isDirectFriendly = false,
+    this.durationSeconds,
   });
 
   factory BrowseFileEntry.fromJson(Map<String, dynamic> json) {
     final rawStream = json['streamUrlPath']?.toString().trim();
+    final rawHls = json['hlsPlaylistPath']?.toString().trim();
+    final rawSub = json['subtitleUrlPath']?.toString().trim();
+    final rawDur = json['durationSeconds'] ?? json['durationSec'] ?? json['duration'];
+    double? durationSeconds;
+    if (rawDur is num && rawDur > 0) {
+      durationSeconds = rawDur.toDouble();
+    } else if (rawDur is String) {
+      final parsed = double.tryParse(rawDur);
+      if (parsed != null && parsed > 0) durationSeconds = parsed;
+    }
     return BrowseFileEntry(
       name: (json['name'] ?? '').toString(),
       relativePath: (json['relativePath'] ?? '').toString(),
@@ -83,14 +107,41 @@ class BrowseFileEntry {
       mimeType: (json['mimeType'] ?? 'application/octet-stream').toString(),
       category: (json['category'] ?? 'other').toString(),
       streamUrlPath: (rawStream != null && rawStream.isNotEmpty) ? rawStream : null,
+      hlsPlaylistPath: (rawHls != null && rawHls.isNotEmpty) ? rawHls : null,
+      subtitleUrlPath: (rawSub != null && rawSub.isNotEmpty) ? rawSub : null,
+      isDirectFriendly: json['isDirectFriendly'] == true,
+      durationSeconds: durationSeconds,
     );
+  }
+
+  int get modifiedEpochMs =>
+      DateTime.tryParse(modifiedAtUtc)?.millisecondsSinceEpoch ?? 0;
+
+  String? get formattedDuration {
+    final sec = durationSeconds;
+    if (sec == null || sec <= 0) return null;
+    final total = sec.round();
+    final hours = total ~/ 3600;
+    final minutes = (total % 3600) ~/ 60;
+    final seconds = total % 60;
+    final ss = seconds.toString().padLeft(2, '0');
+    if (hours > 0) {
+      final mm = minutes.toString().padLeft(2, '0');
+      return '$hours:$mm:$ss';
+    }
+    return '$minutes:$ss';
   }
 
   String get formattedSize {
     if (isDirectory) return 'Folder';
     if (sizeBytes < 1024) return '$sizeBytes B';
-    if (sizeBytes < 1024 * 1024) return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
-    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    if (sizeBytes < 1024 * 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    if (sizeBytes < 1024 * 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 }
 
@@ -307,6 +358,164 @@ class ClipDropService {
   static const int _maxConcurrentThumbs = 3;
   static final Queue<Completer<void>> _thumbWaiters = Queue<Completer<void>>();
 
+  // Persistent Memory + Disk LRU Cache for Photo Viewer (0ms reopen & swipe-back)
+  static const int _photoMemCacheMaxEntries = 24;
+  static const int _photoMemCacheMaxBytes = 24 * 1024 * 1024;
+  static const int photoDiskCacheMaxBytes = 120 * 1024 * 1024;
+  static const int _photoDiskCacheTargetBytes = 100 * 1024 * 1024;
+  static final LinkedHashMap<String, Uint8List> _photoMemCache =
+      LinkedHashMap<String, Uint8List>();
+  static int _photoMemCacheBytes = 0;
+  static final Map<String, Future<Uint8List>> _inFlightPhotoPreviews =
+      <String, Future<Uint8List>>{};
+  static bool _diskEvictionRunning = false;
+  static Future<Directory> Function()? debugPhotoCacheBaseDirProvider;
+
+  // Lightweight fire-and-forget HLS prefetch client + deduplication map
+  static final http.Client _prefetchClient = http.Client();
+  static final Map<String, DateTime> _recentHlsPrefetches = <String, DateTime>{};
+
+  static String photoCacheKey(String root, String path, String modifiedAtUtc) =>
+      '$root|$path|$modifiedAtUtc';
+
+  static String _photoCacheFileName(String cacheKey) =>
+      '${sha256.convert(utf8.encode(cacheKey))}.img';
+
+  static Future<Directory> _resolvePhotoCacheDir() async {
+    final baseDir = debugPhotoCacheBaseDirProvider != null
+        ? await debugPhotoCacheBaseDirProvider!()
+        : await getTemporaryDirectory();
+    final dir = Directory('${baseDir.path}${Platform.pathSeparator}qove_photo_cache');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  static void clearPhotoPreviewMemoryCache() {
+    _photoMemCache.clear();
+    _photoMemCacheBytes = 0;
+  }
+
+  static void _putPhotoMemCache(String key, Uint8List bytes) {
+    final existing = _photoMemCache.remove(key);
+    if (existing != null) {
+      _photoMemCacheBytes -= existing.length;
+    }
+    if (bytes.length > _photoMemCacheMaxBytes) return;
+    _photoMemCache[key] = bytes;
+    _photoMemCacheBytes += bytes.length;
+    while (_photoMemCache.length > _photoMemCacheMaxEntries ||
+        _photoMemCacheBytes > _photoMemCacheMaxBytes) {
+      final oldestKey = _photoMemCache.keys.first;
+      final removed = _photoMemCache.remove(oldestKey);
+      if (removed != null) {
+        _photoMemCacheBytes -= removed.length;
+      }
+    }
+  }
+
+  static Future<void> _evictDiskPhotoCacheIfNeeded(
+    Directory dir, {
+    int maxDiskBytes = photoDiskCacheMaxBytes,
+    int targetDiskBytes = _photoDiskCacheTargetBytes,
+  }) async {
+    if (_diskEvictionRunning) return;
+    _diskEvictionRunning = true;
+    try {
+      final entries = <({File file, int size, DateTime modified})>[];
+      var totalBytes = 0;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          final stat = await entity.stat();
+          totalBytes += stat.size;
+          entries.add((file: entity, size: stat.size, modified: stat.modified));
+        } catch (_) {}
+      }
+      if (totalBytes <= maxDiskBytes) return;
+      entries.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final item in entries) {
+        if (totalBytes <= targetDiskBytes) break;
+        try {
+          await item.file.delete();
+          totalBytes -= item.size;
+        } catch (_) {}
+      }
+    } catch (_) {
+    } finally {
+      _diskEvictionRunning = false;
+    }
+  }
+
+  Future<void> putPhotoPreviewCache({
+    required String root,
+    required String path,
+    required String modifiedAtUtc,
+    required Uint8List bytes,
+    int maxDiskBytes = photoDiskCacheMaxBytes,
+    int targetDiskBytes = _photoDiskCacheTargetBytes,
+  }) async {
+    if (bytes.isEmpty) return;
+    final key = photoCacheKey(root, path, modifiedAtUtc);
+    _putPhotoMemCache(key, bytes);
+    try {
+      final dir = await _resolvePhotoCacheDir();
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}${_photoCacheFileName(key)}',
+      );
+      await file.writeAsBytes(bytes, flush: false);
+      await _evictDiskPhotoCacheIfNeeded(
+        dir,
+        maxDiskBytes: maxDiskBytes,
+        targetDiskBytes: targetDiskBytes,
+      );
+    } catch (_) {}
+  }
+
+  /// Synchronous 0ms lookup from in-memory LRU photo cache.
+  Uint8List? getCachedPhotoPreviewSync({
+    required String root,
+    required String path,
+    required String modifiedAtUtc,
+  }) {
+    final key = photoCacheKey(root, path, modifiedAtUtc);
+    final hit = _photoMemCache.remove(key);
+    if (hit == null) return null;
+    _photoMemCache[key] = hit;
+    return hit;
+  }
+
+  /// Checks in-memory LRU first, then persistent disk cache (`qove_photo_cache`).
+  Future<Uint8List?> getCachedPhotoPreview({
+    required String root,
+    required String path,
+    required String modifiedAtUtc,
+  }) async {
+    final mem = getCachedPhotoPreviewSync(
+      root: root,
+      path: path,
+      modifiedAtUtc: modifiedAtUtc,
+    );
+    if (mem != null) return mem;
+
+    final key = photoCacheKey(root, path, modifiedAtUtc);
+    try {
+      final dir = await _resolvePhotoCacheDir();
+      final file = File(
+        '${dir.path}${Platform.pathSeparator}${_photoCacheFileName(key)}',
+      );
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return null;
+      _putPhotoMemCache(key, bytes);
+      unawaited(file.setLastModified(DateTime.now()).catchError((_) => file));
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> _acquireThumbSlot() async {
     if (_inFlightThumbs < _maxConcurrentThumbs) {
       _inFlightThumbs++;
@@ -409,30 +618,73 @@ class ClipDropService {
     }
   }
 
-  /// Fetches a fast server-resized JPEG preview (max 1920px, ~150-250KB, cached on PC)
-  /// for instant photo gallery viewing & swiping. Falls back to full content on older agents.
+  /// Fetches a fast server-resized JPEG preview (max 1440px, cached in memory + persistent disk LRU
+  /// keyed by `root + path + modifiedAtUtc`) for 0ms photo gallery reopen & swiping.
+  /// Falls back to full content on older agents without `/api/v1/files/browse/preview`.
   Future<Uint8List> fetchBrowseImagePreviewBytes({
     required String root,
     required String path,
-    int maxWidth = 1920,
-    int quality = 82,
+    String modifiedAtUtc = '',
+    int maxWidth = 1440,
+    int quality = 80,
     Duration timeout = const Duration(seconds: 15),
+    bool bypassCache = false,
   }) async {
-    final (baseUrl, creds) = _requireOnline();
-    final q =
-        '/api/v1/files/browse/preview?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}&maxWidth=$maxWidth&quality=$quality';
-    try {
-      return await connectionManager.apiClient.signedGetBytes(
-        baseUrl: baseUrl,
-        pathAndQuery: q,
-        creds: creds,
-        timeout: timeout,
+    final cacheKey = photoCacheKey(root, path, modifiedAtUtc);
+    if (!bypassCache) {
+      final cached = await getCachedPhotoPreview(
+        root: root,
+        path: path,
+        modifiedAtUtc: modifiedAtUtc,
       );
-    } on CoreDeckApiException catch (e) {
-      if (e.statusCode == 404) {
-        return fetchBrowseFileBytes(root: root, path: path, timeout: timeout);
+      if (cached != null) return cached;
+    }
+
+    final existing = _inFlightPhotoPreviews[cacheKey];
+    if (existing != null) return existing;
+
+    final future = () async {
+      final (baseUrl, creds) = _requireOnline();
+      final q =
+          '/api/v1/files/browse/preview?root=${Uri.encodeQueryComponent(root)}&path=${Uri.encodeQueryComponent(path)}&maxWidth=$maxWidth&quality=$quality';
+      Uint8List bytes;
+      try {
+        bytes = await connectionManager.apiClient.signedGetBytes(
+          baseUrl: baseUrl,
+          pathAndQuery: q,
+          creds: creds,
+          timeout: timeout,
+        );
+      } on CoreDeckApiException catch (e) {
+        if (e.statusCode == 404) {
+          bytes = await fetchBrowseFileBytes(
+            root: root,
+            path: path,
+            timeout: timeout,
+          );
+        } else {
+          rethrow;
+        }
       }
-      rethrow;
+      if (bytes.isNotEmpty) {
+        _putPhotoMemCache(cacheKey, bytes);
+        unawaited(
+          putPhotoPreviewCache(
+            root: root,
+            path: path,
+            modifiedAtUtc: modifiedAtUtc,
+            bytes: bytes,
+          ),
+        );
+      }
+      return bytes;
+    }();
+
+    _inFlightPhotoPreviews[cacheKey] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlightPhotoPreviews.remove(cacheKey);
     }
   }
 
@@ -451,14 +703,78 @@ class ClipDropService {
     );
   }
 
-  /// Resolves a pre-minted video stream URL synchronously (0ms, zero pre-flight round-trip).
-  String? resolveImmediateVideoStreamUrl(BrowseFileEntry entry) {
-    final relPath = entry.streamUrlPath;
+  String? _resolveRelativeUrl(String? relPath) {
     if (relPath == null || relPath.isEmpty) return null;
+    if (relPath.startsWith('http://') || relPath.startsWith('https://')) {
+      return relPath;
+    }
     final baseUrl = connectionManager.status.activeBaseUrl;
     if (baseUrl == null || baseUrl.isEmpty) return null;
-    final cleanBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
-    return '$cleanBase$relPath';
+    final cleanBase =
+        baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    final cleanRel = relPath.startsWith('/') ? relPath : '/$relPath';
+    return '$cleanBase$cleanRel';
+  }
+
+  /// Resolves a pre-minted direct video stream URL synchronously (0ms, zero pre-flight round-trip).
+  String? resolveImmediateVideoStreamUrl(BrowseFileEntry entry) =>
+      _resolveRelativeUrl(entry.streamUrlPath);
+
+  /// Resolves the HLS `.m3u8` base URL (without query string) if exposed by Windows Agent.
+  String? resolveVideoHlsBaseUrl(BrowseFileEntry entry) =>
+      _resolveRelativeUrl(entry.hlsPlaylistPath);
+
+  /// Resolves the sidecar subtitle URL (`.srt`/`.vtt`) if detected by Windows Agent.
+  String? resolveVideoSubtitleUrl(BrowseFileEntry entry) =>
+      _resolveRelativeUrl(entry.subtitleUrlPath);
+
+  /// Builds the exact payload map for a video entry handed off to native `VideoStreamActivity`.
+  Map<String, dynamic> buildVideoPlaylistItem({
+    required String rootId,
+    required BrowseFileEntry entry,
+  }) {
+    final originalUrl = resolveImmediateVideoStreamUrl(entry);
+    final hlsBaseUrl = resolveVideoHlsBaseUrl(entry);
+    final subtitleUrl = resolveVideoSubtitleUrl(entry);
+    final useDirect = entry.isDirectFriendly || hlsBaseUrl == null;
+    final defaultQuality = useDirect ? 'original' : '720p';
+    final effectiveUrl =
+        useDirect ? (originalUrl ?? '') : '$hlsBaseUrl?quality=720p';
+
+    return <String, dynamic>{
+      'title': entry.name,
+      'filePath': '$rootId/${entry.relativePath}',
+      'url': effectiveUrl,
+      if (originalUrl != null && originalUrl.isNotEmpty)
+        'originalUrl': originalUrl,
+      if (hlsBaseUrl != null && hlsBaseUrl.isNotEmpty)
+        'hlsBaseUrl': hlsBaseUrl,
+      if (subtitleUrl != null && subtitleUrl.isNotEmpty)
+        'subtitleUrl': subtitleUrl,
+      'defaultQuality': defaultQuality,
+    };
+  }
+
+  /// Fire-and-forget pre-ping on video card `onTapDown` so Windows Agent starts probing &
+  /// pre-encoding segment 0 BEFORE the user even lifts their finger.
+  void prefetchVideoHls(BrowseFileEntry entry) {
+    if (entry.category != 'video' || entry.isDirectFriendly) return;
+    final hlsBaseUrl = resolveVideoHlsBaseUrl(entry);
+    if (hlsBaseUrl == null || hlsBaseUrl.isEmpty) return;
+    final now = DateTime.now();
+    final last = _recentHlsPrefetches[hlsBaseUrl];
+    if (last != null && now.difference(last).inSeconds < 8) return;
+    _recentHlsPrefetches[hlsBaseUrl] = now;
+    if (_recentHlsPrefetches.length > 32) {
+      _recentHlsPrefetches.remove(_recentHlsPrefetches.keys.first);
+    }
+    final uri = Uri.parse('$hlsBaseUrl?quality=720p&prefetch=1');
+    unawaited(
+      _prefetchClient
+          .get(uri)
+          .timeout(const Duration(seconds: 4))
+          .then<void>((_) {}, onError: (_) {}),
+    );
   }
 
   Future<({String streamUrl, String fileName, String contentType})> createBrowseVideoStreamUrl({

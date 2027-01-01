@@ -65,7 +65,8 @@ internal static class Program
         var screenshotService = new ScreenshotService();
         var touchInputService = new TouchInputService();
         var fileTransferService = new FileTransferService();
-        var fileBrowserService = new FileBrowserService();
+        using var videoHlsTranscodeService = new VideoHlsTranscodeService();
+        var fileBrowserService = new FileBrowserService(hlsTranscoder: videoHlsTranscodeService);
         var browserBridgeService = new BrowserBridgeService(secretStore);
         using var automationsService = new AutomationsService(dbStore, audioMixer, windowManager, inputService, fileTransferService);
         using var deckRouter = new DeckModuleRouter(
@@ -73,7 +74,8 @@ internal static class Program
             discordIpc, secretStore, screenshot: screenshotService, touch: touchInputService, automations: automationsService, browser: browserBridgeService);
 
         using var clipboardService = new ClipboardSyncService();
-        using var clipDropRouter = new ClipDropModuleRouter(clipboardService, screenshotService, fileTransferService, fileBrowserService, automationsService);
+        using var clipDropRouter = new ClipDropModuleRouter(
+            clipboardService, screenshotService, fileTransferService, fileBrowserService, automationsService, videoHlsTranscodeService);
         automationsService.RunStartupMaintenance();
 
         using var telemetryService = new HardwareTelemetryService();
