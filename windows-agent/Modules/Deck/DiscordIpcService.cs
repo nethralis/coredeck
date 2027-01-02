@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record DiscordGuildInfo(string Id, string Name, string? IconUrl);
 
@@ -53,7 +53,7 @@ public sealed class DiscordIpcService : IDisposable
     private const int OpPing = 3;
     private const int OpPong = 4;
 
-    private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("CoreDeck.DiscordIpcStore.v1");
+    private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("Qove.DiscordIpcStore.v1");
     private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     private readonly string _storePath;
@@ -73,7 +73,7 @@ public sealed class DiscordIpcService : IDisposable
     {
         _storePath = storePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreDeck",
+            "Qove",
             "discord_ipc.dpapi");
         LoadConfigFromDisk();
     }

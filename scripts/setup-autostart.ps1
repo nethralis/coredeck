@@ -1,17 +1,19 @@
 #Requires -RunAsAdministrator
 param(
-    [string]$ExePath = "C:\Users\lenovo\Documents\Projects\coredeck\dist\CoreDeck-Windows-x64\CoreDeck.Agent.exe"
+    [string]$ExePath = "C:\Users\lenovo\Documents\Projects\qove\dist\Qove-Windows-x64\Qove.Agent.exe"
 )
 
 if (-not (Test-Path $ExePath)) {
-    Write-Error "CoreDeck.Agent.exe tidak ditemukan di: $ExePath`nBuild dulu via dotnet publish sebelum daftar AutoStart."
+    Write-Error "Qove.Agent.exe tidak ditemukan di: $ExePath`nBuild dulu via dotnet publish sebelum daftar AutoStart."
     exit 1
 }
 
-$taskName = "CoreDeck Agent AutoStart"
-$existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existing) {
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+$taskName = "QoveAgent"
+foreach ($oldTask in @($taskName, "Qove Agent AutoStart")) {
+    $existing = Get-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue
+    if ($existing) {
+        Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false
+    }
 }
 
 $action = New-ScheduledTaskAction -Execute $ExePath -WorkingDirectory (Split-Path $ExePath)
@@ -29,6 +31,6 @@ Register-ScheduledTask `
     -Trigger $trigger `
     -Principal $principal `
     -Settings $settings `
-    -Description "Jalankan CoreDeck Windows Agent otomatis saat login." | Out-Null
+    -Description "Jalankan Qove Windows Agent otomatis saat login." | Out-Null
 
 Write-Host "Task Scheduler '$taskName' berhasil didaftarkan (AtLogOn, RunLevel Highest)." -ForegroundColor Green

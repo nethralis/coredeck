@@ -4,12 +4,12 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
-/// Produces HMAC-SHA256 headers matching CoreDeck Windows Agent's HmacAuthVerifier byte-for-byte.
+/// Produces HMAC-SHA256 headers matching Qove Windows Agent's HmacAuthVerifier byte-for-byte.
 class HmacSigner {
-  static const clientHeader = 'X-CoreDeck-Client';
-  static const timestampHeader = 'X-CoreDeck-Timestamp';
-  static const nonceHeader = 'X-CoreDeck-Nonce';
-  static const signatureHeader = 'X-CoreDeck-Signature';
+  static const clientHeader = 'X-Qove-Client';
+  static const timestampHeader = 'X-Qove-Timestamp';
+  static const nonceHeader = 'X-Qove-Nonce';
+  static const signatureHeader = 'X-Qove-Signature';
   static const emptyBodySha256Hex =
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 

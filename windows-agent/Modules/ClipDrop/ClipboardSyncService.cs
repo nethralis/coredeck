@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record ClipboardEntry(
     string Text,
@@ -411,7 +411,7 @@ public sealed class ClipboardSyncService : IDisposable
             _onUpdate = onUpdate;
             CreateHandle(new CreateParams
             {
-                Caption = "CoreDeck.ClipboardListener",
+                Caption = "Qove.ClipboardListener",
                 Parent = HwndMessage
             });
 

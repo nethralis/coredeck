@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
-namespace CoreDeck.Agent.Core.Storage;
+namespace Qove.Agent.Core.Storage;
 
 public sealed record DeckShortcutRecord(
     string Id,
@@ -42,8 +42,8 @@ public sealed class AppDbStore
     {
         DbPath = dbPath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreDeck",
-            "coredeck.db");
+            "Qove",
+            "qove.db");
 
         var dir = Path.GetDirectoryName(DbPath);
         if (!string.IsNullOrEmpty(dir))

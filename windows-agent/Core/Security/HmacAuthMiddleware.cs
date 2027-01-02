@@ -2,11 +2,11 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace CoreDeck.Agent.Core.Security;
+namespace Qove.Agent.Core.Security;
 
 public sealed class HmacAuthMiddleware
 {
-    public const string ClientIdItemKey = "CoreDeck.ClientId";
+    public const string ClientIdItemKey = "Qove.ClientId";
     private const long DefaultMaxBodyBytes = 2 * 1024 * 1024; // 2 MB for JSON control payloads
     private const long FileUploadMaxBodyBytes = 50 * 1024 * 1024; // 50 MB for ClipDrop file upload
 
@@ -114,7 +114,7 @@ public sealed class HmacAuthMiddleware
             return true;
         }
 
-        // OBS Browser/Media Source bridge & CoreDeck Browser Extension WS:
+        // OBS Browser/Media Source bridge & Qove Browser Extension WS:
         // strictly 127.0.0.1 loopback AND validated via per-session / DPAPI token in their routers.
         if ((HttpMethods.IsGet(method) &&
              (path.Equals("/local/v1/webcam/mjpeg", StringComparison.OrdinalIgnoreCase) ||

@@ -5,15 +5,15 @@ import 'package:flutter/services.dart';
 /// fallback, using a raw BinaryCodec channel on a background TaskQueue)
 /// and MediaStore gallery image saver.
 class NativeMediaBridge {
-  static const MethodChannel _channel = MethodChannel('dev.coredeck/native_media');
+  static const MethodChannel _channel = MethodChannel('dev.qove/native_media');
   static const BasicMessageChannel<ByteData?> _h264FrameChannel =
-      BasicMessageChannel<ByteData?>('dev.coredeck/h264_frame', BinaryCodec());
+      BasicMessageChannel<ByteData?>('dev.qove/h264_frame', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _audioPcmChannel =
-      BasicMessageChannel<ByteData?>('dev.coredeck/audio_pcm', BinaryCodec());
+      BasicMessageChannel<ByteData?>('dev.qove/audio_pcm', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _naraAudioPcmChannel =
-      BasicMessageChannel<ByteData?>('dev.coredeck/nara_audio_pcm', BinaryCodec());
+      BasicMessageChannel<ByteData?>('dev.qove/nara_audio_pcm', BinaryCodec());
   static const BasicMessageChannel<ByteData?> _micPcmChannel =
-      BasicMessageChannel<ByteData?>('dev.coredeck/mic_pcm', BinaryCodec());
+      BasicMessageChannel<ByteData?>('dev.qove/mic_pcm', BinaryCodec());
 
   static VoidCallback? _onDecodeError;
   static void Function(Map<String, dynamic> stats)? _onDecodeStats;
@@ -418,7 +418,7 @@ class NativeMediaBridge {
       'bytes': bytes,
       'fileName': fileName,
     });
-    return saved ?? 'Pictures/CoreDeck/$fileName';
+    return saved ?? 'Pictures/Qove/$fileName';
   }
 
   static Future<bool> openExternalUrl(String url) async {

@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:coredeck_mobile/core/quick_access_prefs.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
-import 'package:coredeck_mobile/widgets/status_badge.dart';
+import 'package:qove_mobile/core/quick_access_prefs.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
+import 'package:qove_mobile/widgets/status_badge.dart';
 
 void main() {
   test('QuickAccessController loads defaults, toggles actions, and keeps at least one', () async {

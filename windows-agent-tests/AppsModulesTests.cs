@@ -2,19 +2,19 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class AppsModulesTests
 {
     [Fact]
     public void RefrytService_ParsesPlaybackAndLikedJsonAccurately()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-refryt-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-refryt-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -90,7 +90,7 @@ public sealed class AppsModulesTests
     {
         Assert.True(TaskManagerService.IsProtectedTask(4, "System"));
         Assert.True(TaskManagerService.IsProtectedTask(Environment.ProcessId, "anything"));
-        Assert.True(TaskManagerService.IsProtectedTask(1234, "CoreDeck.Agent"));
+        Assert.True(TaskManagerService.IsProtectedTask(1234, "Qove.Agent"));
         Assert.True(TaskManagerService.IsProtectedTask(1234, "explorer"));
         Assert.True(TaskManagerService.IsProtectedTask(1234, "csrss"));
         Assert.False(TaskManagerService.IsProtectedTask(99999, "notepad"));
@@ -99,7 +99,7 @@ public sealed class AppsModulesTests
     [Fact]
     public void BrowserBridgeService_GeneratesAndValidatesDpapiToken()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"coredeck-dpapi-{Guid.NewGuid():N}.bin");
+        var tempFile = Path.Combine(Path.GetTempPath(), $"qove-dpapi-{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempFile);
@@ -132,7 +132,7 @@ public sealed class AppsModulesTests
     [Fact]
     public void NaraLiveProxyService_SetupPayloadIncludesAudioAndAllTools()
     {
-        var json = CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
+        var json = Qove.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
             "models/gemini-2.5-flash-native-audio-preview-12-2025",
             isEn: false);
         Assert.Contains("\"AUDIO\"", json);
@@ -161,9 +161,9 @@ public sealed class AppsModulesTests
         Assert.Contains("list_deck_shortcuts", json);
 
         // Shared tool registry produces identical tool count for Gemini Live & OpenAI (Groq/OpenRouter)
-        var geminiDecls = CoreDeck.Agent.Modules.Deck.NaraToolRegistry.BuildGeminiLiveFunctionDeclarations();
-        var openAiDecls = CoreDeck.Agent.Modules.Deck.NaraToolRegistry.BuildOpenAiToolSchemas();
-        Assert.Equal(CoreDeck.Agent.Modules.Deck.NaraToolRegistry.AllTools.Count, geminiDecls.Length);
+        var geminiDecls = Qove.Agent.Modules.Deck.NaraToolRegistry.BuildGeminiLiveFunctionDeclarations();
+        var openAiDecls = Qove.Agent.Modules.Deck.NaraToolRegistry.BuildOpenAiToolSchemas();
+        Assert.Equal(Qove.Agent.Modules.Deck.NaraToolRegistry.AllTools.Count, geminiDecls.Length);
         Assert.Equal(geminiDecls.Length, openAiDecls.Length);
         // Strict ID & EN language constraint + built-in web shortcut cheat-sheet + pinned context
         using var doc = JsonDocument.Parse(json);
@@ -183,7 +183,7 @@ public sealed class AppsModulesTests
         Assert.Contains("Ctrl+Shift+T", sysText);
         Assert.Contains("press_key", sysText);
 
-        var withPinned = CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
+        var withPinned = Qove.Agent.Modules.Deck.NaraLiveProxyService.BuildSetupPayload(
             "models/gemini-2.5-flash-native-audio-preview-12-2025",
             isEn: true,
             pinnedContextBlock: "[Pinned Active Context] App: Helium | Title: Anime Ep 1 - Bilibili | URL: https://www.bilibili.tv/play/123");
@@ -201,36 +201,36 @@ public sealed class AppsModulesTests
     [Fact]
     public async Task NaraLiveProxyService_Tools_MemoryCapabilitiesRoutingAndAutoScroll_WorkAccurately()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-live-v161-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-live-v161-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
             var store = new DpapiSecretStore(Path.Combine(tempDir, "secrets.dpapi"));
-            var db = new CoreDeck.Agent.Core.Storage.AppDbStore(Path.Combine(tempDir, "app.db"));
-            using var switcher = new CoreDeck.Agent.Modules.Deck.AudioOutputSwitcher();
-            using var mixer = new CoreDeck.Agent.Modules.Deck.AudioMixerService(switcher);
-            var input = new CoreDeck.Agent.Modules.Deck.InputService();
-            var windows = new CoreDeck.Agent.Modules.Deck.WindowManagerService();
-            using var discord = new CoreDeck.Agent.Modules.Deck.DiscordIpcService(Path.Combine(tempDir, "discord.dpapi"));
-            var screenshot = new CoreDeck.Agent.Modules.ClipDrop.ScreenshotService();
-            var files = new CoreDeck.Agent.Modules.ClipDrop.FileTransferService(tempDir);
+            var db = new Qove.Agent.Core.Storage.AppDbStore(Path.Combine(tempDir, "app.db"));
+            using var switcher = new Qove.Agent.Modules.Deck.AudioOutputSwitcher();
+            using var mixer = new Qove.Agent.Modules.Deck.AudioMixerService(switcher);
+            var input = new Qove.Agent.Modules.Deck.InputService();
+            var windows = new Qove.Agent.Modules.Deck.WindowManagerService();
+            using var discord = new Qove.Agent.Modules.Deck.DiscordIpcService(Path.Combine(tempDir, "discord.dpapi"));
+            var screenshot = new Qove.Agent.Modules.ClipDrop.ScreenshotService();
+            var files = new Qove.Agent.Modules.ClipDrop.FileTransferService(tempDir);
             var bridge = new BrowserBridgeService(store);
-            var nara = new CoreDeck.Agent.Modules.Deck.NaraAssistantService(store);
+            var nara = new Qove.Agent.Modules.Deck.NaraAssistantService(store);
             var touch = new TouchInputService();
 
-            var proxy = new CoreDeck.Agent.Modules.Deck.NaraLiveProxyService(
+            var proxy = new Qove.Agent.Modules.Deck.NaraLiveProxyService(
                 store, mixer, input, windows, discord, screenshot, files,
                 bridge, null, null, db, nara, touch);
 
             // 1. Browser vs desktop window classification
-            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
-                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(1, "chrome", "Helium", "YouTube - Helium")));
-            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
-                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(2, "msedge", "Edge", "Docs - Microsoft Edge")));
-            Assert.False(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
-                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(3, "Code", "VS Code", "Program.cs - VS Code")));
-            Assert.False(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
-                new CoreDeck.Agent.Modules.Deck.ForegroundWindowMeta(4, "Antigravity", "Antigravity", "Antigravity")));
+            Assert.True(Qove.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new Qove.Agent.Modules.Deck.ForegroundWindowMeta(1, "chrome", "Helium", "YouTube - Helium")));
+            Assert.True(Qove.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new Qove.Agent.Modules.Deck.ForegroundWindowMeta(2, "msedge", "Edge", "Docs - Microsoft Edge")));
+            Assert.False(Qove.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new Qove.Agent.Modules.Deck.ForegroundWindowMeta(3, "Code", "VS Code", "Program.cs - VS Code")));
+            Assert.False(Qove.Agent.Modules.Deck.NaraLiveProxyService.IsBrowserWindow(
+                new Qove.Agent.Modules.Deck.ForegroundWindowMeta(4, "Antigravity", "Antigravity", "Antigravity")));
 
             // 2. Real save_memory + live session reload + deduplication + list_memories + run_memory end-to-end
             const string sid = "test-sess-1";
@@ -266,7 +266,7 @@ public sealed class AppsModulesTests
             // 3. get_capabilities returns concise JSON manifest with current AgentVersion (0.18.0), shared Deck tools, and zero source code
             var (capOk, capJson) = await proxy.ExecuteLiveToolAsync("get_capabilities", null, CancellationToken.None, sid);
             Assert.True(capOk);
-            Assert.Contains(CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion, capJson);
+            Assert.Contains(Qove.Agent.Core.Network.LocalApiHost.AgentVersion, capJson);
             Assert.Contains("set_audio_output", capJson);
             Assert.Contains("toggle_phone_mic", capJson);
             Assert.Contains("toggle_gaming_mode", capJson);
@@ -308,12 +308,12 @@ public sealed class AppsModulesTests
             Assert.Contains("label", scListJson);
 
             // 7. Bug #7: auto_scroll "slower" halves speed down to min 15 px/s, "faster" increases speed
-            Assert.Equal(55, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "slower", null));
-            Assert.Equal(28, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(55, "slower", null));
-            Assert.Equal(15, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(20, "slower", null));
-            Assert.Equal(15, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(15, "slower", null));
-            Assert.True(CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "faster", null) > 110);
-            Assert.Equal(600, CoreDeck.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(500, "faster", null));
+            Assert.Equal(55, Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "slower", null));
+            Assert.Equal(28, Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(55, "slower", null));
+            Assert.Equal(15, Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(20, "slower", null));
+            Assert.Equal(15, Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(15, "slower", null));
+            Assert.True(Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(110, "faster", null) > 110);
+            Assert.Equal(600, Qove.Agent.Modules.Deck.NaraLiveProxyService.ComputeAdjustedAutoScrollSpeed(500, "faster", null));
 
             // 8. press_key rejects sentences with natural guidance (zero snake_case tool-name leak)
             using var badKeyArgs = JsonDocument.Parse("""{"keys":"halo dunia"}""");
@@ -335,7 +335,7 @@ public sealed class AppsModulesTests
             Assert.False(proxy.IsAutoScrollActive);
 
             // 11. Control WS buffer limit is 64 KB
-            Assert.Equal(64 * 1024, CoreDeck.Agent.Core.Network.LocalApiHost.MaxControlMessageBytes);
+            Assert.Equal(64 * 1024, Qove.Agent.Core.Network.LocalApiHost.MaxControlMessageBytes);
         }
         finally
         {
@@ -346,7 +346,7 @@ public sealed class AppsModulesTests
     [Fact]
     public async Task BrowserBridgeService_RetriesOnceOnStaleSocketReconnect_AndSupportsReloadExtension()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"coredeck-dpapi-retry-{Guid.NewGuid():N}.bin");
+        var tempFile = Path.Combine(Path.GetTempPath(), $"qove-dpapi-retry-{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempFile);

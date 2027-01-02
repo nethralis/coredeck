@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 import 'glass_surface.dart';
 
 /// Usage Monitor Stat Metric Card (Double-Bezel, 0% Idle CPU, Locked 120 FPS):

@@ -4,23 +4,23 @@ import 'package:flutter/material.dart';
 
 import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 
 /// Ambient backdrop rendered behind Scaffolds.
 /// - In Matte mode (default): solid Warm Charcoal Matte with an ultra-subtle overhead
 ///   physical studio light falloff (zero neon, 0% scroll cost).
 /// - In Glass mode: deep studio radial light pools wrapped in [RepaintBoundary].
-class CoreDeckAmbientBackdrop extends StatelessWidget {
+class QoveAmbientBackdrop extends StatelessWidget {
   final AppThemePreset preset;
 
-  const CoreDeckAmbientBackdrop({
+  const QoveAmbientBackdrop({
     super.key,
     required this.preset,
   });
 
   @override
   Widget build(BuildContext context) {
-    final meta = CoreDeckTheme.metaFor(preset);
+    final meta = QoveTheme.metaFor(preset);
     final isMatte = UiStyleController.instance.isMatte;
     return RepaintBoundary(
       child: CustomPaint(
@@ -232,12 +232,12 @@ class _AmbientDepthPainter extends CustomPainter {
 /// Feathered AppBar backdrop wrapped in [RepaintBoundary] for locked 120 FPS scrolling.
 /// - In Matte mode (no wallpaper): zero-boxy feathered Warm Charcoal gradient curtain.
 /// - In Glass / Wallpaper mode: feathered vertical [ShaderMask] (`BlendMode.dstIn`) blur curtain.
-class CoreDeckFrostedAppBarBackground extends StatelessWidget {
+class QoveFrostedAppBarBackground extends StatelessWidget {
   final double blurSigma;
   final bool feathered;
   final double curtainHeight;
 
-  const CoreDeckFrostedAppBarBackground({
+  const QoveFrostedAppBarBackground({
     super.key,
     this.blurSigma = 16.0,
     this.feathered = false,
@@ -355,7 +355,7 @@ class GlassSurface extends StatelessWidget {
     if (uiStyle != AppUiStyle.classic) {
       final bezelInset = borderRadius.topLeft.x >= 22 ? 2.5 : 2.0;
       final innerRadius = _deflateRadius(borderRadius, bezelInset);
-      final wellColor = CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
+      final wellColor = QoveTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
       final baseSurface = tintColor ??
           (elevated ? theme.colorScheme.surfaceContainerHigh : theme.colorScheme.surface);
       final effectiveMid = hasWallpaper && tintColor == null
@@ -484,7 +484,7 @@ class DoubleBezelInputBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final wellColor = CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
+    final wellColor = QoveTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
 
     return Container(
       margin: margin,

@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Modules.Deck;
 
-namespace CoreDeck.Agent.Modules.Monitor;
+namespace Qove.Agent.Modules.Monitor;
 
 public sealed record WatchableProcessInfo(int Pid, string ProcessName, double MemoryMb);
 

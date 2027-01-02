@@ -1,13 +1,13 @@
-import 'package:coredeck_mobile/core/audio_routing_controller.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/phone_mic_controller.dart';
-import 'package:coredeck_mobile/core/quick_access_prefs.dart';
-import 'package:coredeck_mobile/screens/deck/deck_screen.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/screens/nara/nara_chat_sheet.dart';
-import 'package:coredeck_mobile/screens/settings_screen.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
+import 'package:qove_mobile/core/audio_routing_controller.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/phone_mic_controller.dart';
+import 'package:qove_mobile/core/quick_access_prefs.dart';
+import 'package:qove_mobile/screens/deck/deck_screen.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/screens/nara/nara_chat_sheet.dart';
+import 'package:qove_mobile/screens/settings_screen.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,7 +19,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('CoreDeck v0.17.0 Xiaomi 15T Visual & Functional Audit', () {
+  group('Qove v0.17.0 Xiaomi 15T Visual & Functional Audit', () {
     testWidgets(
       '1. Deck Bento Dashboard renders cleanly at 412x915 with Monitor label & zero overflow',
       (tester) async {
@@ -33,7 +33,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: Scaffold(
               body: DeckScreen(
                 connectionManager: conn,
@@ -71,7 +71,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: SettingsScreen(
               connectionManager: conn,
               quickAccessController: qa,
@@ -114,7 +114,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: SecondScreenPage(
               connectionManager: conn,
               audioRoutingController: audio,
@@ -148,7 +148,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: Scaffold(
               body: NaraChatSheet(
                 controller: jarvis,

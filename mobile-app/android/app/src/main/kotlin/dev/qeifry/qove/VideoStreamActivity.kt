@@ -1,7 +1,8 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -22,6 +23,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -38,9 +40,11 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
@@ -54,6 +58,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -61,11 +66,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -124,7 +126,29 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         private const val HOLD_2X_DELAY_MS = 280L
         private const val VIDEO_CACHE_BYTES = 256L * 1024L * 1024L
         private const val RESUME_PREFS_NAME = "qove_video_resume_prefs"
+        private const val SUBTITLE_PREFS_NAME = "qove_subtitle_style_prefs"
+        private const val REQ_PICK_SUBTITLE = 9041
         private val SPEED_STEPS = floatArrayOf(1.0f, 1.25f, 1.5f, 2.0f)
+
+        // Subtitle Style Presets (Qeifry Warm Editorial Palette)
+        private val SUB_COLOR_VALUES = intArrayOf(
+            Color.parseColor("#EDE6DA"), // Warm Parchment (default)
+            Color.parseColor("#D9A773"), // Champagne Amber
+            Color.parseColor("#FFFFFF"), // White
+            Color.parseColor("#E6C973"), // Muted Yellow
+        )
+        private val SUB_COLOR_LABELS = arrayOf("Parchment", "Amber", "White", "Yellow")
+        private val SUB_EDGE_LABELS = arrayOf("Shadow", "Outline", "Soft Box", "Solid Box", "None")
+        private val SUB_FONT_LABELS = arrayOf("Sans", "Medium", "Serif", "Mono")
+        private val SUB_SIZE_LABELS = arrayOf("S", "M", "L", "XL")
+        private val SUB_SIZE_SP = floatArrayOf(15f, 19f, 23f, 27f)
+        private const val SUB_MARGIN_MIN = 0.04f
+        private const val SUB_MARGIN_MAX = 0.24f
+        private const val SUB_MARGIN_DEFAULT = 0.08f
+        private val COLOR_SUBTITLE_SOFT_BOX = Color.argb(184, 21, 20, 19) // rgba(21, 20, 19, 0.72)
+        private val COLOR_SUBTITLE_SOLID_BOX = Color.parseColor("#151413")
+        private val COLOR_SUBTITLE_SHADOW = Color.argb(215, 18, 16, 14)
+        private val COLOR_SUBTITLE_OUTLINE = Color.argb(235, 15, 14, 13)
 
         // Qeifry Warm Charcoal Matte Palette (Zero Glassy Blur, Zero Neon)
         private val COLOR_CANVAS = Color.parseColor("#0F0E0D")
@@ -271,6 +295,12 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private lateinit var qualityModalScrim: FrameLayout
     private lateinit var qualityModalCard: LinearLayout
     private lateinit var qualityOptionsContainer: LinearLayout
+    private lateinit var subtitleModalScrim: FrameLayout
+    private lateinit var subtitleModalCard: LinearLayout
+    private lateinit var subtitleModalContent: LinearLayout
+    private var subtitlePreviewText: TextView? = null
+    private var subtitleMarginValueLabel: TextView? = null
+    private var subtitleOffsetValueLabel: TextView? = null
 
     // Double-tap seek feedback overlays
     private lateinit var leftSeekFeedback: LinearLayout
@@ -294,6 +324,50 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private var activeSubtitleMimeType: String? = null
     private var subtitlesEnabled: Boolean = true
     private var hasAutoFallenBackToOriginal: Boolean = false
+
+    // Custom Subtitle Loader, Style Editor & Sync Offset state
+    private var customSubtitleFile: File? = null
+    private var customSubtitleDisplayName: String? = null
+    private var customSubtitleMimeType: String? = null
+    private var remoteSubtitleCachedFile: File? = null
+    private var remoteSubtitleCachedUrl: String? = null
+    private var shiftedSubtitleTempFile: File? = null
+    private var subtitleOffsetMs: Long = 0L
+    private var wasPlayingBeforeSubtitlePicker: Boolean = false
+    private var subColorIdx: Int = 0
+    private var subEdgeIdx: Int = 0
+    private var subFontIdx: Int = 0
+    private var subBold: Boolean = false
+    private var subSizeIdx: Int = 1
+    private var subBottomMargin: Float = SUB_MARGIN_DEFAULT
+    private var subOffsetYFraction: Float = 0f
+
+    // Direct Draggable Subtitle slow-smooth inertia state (0% CPU when idle)
+    private var subDragStartTransY: Float = 0f
+    private var subDragCurrentY: Float = 0f
+    private var subDragTargetY: Float = 0f
+    private var subDragVelocityY: Float = 0f
+    private var subDragLastMoveY: Float = 0f
+    private var subDragLastMoveMs: Long = 0L
+    private var subInertiaRunning: Boolean = false
+    private var subDefaultDetentFired: Boolean = false
+    private val subInertiaFrameRunnable = object : Runnable {
+        override fun run() {
+            if (!subInertiaRunning) return
+            val factor = if (activeDragMode == 4) 0.22f else 0.13f
+            val delta = subDragTargetY - subDragCurrentY
+            if (activeDragMode != 4 && abs(delta) < 0.6f) {
+                subDragCurrentY = subDragTargetY
+                subtitleView.translationY = subDragCurrentY
+                subInertiaRunning = false
+                persistSubtitleOffsetY()
+                return
+            }
+            subDragCurrentY += delta * factor
+            subtitleView.translationY = subDragCurrentY
+            subtitleView.postOnAnimation(this)
+        }
+    }
 
     // Reveal gate: BOTH onVideoSizeChanged (w>0, h>0) AND onRenderedFirstFrame must fire
     private var hasValidVideoSize = false
@@ -372,7 +446,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
     private val hideControlsRunnable = Runnable {
         if (isPrepared && isPlayingState && !isUserSeeking && !isLocked &&
-            activeDragMode == 0 && qualityModalScrim.visibility != View.VISIBLE
+            activeDragMode == 0 && qualityModalScrim.visibility != View.VISIBLE &&
+            subtitleModalScrim.visibility != View.VISIBLE
         ) {
             setControlsVisible(false)
         }
@@ -640,16 +715,31 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         qualityChipIcon.imageTintList = ColorStateList.valueOf(tint)
     }
 
+    private fun hasAnySubtitle(): Boolean {
+        return customSubtitleFile != null || currentItem().subtitleUrl.isNotEmpty()
+    }
+
+    private fun activeSubtitleLabel(): String {
+        val customName = customSubtitleDisplayName
+        if (customSubtitleFile != null && !customName.isNullOrEmpty()) {
+            return customName
+        }
+        if (currentItem().subtitleUrl.isNotEmpty()) {
+            return "PC sidecar subtitle"
+        }
+        return "No subtitle loaded"
+    }
+
     private fun syncSubtitleUi() {
-        val hasSubtitle = currentItem().subtitleUrl.isNotEmpty()
+        val hasSubtitle = hasAnySubtitle()
         val active = hasSubtitle && subtitlesEnabled
         subtitleView.visibility = if (active) View.VISIBLE else View.GONE
         val tint = when {
-            !hasSubtitle -> COLOR_TAUPE
             active -> COLOR_AMBER
+            hasSubtitle -> COLOR_PARCHMENT
             else -> COLOR_PARCHMENT
         }
-        ccBtn.alpha = if (hasSubtitle) 1f else 0.45f
+        ccBtn.alpha = 1f
         ccIconView.imageTintList = ColorStateList.valueOf(tint)
         exoPlayer?.let { player ->
             val builder = player.trackSelectionParameters.buildUpon()
@@ -661,7 +751,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     private fun scheduleAutoHide() {
         uiHandler.removeCallbacks(hideControlsRunnable)
         if (controlsVisible && isPrepared && isPlayingState && !isUserSeeking && !isLocked &&
-            qualityModalScrim.visibility != View.VISIBLE
+            qualityModalScrim.visibility != View.VISIBLE &&
+            subtitleModalScrim.visibility != View.VISIBLE
         ) {
             uiHandler.postDelayed(hideControlsRunnable, AUTO_HIDE_MS)
         }
@@ -711,6 +802,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         )
         if (isLocked) {
             dismissQualityModal()
+            dismissSubtitleModal()
             if (isHold2xActive) releaseHold2xSpeed()
             controlsVisible = false
             uiHandler.removeCallbacks(hideControlsRunnable)
@@ -751,7 +843,10 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun activateHold2xSpeed() {
-        if (isLocked || activeDragMode != 0 || exoPlayer == null || qualityModalScrim.visibility == View.VISIBLE) {
+        if (isLocked || activeDragMode != 0 || exoPlayer == null ||
+            qualityModalScrim.visibility == View.VISIBLE ||
+            subtitleModalScrim.visibility == View.VISIBLE
+        ) {
             return
         }
         preHoldSpeed = SPEED_STEPS[speedIndex]
@@ -896,17 +991,903 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         )
     }
 
-    private fun toggleSubtitles() {
-        val item = currentItem()
-        tickHaptic(ccBtn)
-        if (item.subtitleUrl.isEmpty()) {
-            showMatteToast("No subtitles available")
+    // ------------------------------------------------------------------------
+    // Custom Subtitle Loader, Style Editor & Sync Offset (Warm Charcoal Matte)
+    // ------------------------------------------------------------------------
+    private fun getSubtitleCacheDir(): File {
+        val dir = File(cacheDir, "qove_subtitles")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun loadSubtitleStylePrefs() {
+        val prefs = getSharedPreferences(SUBTITLE_PREFS_NAME, Context.MODE_PRIVATE)
+        subColorIdx = prefs.getInt("sub_color", 0).coerceIn(0, SUB_COLOR_VALUES.lastIndex)
+        subEdgeIdx = prefs.getInt("sub_edge", 0).coerceIn(0, SUB_EDGE_LABELS.lastIndex)
+        subFontIdx = prefs.getInt("sub_font", 0).coerceIn(0, SUB_FONT_LABELS.lastIndex)
+        subBold = prefs.getBoolean("sub_bold", false)
+        subSizeIdx = prefs.getInt("sub_size", 1).coerceIn(0, SUB_SIZE_SP.lastIndex)
+        subBottomMargin = prefs.getFloat("sub_bottom_margin", SUB_MARGIN_DEFAULT)
+            .coerceIn(SUB_MARGIN_MIN, SUB_MARGIN_MAX)
+        subOffsetYFraction = prefs.getFloat("sub_offset_y_frac", 0f).coerceIn(-0.72f, 0.20f)
+    }
+
+    private fun saveSubtitleStylePrefs() {
+        val prefs = getSharedPreferences(SUBTITLE_PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("sub_color", subColorIdx)
+            .putInt("sub_edge", subEdgeIdx)
+            .putInt("sub_font", subFontIdx)
+            .putBoolean("sub_bold", subBold)
+            .putInt("sub_size", subSizeIdx)
+            .putFloat("sub_bottom_margin", subBottomMargin)
+            .putFloat("sub_offset_y_frac", subOffsetYFraction)
+            .apply()
+    }
+
+    private fun clampSubtitleTranslationY(rawY: Float): Float {
+        val h = rootLayout.height.toFloat().coerceAtLeast(dpf(320f))
+        val minY = -h * 0.72f
+        val maxY = h * 0.16f
+        return rawY.coerceIn(minY, maxY)
+    }
+
+    private fun applyPersistedSubtitleTranslationY() {
+        val h = rootLayout.height.toFloat()
+        if (h <= 0f) return
+        val y = clampSubtitleTranslationY(subOffsetYFraction * h)
+        subDragCurrentY = y
+        subDragTargetY = y
+        subtitleView.translationY = y
+    }
+
+    private fun persistSubtitleOffsetY() {
+        val h = rootLayout.height.toFloat()
+        if (h <= 0f) return
+        subOffsetYFraction = (subDragCurrentY / h).coerceIn(-0.72f, 0.20f)
+        saveSubtitleStylePrefs()
+    }
+
+    private fun startSubtitleInertiaLoop() {
+        if (!subInertiaRunning) {
+            subInertiaRunning = true
+            subtitleView.postOnAnimation(subInertiaFrameRunnable)
+        }
+    }
+
+    private fun isTouchInSubtitleBand(target: View, x: Float, y: Float): Boolean {
+        if (!hasAnySubtitle() || !subtitlesEnabled) return false
+        val w = target.width.toFloat().coerceAtLeast(1f)
+        val h = target.height.toFloat().coerceAtLeast(1f)
+        if (x < w * 0.14f || x > w * 0.86f) return false
+        if (controlsVisible && y > h - dpf(72f)) return false
+        val baselineY = h * (1f - subBottomMargin) - dpf(28f)
+        val subCenterY = baselineY + subtitleView.translationY
+        return abs(y - subCenterY) <= dpf(48f)
+    }
+
+    private fun resetSubtitlePosition() {
+        subInertiaRunning = false
+        subBottomMargin = SUB_MARGIN_DEFAULT
+        subOffsetYFraction = 0f
+        subDragTargetY = 0f
+        saveSubtitleStylePrefs()
+        subtitleView.setBottomPaddingFraction(subBottomMargin)
+        subtitleView.animate()
+            .translationY(0f)
+            .setDuration(260L)
+            .setInterpolator(DecelerateInterpolator(2.0f))
+            .withEndAction {
+                subDragCurrentY = 0f
+                subDragTargetY = 0f
+            }
+            .start()
+    }
+
+    private fun resolveSubtitleTypeface(): Typeface {
+        val style = if (subBold) Typeface.BOLD else Typeface.NORMAL
+        return when (subFontIdx) {
+            1 -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    Typeface.create(Typeface.SANS_SERIF, if (subBold) 700 else 500, false)
+                } else {
+                    Typeface.create("sans-serif-medium", style)
+                }
+            }
+            2 -> Typeface.create(Typeface.SERIF, style)
+            3 -> Typeface.create(Typeface.MONOSPACE, style)
+            else -> Typeface.create(Typeface.SANS_SERIF, style)
+        }
+    }
+
+    private fun applySubtitleStyle() {
+        val fgColor = SUB_COLOR_VALUES[subColorIdx.coerceIn(0, SUB_COLOR_VALUES.lastIndex)]
+        val bgColor: Int
+        val edgeType: Int
+        val edgeColor: Int
+        when (subEdgeIdx) {
+            0 -> { // Shadow (default)
+                bgColor = Color.TRANSPARENT
+                edgeType = CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+                edgeColor = COLOR_SUBTITLE_SHADOW
+            }
+            1 -> { // Outline
+                bgColor = Color.TRANSPARENT
+                edgeType = CaptionStyleCompat.EDGE_TYPE_OUTLINE
+                edgeColor = COLOR_SUBTITLE_OUTLINE
+            }
+            2 -> { // Soft Box
+                bgColor = COLOR_SUBTITLE_SOFT_BOX
+                edgeType = CaptionStyleCompat.EDGE_TYPE_NONE
+                edgeColor = Color.TRANSPARENT
+            }
+            3 -> { // Solid Box
+                bgColor = COLOR_SUBTITLE_SOLID_BOX
+                edgeType = CaptionStyleCompat.EDGE_TYPE_NONE
+                edgeColor = Color.TRANSPARENT
+            }
+            else -> { // None
+                bgColor = Color.TRANSPARENT
+                edgeType = CaptionStyleCompat.EDGE_TYPE_NONE
+                edgeColor = Color.TRANSPARENT
+            }
+        }
+        val tf = resolveSubtitleTypeface()
+        val sizeSp = SUB_SIZE_SP[subSizeIdx.coerceIn(0, SUB_SIZE_SP.lastIndex)]
+
+        subtitleView.setApplyEmbeddedStyles(false)
+        subtitleView.setApplyEmbeddedFontSizes(false)
+        subtitleView.setStyle(
+            CaptionStyleCompat(
+                fgColor,
+                bgColor,
+                Color.TRANSPARENT,
+                edgeType,
+                edgeColor,
+                tf,
+            ),
+        )
+        subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        subtitleView.setBottomPaddingFraction(subBottomMargin)
+        updateSubtitlePreviewView()
+    }
+
+    private fun updateSubtitlePreviewView() {
+        val preview = subtitlePreviewText ?: return
+        val fgColor = SUB_COLOR_VALUES[subColorIdx.coerceIn(0, SUB_COLOR_VALUES.lastIndex)]
+        val sizeSp = (SUB_SIZE_SP[subSizeIdx.coerceIn(0, SUB_SIZE_SP.lastIndex)] * 0.78f).coerceIn(12f, 22f)
+        preview.setTextColor(fgColor)
+        preview.typeface = resolveSubtitleTypeface()
+        preview.textSize = sizeSp
+        when (subEdgeIdx) {
+            0 -> {
+                preview.background = null
+                preview.setShadowLayer(dpf(3f), 0f, dpf(1.5f), COLOR_SUBTITLE_SHADOW)
+            }
+            1 -> {
+                preview.background = null
+                preview.setShadowLayer(dpf(2f), 0f, 0f, COLOR_SUBTITLE_OUTLINE)
+            }
+            2 -> {
+                preview.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                preview.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpf(6f)
+                    setColor(COLOR_SUBTITLE_SOFT_BOX)
+                }
+            }
+            3 -> {
+                preview.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+                preview.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpf(6f)
+                    setColor(COLOR_SUBTITLE_SOLID_BOX)
+                }
+            }
+            else -> {
+                preview.background = null
+                preview.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+        }
+    }
+
+    private fun formatOffsetLabel(offsetMs: Long): String {
+        val secs = offsetMs / 1000.0
+        return when {
+            offsetMs > 0L -> String.format("+%.1fs", secs)
+            offsetMs < 0L -> String.format("%.1fs", secs)
+            else -> "0.0s"
+        }
+    }
+
+    private fun openSubtitlePicker() {
+        tickHaptic(ccBtn, strong = true)
+        wasPlayingBeforeSubtitlePicker = isPlayingState || (exoPlayer?.playWhenReady == true)
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_SUBTITLE)
+        } catch (_: Exception) {
+            showMatteToast("Unable to open file picker")
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)?.trim()
+                        if (!name.isNullOrEmpty()) return name
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifEmpty { "subtitle.srt" } ?: "subtitle.srt"
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_SUBTITLE || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+
+        val displayName = queryDisplayName(uri)
+        val lowerName = displayName.lowercase()
+        try {
+            val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (rawBytes == null || rawBytes.isEmpty()) {
+                showMatteToast("Subtitle file is empty")
+                return
+            }
+            val headerSample = String(rawBytes, 0, rawBytes.size.coerceAtMost(512), Charsets.UTF_8)
+            val isVtt = lowerName.endsWith(".vtt") || headerSample.trimStart('\uFEFF', ' ', '\n', '\r').startsWith("WEBVTT")
+            val isSrt = lowerName.endsWith(".srt") || headerSample.contains("-->")
+            if (!isVtt && !isSrt) {
+                showMatteToast("Unsupported file. Please select .srt or .vtt")
+                return
+            }
+
+            val ext = if (isVtt) "vtt" else "srt"
+            val mime = if (isVtt) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+            val outFile = File(getSubtitleCacheDir(), "local_${System.currentTimeMillis()}.$ext")
+            outFile.writeBytes(rawBytes)
+
+            customSubtitleFile?.delete()
+            shiftedSubtitleTempFile?.delete()
+            shiftedSubtitleTempFile = null
+            customSubtitleFile = outFile
+            customSubtitleDisplayName = displayName
+            customSubtitleMimeType = mime
+            subtitleOffsetMs = 0L
+            subtitlesEnabled = true
+
+            val resumePlaying = wasPlayingBeforeSubtitlePicker
+            wasPlayingBeforeSubtitlePicker = false
+            reloadSubtitlePreservingPlayback(playWhenReadyOverride = if (resumePlaying) true else null)
+            if (subtitleModalScrim.visibility == View.VISIBLE) {
+                rebuildSubtitleModalContent()
+            }
+            showMatteToast("Loaded: $displayName")
+        } catch (_: Exception) {
+            showMatteToast("Failed to load subtitle file")
+        }
+    }
+
+    private fun shiftSubtitleFile(sourceFile: File, mimeType: String, offsetMs: Long): File {
+        val isVtt = mimeType == MimeTypes.TEXT_VTT
+        val ext = if (isVtt) "vtt" else "srt"
+        val outFile = File(
+            getSubtitleCacheDir(),
+            "shifted_${System.currentTimeMillis()}_${offsetMs}.$ext",
+        )
+        val tsRegex = Regex("""(\d{1,2}:)?(\d{2}):(\d{2})([.,])(\d{3})""")
+        val lines = sourceFile.readLines(Charsets.UTF_8)
+        val sb = StringBuilder(sourceFile.length().toInt().coerceAtLeast(1024))
+        for (line in lines) {
+            if (line.contains("-->")) {
+                val shifted = tsRegex.replace(line) { m ->
+                    val hoursStr = m.groupValues[1].trimEnd(':')
+                    val hours = if (hoursStr.isNotEmpty()) hoursStr.toLongOrNull() ?: 0L else 0L
+                    val mins = m.groupValues[2].toLongOrNull() ?: 0L
+                    val secs = m.groupValues[3].toLongOrNull() ?: 0L
+                    val sep = if (isVtt) "." else ","
+                    val ms = m.groupValues[5].toLongOrNull() ?: 0L
+                    val total = (hours * 3_600_000L + mins * 60_000L + secs * 1_000L + ms + offsetMs)
+                        .coerceAtLeast(0L)
+                    val outH = total / 3_600_000L
+                    val outM = (total % 3_600_000L) / 60_000L
+                    val outS = (total % 60_000L) / 1_000L
+                    val outMs = total % 1_000L
+                    String.format("%02d:%02d:%02d%s%03d", outH, outM, outS, sep, outMs)
+                }
+                sb.append(shifted).append('\n')
+            } else {
+                sb.append(line).append('\n')
+            }
+        }
+        outFile.writeText(sb.toString(), Charsets.UTF_8)
+        return outFile
+    }
+
+    private fun adjustSubtitleOffset(deltaMs: Long, reset: Boolean = false) {
+        if (!hasAnySubtitle()) {
+            showMatteToast("Load a subtitle first")
             return
         }
-        subtitlesEnabled = !subtitlesEnabled
+        val nextOffset = if (reset) 0L else (subtitleOffsetMs + deltaMs).coerceIn(-60_000L, 60_000L)
+        if (nextOffset == subtitleOffsetMs && !reset) return
+        subtitleOffsetMs = nextOffset
+        subtitleOffsetValueLabel?.text = formatOffsetLabel(subtitleOffsetMs)
+
+        if (subtitleOffsetMs == 0L) {
+            shiftedSubtitleTempFile?.delete()
+            shiftedSubtitleTempFile = null
+            reloadSubtitlePreservingPlayback()
+            return
+        }
+
+        val localSource = customSubtitleFile
+        if (localSource != null && localSource.exists()) {
+            val mime = customSubtitleMimeType ?: inferSubtitleMimeType(localSource.name)
+            try {
+                val shifted = shiftSubtitleFile(localSource, mime, subtitleOffsetMs)
+                shiftedSubtitleTempFile?.delete()
+                shiftedSubtitleTempFile = shifted
+                reloadSubtitlePreservingPlayback()
+            } catch (_: Exception) {
+                showMatteToast("Failed to shift subtitle timing")
+            }
+            return
+        }
+
+        // Remote PC sidecar subtitle: cache locally once, then shift off UI thread
+        val remoteUrl = currentItem().subtitleUrl
+        if (remoteUrl.isEmpty()) return
+        val targetOffset = subtitleOffsetMs
+        val loadToken = activeLoadToken
+        Thread({
+            try {
+                val cachedFile = if (remoteSubtitleCachedUrl == remoteUrl &&
+                    remoteSubtitleCachedFile?.exists() == true
+                ) {
+                    remoteSubtitleCachedFile!!
+                } else {
+                    val conn = (URL(remoteUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 8000
+                    }
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    val contentType = conn.contentType?.lowercase().orEmpty()
+                    conn.disconnect()
+                    val header = String(bytes, 0, bytes.size.coerceAtMost(256), Charsets.UTF_8)
+                    val isVtt = contentType.contains("vtt") ||
+                        remoteUrl.lowercase().substringBefore('?').endsWith(".vtt") ||
+                        header.trimStart('\uFEFF', ' ', '\n', '\r').startsWith("WEBVTT")
+                    val ext = if (isVtt) "vtt" else "srt"
+                    val file = File(getSubtitleCacheDir(), "remote_${System.currentTimeMillis()}.$ext")
+                    file.writeBytes(bytes)
+                    remoteSubtitleCachedFile?.delete()
+                    remoteSubtitleCachedFile = file
+                    remoteSubtitleCachedUrl = remoteUrl
+                    file
+                }
+                val mime = if (cachedFile.extension.equals("vtt", ignoreCase = true)) {
+                    MimeTypes.TEXT_VTT
+                } else {
+                    MimeTypes.APPLICATION_SUBRIP
+                }
+                val shifted = shiftSubtitleFile(cachedFile, mime, targetOffset)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || loadToken != activeLoadToken ||
+                        subtitleOffsetMs != targetOffset
+                    ) {
+                        shifted.delete()
+                        return@runOnUiThread
+                    }
+                    shiftedSubtitleTempFile?.delete()
+                    shiftedSubtitleTempFile = shifted
+                    reloadSubtitlePreservingPlayback()
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        showMatteToast("Failed to sync sidecar subtitle")
+                    }
+                }
+            }
+        }, "Qove-SubtitleShift").start()
+    }
+
+    private fun resolveActiveSubtitleSource(): Pair<String, String?> {
+        val shifted = shiftedSubtitleTempFile
+        if (subtitleOffsetMs != 0L && shifted != null && shifted.exists()) {
+            val mime = if (shifted.extension.equals("vtt", ignoreCase = true)) {
+                MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
+            }
+            return Uri.fromFile(shifted).toString() to mime
+        }
+        val local = customSubtitleFile
+        if (local != null && local.exists()) {
+            return Uri.fromFile(local).toString() to (customSubtitleMimeType ?: inferSubtitleMimeType(local.name))
+        }
+        return currentItem().subtitleUrl to null
+    }
+
+    private fun reloadSubtitlePreservingPlayback(playWhenReadyOverride: Boolean? = null) {
+        val player = exoPlayer
         syncSubtitleUi()
-        showMatteToast(if (subtitlesEnabled) "Subtitles on" else "Subtitles off")
-        scheduleAutoHide()
+        if (player == null || currentStreamUrl.isEmpty()) return
+        val preservedPos = player.currentPosition.coerceAtLeast(0L)
+        val preservedPlayWhenReady = playWhenReadyOverride ?: player.playWhenReady
+        val (subUriStr, subMimeOverride) = resolveActiveSubtitleSource()
+        val mediaSource = buildMediaSource(currentStreamUrl, subUriStr, subMimeOverride)
+        player.setMediaSource(mediaSource, preservedPos)
+        player.playWhenReady = preservedPlayWhenReady
+        isPlayingState = preservedPlayWhenReady
+        syncPlayPauseIcon()
+        player.prepare()
+        syncSubtitleUi()
+    }
+
+    private fun createSettingChip(
+        label: String,
+        selected: Boolean,
+        swatchColor: Int? = null,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = buildDoubleBezelPill(
+                radiusDp = 12f,
+                topLitColor = if (selected) COLOR_ELEVATED_TOP else COLOR_SURFACE_LIT_TOP,
+                midColor = if (selected) COLOR_ELEVATED else COLOR_SURFACE,
+                botShadeColor = if (selected) COLOR_ELEVATED_BOT else COLOR_SURFACE_SHADE_BOT,
+                wellFill = COLOR_WELL,
+                borderColor = if (selected) COLOR_AMBER else COLOR_BORDER,
+                insetDp = 2,
+            )
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            if (swatchColor != null) {
+                addView(View(context).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(swatchColor)
+                        setStroke(dp(1), Color.argb(90, 237, 230, 218))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                        marginEnd = dp(6)
+                    }
+                })
+            }
+            addView(TextView(context).apply {
+                text = label
+                setTextColor(if (selected) COLOR_AMBER else COLOR_PARCHMENT)
+                textSize = 12f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            })
+            attachTactilePress(this, 0.94f)
+            setOnClickListener {
+                tickHaptic(this)
+                onClick()
+            }
+        }
+    }
+
+    private fun createSectionLabel(textStr: String): TextView {
+        return TextView(this).apply {
+            text = textStr
+            setTextColor(COLOR_TAUPE)
+            textSize = 11f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.04f
+            setPadding(dp(2), dp(10), 0, dp(6))
+        }
+    }
+
+    private fun rebuildSubtitleModalContent() {
+        subtitleModalContent.removeAllViews()
+        val hasSub = hasAnySubtitle()
+
+        // 1. Header Row: Title + Source + On/Off Toggle + Load .srt/.vtt Button
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(context).apply {
+                text = "Subtitles"
+                setTextColor(COLOR_PARCHMENT)
+                textSize = 15.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            })
+            addView(TextView(context).apply {
+                text = activeSubtitleLabel()
+                setTextColor(COLOR_TAUPE)
+                textSize = 11.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), dp(8), 0)
+            })
+        }
+        headerRow.addView(titleCol)
+
+        val toggleOnOff = createSettingChip(
+            label = if (subtitlesEnabled && hasSub) "On" else "Off",
+            selected = subtitlesEnabled && hasSub,
+        ) {
+            if (!hasAnySubtitle()) {
+                showMatteToast("Load a .srt or .vtt file first")
+            } else {
+                subtitlesEnabled = !subtitlesEnabled
+                syncSubtitleUi()
+                rebuildSubtitleModalContent()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(6) }
+        }
+        headerRow.addView(toggleOnOff)
+
+        val loadBtn = createSettingChip(
+            label = "Load .srt / .vtt",
+            selected = true,
+        ) {
+            openSubtitlePicker()
+        }
+        headerRow.addView(loadBtn)
+        subtitleModalContent.addView(headerRow)
+
+        // 2. Live Preview Well
+        val previewWell = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpf(12f)
+                setColor(COLOR_CANVAS)
+                setStroke(dp(1), COLOR_BORDER)
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(10) }
+        }
+        val previewTv = TextView(this).apply {
+            text = "Subtitle live preview"
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            )
+        }
+        subtitlePreviewText = previewTv
+        previewWell.addView(previewTv)
+        subtitleModalContent.addView(previewWell)
+        updateSubtitlePreviewView()
+
+        // 3. Sync Offset Row (-0.5s / Reset 0.0s / +0.5s)
+        val offsetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(10), dp(2), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(TextView(context).apply {
+                text = "SYNC OFFSET"
+                setTextColor(COLOR_TAUPE)
+                textSize = 11f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                letterSpacing = 0.04f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val offsetVal = TextView(context).apply {
+                text = formatOffsetLabel(subtitleOffsetMs)
+                setTextColor(if (subtitleOffsetMs != 0L) COLOR_AMBER else COLOR_PARCHMENT)
+                textSize = 12f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                fontFeatureSettings = "tnum"
+            }
+            subtitleOffsetValueLabel = offsetVal
+            addView(offsetVal)
+        }
+        subtitleModalContent.addView(offsetHeader)
+
+        val offsetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            alpha = if (hasSub) 1f else 0.45f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(createSettingChip("-0.5s", false) {
+                adjustSubtitleOffset(-500L)
+                rebuildSubtitleModalContent()
+            }.apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { marginEnd = dp(6) }
+            })
+            addView(createSettingChip("Reset 0.0s", subtitleOffsetMs == 0L) {
+                adjustSubtitleOffset(0L, reset = true)
+                rebuildSubtitleModalContent()
+            }.apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f)
+                    .apply { marginEnd = dp(6) }
+            })
+            addView(createSettingChip("+0.5s", false) {
+                adjustSubtitleOffset(500L)
+                rebuildSubtitleModalContent()
+            }.apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+        }
+        subtitleModalContent.addView(offsetRow)
+
+        // 4. Color Selector
+        subtitleModalContent.addView(createSectionLabel("COLOR"))
+        val colorScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val colorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in SUB_COLOR_VALUES.indices) {
+            colorRow.addView(
+                createSettingChip(
+                    label = SUB_COLOR_LABELS[i],
+                    selected = subColorIdx == i,
+                    swatchColor = SUB_COLOR_VALUES[i],
+                ) {
+                    subColorIdx = i
+                    saveSubtitleStylePrefs()
+                    applySubtitleStyle()
+                    rebuildSubtitleModalContent()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (i > 0) marginStart = dp(6) }
+                },
+            )
+        }
+        colorScroll.addView(colorRow)
+        subtitleModalContent.addView(colorScroll)
+
+        // 5. Edge / Background Selector
+        subtitleModalContent.addView(createSectionLabel("EDGE & BACKGROUND"))
+        val edgeScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val edgeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in SUB_EDGE_LABELS.indices) {
+            edgeRow.addView(
+                createSettingChip(
+                    label = SUB_EDGE_LABELS[i],
+                    selected = subEdgeIdx == i,
+                ) {
+                    subEdgeIdx = i
+                    saveSubtitleStylePrefs()
+                    applySubtitleStyle()
+                    rebuildSubtitleModalContent()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (i > 0) marginStart = dp(6) }
+                },
+            )
+        }
+        edgeScroll.addView(edgeRow)
+        subtitleModalContent.addView(edgeScroll)
+
+        // 6. Font & Weight Selector
+        subtitleModalContent.addView(createSectionLabel("FONT & WEIGHT"))
+        val fontScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val fontRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in SUB_FONT_LABELS.indices) {
+            fontRow.addView(
+                createSettingChip(
+                    label = SUB_FONT_LABELS[i],
+                    selected = subFontIdx == i,
+                ) {
+                    subFontIdx = i
+                    saveSubtitleStylePrefs()
+                    applySubtitleStyle()
+                    rebuildSubtitleModalContent()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (i > 0) marginStart = dp(6) }
+                },
+            )
+        }
+        fontRow.addView(
+            createSettingChip(
+                label = "Bold",
+                selected = subBold,
+            ) {
+                subBold = !subBold
+                saveSubtitleStylePrefs()
+                applySubtitleStyle()
+                rebuildSubtitleModalContent()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(6) }
+            },
+        )
+        fontScroll.addView(fontRow)
+        subtitleModalContent.addView(fontScroll)
+
+        // 7. Size Selector (S / M / L / XL)
+        subtitleModalContent.addView(createSectionLabel("SIZE"))
+        val sizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        for (i in SUB_SIZE_LABELS.indices) {
+            sizeRow.addView(
+                createSettingChip(
+                    label = SUB_SIZE_LABELS[i],
+                    selected = subSizeIdx == i,
+                ) {
+                    subSizeIdx = i
+                    saveSubtitleStylePrefs()
+                    applySubtitleStyle()
+                    rebuildSubtitleModalContent()
+                }.apply {
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ).apply { if (i > 0) marginStart = dp(6) }
+                },
+            )
+        }
+        subtitleModalContent.addView(sizeRow)
+
+        // 8. Bottom Margin Slider
+        val marginHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(10), dp(2), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(TextView(context).apply {
+                text = "BOTTOM MARGIN"
+                setTextColor(COLOR_TAUPE)
+                textSize = 11f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                letterSpacing = 0.04f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val marginVal = TextView(context).apply {
+                text = "${(subBottomMargin * 100f).roundToInt()}%"
+                setTextColor(COLOR_PARCHMENT)
+                textSize = 12f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                fontFeatureSettings = "tnum"
+            }
+            subtitleMarginValueLabel = marginVal
+            addView(marginVal)
+        }
+        subtitleModalContent.addView(marginHeader)
+
+        val marginNorm = ((subBottomMargin - SUB_MARGIN_MIN) / (SUB_MARGIN_MAX - SUB_MARGIN_MIN))
+            .coerceIn(0f, 1f)
+        val marginSlider = QeifrySliderView(this).apply {
+            setFraction(marginNorm)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(30),
+            )
+            onChanged = { frac, isFinal ->
+                val nextMargin = SUB_MARGIN_MIN + frac * (SUB_MARGIN_MAX - SUB_MARGIN_MIN)
+                val prevPct = (subBottomMargin * 100f).roundToInt()
+                val nextPct = (nextMargin * 100f).roundToInt()
+                subBottomMargin = nextMargin
+                subtitleMarginValueLabel?.text = "$nextPct%"
+                subtitleView.setBottomPaddingFraction(subBottomMargin)
+                if (nextPct != prevPct || isFinal) {
+                    tickHaptic(this)
+                }
+                if (isFinal) {
+                    saveSubtitleStylePrefs()
+                }
+            }
+        }
+        subtitleModalContent.addView(marginSlider)
+
+        // 9. Reset Subtitle Position Action (resets dragged Y offset & bottom margin)
+        val hasCustomPos = abs(subOffsetYFraction) > 0.005f ||
+            abs(subBottomMargin - SUB_MARGIN_DEFAULT) > 0.005f
+        val resetPosRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+            addView(TextView(context).apply {
+                text = "Drag subtitles vertically on screen to reposition"
+                setTextColor(COLOR_TAUPE)
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { marginEnd = dp(8) }
+            })
+            addView(createSettingChip("Reset Position", hasCustomPos) {
+                resetSubtitlePosition()
+                rebuildSubtitleModalContent()
+                showMatteToast("Subtitle position reset")
+            })
+        }
+        subtitleModalContent.addView(resetPosRow)
+    }
+
+    private fun showSubtitleModal() {
+        tickHaptic(ccBtn)
+        uiHandler.removeCallbacks(hideControlsRunnable)
+        dismissQualityModal()
+        rebuildSubtitleModalContent()
+
+        subtitleModalScrim.visibility = View.VISIBLE
+        subtitleModalScrim.alpha = 0f
+        subtitleModalCard.translationY = dpf(24f)
+        subtitleModalScrim.animate().alpha(1f).setDuration(180L).setInterpolator(easeOut).start()
+        subtitleModalCard.animate().translationY(0f).setDuration(200L).setInterpolator(easeOut).start()
+    }
+
+    private fun dismissSubtitleModal() {
+        if (subtitleModalScrim.visibility != View.VISIBLE) return
+        subtitleModalCard.animate().translationY(dpf(20f)).setDuration(150L).setInterpolator(easeOut).start()
+        subtitleModalScrim.animate().alpha(0f).setDuration(150L).setInterpolator(easeOut)
+            .withEndAction {
+                subtitleModalScrim.visibility = View.GONE
+                scheduleAutoHide()
+            }
+            .start()
     }
 
     // ------------------------------------------------------------------------
@@ -1154,6 +2135,19 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         saveCurrentResumePosition()
         releaseHold2xSpeed()
         dismissQualityModal()
+        dismissSubtitleModal()
+
+        // Clear per-video custom/shifted subtitle state when switching videos
+        customSubtitleFile?.delete()
+        customSubtitleFile = null
+        customSubtitleDisplayName = null
+        customSubtitleMimeType = null
+        remoteSubtitleCachedFile?.delete()
+        remoteSubtitleCachedFile = null
+        remoteSubtitleCachedUrl = null
+        shiftedSubtitleTempFile?.delete()
+        shiftedSubtitleTempFile = null
+        subtitleOffsetMs = 0L
 
         currentIndex = nextIndex
         val item = currentItem()
@@ -1398,28 +2392,21 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         rootLayout.addView(thumbPlaceholder)
 
-        // 3. Media3 SubtitleView (Warm Parchment #EDE6DA on soft charcoal scrim #CC1C1B1A)
+        // 3. Media3 SubtitleView (styled from persisted Qeifry Subtitle Style Prefs)
+        loadSubtitleStylePrefs()
         subtitleView = SubtitleView(this).apply {
-            setApplyEmbeddedStyles(false)
-            setApplyEmbeddedFontSizes(false)
-            setStyle(
-                CaptionStyleCompat(
-                    COLOR_PARCHMENT,
-                    COLOR_SUBTITLE_BG,
-                    Color.TRANSPARENT,
-                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                    Color.argb(180, 0, 0, 0),
-                    Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL),
-                ),
-            )
-            setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION)
-            setBottomPaddingFraction(0.08f)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
         }
+        applySubtitleStyle()
         rootLayout.addView(subtitleView)
+        rootLayout.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop) && activeDragMode != 4 && !subInertiaRunning) {
+                applyPersistedSubtitleTranslationY()
+            }
+        }
 
         // 4. Cinema Touch Layer (Tap, Double-Tap L/R ±10s, Vertical Drag L/R, Portrait Horizontal Swipe, Hold-to-2x)
         val touchLayer = View(this).apply {
@@ -1941,19 +2928,19 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
 
-        // Subtitle (CC) Toggle Button
-        ccIconView = createVectorIcon(R.drawable.ic_qove_closed_caption, COLOR_TAUPE).apply {
+        // Subtitle (CC) Settings Button
+        ccIconView = createVectorIcon(R.drawable.ic_qove_closed_caption, COLOR_PARCHMENT).apply {
             layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         }
         ccBtn = FrameLayout(this).apply {
             background = buildDoubleBezelPill(radiusDp = 12f)
-            contentDescription = "Toggle subtitle"
+            contentDescription = "Subtitle settings"
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(34)).apply {
                 marginEnd = dp(8)
             }
             addView(ccIconView)
             attachTactilePress(this)
-            setOnClickListener { toggleSubtitles() }
+            setOnClickListener { showSubtitleModal() }
         }
 
         fitFillIcon = createVectorIcon(R.drawable.ic_qove_fit_screen, COLOR_PARCHMENT).apply {
@@ -2145,6 +3132,61 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         }
         rootLayout.addView(qualityModalScrim)
 
+        // 14. Subtitle Settings Sheet Overlay (Solid Warm Charcoal Matte Double-Bezel)
+        subtitleModalContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val subtitleScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            addView(subtitleModalContent)
+        }
+        val sheetWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(420))
+        subtitleModalCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = buildDoubleBezelPill(
+                radiusDp = 22f,
+                topLitColor = COLOR_ELEVATED_TOP,
+                midColor = COLOR_ELEVATED,
+                botShadeColor = COLOR_ELEVATED_BOT,
+                wellFill = COLOR_WELL,
+                borderColor = COLOR_BORDER,
+                insetDp = 4,
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                sheetWidth,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            ).apply {
+                bottomMargin = dp(16)
+                topMargin = dp(48)
+            }
+            addView(subtitleScroll)
+        }
+        subtitleModalScrim = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_BARRIER)
+            alpha = 0f
+            visibility = View.GONE
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            setOnClickListener { dismissSubtitleModal() }
+            addView(subtitleModalCard)
+        }
+        rootLayout.addView(subtitleModalScrim)
+
         syncQualityChip()
         syncPlaylistControls()
         syncSubtitleUi()
@@ -2245,10 +3287,23 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
 
                     // Strict axis-lock: decide ONCE per gesture, never mix vertical and horizontal!
                     if (activeDragMode == 0) {
+                        val inSubBand = isTouchInSubtitleBand(target, dragStartX, dragStartY)
+                        val subDragTrigger = inSubBand && abs(dy) > touchSlop * 0.9f && abs(dy) > abs(dx) * 1.15f
                         val verticalTrigger = abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.35f
                         val horizontalTrigger = isPortraitMode() && playlist.size > 1 &&
                             abs(dx) > touchSlop * 1.4f && abs(dx) > abs(dy) * 1.5f
-                        if (verticalTrigger) {
+                        if (subDragTrigger) {
+                            activeDragMode = 4
+                            subDragStartTransY = subtitleView.translationY
+                            subDragCurrentY = subDragStartTransY
+                            subDragTargetY = subDragStartTransY
+                            subDragVelocityY = 0f
+                            subDragLastMoveY = curY
+                            subDragLastMoveMs = SystemClock.elapsedRealtime()
+                            subDefaultDetentFired = abs(subDragStartTransY) < dpf(8f)
+                            tickHaptic(target)
+                            startSubtitleInertiaLoop()
+                        } else if (verticalTrigger) {
                             val halfW = (target.width / 2f).coerceAtLeast(1f)
                             activeDragMode = if (dragStartX < halfW) 1 else 2
                             tickHaptic(target)
@@ -2290,6 +3345,25 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                         3 -> {
                             updatePortraitSwipePreview(target, dx)
                         }
+
+                        4 -> {
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val dtMs = (nowMs - subDragLastMoveMs).coerceAtLeast(1L)
+                            val instVel = (curY - subDragLastMoveY) / dtMs.toFloat()
+                            subDragVelocityY = subDragVelocityY * 0.65f + instVel * 0.35f
+                            subDragLastMoveY = curY
+                            subDragLastMoveMs = nowMs
+
+                            val rawTarget = subDragStartTransY + (curY - dragStartY)
+                            subDragTargetY = clampSubtitleTranslationY(rawTarget)
+                            if (abs(subDragTargetY) < dpf(6f) && !subDefaultDetentFired) {
+                                subDefaultDetentFired = true
+                                tickHaptic(target)
+                            } else if (abs(subDragTargetY) > dpf(14f)) {
+                                subDefaultDetentFired = false
+                            }
+                            startSubtitleInertiaLoop()
+                        }
                     }
                 }
 
@@ -2309,6 +3383,16 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                             dx = dx,
                             commit = event.actionMasked == MotionEvent.ACTION_UP,
                         )
+                    } else if (activeDragMode == 4) {
+                        val coastDelta = (subDragVelocityY * 145f).coerceIn(-dpf(76f), dpf(76f))
+                        subDragTargetY = clampSubtitleTranslationY(subDragTargetY + coastDelta)
+                        if (abs(subDragTargetY) < dpf(8f)) {
+                            subDragTargetY = 0f
+                        }
+                        activeDragMode = 0
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        startSubtitleInertiaLoop()
+                        return@setOnTouchListener true
                     }
                     activeDragMode = 0
                     activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -2481,49 +3565,38 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         subtitleMimeOverride: String? = null,
     ): MediaSource {
         val httpFactory = buildHttpDataSourceFactory()
+        val upstreamFactory = DefaultDataSource.Factory(this, httpFactory)
         val cache = getOrCreateVideoCache(this)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(cache)
-            .setUpstreamDataSourceFactory(httpFactory)
+            .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(streamUrl))
-        val subtitleConfig = if (subtitleUrl.isNotEmpty()) {
+        if (isHlsUrl(streamUrl)) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        if (subtitleUrl.isNotEmpty()) {
             val mime = subtitleMimeOverride ?: inferSubtitleMimeType(subtitleUrl)
             activeSubtitleMimeType = mime
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
+            val cfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
                 .setMimeType(mime)
-                .setLanguage("id")
+                .setLanguage("und")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
-                .also { cfg ->
-                    mediaItemBuilder.setSubtitleConfigurations(listOf(cfg))
-                }
-        } else {
-            null
+            mediaItemBuilder.setSubtitleConfigurations(listOf(cfg))
         }
 
-        val mediaItem = mediaItemBuilder.build()
-        val videoSource: MediaSource = if (isHlsUrl(streamUrl)) {
-            HlsMediaSource.Factory(cacheDataSourceFactory)
-                .setAllowChunklessPreparation(true)
-                .createMediaSource(mediaItem)
-        } else {
-            ProgressiveMediaSource.Factory(cacheDataSourceFactory)
-                .createMediaSource(mediaItem)
-        }
-
-        return if (subtitleConfig != null) {
-            val subSource = SingleSampleMediaSource.Factory(httpFactory)
-                .createMediaSource(subtitleConfig, C.TIME_UNSET)
-            MergingMediaSource(videoSource, subSource)
-        } else {
-            videoSource
-        }
+        // DefaultMediaSourceFactory transcodes external .srt/.vtt into application/x-media3-cues
+        // during extraction (preventing Media3 1.5.x Legacy decoding disabled runtime crash),
+        // and supports both http(s):// (HLS + Progressive) and file:// subtitle URIs.
+        val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+            .experimentalParseSubtitlesDuringExtraction(true)
+        return mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
     }
 
     private fun probeSubtitleMimeIfExtensionless(subtitleUrl: String, loadToken: Int) {
-        if (subtitleUrl.isEmpty()) return
+        if (subtitleUrl.isEmpty() || !subtitleUrl.startsWith("http", ignoreCase = true)) return
         val pathOnly = subtitleUrl.lowercase().substringBefore('?')
         if (pathOnly.endsWith(".srt") || pathOnly.endsWith(".vtt")) return
 
@@ -2668,6 +3741,7 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    android.util.Log.e("VideoStreamActivity", "Playback error: ${error.errorCodeName}", error)
                     val item = currentItem()
                     val orig = item.originalUrl
                     // Smart fallback from HLS to Original if PC lacks ffmpeg or HLS fails
@@ -2732,7 +3806,12 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         syncPlayPauseIcon()
         syncSubtitleUi()
 
-        val mediaSource = buildMediaSource(streamUrl, subtitleUrl)
+        val (effectiveSubUri, effectiveSubMime) = if (subtitleUrl.isNotEmpty() || hasAnySubtitle()) {
+            resolveActiveSubtitleSource()
+        } else {
+            "" to null
+        }
+        val mediaSource = buildMediaSource(streamUrl, effectiveSubUri, effectiveSubMime)
         if (startPositionMs > 0L) {
             player.setMediaSource(mediaSource, startPositionMs)
         } else {
@@ -2741,8 +3820,8 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         player.playWhenReady = playWhenReady
         player.prepare()
 
-        if (subtitleUrl.isNotEmpty()) {
-            probeSubtitleMimeIfExtensionless(subtitleUrl, token)
+        if (effectiveSubUri.startsWith("http", ignoreCase = true)) {
+            probeSubtitleMimeIfExtensionless(effectiveSubUri, token)
         }
     }
 
@@ -2778,8 +3857,22 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
         isPlayingState = false
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            subtitleModalScrim.visibility == View.VISIBLE -> dismissSubtitleModal()
+            qualityModalScrim.visibility == View.VISIBLE -> dismissQualityModal()
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val sheetWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceAtMost(dp(420))
+        (subtitleModalCard.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = sheetWidth
+            subtitleModalCard.layoutParams = lp
+        }
         if (activeDragMode == 3 && newConfig.orientation != Configuration.ORIENTATION_PORTRAIT) {
             activeDragMode = 0
             swipeNavPill.visibility = View.GONE
@@ -2861,6 +3954,9 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
             activeInstanceRef = null
         }
         saveCurrentResumePosition()
+        customSubtitleFile?.delete()
+        remoteSubtitleCachedFile?.delete()
+        shiftedSubtitleTempFile?.delete()
         uiHandler.removeCallbacksAndMessages(null)
         releasePlayer()
         videoSurface?.release()
@@ -2978,6 +4074,95 @@ class VideoStreamActivity : Activity(), TextureView.SurfaceTextureListener {
                         dragging = false
                         positionMs = targetMs
                         onSeekListener?.onStopScrub(targetMs)
+                        invalidate()
+                        return true
+                    }
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Slim Horizontal Slider for Subtitle Bottom Margin (Champagne Amber)
+    // ------------------------------------------------------------------------
+    private class QeifrySliderView(context: Context) : View(context) {
+        var onChanged: ((fraction: Float, isFinal: Boolean) -> Unit)? = null
+
+        private var fraction = 0.2f
+        private var dragging = false
+        private val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_WELL }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_AMBER }
+        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_PARCHMENT }
+        private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_WELL
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1.5f)
+        }
+        private val trackRect = RectF()
+
+        private fun dpf(v: Float): Float = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            v,
+            resources.displayMetrics,
+        )
+
+        fun setFraction(value: Float) {
+            fraction = value.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val pad = dpf(8f)
+            val left = pad
+            val right = (width - pad).coerceAtLeast(left + 1f)
+            val trackW = right - left
+            val cy = height / 2f
+            val trackH = if (dragging) dpf(5f) else dpf(3.5f)
+            val r = trackH / 2f
+
+            trackRect.set(left, cy - r, right, cy + r)
+            canvas.drawRoundRect(trackRect, r, r, trackBgPaint)
+
+            val activeX = left + trackW * fraction
+            if (activeX > left) {
+                trackRect.set(left, cy - r, activeX, cy + r)
+                canvas.drawRoundRect(trackRect, r, r, activePaint)
+            }
+
+            val thumbR = if (dragging) dpf(7.5f) else dpf(6f)
+            canvas.drawCircle(activeX, cy, thumbR, thumbPaint)
+            canvas.drawCircle(activeX, cy, thumbR, thumbRimPaint)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val pad = dpf(8f)
+            val trackW = (width - pad * 2f).coerceAtLeast(1f)
+            val nextFrac = ((event.x - pad) / trackW).coerceIn(0f, 1f)
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    dragging = true
+                    fraction = nextFrac
+                    onChanged?.invoke(fraction, false)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        fraction = nextFrac
+                        onChanged?.invoke(fraction, false)
+                        invalidate()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        fraction = nextFrac
+                        onChanged?.invoke(fraction, true)
                         invalidate()
                         return true
                     }

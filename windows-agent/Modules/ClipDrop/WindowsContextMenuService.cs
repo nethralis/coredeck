@@ -1,15 +1,15 @@
 using Microsoft.Win32;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 /// <summary>
-/// Registers/unregisters the Windows Explorer right-click context menu "Send to CoreDeck"
+/// Registers/unregisters the Windows Explorer right-click context menu "Send to Qove"
 /// strictly under HKCU (zero UAC elevation required, clean uninstall).
 /// </summary>
 public static class WindowsContextMenuService
 {
-    private const string ShellKeyPath = @"Software\Classes\*\shell\SendToCoreDeck";
-    private const string CommandKeyPath = @"Software\Classes\*\shell\SendToCoreDeck\command";
+    private const string ShellKeyPath = @"Software\Classes\*\shell\SendToQove";
+    private const string CommandKeyPath = @"Software\Classes\*\shell\SendToQove\command";
 
     public static bool IsRegistered()
     {
@@ -37,11 +37,11 @@ public static class WindowsContextMenuService
             var targetExe = exePath ?? Environment.ProcessPath;
             if (string.IsNullOrWhiteSpace(targetExe) || !File.Exists(targetExe))
             {
-                return (false, "CoreDeck.Agent executable path not found.");
+                return (false, "Qove.Agent executable path not found.");
             }
 
             using var shellKey = Registry.CurrentUser.CreateSubKey(ShellKeyPath);
-            shellKey.SetValue(null, "Send to CoreDeck");
+            shellKey.SetValue(null, "Send to Qove");
             shellKey.SetValue("Icon", $"\"{targetExe}\",0");
 
             using var cmdKey = Registry.CurrentUser.CreateSubKey(CommandKeyPath);

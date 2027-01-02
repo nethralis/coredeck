@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/clipdrop_service.dart';
+import 'package:qove_mobile/core/clipdrop_service.dart';
 
 void main() {
   test('SharedFileItem formats bytes, KB, and MB cleanly', () {

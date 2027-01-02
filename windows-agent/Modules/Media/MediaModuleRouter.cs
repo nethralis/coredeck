@@ -4,11 +4,11 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
-using CoreDeck.Agent.Modules.Gamepad;
+using Qove.Agent.Modules.Gamepad;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public sealed record AudioRoutingRequest(string? Mode);
 public sealed record PhoneMicDeviceRequest(int DeviceNumber);
@@ -597,7 +597,7 @@ public sealed class MediaModuleRouter
         }
 
         ctx.Response.StatusCode = StatusCodes.Status200OK;
-        ctx.Response.ContentType = "multipart/x-mixed-replace; boundary=coredeckframe";
+        ctx.Response.ContentType = "multipart/x-mixed-replace; boundary=qoveframe";
         ctx.Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
 
         long lastSeq = 0;
@@ -610,7 +610,7 @@ public sealed class MediaModuleRouter
             lastSeq = seq;
 
             var header = Encoding.ASCII.GetBytes(
-                $"--coredeckframe\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\n\r\n");
+                $"--qoveframe\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\n\r\n");
             await ctx.Response.Body.WriteAsync(header, ct);
             await ctx.Response.Body.WriteAsync(frame, ct);
             await ctx.Response.Body.WriteAsync("\r\n"u8.ToArray(), ct);
@@ -638,14 +638,14 @@ public sealed class MediaModuleRouter
             <html>
             <head>
               <meta charset="utf-8" />
-              <title>CoreDeck Phone Webcam</title>
+              <title>Qove Phone Webcam</title>
               <style>
                 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
                 img { width: 100%; height: 100%; object-fit: cover; display: block; }
               </style>
             </head>
             <body>
-              <img src="/local/v1/webcam/mjpeg?token={{safeToken}}" alt="CoreDeck Phone Webcam" />
+              <img src="/local/v1/webcam/mjpeg?token={{safeToken}}" alt="Qove Phone Webcam" />
             </body>
             </html>
             """;

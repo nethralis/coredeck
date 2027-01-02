@@ -1,8 +1,8 @@
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/jarvis_intent_parser.dart';
-import 'package:coredeck_mobile/core/phone_mic_controller.dart';
-import 'package:coredeck_mobile/screens/media/pc_camera_screen.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/jarvis_intent_parser.dart';
+import 'package:qove_mobile/core/phone_mic_controller.dart';
+import 'package:qove_mobile/screens/media/pc_camera_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.18.2 Phase 2 — Undo, System Status, Hands-Free dB Gate & Camera PTT', () {
+  group('Qove v0.18.2 Phase 2 — Undo, System Status, Hands-Free dB Gate & Camera PTT', () {
     test('Undo last action and system status map deterministically in local parser', () {
       expect(JarvisIntentParser.parseLocal('undo').type, JarvisIntentType.undoLastAction);
       expect(

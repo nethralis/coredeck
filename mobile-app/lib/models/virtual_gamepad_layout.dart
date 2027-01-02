@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// All configurable controls in CoreDeck v0.21.2 Pro Virtual Pad.
+/// All configurable controls in Qove v0.21.2 Pro Virtual Pad.
 enum VirtualControlId {
   leftStick,
   rightStick,
@@ -570,7 +570,7 @@ class VirtualPadPreset {
   }
 }
 
-/// Factory definition for CoreDeck v0.22.0 clean built-in Virtual Pad preset (`Default` only).
+/// Factory definition for Qove v0.22.0 clean built-in Virtual Pad preset (`Default` only).
 class VirtualPadBuiltInPresets {
   static const String defaultId = 'default';
 
@@ -738,7 +738,7 @@ class VirtualPadBuiltInPresets {
 
 /// Persistent CRUD manager for Virtual Pad layouts, remaps, and pro settings.
 class VirtualGamepadLayoutController extends ChangeNotifier {
-  static const String _defaultStorageKey = 'coredeck_vpad_layouts_v1';
+  static const String _defaultStorageKey = 'qove_vpad_layouts_v1';
   static const int directInputPacketMagic = 0x4B; // 'K'
   static const int directInputPacketLength = 4;
 

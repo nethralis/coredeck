@@ -10,7 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../core/clipdrop_service.dart';
 import '../../core/download_manager.dart';
 import '../../core/native_media_bridge.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
 
@@ -350,7 +350,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
         !_imageErrors.containsKey(activeKey);
 
     return Scaffold(
-      backgroundColor: CoreDeckTheme.charcoalBezelWell,
+      backgroundColor: QoveTheme.charcoalBezelWell,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -427,7 +427,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                 bottom: false,
                 child: LinearProgressIndicator(
                   minHeight: 2,
-                  color: CoreDeckTheme.charcoalAccent,
+                  color: QoveTheme.charcoalAccent,
                   backgroundColor: Colors.transparent,
                 ),
               ),
@@ -468,7 +468,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                         children: [
                           IconButton(
                             tooltip: 'Back',
-                            color: CoreDeckTheme.charcoalText,
+                            color: QoveTheme.charcoalText,
                             icon: const Icon(Icons.arrow_back_rounded),
                             onPressed: () => Navigator.of(context).pop(),
                           ),
@@ -483,7 +483,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    color: CoreDeckTheme.charcoalText,
+                                    color: QoveTheme.charcoalText,
                                     fontSize: 14.5,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -494,7 +494,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                     Text(
                                       '${_currentIndex + 1} / $total',
                                       style: const TextStyle(
-                                        color: CoreDeckTheme.charcoalAccent,
+                                        color: QoveTheme.charcoalAccent,
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
                                         fontFeatures: [
@@ -506,7 +506,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                     Text(
                                       entry.formattedSize,
                                       style: const TextStyle(
-                                        color: CoreDeckTheme.charcoalMuted,
+                                        color: QoveTheme.charcoalMuted,
                                         fontSize: 11.5,
                                         fontFeatures: [
                                           FontFeature.tabularFigures(),
@@ -521,7 +521,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                           if (entry.category == 'image')
                             IconButton(
                               tooltip: 'Save to Gallery',
-                              color: CoreDeckTheme.charcoalText,
+                              color: QoveTheme.charcoalText,
                               onPressed: _saving ? null : _saveCurrentImage,
                               icon: _saving
                                   ? const SizedBox(
@@ -529,20 +529,20 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                       height: 18,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
-                                        color: CoreDeckTheme.charcoalAccent,
+                                        color: QoveTheme.charcoalAccent,
                                       ),
                                     )
                                   : const Icon(Icons.save_alt_rounded),
                             ),
                           IconButton(
                             tooltip: 'Download',
-                            color: CoreDeckTheme.charcoalText,
+                            color: QoveTheme.charcoalText,
                             onPressed: _downloadCurrent,
                             icon: const Icon(Icons.download_rounded),
                           ),
                           IconButton(
                             tooltip: 'Share',
-                            color: CoreDeckTheme.charcoalText,
+                            color: QoveTheme.charcoalText,
                             onPressed: _shareCurrent,
                             icon: const Icon(Icons.share_rounded),
                           ),
@@ -589,8 +589,8 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                             Expanded(
                               child: FilledButton.icon(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: CoreDeckTheme.charcoalAccent,
-                                  foregroundColor: CoreDeckTheme.charcoalBg,
+                                  backgroundColor: QoveTheme.charcoalAccent,
+                                  foregroundColor: QoveTheme.charcoalBg,
                                   minimumSize: const Size(0, 44),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(13),
@@ -614,8 +614,8 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                             Expanded(
                               child: FilledButton.icon(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: CoreDeckTheme.charcoalAccent,
-                                  foregroundColor: CoreDeckTheme.charcoalBg,
+                                  backgroundColor: QoveTheme.charcoalAccent,
+                                  foregroundColor: QoveTheme.charcoalBg,
                                   minimumSize: const Size(0, 44),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(13),
@@ -641,8 +641,8 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                 enableBlur: false,
                                 showShadow: false,
                                 borderRadius: BorderRadius.circular(14),
-                                tintColor: CoreDeckTheme.charcoalSurface,
-                                borderColor: CoreDeckTheme.charcoalBorder,
+                                tintColor: QoveTheme.charcoalSurface,
+                                borderColor: QoveTheme.charcoalBorder,
                                 child: const SizedBox(
                                   height: 40,
                                   child: Row(
@@ -651,7 +651,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                       Icon(
                                         Icons.share_rounded,
                                         size: 17,
-                                        color: CoreDeckTheme.charcoalText,
+                                        color: QoveTheme.charcoalText,
                                       ),
                                       SizedBox(width: 8),
                                       Text(
@@ -659,7 +659,7 @@ class _BrowseGalleryScreenState extends State<BrowseGalleryScreen> {
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,
-                                          color: CoreDeckTheme.charcoalText,
+                                          color: QoveTheme.charcoalText,
                                         ),
                                       ),
                                     ],
@@ -783,22 +783,22 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
                 const Icon(
                   Icons.broken_image_outlined,
                   size: 36,
-                  color: CoreDeckTheme.charcoalMuted,
+                  color: QoveTheme.charcoalMuted,
                 ),
                 const SizedBox(height: 10),
                 Text(
                   widget.errorText!,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    color: CoreDeckTheme.charcoalMuted,
+                    color: QoveTheme.charcoalMuted,
                     fontSize: 12.5,
                   ),
                 ),
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
-                    backgroundColor: CoreDeckTheme.charcoalAccent,
-                    foregroundColor: CoreDeckTheme.charcoalBg,
+                    backgroundColor: QoveTheme.charcoalAccent,
+                    foregroundColor: QoveTheme.charcoalBg,
                   ),
                   onPressed: widget.onRetry,
                   icon: const Icon(Icons.refresh_rounded, size: 17),
@@ -856,7 +856,7 @@ class _ZoomablePhotoPageState extends State<_ZoomablePhotoPage> {
                       ),
                     )
                   else if (!hasCrispPreview)
-                    const ColoredBox(color: CoreDeckTheme.charcoalBezelWell),
+                    const ColoredBox(color: QoveTheme.charcoalBezelWell),
 
                   // Crisp preview crossfades cleanly over the blur-up thumbnail
                   // (0ms instant when already cached on initState!)
@@ -966,16 +966,16 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                     height: 78,
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
-                      color: CoreDeckTheme.charcoalBezelWell,
+                      color: QoveTheme.charcoalBezelWell,
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: CoreDeckTheme.charcoalAccent,
+                        color: QoveTheme.charcoalAccent,
                         width: 1.2,
                       ),
                     ),
                     child: Container(
                       decoration: const BoxDecoration(
-                        color: CoreDeckTheme.charcoalSurface,
+                        color: QoveTheme.charcoalSurface,
                         shape: BoxShape.circle,
                       ),
                       alignment: Alignment.center,
@@ -985,13 +985,13 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                               height: 24,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2.4,
-                                color: CoreDeckTheme.charcoalAccent,
+                                color: QoveTheme.charcoalAccent,
                               ),
                             )
                           : const Icon(
                               Icons.play_arrow_rounded,
                               size: 40,
-                              color: CoreDeckTheme.charcoalAccent,
+                              color: QoveTheme.charcoalAccent,
                             ),
                     ),
                   ),
@@ -1005,7 +1005,7 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                      color: CoreDeckTheme.charcoalText,
+                      color: QoveTheme.charcoalText,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1015,7 +1015,7 @@ class _VideoGalleryPageState extends State<_VideoGalleryPage> {
                 Text(
                   widget.entry.formattedSize,
                   style: const TextStyle(
-                    color: CoreDeckTheme.charcoalMuted,
+                    color: QoveTheme.charcoalMuted,
                     fontSize: 12,
                     fontFeatures: [FontFeature.tabularFigures()],
                   ),

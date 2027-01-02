@@ -6,14 +6,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>CoreDeck.Agent</AssemblyName>
-    <RootNamespace>CoreDeck.Agent</RootNamespace>
+    <AssemblyName>Qove.Agent</AssemblyName>
+    <RootNamespace>Qove.Agent</RootNamespace>
     <Version>0.23.1</Version>
-    <ApplicationIcon>Assets\coredeck.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\qove.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Assets\coredeck.ico" LogicalName="CoreDeck.Agent.Assets.coredeck.ico" />
+    <EmbeddedResource Include="Assets\qove.ico" LogicalName="Qove.Agent.Assets.qove.ico" />
   </ItemGroup>
 
   <ItemGroup>

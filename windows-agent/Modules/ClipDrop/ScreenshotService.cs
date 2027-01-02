@@ -3,7 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record ScreenshotCaptureResult(
     byte[] JpegBytes,

@@ -1,11 +1,11 @@
 using System.Net;
 using System.Text;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.Deck;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class DeckModulesTests : IDisposable
 {
@@ -13,7 +13,7 @@ public sealed class DeckModulesTests : IDisposable
 
     public DeckModulesTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "CoreDeckDeckTests_" + Guid.NewGuid().ToString("N"));
+        _tempDir = Path.Combine(Path.GetTempPath(), "QoveDeckTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
     }
 
@@ -23,10 +23,10 @@ public sealed class DeckModulesTests : IDisposable
     }
 
     [Fact]
-    public void WindowManager_WhitelistProtectsCoreDeckAndExplorer()
+    public void WindowManager_WhitelistProtectsQoveAndExplorer()
     {
-        Assert.True(WindowManagerService.IsProtectedProcess("CoreDeck.Agent"));
-        Assert.True(WindowManagerService.IsProtectedProcess("coredeck.agent"));
+        Assert.True(WindowManagerService.IsProtectedProcess("Qove.Agent"));
+        Assert.True(WindowManagerService.IsProtectedProcess("qove.agent"));
         Assert.True(WindowManagerService.IsProtectedProcess("explorer"));
         Assert.True(WindowManagerService.IsProtectedProcess("unknown", "Shell_TrayWnd"));
         Assert.True(WindowManagerService.IsProtectedProcess("unknown", "Progman"));
@@ -64,7 +64,7 @@ public sealed class DeckModulesTests : IDisposable
         // > 500 chars multi-paragraph text with CRLF, LF, and UTF-16 surrogate pair right at a 64-char boundary
         var prefix63 = new string('A', 63);
         var emoji = "\U0001F680"; // 2 UTF-16 code units (high+low surrogate)
-        var longParagraph = prefix63 + emoji + "\r\n" + string.Join("\n", Enumerable.Range(1, 15).Select(i => $"Paragraf {i}: CoreDeck Monitor & Keyboard Relay menulis teks panjang tanpa terpotong sama sekali."));
+        var longParagraph = prefix63 + emoji + "\r\n" + string.Join("\n", Enumerable.Range(1, 15).Select(i => $"Paragraf {i}: Qove Monitor & Keyboard Relay menulis teks panjang tanpa terpotong sama sekali."));
         Assert.True(longParagraph.Length > 700);
 
         var dispatchedBatches = new List<string>();
@@ -245,7 +245,7 @@ public sealed class DeckModulesTests : IDisposable
         var guilds = new[]
         {
             new DiscordGuildInfo("1", "Mabar Squad Gaming", null),
-            new DiscordGuildInfo("2", "CoreDeck Dev Team", null),
+            new DiscordGuildInfo("2", "Qove Dev Team", null),
             new DiscordGuildInfo("3", "Music Lounge", null),
         };
         var ranked = DiscordIpcService.FilterAndRankGuilds(guilds, "mabar");
@@ -257,7 +257,7 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal("1", subseq[0].Id);
 
         // 3. DPAPI encrypted storage persists & masks clientId without ever exposing secrets
-        var tmpFile = Path.Combine(Path.GetTempPath(), $"coredeck_discord_test_{Guid.NewGuid():N}.dpapi");
+        var tmpFile = Path.Combine(Path.GetTempPath(), $"qove_discord_test_{Guid.NewGuid():N}.dpapi");
         try
         {
             using (var svc = new DiscordIpcService(tmpFile))
@@ -1291,14 +1291,14 @@ public sealed class DeckModulesTests : IDisposable
     }
 
     [Fact]
-    public async Task NaraToolRegistry_HasCompleteSharedCoreDeckV018Tools_AndBridgeWiringWorks()
+    public async Task NaraToolRegistry_HasCompleteSharedQoveV018Tools_AndBridgeWiringWorks()
     {
-        Assert.Equal("0.23.1", CoreDeck.Agent.Core.Network.LocalApiHost.AgentVersion);
+        Assert.Equal("0.23.1", Qove.Agent.Core.Network.LocalApiHost.AgentVersion);
 
         var names = NaraToolRegistry.AllTools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         var requiredTools = new[]
         {
-            "list_coredeck_status",
+            "list_qove_status",
             "set_audio_output", "toggle_phone_mic", "set_phone_mic_loopback",
             "camera_take_photo", "camera_record_toggle",
             "switch_display", "set_display_mode",
@@ -1321,7 +1321,7 @@ public sealed class DeckModulesTests : IDisposable
         Assert.Equal(NaraToolRegistry.AllTools.Count, geminiDecls.Length);
         Assert.Equal(NaraToolRegistry.AllTools.Count, openAiDecls.Length);
 
-        // AttachCoreDeckBridge end-to-end execution check
+        // AttachQoveBridge end-to-end execution check
         var store = new DpapiSecretStore(Path.Combine(_tempDir, "bridge.dpapi"));
         var db = new AppDbStore(Path.Combine(_tempDir, "bridge.db"));
         using var switcher = new AudioOutputSwitcher();
@@ -1330,8 +1330,8 @@ public sealed class DeckModulesTests : IDisposable
         var nara = new NaraAssistantService(store);
         var proxy = new NaraLiveProxyService(
             store, mixer, new InputService(), new WindowManagerService(), discord,
-            new CoreDeck.Agent.Modules.ClipDrop.ScreenshotService(),
-            new CoreDeck.Agent.Modules.ClipDrop.FileTransferService(_tempDir),
+            new Qove.Agent.Modules.ClipDrop.ScreenshotService(),
+            new Qove.Agent.Modules.ClipDrop.FileTransferService(_tempDir),
             dbStore: db, nara: nara);
 
         bool loopbackArg = false;
@@ -1339,7 +1339,7 @@ public sealed class DeckModulesTests : IDisposable
         string? searchQueryArg = null;
         bool reloaded = false;
 
-        proxy.AttachCoreDeckBridge(
+        proxy.AttachQoveBridge(
             getStatus: () => Task.FromResult<object>(new { audioOutput = "both", volumePercent = 55 }),
             setLoopback: en => { loopbackArg = en; return Task.FromResult<object>(new { ok = true, loopbackEnabled = en }); },
             takeCameraPhoto: () => Task.FromResult<object>(new { ok = true, fileName = "Camera_20261229.jpg" }),
@@ -1348,7 +1348,7 @@ public sealed class DeckModulesTests : IDisposable
             searchFiles: q => { searchQueryArg = q; return Task.FromResult<object>(new { ok = true, files = new[] { "demo.pdf" } }); },
             reloadExtension: () => { reloaded = true; return Task.FromResult<object>(new { ok = true, message = "Extension reloading..." }); });
 
-        var (stOk, stMsg) = await proxy.ExecuteLiveToolAsync("list_coredeck_status", null, CancellationToken.None);
+        var (stOk, stMsg) = await proxy.ExecuteLiveToolAsync("list_qove_status", null, CancellationToken.None);
         Assert.True(stOk);
         Assert.Contains("\"audioOutput\":\"both\"", stMsg);
 

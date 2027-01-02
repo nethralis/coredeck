@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 
-import 'package:coredeck_mobile/models/virtual_gamepad_layout.dart';
-import 'package:coredeck_mobile/screens/settings/virtual_gamepad_editor_screen.dart';
-import 'package:coredeck_mobile/widgets/virtual_gamepad_overlay.dart';
+import 'package:qove_mobile/models/virtual_gamepad_layout.dart';
+import 'package:qove_mobile/screens/settings/virtual_gamepad_editor_screen.dart';
+import 'package:qove_mobile/widgets/virtual_gamepad_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.21.2 — Pro Virtual Pad, Radial D-Pad & Fullscreen Editor', () {
+  group('Qove v0.21.2 — Pro Virtual Pad, Radial D-Pad & Fullscreen Editor', () {
     test('VirtualGamepadLayoutController ships Default-only built-in preset, CRUD, persistence & 0x4B packing', () async {
       SharedPreferences.setMockInitialValues({});
       final ctrl = VirtualGamepadLayoutController(storageKey: 'test_vpad_crud_v1');

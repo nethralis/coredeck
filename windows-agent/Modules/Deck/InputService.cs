@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 /// <summary>
 /// Pure Win32 SendInput service for Touchpad, Remote Keyboard, and Shortcut Pad.

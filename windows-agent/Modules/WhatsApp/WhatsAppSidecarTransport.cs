@@ -7,10 +7,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace CoreDeck.Agent.Modules.WhatsApp;
+namespace Qove.Agent.Modules.WhatsApp;
 
 /// <summary>
-/// Supervises the pure-Go whatsmeow sidecar (`coredeck-wa-bridge.exe`) lazily on demand,
+/// Supervises the pure-Go whatsmeow sidecar (`qove-wa-bridge.exe`) lazily on demand,
 /// communicates over loopback `127.0.0.1:<port>` with a per-launch 256-bit bearer token,
 /// auto-restarts with bounded backoff, and cleans up the child process on Dispose.
 /// </summary>
@@ -41,7 +41,7 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
     public WhatsAppSidecarTransport(string? dataDir = null, string? explicitBinaryPath = null)
     {
         _dataDir = string.IsNullOrWhiteSpace(dataDir)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreDeck", "wa")
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Qove", "wa")
             : dataDir;
         _explicitBinaryPath = explicitBinaryPath;
         _http = new HttpClient
@@ -62,11 +62,11 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
         var baseDir = AppContext.BaseDirectory;
         var candidates = new[]
         {
-            Path.Combine(baseDir, "coredeck-wa-bridge.exe"),
-            Path.Combine(baseDir, "wa-bridge", "coredeck-wa-bridge.exe"),
-            Path.Combine(baseDir, "..", "..", "..", "..", "wa-bridge", "coredeck-wa-bridge.exe"),
-            Path.Combine(Directory.GetCurrentDirectory(), "wa-bridge", "coredeck-wa-bridge.exe"),
-            Path.Combine(Directory.GetCurrentDirectory(), "coredeck-wa-bridge.exe"),
+            Path.Combine(baseDir, "qove-wa-bridge.exe"),
+            Path.Combine(baseDir, "wa-bridge", "qove-wa-bridge.exe"),
+            Path.Combine(baseDir, "..", "..", "..", "..", "wa-bridge", "qove-wa-bridge.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "wa-bridge", "qove-wa-bridge.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "qove-wa-bridge.exe"),
         };
 
         foreach (var path in candidates)
@@ -120,7 +120,7 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
             var exePath = ResolveSidecarBinaryPath();
             if (exePath is null)
             {
-                _lastError = "coredeck-wa-bridge.exe not found. Build wa-bridge first.";
+                _lastError = "qove-wa-bridge.exe not found. Build wa-bridge first.";
                 return false;
             }
 
@@ -138,7 +138,7 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
                 RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(exePath) ?? _dataDir
             };
-            psi.Environment["COREDECK_WA_TOKEN"] = _token;
+            psi.Environment["QOVE_WA_TOKEN"] = _token;
 
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             proc.Exited += (_, _) =>
@@ -149,7 +149,7 @@ public sealed class WhatsAppSidecarTransport : IWhatsAppTransport
 
             if (!proc.Start())
             {
-                _lastError = "Failed to start coredeck-wa-bridge.exe";
+                _lastError = "Failed to start qove-wa-bridge.exe";
                 return false;
             }
 

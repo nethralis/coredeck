@@ -1,10 +1,10 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.Monitor;
+namespace Qove.Agent.Modules.Monitor;
 
 public sealed record MonitorLeaseRequest(bool Active, bool IncludeGpu = false);
 public sealed record WatcherConfigRequest(bool Enabled, int? Pid, string? ProcessName, bool AutoSleep = false);

@@ -1,9 +1,9 @@
 # Qove *(by Qeifry)*
 
-Lightweight Windows 11 + Android companion super-app — **rebranded from CoreDeck to Qove** with a unified **Warm Charcoal Matte** Double-Bezel design system, Dual-Screen Q v21 icon, and 100% free local-first architecture.
+Lightweight Windows 11 + Android companion super-app — **rebranded from Qove to Qove** with a unified **Warm Charcoal Matte** Double-Bezel design system, Dual-Screen Q v21 icon, and 100% free local-first architecture.
 
 ## What's New in Qove
-- **Full Rebrand (CoreDeck → Qove):** New Dual-Screen Q v21 emblem across Android adaptive/mipmap icons, Windows System Tray `.ico`, Browser Extension, and 3-plane intro parallax.
+- **Full Rebrand (Qove → Qove):** New Dual-Screen Q v21 emblem across Android adaptive/mipmap icons, Windows System Tray `.ico`, Browser Extension, and 3-plane intro parallax.
 - **Warm Charcoal Matte Double-Bezel UI:** Solid matte surfaces (`#1C1B1A` / `#262523` / `#2E2D2B`), Champagne Amber (`#D9A773`) accents, muted semantic indicators (`#8FB573` / `#D16969` / `#7FA1C3`), unified switches, plain double-bezel navbar & sub-navbars, and locked 120 FPS performance.
 - **2nd Monitor Mode Polish:** Solid matte drawers/popovers, RTSS-matched `NET / VID` latency box, and an ultra-slim 4-button Keyboard Bar (`Copy`, `Paste`, hold-to-repeat `Back`, `Enter`) with landscape anti-sink protection.
 
@@ -22,7 +22,7 @@ Lightweight Windows 11 + Android companion super-app — **rebranded from CoreDe
    ```
 2. **Run Windows Agent:**
    ```powershell
-   dotnet run --project .\windows-agent\CoreDeck.Agent.csproj
+   dotnet run --project .\windows-agent\Qove.Agent.csproj
    ```
 3. **Optional USB Cable Bridge (zero Wi-Fi latency):**
    ```powershell
@@ -35,4 +35,4 @@ Lightweight Windows 11 + Android companion super-app — **rebranded from CoreDe
    # or build APK:
    flutter build apk --release
    ```
-5. **Pair Phone:** Right-click CoreDeck icon in Windows System Tray → **Pair New Device (QR)** → scan in Android app.
+5. **Pair Phone:** Right-click Qove icon in Windows System Tray → **Pair New Device (QR)** → scan in Android app.

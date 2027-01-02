@@ -64,7 +64,7 @@ class QrPairingPayload {
   });
 
   static QrPairingPayload? tryParse(Map<String, dynamic> json) {
-    if (json['app']?.toString() != 'coredeck') return null;
+    if (json['app']?.toString() != 'qove') return null;
     final pairCode = json['pairCode']?.toString() ?? '';
     if (pairCode.isEmpty) return null;
 

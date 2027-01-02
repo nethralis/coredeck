@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"coredeck.local/wa-bridge/internal/store"
+	"qove.local/wa-bridge/internal/store"
 )
 
 func TestParseExportText_AndroidAndIOSAndMultiLineAndSystemSkip(t *testing.T) {
@@ -44,7 +44,7 @@ func TestImportBytes_TxtAndZipIdempotentAndFTS5(t *testing.T) {
 	defer ms.Close()
 
 	txtContent := "30/12/25, 10.00 - Messages and calls are end-to-end encrypted.\n" +
-		"30/12/25, 10.05 - Sinta: Kirim proposal proyek CoreDeck besok ya\n" +
+		"30/12/25, 10.05 - Sinta: Kirim proposal proyek Qove besok ya\n" +
 		"30/12/25, 10.06 - Me: Siap, nanti aku kirim PDF-nya!\n"
 
 	// 1. First import from .txt

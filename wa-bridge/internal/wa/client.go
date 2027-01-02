@@ -29,9 +29,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
 
-	"coredeck.local/wa-bridge/internal/guard"
-	"coredeck.local/wa-bridge/internal/importer"
-	"coredeck.local/wa-bridge/internal/store"
+	"qove.local/wa-bridge/internal/guard"
+	"qove.local/wa-bridge/internal/importer"
+	"qove.local/wa-bridge/internal/store"
 )
 
 // StatusSnapshot reflects the current sidecar & WhatsApp connection state.

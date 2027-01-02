@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record AutomationsConfig(
     bool AutoDucking,
@@ -33,7 +33,7 @@ public sealed record ClosedWindowRecord(
     string? ExePath);
 
 /// <summary>
-/// Lightweight, toggle-driven Automations Engine for CoreDeck:
+/// Lightweight, toggle-driven Automations Engine for Qove:
 /// - Zero background CPU when active monitors (Auto-Ducking / Hang Detector) are OFF.
 /// - Auto-Ducking lowers music apps to ~18% (NEVER mute) while Discord/Zoom/Meet/Teams are active,
 ///   and restores original volumes cleanly when the call ends.

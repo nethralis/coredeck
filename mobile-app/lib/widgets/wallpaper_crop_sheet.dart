@@ -10,14 +10,14 @@ import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/wallpaper_prefs.dart';
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 import 'tactile_press.dart';
 
 /// Opens the gallery picker (`FileType.image`), then presents an interactive
 /// Crop/Pan/Zoom editor locked to the device's exact screen aspect ratio
 /// (e.g. 20:9 on Xiaomi 15T) with a Bento + Navbar safe-zone guide and
 /// scrim opacity slider. Saves HD JPEG to
-/// `<appDocs>/coredeck_wallpaper.jpg`, updates [WallpaperPrefs], and returns `true`.
+/// `<appDocs>/qove_wallpaper.jpg`, updates [WallpaperPrefs], and returns `true`.
 Future<bool> showWallpaperCropSheet(BuildContext context) async {
   final pickedBytes = await _pickWallpaperImageBytes();
   if (pickedBytes == null || !context.mounted) return false;
@@ -267,7 +267,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
       );
 
       final docsDir = await getApplicationDocumentsDirectory();
-      final targetPath = '${docsDir.path}${Platform.pathSeparator}coredeck_wallpaper.jpg';
+      final targetPath = '${docsDir.path}${Platform.pathSeparator}qove_wallpaper.jpg';
       final targetFile = File(targetPath);
       await targetFile.writeAsBytes(encodedBytes, flush: true);
 
@@ -301,7 +301,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
     final scrimBase = isDark ? Colors.black : const Color(0xFFF4F7FB);
 
     return Scaffold(
-      backgroundColor: CoreDeckTheme.charcoalBg,
+      backgroundColor: QoveTheme.charcoalBg,
       body: SafeArea(
         child: Column(
           children: [
@@ -336,7 +336,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                         Text(
                           'Pinch to zoom, drag to position',
                           style: TextStyle(
-                            color: CoreDeckTheme.charcoalMuted,
+                            color: QoveTheme.charcoalMuted,
                             fontSize: 11.5,
                           ),
                         ),
@@ -353,7 +353,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       _showGuides
                           ? Icons.grid_on_rounded
                           : Icons.grid_off_rounded,
-                      color: _showGuides ? accent : CoreDeckTheme.charcoalMuted,
+                      color: _showGuides ? accent : QoveTheme.charcoalMuted,
                       size: 20,
                     ),
                   ),
@@ -497,10 +497,10 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
             Container(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
               decoration: const BoxDecoration(
-                color: CoreDeckTheme.charcoalSurface,
+                color: QoveTheme.charcoalSurface,
                 border: Border(
                   top: BorderSide(
-                    color: CoreDeckTheme.charcoalBorder,
+                    color: QoveTheme.charcoalBorder,
                     width: 0.9,
                   ),
                 ),
@@ -513,13 +513,13 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                       const Icon(
                         Icons.contrast_rounded,
                         size: 16,
-                        color: CoreDeckTheme.charcoalMuted,
+                        color: QoveTheme.charcoalMuted,
                       ),
                       const SizedBox(width: 8),
                       const Text(
                         'Dim wallpaper',
                         style: TextStyle(
-                          color: CoreDeckTheme.charcoalText,
+                          color: QoveTheme.charcoalText,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w500,
                         ),
@@ -540,7 +540,7 @@ class _WallpaperCropScreenState extends State<_WallpaperCropScreen> {
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: 3.5,
                       activeTrackColor: accent,
-                      inactiveTrackColor: CoreDeckTheme.charcoalSurfaceElevated,
+                      inactiveTrackColor: QoveTheme.charcoalSurfaceElevated,
                       thumbColor: accent,
                       overlayColor: accent.withValues(alpha: 0.16),
                     ),

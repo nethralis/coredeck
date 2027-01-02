@@ -1,9 +1,9 @@
 using System.Buffers.Binary;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using NAudio.Wave;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase7V0221AudioMicTests
 {

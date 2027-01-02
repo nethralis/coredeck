@@ -16,7 +16,7 @@ import '../core/phone_mic_controller.dart';
 import '../core/quick_access_prefs.dart';
 import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 import '../widgets/automations_settings_card.dart';
 import '../widgets/glass_dialog.dart';
 import '../widgets/glass_surface.dart';
@@ -58,7 +58,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   static const String _appVersion = '0.23.1';
   static const String _appBuildLabel = 'v0.23.1 (build 49)';
   static const String _githubLatestReleaseUrl =
-      'https://api.github.com/repos/nethralis/coredeck/releases/latest';
+      'https://api.github.com/repos/nethralis/qove/releases/latest';
   bool _exportingDebugLogs = false;
 
   late final TabController _tabController;
@@ -157,7 +157,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         Uri.parse(_githubLatestReleaseUrl),
         headers: const {
           'Accept': 'application/vnd.github+json',
-          'User-Agent': 'CoreDeck-Android/$_appVersion',
+          'User-Agent': 'Qove-Android/$_appVersion',
         },
       ).timeout(const Duration(seconds: 10));
 
@@ -175,7 +175,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             setState(() {
               _updateAvailable = true;
               _latestReleaseUrl =
-                  htmlUrl.isNotEmpty ? htmlUrl : 'https://github.com/nethralis/coredeck/releases';
+                  htmlUrl.isNotEmpty ? htmlUrl : 'https://github.com/nethralis/qove/releases';
               _updateStatus = 'New version available: $tag';
             });
           } else {
@@ -231,7 +231,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     backgroundColor:
                         useTranslucentChrome ? Colors.transparent : null,
                     flexibleSpace: useTranslucentChrome
-                        ? const CoreDeckFrostedAppBarBackground()
+                        ? const QoveFrostedAppBarBackground()
                         : null,
                 title: const Text(
                   'Settings',
@@ -361,7 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     ),
                   ),
                   Text(
-                    CoreDeckTheme.metaFor(_selectedPreset).name,
+                    QoveTheme.metaFor(_selectedPreset).name,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -382,7 +382,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     spacing: spacing,
                     runSpacing: spacing,
                     children: [
-                      for (final meta in CoreDeckTheme.presets)
+                      for (final meta in QoveTheme.presets)
                         SizedBox(
                           width: tileW,
                           height: 66,

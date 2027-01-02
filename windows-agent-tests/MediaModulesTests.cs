@@ -1,9 +1,9 @@
 using System.Drawing;
 using System.Text;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class MediaModulesTests
 {
@@ -299,7 +299,7 @@ public sealed class MediaModulesTests
     [Fact]
     public void IntelQsvStreamRunner_RuntimeLog_WritesAndCapsFileSafely()
     {
-        var tempLog = Path.Combine(Path.GetTempPath(), $"coredeck_ffmpeg_test_{Guid.NewGuid():N}.log");
+        var tempLog = Path.Combine(Path.GetTempPath(), $"qove_ffmpeg_test_{Guid.NewGuid():N}.log");
         try
         {
             IntelQsvStreamRunner.AppendFfmpegRuntimeLog("CMD: ffmpeg -c:v h264_qsv -global_quality 18\n", tempLog);
@@ -444,8 +444,8 @@ public sealed class MediaModulesTests
         Assert.Equal(0, pcmResampled.Length % 4);
 
         // InputService PLUS / MINUS virtual keys for Ctrl + / - app zoom
-        Assert.True(CoreDeck.Agent.Modules.Deck.InputService.TryResolveVirtualKey("PLUS", out var vkPlus));
-        Assert.True(CoreDeck.Agent.Modules.Deck.InputService.TryResolveVirtualKey("MINUS", out var vkMinus));
+        Assert.True(Qove.Agent.Modules.Deck.InputService.TryResolveVirtualKey("PLUS", out var vkPlus));
+        Assert.True(Qove.Agent.Modules.Deck.InputService.TryResolveVirtualKey("MINUS", out var vkMinus));
         Assert.Equal((ushort)0xBB, vkPlus);
         Assert.Equal((ushort)0xBD, vkMinus);
     }
@@ -495,7 +495,7 @@ public sealed class MediaModulesTests
     [Fact]
     public void LaptopCameraService_IdleStatus_Naming_AndD3ColdSafeRecordingArgs()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-cam-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-cam-{Guid.NewGuid():N}");
         using var svc = new LaptopCameraService(tempDir);
 
         // Strictly idle at rest (0% CPU, camera OFF)
@@ -505,9 +505,9 @@ public sealed class MediaModulesTests
         Assert.Equal(0, status.RecordingSeconds);
         Assert.Null(status.LastSavedFile);
 
-        // Flat Downloads\CoreDeck default path (no extra subfolder)
+        // Flat Downloads\Qove default path (no extra subfolder)
         var defaultDir = LaptopCameraService.GetDefaultOutputDirectory();
-        Assert.EndsWith(Path.Combine("Downloads", "CoreDeck"), defaultDir, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(Path.Combine("Downloads", "Qove"), defaultDir, StringComparison.OrdinalIgnoreCase);
 
         // Deterministic timestamped photo & video filenames
         var ts = new DateTimeOffset(2026, 12, 29, 9, 5, 42, TimeSpan.Zero);

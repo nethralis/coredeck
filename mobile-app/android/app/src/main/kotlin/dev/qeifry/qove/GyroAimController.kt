@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.content.Context
 import android.hardware.Sensor

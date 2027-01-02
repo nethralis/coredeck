@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public sealed record GamingCompanionStatus(
     bool IsGameActive,
@@ -10,7 +10,7 @@ public sealed record GamingCompanionStatus(
     bool SuppressBackgroundPolling);
 
 /// <summary>
-/// Lightweight, zero-dGPU-wake foreground game detector for CoreDeck Gaming Companion Mode.
+/// Lightweight, zero-dGPU-wake foreground game detector for Qove Gaming Companion Mode.
 /// Uses cached Win32 GetForegroundWindow + GetWindowThreadProcessId + SHQueryUserNotificationState
 /// (strictly D3cold-safe: zero DXGI/NVML/WMI polling, zero heavy background timers).
 /// </summary>

@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -40,7 +40,7 @@ class H264SurfaceDecoder(
     private val onRequestIdr: (() -> Unit)? = null,
 ) {
     companion object {
-        private const val TAG = "CoreDeckH264"
+        private const val TAG = "QoveH264"
         // Burst-tolerant low-latency queue: absorbs 3-5 frame Wi-Fi A-MPDU micro-bursts
         // naturally through MediaCodec without dropping P-frames mid-GOP (prevents datamosh!),
         // and only triggers a clean hard-resync to the next IDR on genuine stalls (> 8 frames or > 350ms).
@@ -104,7 +104,7 @@ class H264SurfaceDecoder(
             activeSurface = s
             applySurfaceFrameRate(s, targetFps.toFloat())
 
-            val thread = HandlerThread("CoreDeckH264Codec", Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            val thread = HandlerThread("QoveH264Codec", Process.THREAD_PRIORITY_URGENT_DISPLAY)
             thread.start()
             val handler = Handler(thread.looper)
             codecThread = thread

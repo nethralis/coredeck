@@ -1,7 +1,7 @@
-using CoreDeck.Agent.Modules.Gamepad;
+using Qove.Agent.Modules.Gamepad;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase6V0212GamepadTests
 {

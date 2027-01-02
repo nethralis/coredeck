@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/models/deck_feature_models.dart';
+import 'package:qove_mobile/models/deck_feature_models.dart';
 
 void main() {
   test('AudioMixerSnapshot parses master, outputs, and per-app sessions', () {
@@ -31,8 +31,8 @@ void main() {
     final protectedWin = WindowItem.fromJson({
       'hwnd': 1001,
       'pid': 500,
-      'title': 'CoreDeck',
-      'processName': 'CoreDeck.Agent',
+      'title': 'Qove',
+      'processName': 'Qove.Agent',
       'isMinimized': false,
       'isMaximized': false,
       'isProtected': true,

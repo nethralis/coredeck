@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -217,7 +217,7 @@ class PcmAudioPlayer(
                 currentVolume = target
                 applyTrackVolume(audioTrack, target)
             }
-        }, "CoreDeck-AudioDuckRamp")
+        }, "Qove-AudioDuckRamp")
         thread.isDaemon = true
         volumeFadeThread = thread
         thread.start()
@@ -379,7 +379,7 @@ class PcmAudioPlayer(
             } else {
                 runMusicPlaybackLoop(activeQueue, useLanPrebuffer)
             }
-        }, if (speechMode) "CoreDeck-NaraSpeechTrack" else "CoreDeck-AudioTrack")
+        }, if (speechMode) "Qove-NaraSpeechTrack" else "Qove-AudioTrack")
         thread.isDaemon = true
         playbackThread = thread
         thread.start()

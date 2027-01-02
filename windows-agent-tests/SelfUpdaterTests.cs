@@ -1,8 +1,8 @@
 using System.Text;
-using CoreDeck.Agent.Core.Update;
+using Qove.Agent.Core.Update;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class SelfUpdaterTests
 {
@@ -25,21 +25,21 @@ public sealed class SelfUpdaterTests
         var json = $$"""
             {
               "tag_name": "v0.7.0",
-              "html_url": "https://github.com/nethralis/coredeck/releases/tag/v0.7.0",
+              "html_url": "https://github.com/nethralis/qove/releases/tag/v0.7.0",
               "body": "Release notes for v0.7.0",
               "assets": [
                 {
-                  "name": "CoreDeck-Android.apk",
-                  "browser_download_url": "https://example.com/CoreDeck-Android.apk"
+                  "name": "Qove-Android.apk",
+                  "browser_download_url": "https://example.com/Qove-Android.apk"
                 },
                 {
-                  "name": "CoreDeck-Windows-x64.zip",
-                  "browser_download_url": "https://example.com/CoreDeck-Windows-x64.zip",
+                  "name": "Qove-Windows-x64.zip",
+                  "browser_download_url": "https://example.com/Qove-Windows-x64.zip",
                   "digest": "sha256:{{sampleSha}}"
                 },
                 {
-                  "name": "CoreDeck-Windows-x64.zip.sha256",
-                  "browser_download_url": "https://example.com/CoreDeck-Windows-x64.zip.sha256"
+                  "name": "Qove-Windows-x64.zip.sha256",
+                  "browser_download_url": "https://example.com/Qove-Windows-x64.zip.sha256"
                 }
               ]
             }
@@ -50,9 +50,9 @@ public sealed class SelfUpdaterTests
         Assert.Equal("v0.7.0", info!.TagName);
         Assert.Equal("0.7.0", info.NormalizedVersion);
         Assert.True(info.IsNewerThanCurrent);
-        Assert.Equal("https://example.com/CoreDeck-Windows-x64.zip", info.DownloadUrl);
+        Assert.Equal("https://example.com/Qove-Windows-x64.zip", info.DownloadUrl);
         Assert.Equal(sampleSha, info.ExpectedSha256);
-        Assert.Equal("https://example.com/CoreDeck-Windows-x64.zip.sha256", info.Sha256AssetUrl);
+        Assert.Equal("https://example.com/Qove-Windows-x64.zip.sha256", info.Sha256AssetUrl);
 
         var sameVer = SelfUpdaterService.ParseReleaseJson(json, "0.7.0");
         Assert.NotNull(sameVer);
@@ -62,10 +62,10 @@ public sealed class SelfUpdaterTests
     [Fact]
     public void VerifyFileSha256_PassesValidHashAndRejectsTampering()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"coredeck_sha_test_{Guid.NewGuid():N}.bin");
+        var tempFile = Path.Combine(Path.GetTempPath(), $"qove_sha_test_{Guid.NewGuid():N}.bin");
         try
         {
-            File.WriteAllBytes(tempFile, Encoding.UTF8.GetBytes("CoreDeck release archive payload"));
+            File.WriteAllBytes(tempFile, Encoding.UTF8.GetBytes("Qove release archive payload"));
             var actual = SelfUpdaterService.ComputeFileSha256(tempFile);
 
             Assert.True(SelfUpdaterService.VerifyFileSha256(tempFile, actual));
@@ -84,13 +84,13 @@ public sealed class SelfUpdaterTests
         var script = SelfUpdaterService.BuildUpdaterPowerShellScript(
             targetPid: 12345,
             sourceDir: @"C:\Temp\src",
-            installDir: @"C:\CoreDeck",
+            installDir: @"C:\Qove",
             stagingRoot: @"C:\Temp\stage");
 
         Assert.Contains("$targetPid = 12345", script);
         Assert.Contains("Get-Process -Id $targetPid", script);
         Assert.Contains("Copy-Item", script);
-        Assert.Contains("CoreDeck.Agent.exe", script);
+        Assert.Contains("Qove.Agent.exe", script);
         Assert.Contains("Start-Process", script);
     }
 }

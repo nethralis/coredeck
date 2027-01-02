@@ -1,11 +1,11 @@
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/models/deck_feature_models.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/screens/nara/nara_chat_sheet.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
-import 'package:coredeck_mobile/widgets/jarvis_overlay.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/models/deck_feature_models.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/screens/nara/nara_chat_sheet.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
+import 'package:qove_mobile/widgets/jarvis_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,7 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const nativeChannel = MethodChannel('dev.coredeck/native_media');
+  const nativeChannel = MethodChannel('dev.qove/native_media');
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -25,7 +25,7 @@ void main() {
         .setMockMethodCallHandler(nativeChannel, null);
   });
 
-  group('CoreDeck v0.19.2 — Hands-Free, Sanitizer, Horizontal Hold, Monitor & Orb Ciut', () {
+  group('Qove v0.19.2 — Hands-Free, Sanitizer, Horizontal Hold, Monitor & Orb Ciut', () {
     test('Hands-Free Mute -> Unmute resets gate/state and re-arms mic capture cleanly', () async {
       final methodCalls = <String>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -192,7 +192,7 @@ void main() {
           await tester.binding.setSurfaceSize(size);
           await tester.pumpWidget(
             MaterialApp(
-              theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+              theme: QoveTheme.buildTheme(AppThemePreset.dark),
               home: Scaffold(
                 body: NaraChatSheet(
                   controller: ctrl,
@@ -277,7 +277,7 @@ void main() {
           MediaQuery(
             data: const MediaQueryData(size: Size(915, 412)),
             child: MaterialApp(
-              theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+              theme: QoveTheme.buildTheme(AppThemePreset.dark),
               home: Scaffold(
                 body: JarvisOverlay(
                   controller: ctrl,
@@ -363,7 +363,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: SecondScreenPage(connectionManager: conn),
           ),
         );

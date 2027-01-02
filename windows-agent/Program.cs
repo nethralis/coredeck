@@ -1,22 +1,22 @@
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Guard;
-using CoreDeck.Agent.Modules.Media;
-using CoreDeck.Agent.Modules.Monitor;
-using CoreDeck.Agent.Modules.WhatsApp;
-using CoreDeck.Agent.UI;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Guard;
+using Qove.Agent.Modules.Media;
+using Qove.Agent.Modules.Monitor;
+using Qove.Agent.Modules.WhatsApp;
+using Qove.Agent.UI;
 
-namespace CoreDeck.Agent;
+namespace Qove.Agent;
 
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Local\CoreDeck.Agent.SingleInstance.v1";
+    private const string SingleInstanceMutexName = @"Local\Qove.Agent.SingleInstance.v1";
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetConsoleWindow();
@@ -29,8 +29,8 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        // Handle Windows Explorer right-click "Send to CoreDeck" (--send-file "<path>") immediately,
-        // even if another CoreDeck.Agent instance is already running!
+        // Handle Windows Explorer right-click "Send to Qove" (--send-file "<path>") immediately,
+        // even if another Qove.Agent instance is already running!
         var sendFileIdx = Array.FindIndex(args, a => string.Equals(a, "--send-file", StringComparison.OrdinalIgnoreCase));
         if (sendFileIdx >= 0 && sendFileIdx + 1 < args.Length)
         {
@@ -114,7 +114,7 @@ internal static class Program
             touchInputService,
             audioStreamService,
             phoneMicService);
-        naraLiveProxy.AttachCoreDeckBridge(
+        naraLiveProxy.AttachQoveBridge(
             getStatus: () =>
             {
                 var mixer = audioMixer.GetSnapshot();
@@ -263,7 +263,7 @@ internal static class Program
             secretStore, pairingService, hmacVerifier, dbStore, port,
             deckRouter, clipDropRouter, monitorRouter, guardRouter, mediaRouter, appsRouter, waRouter);
 
-        naraLiveProxy.AttachCoreDeckBridge(
+        naraLiveProxy.AttachQoveBridge(
             broadcastControl: payload =>
             {
                 apiHost.BroadcastState(System.Text.Json.JsonSerializer.Serialize(payload));
@@ -278,7 +278,7 @@ internal static class Program
             if (consoleMode)
             {
                 var ips = NetworkInterfaceHelper.GetActiveIpv4Addresses();
-                Console.WriteLine($"=== CoreDeck Agent v{LocalApiHost.AgentVersion} (Console Mode) ===");
+                Console.WriteLine($"=== Qove Agent v{LocalApiHost.AgentVersion} (Console Mode) ===");
                 Console.WriteLine($"Host     : {Environment.MachineName}");
                 Console.WriteLine($"Port     : {port}");
                 Console.WriteLine($"Active IP: {(ips.Count > 0 ? string.Join(", ", ips) : "(none)")}");

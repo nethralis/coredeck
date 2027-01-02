@@ -6,11 +6,11 @@
     and switches Windows to Extend mode.
 #>
 param(
-    [string]$ZipPath = "C:\Users\lenovo\Documents\Projects\coredeck\dist\vdd-26.12.3\VirtualDisplayDriver-x64.Driver.Only.zip",
+    [string]$ZipPath = "C:\Users\lenovo\Documents\Projects\qove\dist\vdd-26.12.3\VirtualDisplayDriver-x64.Driver.Only.zip",
     [string]$ReleaseZipUrl = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip",
     [string]$ExpectedSha256 = "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066",
-    [string]$CustomSettingsXml = "C:\Users\lenovo\Documents\Projects\coredeck\dist\vdd-26.12.3\extracted\vdd_settings.xml",
-    [string]$LogPath = "C:\Users\lenovo\Documents\Projects\coredeck\dist\vdd-26.12.3\install.log"
+    [string]$CustomSettingsXml = "C:\Users\lenovo\Documents\Projects\qove\dist\vdd-26.12.3\extracted\vdd_settings.xml",
+    [string]$LogPath = "C:\Users\lenovo\Documents\Projects\qove\dist\vdd-26.12.3\install.log"
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,7 +49,7 @@ try {
     $installDir = "C:\VirtualDisplayDriver"
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 
-    $tempExtract = Join-Path $env:TEMP ("CoreDeck_VDD_" + [Guid]::NewGuid().ToString("N"))
+    $tempExtract = Join-Path $env:TEMP ("Qove_VDD_" + [Guid]::NewGuid().ToString("N"))
     Expand-Archive -Path $ZipPath -DestinationPath $tempExtract -Force
 
     # Verify Authenticode signature on all binaries & catalog BEFORE installing anything

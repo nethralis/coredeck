@@ -1,9 +1,9 @@
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/monitor_service.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/screens/settings/monitor_ui_settings_screen.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/monitor_service.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/screens/settings/monitor_ui_settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,14 +12,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const channel = MethodChannel('dev.coredeck/native_media');
+  const channel = MethodChannel('dev.qove/native_media');
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
 
-  group('CoreDeck v0.21.0 — Gaming, Gamepad, Gyro, Opus & Tailscale', () {
+  group('Qove v0.21.0 — Gaming, Gamepad, Gyro, Opus & Tailscale', () {
     test('AutoHideTabController persists v0.21.0 gaming prefs & keeps Mini Live HUD default OFF (D3cold-safe)', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = AutoHideTabController.instance;
@@ -105,7 +105,7 @@ void main() {
       cm.dispose();
 
       final sp = await SharedPreferences.getInstance();
-      expect(sp.getString('coredeck_tailscale_host_v1'), '100.91.12.34');
+      expect(sp.getString('qove_tailscale_host_v1'), '100.91.12.34');
     });
 
     test('NativeMediaBridge forwards gamepad, rumble, gyro, and Opus encoding calls', () async {

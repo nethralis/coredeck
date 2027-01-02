@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Gamepad;
+namespace Qove.Agent.Modules.Gamepad;
 
 public enum GamepadMouseButton
 {

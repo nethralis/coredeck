@@ -1,12 +1,12 @@
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/jarvis_intent_parser.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/jarvis_intent_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.18.1 Phase 1 — Deterministic Fast-Path & Badge Sync', () {
+  group('Qove v0.18.1 Phase 1 — Deterministic Fast-Path & Badge Sync', () {
     test('Speaker HP / audio routing maps to setAudioOutput (never mute)', () {
       for (final phrase in [
         'pindah ke speaker HP',

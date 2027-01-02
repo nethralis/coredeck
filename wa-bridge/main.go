@@ -12,15 +12,15 @@ import (
 	"syscall"
 	"time"
 
-	"coredeck.local/wa-bridge/internal/api"
-	"coredeck.local/wa-bridge/internal/wa"
+	"qove.local/wa-bridge/internal/api"
+	"qove.local/wa-bridge/internal/wa"
 )
 
 func main() {
 	var (
 		port    = flag.Int("port", 51825, "Loopback HTTP/WS port on 127.0.0.1")
-		dataDir = flag.String("data-dir", "", "Directory for wa-session.db and wa-messages.db (default %LOCALAPPDATA%\\CoreDeck\\wa)")
-		token   = flag.String("token", "", "Per-launch bearer token (falls back to COREDECK_WA_TOKEN env)")
+		dataDir = flag.String("data-dir", "", "Directory for wa-session.db and wa-messages.db (default %LOCALAPPDATA%\\Qove\\wa)")
+		token   = flag.String("token", "", "Per-launch bearer token (falls back to QOVE_WA_TOKEN env)")
 	)
 	flag.Parse()
 
@@ -29,14 +29,14 @@ func main() {
 		localAppData := os.Getenv("LOCALAPPDATA")
 		if localAppData == "" {
 			home, _ := os.UserHomeDir()
-			localAppData = filepath.Join(home, ".coredeck")
+			localAppData = filepath.Join(home, ".qove")
 		}
-		resolvedDir = filepath.Join(localAppData, "CoreDeck", "wa")
+		resolvedDir = filepath.Join(localAppData, "Qove", "wa")
 	}
 
 	authToken := *token
 	if authToken == "" {
-		authToken = os.Getenv("COREDECK_WA_TOKEN")
+		authToken = os.Getenv("QOVE_WA_TOKEN")
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -69,7 +69,7 @@ func main() {
 		_ = httpSrv.Shutdown(shutCtx)
 	}()
 
-	fmt.Printf("coredeck-wa-bridge listening on http://%s (dataDir=%s)\n", addr, resolvedDir)
+	fmt.Printf("qove-wa-bridge listening on http://%s (dataDir=%s)\n", addr, resolvedDir)
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "wa-bridge serve error: %v\n", err)
 		os.Exit(1)

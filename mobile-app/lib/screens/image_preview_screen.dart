@@ -20,7 +20,7 @@ class ImagePreviewScreen extends StatefulWidget {
     super.key,
     required this.imageBytes,
     required this.title,
-    this.filePrefix = 'CoreDeck',
+    this.filePrefix = 'Qove',
   });
 
   @override

@@ -3,15 +3,15 @@ using System.Drawing;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using NAudio.Wave;
 using Xunit;
 using Xunit.Abstractions;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 /// <summary>
-/// Reproducible, seeded quantitative Network &amp; Media Stress-Test Simulator for CoreDeck v0.22.1.
+/// Reproducible, seeded quantitative Network &amp; Media Stress-Test Simulator for Qove v0.22.1.
 /// Exercises the actual production implementations:
 ///   - <see cref="UdpVideoTransport"/> &amp; <see cref="UdpVideoTransport.UdpFecReassembler"/>
 ///   - <see cref="IntelQsvStreamRunner"/> (<see cref="IntelQsvStreamRunner.ResolveEncodingProfile"/>,
@@ -219,7 +219,7 @@ public sealed class Phase7V0221NetworkStressSimTests
                 frame.IsKeyFrame,
                 out var datagrams));
 
-            // Apply actual CoreDeck v0.22.1 burst pacing group plan for large multi-shard frames (> 8 shards)
+            // Apply actual Qove v0.22.1 burst pacing group plan for large multi-shard frames (> 8 shards)
             var groups = UdpVideoTransport.PlanBurstGroups(datagrams.Count);
             bool paced = UdpVideoTransport.ShouldPaceBurst(datagrams.Count);
             if (paced)
@@ -660,7 +660,7 @@ public sealed class Phase7V0221NetworkStressSimTests
             await client.ConnectAsync(IPAddress.Loopback, port, cts.Token);
             using var stream = client.GetStream();
 
-            // 13-byte binary gamepad/input probe (matches CoreDeck 0x47 binary packet)
+            // 13-byte binary gamepad/input probe (matches Qove 0x47 binary packet)
             var tx = new byte[13];
             tx[0] = 0x47;
             var rx = new byte[13];

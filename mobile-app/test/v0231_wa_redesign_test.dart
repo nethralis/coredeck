@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/whatsapp_controller.dart';
-import 'package:coredeck_mobile/core/whatsapp_service.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_chat_list_view.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_chat_room_screen.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_pairing_view.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_screen.dart';
+import 'package:qove_mobile/core/whatsapp_controller.dart';
+import 'package:qove_mobile/core/whatsapp_service.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_chat_list_view.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_chat_room_screen.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_pairing_view.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_screen.dart';
 
 // Valid 1x1 transparent PNG bytes so Image.memory decodes cleanly in widget tests.
 final Uint8List _kValidPng1x1 = Uint8List.fromList([
@@ -488,7 +488,7 @@ void main() {
 
     const chat = WaChat(
       jid: 'room@s.whatsapp.net',
-      displayName: 'Tim CoreDeck',
+      displayName: 'Tim Qove',
       pinnedMessageId: 'm1',
       pinnedMessageText: 'Meeting rilis v0.23.1 jam 20:00 WIB',
     );

@@ -36,7 +36,7 @@ func TestStoreWALAndLIDFirstAndFTS5(t *testing.T) {
 	}
 	if err := ms.UpsertChat(Chat{
 		JID:             "120363000111@g.us",
-		DisplayName:     "Tim CoreDeck",
+		DisplayName:     "Tim Qove",
 		IsGroup:         true,
 		UnreadCount:     5,
 		ExcludeFromNara: true,
@@ -84,7 +84,7 @@ func TestStoreWALAndLIDFirstAndFTS5(t *testing.T) {
 		SenderName:     "Budi Santoso",
 		Timestamp:      1700000200,
 		MsgType:        "image",
-		Caption:        "Mockup dashboard coredeck terbaru",
+		Caption:        "Mockup dashboard qove terbaru",
 		MediaMime:      "image/jpeg",
 		MediaSize:      102400,
 		MediaLocalPath: "", // lazy — NOT eagerly downloaded
@@ -108,7 +108,7 @@ func TestStoreWALAndLIDFirstAndFTS5(t *testing.T) {
 	}
 
 	// Edit message updates FTS5 index via AFTER UPDATE trigger
-	if err := ms.UpdateMessageEdit("msg-1", "Tolong kirim invoice proyek CoreDeck", 1700000150); err != nil {
+	if err := ms.UpdateMessageEdit("msg-1", "Tolong kirim invoice proyek Qove", 1700000150); err != nil {
 		t.Fatalf("edit msg: %v", err)
 	}
 	res3, err := ms.SearchFTS("invoice", 20)

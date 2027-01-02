@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record PowerTimerStatus(
     bool HasActiveTimer,

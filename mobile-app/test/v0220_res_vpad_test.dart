@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/models/virtual_gamepad_layout.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/screens/settings/monitor_ui_settings_screen.dart';
-import 'package:coredeck_mobile/screens/settings/virtual_gamepad_editor_screen.dart';
-import 'package:coredeck_mobile/widgets/virtual_gamepad_overlay.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/models/virtual_gamepad_layout.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/screens/settings/monitor_ui_settings_screen.dart';
+import 'package:qove_mobile/screens/settings/virtual_gamepad_editor_screen.dart';
+import 'package:qove_mobile/widgets/virtual_gamepad_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,7 +23,7 @@ double _contrastRatio(Color a, Color b) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.22.0 — Resolution Picker, Pro Virtual Pad & Editor Polish', () {
+  group('Qove v0.22.0 — Resolution Picker, Pro Virtual Pad & Editor Polish', () {
     test('AutoHideTabController persists monitorResolution (480p/720p/900p/1080p) and defaultFullVpadMode', () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = AutoHideTabController.instance;

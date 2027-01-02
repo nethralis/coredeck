@@ -7,7 +7,7 @@ import '../models/deck_models.dart';
 /// Stores paired PC credentials strictly inside Android Keystore (EncryptedSharedPreferences).
 /// Never persists secrets into plaintext SharedPreferences or SQLite.
 class SecureCredentialStore {
-  static const _activeHostKey = 'coredeck_paired_host_v1';
+  static const _activeHostKey = 'qove_paired_host_v1';
 
   final FlutterSecureStorage _storage;
 

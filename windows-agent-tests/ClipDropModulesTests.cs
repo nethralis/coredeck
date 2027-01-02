@@ -1,8 +1,8 @@
 using System.Text;
-using CoreDeck.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.ClipDrop;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class ClipDropModulesTests : IDisposable
 {
@@ -10,7 +10,7 @@ public sealed class ClipDropModulesTests : IDisposable
 
     public ClipDropModulesTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "CoreDeckClipDropTests_" + Guid.NewGuid().ToString("N"));
+        _tempDir = Path.Combine(Path.GetTempPath(), "QoveClipDropTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
     }
 
@@ -26,12 +26,12 @@ public sealed class ClipDropModulesTests : IDisposable
         int eventCount = 0;
         svc.PcClipboardChanged += _ => eventCount++;
 
-        var first = svc.ProcessOsClipboardText("hello coredeck");
+        var first = svc.ProcessOsClipboardText("hello qove");
         Assert.NotNull(first);
         Assert.Equal(1, eventCount);
 
         // Same text again must NOT fire duplicate event
-        var dup = svc.ProcessOsClipboardText("hello coredeck");
+        var dup = svc.ProcessOsClipboardText("hello qove");
         Assert.Null(dup);
         Assert.Equal(1, eventCount);
 
@@ -176,7 +176,7 @@ public sealed class ClipDropModulesTests : IDisposable
         Assert.Contains("documents", rootIds);
         Assert.Contains("downloads", rootIds);
         Assert.Contains("desktop", rootIds);
-        Assert.Contains("coredeck", rootIds);
+        Assert.Contains("qove", rootIds);
 
         // Strictly block ALL system directories & drive root
         var blockedPaths = new[]
@@ -218,17 +218,17 @@ public sealed class ClipDropModulesTests : IDisposable
     public void AutoSortSubfolders_HttpsUrlValidation_AndReadLaterWorkCleanly()
     {
         var ts = new DateTimeOffset(2026, 12, 27, 10, 0, 0, TimeSpan.Zero);
-        // Screenshots are stored flat directly in Downloads\CoreDeck\ (no Screenshots/ subfolder)
-        Assert.Null(FileTransferService.ResolveAutoSortSubfolder("CoreDeck_Screen_1.jpg", ts));
+        // Screenshots are stored flat directly in Downloads\Qove\ (no Screenshots/ subfolder)
+        Assert.Null(FileTransferService.ResolveAutoSortSubfolder("Qove_Screen_1.jpg", ts));
         Assert.Null(FileTransferService.ResolveAutoSortSubfolder("AutoClip_20261227_120000.jpg", ts));
         Assert.Equal("Images", FileTransferService.ResolveAutoSortSubfolder("photo.png", ts));
         Assert.Equal("Documents", FileTransferService.ResolveAutoSortSubfolder("notes.pdf", ts));
         Assert.Equal("Archives", FileTransferService.ResolveAutoSortSubfolder("backup.zip", ts));
 
-        Assert.True(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("https://github.com/nethralis/coredeck", out var okUri));
+        Assert.True(Qove.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("https://github.com/nethralis/qove", out var okUri));
         Assert.Equal("github.com", okUri!.Host);
-        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("file:///C:/Windows/win.ini", out _));
-        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("javascript:alert(1)", out _));
-        Assert.False(CoreDeck.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("http://example.com", out _));
+        Assert.False(Qove.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("file:///C:/Windows/win.ini", out _));
+        Assert.False(Qove.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("javascript:alert(1)", out _));
+        Assert.False(Qove.Agent.Modules.Deck.AppLauncherService.TryValidateSafeHttpsUrl("http://example.com", out _));
     }
 }

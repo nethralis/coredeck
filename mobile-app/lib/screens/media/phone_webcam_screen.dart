@@ -9,7 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/media_service.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_surface.dart';
 
 class PhoneWebcamScreen extends StatefulWidget {
@@ -250,10 +250,10 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
     final ctrl = _controller;
 
     return Scaffold(
-      backgroundColor: CoreDeckTheme.charcoalBg,
+      backgroundColor: QoveTheme.charcoalBg,
       appBar: AppBar(
-        backgroundColor: CoreDeckTheme.charcoalBg,
-        foregroundColor: CoreDeckTheme.charcoalText,
+        backgroundColor: QoveTheme.charcoalBg,
+        foregroundColor: QoveTheme.charcoalText,
         title: const Text(
           'Phone Webcam (OBS Bridge)',
           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16.5),
@@ -270,7 +270,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
         children: [
           Expanded(
             child: Container(
-              color: CoreDeckTheme.charcoalBezelWell,
+              color: QoveTheme.charcoalBezelWell,
               width: double.infinity,
               child: _initializing
                   ? Center(child: CircularProgressIndicator(color: accent))
@@ -281,7 +281,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                             child: Text(
                               _error ?? 'Camera not ready.',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(color: CoreDeckTheme.charcoalMuted),
+                              style: const TextStyle(color: QoveTheme.charcoalMuted),
                             ),
                           ),
                         )
@@ -337,7 +337,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 11,
-                            color: CoreDeckTheme.charcoalMuted,
+                            color: QoveTheme.charcoalMuted,
                           ),
                         ),
                       ),
@@ -351,7 +351,7 @@ class _PhoneWebcamScreenState extends State<PhoneWebcamScreen> {
                               backgroundColor: _isStreaming ? QoveSemanticColors.danger : accent,
                               foregroundColor: _isStreaming
                                   ? Colors.white
-                                  : CoreDeckTheme.charcoalBg,
+                                  : QoveTheme.charcoalBg,
                               minimumSize: const Size.fromHeight(44),
                             ),
                             onPressed: _initializing

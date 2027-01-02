@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.Manifest
 import android.app.Notification
@@ -45,15 +45,15 @@ import java.nio.ByteBuffer
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val MEDIA_CHANNEL = "dev.coredeck/native_media"
-        private const val H264_FRAME_CHANNEL = "dev.coredeck/h264_frame"
-        private const val AUDIO_PCM_CHANNEL = "dev.coredeck/audio_pcm"
-        private const val NARA_AUDIO_PCM_CHANNEL = "dev.coredeck/nara_audio_pcm"
-        private const val MIC_PCM_CHANNEL = "dev.coredeck/mic_pcm"
+        private const val MEDIA_CHANNEL = "dev.qove/native_media"
+        private const val H264_FRAME_CHANNEL = "dev.qove/h264_frame"
+        private const val AUDIO_PCM_CHANNEL = "dev.qove/audio_pcm"
+        private const val NARA_AUDIO_PCM_CHANNEL = "dev.qove/nara_audio_pcm"
+        private const val MIC_PCM_CHANNEL = "dev.qove/mic_pcm"
         private const val REQ_RECORD_AUDIO = 4401
         private const val REQ_POST_NOTIFICATIONS = 4402
         private const val REQ_MEDIA_IMAGES = 4403
-        private const val WATCH_DONE_CHANNEL_ID = "coredeck_watch_done"
+        private const val WATCH_DONE_CHANNEL_ID = "qove_watch_done"
 
         private val mainUiHandler = Handler(Looper.getMainLooper())
 
@@ -425,7 +425,7 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread {
                             result.success(ok)
                         }
-                    }, "CoreDeck-NativeWsConnect").start()
+                    }, "Qove-NativeWsConnect").start()
                 }
 
                 "displayStreamSendText" -> {
@@ -543,7 +543,7 @@ class MainActivity : FlutterActivity() {
 
                 "saveToGallery" -> {
                     val bytes = call.argument<ByteArray>("bytes")
-                    val fileName = call.argument<String>("fileName") ?: "CoreDeck_${System.currentTimeMillis()}.jpg"
+                    val fileName = call.argument<String>("fileName") ?: "Qove_${System.currentTimeMillis()}.jpg"
                     if (bytes == null || bytes.isEmpty()) {
                         result.error("EMPTY_BYTES", "Image bytes empty", null)
                         return@setMethodCallHandler
@@ -893,7 +893,7 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "showLocalNotification" -> {
-                    val title = call.argument<String>("title")?.trim() ?: "CoreDeck"
+                    val title = call.argument<String>("title")?.trim() ?: "Qove"
                     val body = call.argument<String>("body")?.trim() ?: "PC process completed."
                     val notifId = call.argument<Int>("id") ?: 5182
                     val shown = showWatchDoneNotification(title, body, notifId)
@@ -1058,7 +1058,7 @@ class MainActivity : FlutterActivity() {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/CoreDeck")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Qove")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -1072,12 +1072,12 @@ class MainActivity : FlutterActivity() {
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
-            return "Pictures/CoreDeck/$cleanName"
+            return "Pictures/Qove/$cleanName"
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                "CoreDeck"
+                "Qove"
             )
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, cleanName)
@@ -1187,7 +1187,7 @@ class MainActivity : FlutterActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     WATCH_DONE_CHANNEL_ID,
-                    "CoreDeck Process Watcher",
+                    "Qove Process Watcher",
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Notifications when a PC process or build finishes."
@@ -1295,7 +1295,7 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            val lock = wm.createWifiLock(lockMode, "CoreDeck:MonitorLowLatency").apply {
+            val lock = wm.createWifiLock(lockMode, "Qove:MonitorLowLatency").apply {
                 setReferenceCounted(false)
                 acquire()
             }

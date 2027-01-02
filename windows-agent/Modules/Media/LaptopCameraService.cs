@@ -6,7 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using FlashCap;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public sealed record LaptopCameraStatus(
     bool Streaming,
@@ -36,7 +36,7 @@ public sealed record LaptopCameraRecordResult(
 /// On-demand Live Laptop Camera Viewer + Photo + MP4 Recording service using FlashCap + CPU libx264 ffmpeg.
 /// Strictly 0% CPU and hardware webcam OFF when idle (closes camera immediately when the last WS viewer
 /// disconnects and recording is not active). Never wakes discrete NVIDIA GPU (D3cold-safe).
-/// Saves all photos and videos flat into %USERPROFILE%\Downloads\CoreDeck\.
+/// Saves all photos and videos flat into %USERPROFILE%\Downloads\Qove\.
 /// </summary>
 public sealed class LaptopCameraService : IDisposable
 {
@@ -85,7 +85,7 @@ public sealed class LaptopCameraService : IDisposable
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "Downloads",
-            "CoreDeck");
+            "Qove");
 
     public static string BuildPhotoFileName(DateTimeOffset? timestamp = null)
     {

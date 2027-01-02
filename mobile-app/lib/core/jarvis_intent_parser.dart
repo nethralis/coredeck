@@ -1,4 +1,4 @@
-/// Deterministic offline voice intent parser (Bahasa Indonesia + English) for CoreDeck Nara.
+/// Deterministic offline voice intent parser (Bahasa Indonesia + English) for Qove Nara.
 /// Runs instantaneously with zero network cost. Includes a pluggable [VoiceIntentFallback]
 /// interface for cloud/LLM resolution (Gemini Flash / Groq via Windows Agent) including
 /// multi-step `actions[]` execution while preserving heavy-command confirmation guardrails.
@@ -188,7 +188,7 @@ class JarvisIntentParser {
     }
 
     // 1b. Deterministic 0-token Fast-Path: reload_extension, set_ai_provider, toggle_phone_mic, set_audio_output
-    if (RegExp(r'\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|coredeck\s+)?(?:extension|ekstensi|ext)\b').hasMatch(text) ||
+    if (RegExp(r'\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|qove\s+)?(?:extension|ekstensi|ext)\b').hasMatch(text) ||
         RegExp(r'\b(?:extension|ekstensi)\s+(?:reload|refresh|restart)\b').hasMatch(text)) {
       return JarvisIntent(type: JarvisIntentType.reloadExtension, rawTranscript: original);
     }

@@ -3,11 +3,11 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/whatsapp_controller.dart';
-import 'package:coredeck_mobile/core/whatsapp_service.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_chat_room_screen.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_screen.dart';
-import 'package:coredeck_mobile/screens/whatsapp/whatsapp_widgets.dart';
+import 'package:qove_mobile/core/whatsapp_controller.dart';
+import 'package:qove_mobile/core/whatsapp_service.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_chat_room_screen.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_screen.dart';
+import 'package:qove_mobile/screens/whatsapp/whatsapp_widgets.dart';
 
 class FakeWhatsAppApi implements WhatsAppApi {
   WaStatus status;
@@ -30,7 +30,7 @@ class FakeWhatsAppApi implements WhatsAppApi {
 
   @override
   Future<({bool ok, String? qr, String? error})> startQrPairing() async =>
-      (ok: true, qr: '2@mock-qr-payload-coredeck', error: null);
+      (ok: true, qr: '2@mock-qr-payload-qove', error: null);
 
   @override
   Future<({bool ok, String? code, String? error})> requestPairingCode(String phone) async =>
@@ -179,10 +179,10 @@ class FakeWhatsAppApi implements WhatsAppApi {
   Future<WaChatSummary> summarizeChat(String chatJid, {int limit = 40}) async => WaChatSummary(
         ok: true,
         chatJid: chatJid,
-        chatName: 'Tim CoreDeck',
+        chatName: 'Tim Qove',
         summary: 'Diskusi rilis v0.23.0 malam ini.',
         actionItems: const ['Jalankan semua unit test'],
-        links: const ['https://coredeck.local'],
+        links: const ['https://qove.local'],
       );
 
   @override
@@ -190,7 +190,7 @@ class FakeWhatsAppApi implements WhatsAppApi {
         ok: true,
         totalUnreadChats: 2,
         skippedPrivacyCount: 1,
-        items: [WaUnreadDigestItem(chatJid: 'g1@g.us', chatName: 'Tim CoreDeck', unreadCount: 3, summary: 'Rilis malam ini')],
+        items: [WaUnreadDigestItem(chatJid: 'g1@g.us', chatName: 'Tim Qove', unreadCount: 3, summary: 'Rilis malam ini')],
         summary: 'Ada 1 grup belum dibaca.',
         spokenText: 'Ada 1 grup belum dibaca.',
       );
@@ -292,7 +292,7 @@ void main() {
       status: const WaStatus(running: true, connected: true, paired: true),
       chats: const [
         WaChat(jid: '1@s.whatsapp.net', displayName: 'Budi', unreadCount: 2, pinned: true, lastMessageTs: 1700000200),
-        WaChat(jid: 'g1@g.us', displayName: 'Tim CoreDeck', isGroup: true, unreadCount: 0, lastMessageTs: 1700000100),
+        WaChat(jid: 'g1@g.us', displayName: 'Tim Qove', isGroup: true, unreadCount: 0, lastMessageTs: 1700000100),
         WaChat(jid: 'arch@s.whatsapp.net', displayName: 'Arsip Lama', archived: true, lastMessageTs: 1700000050),
       ],
     );
@@ -309,13 +309,13 @@ void main() {
     );
 
     expect(find.text('Budi'), findsOneWidget);
-    expect(find.text('Tim CoreDeck'), findsOneWidget);
+    expect(find.text('Tim Qove'), findsOneWidget);
     expect(find.text('Arsip Lama'), findsNothing);
 
     // Filter Groups
     await tester.tap(find.byKey(const ValueKey('wa_filter_groups')));
     await tester.pumpAndSettle();
-    expect(find.text('Tim CoreDeck'), findsOneWidget);
+    expect(find.text('Tim Qove'), findsOneWidget);
     expect(find.text('Budi'), findsNothing);
 
     // Filter Archived

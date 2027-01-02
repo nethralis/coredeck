@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace CoreDeck.Agent.Modules.Gamepad;
+namespace Qove.Agent.Modules.Gamepad;
 
 [Flags]
 public enum GamepadButtons : ushort

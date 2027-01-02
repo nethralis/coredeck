@@ -1,6 +1,6 @@
-using CoreDeck.Agent.Modules.Apps;
+using Qove.Agent.Modules.Apps;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record SleepTimerStatus(
     bool Ok,
@@ -10,7 +10,7 @@ public sealed record SleepTimerStatus(
     long? TargetUtcMs);
 
 /// <summary>
-/// Managed Voice & Quick-Controls Sleep Timer for CoreDeck Windows Agent.
+/// Managed Voice & Quick-Controls Sleep Timer for Qove Windows Agent.
 /// Supports start/status/cancel, broadcasts `sleep_timer_status` events on state changes,
 /// and on expiry automatically pauses active media (extension player_control("pause") with
 /// MEDIA_PLAY_PAUSE fallback), waits ~400ms, then puts the PC to sleep via PowerService.

@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
-namespace CoreDeck.Agent.Core.Network;
+namespace Qove.Agent.Core.Network;
 
 public sealed record NetworkAdapterCandidate(
     string Name,

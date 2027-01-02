@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using LibreHardwareMonitor.Hardware;
 
-namespace CoreDeck.Agent.Modules.Monitor;
+namespace Qove.Agent.Modules.Monitor;
 
 public sealed record TelemetrySnapshot(
     DateTimeOffset TimestampUtc,

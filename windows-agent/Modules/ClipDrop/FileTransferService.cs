@@ -1,4 +1,4 @@
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record SharedFileInfo(
     string Name,
@@ -6,7 +6,7 @@ public sealed record SharedFileInfo(
     DateTimeOffset ModifiedAtUtc);
 
 /// <summary>
-/// Fast LAN/USB file transfer service scoped strictly to %USERPROFILE%\Downloads\CoreDeck
+/// Fast LAN/USB file transfer service scoped strictly to %USERPROFILE%\Downloads\Qove
 /// with path-traversal sanitization and non-destructive collision handling.
 /// </summary>
 public sealed class FileTransferService
@@ -21,7 +21,7 @@ public sealed class FileTransferService
         SharedFolderPath = folderPath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "Downloads",
-            "CoreDeck");
+            "Qove");
     }
 
     public void EnsureFolderExists()
@@ -66,9 +66,9 @@ public sealed class FileTransferService
     {
         var ext = Path.GetExtension(safeFileName).ToLowerInvariant();
         var lower = safeFileName.ToLowerInvariant();
-        // Screenshots are ALWAYS stored flat directly inside Downloads\CoreDeck\ (no Screenshots/ subfolder).
+        // Screenshots are ALWAYS stored flat directly inside Downloads\Qove\ (no Screenshots/ subfolder).
         if ((ext is ".jpg" or ".jpeg" or ".png" or ".webp") &&
-            (lower.Contains("screenshot") || lower.Contains("coredeck_screen") || lower.Contains("coredeck_allscreens") || lower.Contains("autoclip_")))
+            (lower.Contains("screenshot") || lower.Contains("qove_screen") || lower.Contains("qove_allscreens") || lower.Contains("autoclip_")))
         {
             return null;
         }
@@ -170,7 +170,7 @@ public sealed class FileTransferService
             {
                 bool isTempOrDrop = f.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
                                     f.Name.StartsWith("AutoClip_", StringComparison.OrdinalIgnoreCase) ||
-                                    f.Name.StartsWith("coredeck-screen-", StringComparison.OrdinalIgnoreCase);
+                                    f.Name.StartsWith("qove-screen-", StringComparison.OrdinalIgnoreCase);
                 if (isTempOrDrop && f.LastWriteTimeUtc < cutoff)
                 {
                     try

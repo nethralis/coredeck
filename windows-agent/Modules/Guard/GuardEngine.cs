@@ -1,7 +1,7 @@
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace CoreDeck.Agent.Modules.Guard;
+namespace Qove.Agent.Modules.Guard;
 
 public sealed record GuardConfig(
     bool Enabled,
@@ -234,7 +234,7 @@ public sealed class GuardEngine : IDisposable
             _onUsbInserted = onUsbInserted;
             CreateHandle(new CreateParams
             {
-                Caption = "CoreDeck.UsbArrivalListener",
+                Caption = "Qove.UsbArrivalListener",
                 Parent = HwndMessage
             });
         }

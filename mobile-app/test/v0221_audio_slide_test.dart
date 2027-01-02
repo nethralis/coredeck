@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:coredeck_mobile/core/audio_routing_controller.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/core/phone_mic_controller.dart';
-import 'package:coredeck_mobile/models/virtual_gamepad_layout.dart';
-import 'package:coredeck_mobile/screens/apps/apps_screen.dart';
-import 'package:coredeck_mobile/widgets/virtual_gamepad_overlay.dart';
+import 'package:qove_mobile/core/audio_routing_controller.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/core/phone_mic_controller.dart';
+import 'package:qove_mobile/models/virtual_gamepad_layout.dart';
+import 'package:qove_mobile/screens/apps/apps_screen.dart';
+import 'package:qove_mobile/widgets/virtual_gamepad_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const mediaChannel = MethodChannel('dev.coredeck/native_media');
+  const mediaChannel = MethodChannel('dev.qove/native_media');
 
   tearDown(() {
     final messenger =
@@ -25,7 +25,7 @@ void main() {
     messenger.setMockMethodCallHandler(mediaChannel, null);
   });
 
-  group('CoreDeck v0.22.1 — Adaptive Audio Buffer, Bidirectional Slide Trigger & 48kHz Phone Mic', () {
+  group('Qove v0.22.1 — Adaptive Audio Buffer, Bidirectional Slide Trigger & 48kHz Phone Mic', () {
     testWidgets('Slide Trigger LB<->LT and RB<->RT switches continuously & bidirectionally during a single hold', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final ctrl = VirtualGamepadLayoutController(

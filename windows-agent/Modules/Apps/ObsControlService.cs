@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.Modules.Apps;
+namespace Qove.Agent.Modules.Apps;
 
 public sealed record ObsStatusInfo(
     bool ObsInstalled,

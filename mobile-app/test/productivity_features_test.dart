@@ -1,19 +1,19 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/clipboard_smart_parser.dart';
-import 'package:coredeck_mobile/core/quick_profiles.dart';
-import 'package:coredeck_mobile/models/deck_feature_models.dart';
-import 'package:coredeck_mobile/models/deck_models.dart';
+import 'package:qove_mobile/core/clipboard_smart_parser.dart';
+import 'package:qove_mobile/core/quick_profiles.dart';
+import 'package:qove_mobile/models/deck_feature_models.dart';
+import 'package:qove_mobile/models/deck_models.dart';
 
 void main() {
   group('ClipboardSmartParser', () {
     test('detects https/http/www URLs and trims trailing punctuation', () {
       final matches = ClipboardSmartParser.parse(
-        'Cek repo di https://github.com/nethralis/coredeck/releases. Atau www.google.com/search?q=coredeck!',
+        'Cek repo di https://github.com/nethralis/qove/releases. Atau www.google.com/search?q=qove!',
       );
       expect(matches.urls, [
-        'https://github.com/nethralis/coredeck/releases',
-        'https://www.google.com/search?q=coredeck',
+        'https://github.com/nethralis/qove/releases',
+        'https://www.google.com/search?q=qove',
       ]);
       expect(ClipboardSmartParser.shortDisplayHost(matches.urls.first), 'github.com');
     });

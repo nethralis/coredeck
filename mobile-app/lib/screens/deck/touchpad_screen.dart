@@ -14,7 +14,7 @@ class TouchpadScreen extends StatefulWidget {
 }
 
 class _TouchpadScreenState extends State<TouchpadScreen> {
-  static const _prefSensitivityKey = 'coredeck_touchpad_sensitivity_v1';
+  static const _prefSensitivityKey = 'qove_touchpad_sensitivity_v1';
 
   final TextEditingController _textController = TextEditingController();
   double _sensitivity = 1.6;

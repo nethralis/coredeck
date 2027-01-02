@@ -3,16 +3,16 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
-using CoreDeck.Agent.Core.Diagnostics;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Guard;
-using CoreDeck.Agent.Modules.Media;
-using CoreDeck.Agent.Modules.Monitor;
-using CoreDeck.Agent.Modules.WhatsApp;
+using Qove.Agent.Core.Diagnostics;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Guard;
+using Qove.Agent.Modules.Media;
+using Qove.Agent.Modules.Monitor;
+using Qove.Agent.Modules.WhatsApp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -20,7 +20,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace CoreDeck.Agent.Core.Network;
+namespace Qove.Agent.Core.Network;
 
 public sealed record PairClaimRequest(string? PairCode, string? DeviceName, string? Platform);
 
@@ -129,7 +129,7 @@ public sealed class LocalApiHost : IAsyncDisposable
         app.MapGet("/api/v1/health", () => Results.Ok(new
         {
             ok = true,
-            app = "CoreDeck",
+            app = "Qove",
             version = AgentVersion,
             protocol = 1,
             host = Environment.MachineName,
@@ -202,7 +202,7 @@ public sealed class LocalApiHost : IAsyncDisposable
             try
             {
                 using var doc = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
-                var count = CoreDeckDiagnosticsLogger.AppendClientLatencyBatch(doc.RootElement);
+                var count = QoveDiagnosticsLogger.AppendClientLatencyBatch(doc.RootElement);
                 return Results.Ok(new { ok = true, written = count });
             }
             catch
@@ -213,8 +213,8 @@ public sealed class LocalApiHost : IAsyncDisposable
 
         app.MapGet("/api/v1/debug/logs/export", () =>
         {
-            var zipBytes = CoreDeckDiagnosticsLogger.BuildExportZipBytes(AgentVersion, maxLinesPerFile: 200);
-            var fileName = $"coredeck-debug-v{AgentVersion}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip";
+            var zipBytes = QoveDiagnosticsLogger.BuildExportZipBytes(AgentVersion, maxLinesPerFile: 200);
+            var fileName = $"qove-debug-v{AgentVersion}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.zip";
             return Results.File(zipBytes, "application/zip", fileName);
         });
 

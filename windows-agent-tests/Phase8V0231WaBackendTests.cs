@@ -3,13 +3,13 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.WhatsApp;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.WhatsApp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase8V0231WaBackendTests
 {
@@ -229,7 +229,7 @@ public sealed class Phase8V0231WaBackendTests
     [Fact]
     public async Task ImportedChat_RespectsExcludeFromNaraPrivacyLock()
     {
-        var tempDb = Path.Combine(Path.GetTempPath(), $"coredeck_wa_v0231_{Guid.NewGuid():N}.db");
+        var tempDb = Path.Combine(Path.GetTempPath(), $"qove_wa_v0231_{Guid.NewGuid():N}.db");
         try
         {
             var db = new AppDbStore(tempDb);

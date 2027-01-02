@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/guard_service.dart';
+import 'package:qove_mobile/core/guard_service.dart';
 
 void main() {
   test('GuardStatusModel parses config, alarm state, and alert list', () {

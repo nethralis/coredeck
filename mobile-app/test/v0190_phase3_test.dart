@@ -1,8 +1,8 @@
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/deck_service.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/models/deck_feature_models.dart';
-import 'package:coredeck_mobile/screens/nara/nara_chat_sheet.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/deck_service.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/models/deck_feature_models.dart';
+import 'package:qove_mobile/screens/nara/nara_chat_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.19.0 — Hands-Free 2.0, Audio SWR Cache, 2-Column Landscape & Persona Tone', () {
+  group('Qove v0.19.0 — Hands-Free 2.0, Audio SWR Cache, 2-Column Landscape & Persona Tone', () {
     test('Hands-Free 2.0 stays decoupled from Hold-to-Talk and supports 1-tap toggle + persona tone', () async {
       SharedPreferences.setMockInitialValues({});
       final conn = ConnectionManager();

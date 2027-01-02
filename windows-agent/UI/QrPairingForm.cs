@@ -1,10 +1,10 @@
 using System.Drawing;
 using System.Windows.Forms;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
 using QRCoder;
 
-namespace CoreDeck.Agent.UI;
+namespace Qove.Agent.UI;
 
 public sealed class QrPairingForm : Form
 {

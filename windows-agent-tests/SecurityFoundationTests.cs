@@ -2,11 +2,11 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class FakeTimeProvider : TimeProvider
 {
@@ -25,7 +25,7 @@ public sealed class SecurityFoundationTests : IDisposable
 
     public SecurityFoundationTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "CoreDeckTests_" + Guid.NewGuid().ToString("N"));
+        _tempDir = Path.Combine(Path.GetTempPath(), "QoveTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
     }
 
@@ -176,7 +176,7 @@ public sealed class SecurityFoundationTests : IDisposable
     {
         // Shared test vector verified identically in Flutter (mobile-app/test/hmac_signer_test.dart)
         var secretBytes = Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef");
-        var bodyHash = HmacAuthVerifier.ComputeBodySha256Hex(Encoding.UTF8.GetBytes("{\"hello\":\"coredeck\"}"));
+        var bodyHash = HmacAuthVerifier.ComputeBodySha256Hex(Encoding.UTF8.GetBytes("{\"hello\":\"qove\"}"));
         var sig = HmacAuthVerifier.ComputeSignatureHex(
             secretBytes,
             "POST",
@@ -185,15 +185,15 @@ public sealed class SecurityFoundationTests : IDisposable
             "00112233445566778899aabbccddeeff",
             bodyHash);
 
-        Assert.Equal("7f0a5dea4a18c8699c1847c181e1699355c7bd91838ec759c1d6c9fac0a516d7", bodyHash);
-        Assert.Equal("c4a5379183cc98ad7af01346f1ea7219516587bf8fad65f2bce14dec958c9081", sig);
+        Assert.Equal("1f17a17a18c7e50c5815eb8c3a233f61241e8361d86f5c6577bd5a9dccd454da", bodyHash);
+        Assert.Equal("958ba3329d187388ec7eee67458f3d0a32d44e57ec50516184838a815a4309aa", sig);
     }
 
     [Fact]
     public async Task LocalApiHost_EndToEndSecurity_EnforcesHmacNoCorsSingleUsePairAndRevoke()
     {
         var port = 51921;
-        var db = new CoreDeck.Agent.Core.Storage.AppDbStore(Path.Combine(_tempDir, "e2e.db"));
+        var db = new Qove.Agent.Core.Storage.AppDbStore(Path.Combine(_tempDir, "e2e.db"));
         var store = new DpapiSecretStore(Path.Combine(_tempDir, "e2e.dpapi"));
         var pairing = new PairingService(store);
         var verifier = new HmacAuthVerifier(store);
@@ -268,18 +268,18 @@ public sealed class SecurityFoundationTests : IDisposable
     public async Task LocalApiHost_NaraConfigEndpoints_EnforceHmacAndNeverExposeRawApiKeys()
     {
         var port = 51922;
-        var db = new CoreDeck.Agent.Core.Storage.AppDbStore(Path.Combine(_tempDir, "nara_e2e.db"));
+        var db = new Qove.Agent.Core.Storage.AppDbStore(Path.Combine(_tempDir, "nara_e2e.db"));
         var store = new DpapiSecretStore(Path.Combine(_tempDir, "nara_e2e.dpapi"));
         var pairing = new PairingService(store);
         var verifier = new HmacAuthVerifier(store);
 
-        using var audioSwitcher = new CoreDeck.Agent.Modules.Deck.AudioOutputSwitcher();
-        using var audioMixer = new CoreDeck.Agent.Modules.Deck.AudioMixerService(audioSwitcher);
-        using var deckRouter = new CoreDeck.Agent.Modules.Deck.DeckModuleRouter(
-            new CoreDeck.Agent.Modules.Deck.PowerService(),
+        using var audioSwitcher = new Qove.Agent.Modules.Deck.AudioOutputSwitcher();
+        using var audioMixer = new Qove.Agent.Modules.Deck.AudioMixerService(audioSwitcher);
+        using var deckRouter = new Qove.Agent.Modules.Deck.DeckModuleRouter(
+            new Qove.Agent.Modules.Deck.PowerService(),
             audioMixer,
-            new CoreDeck.Agent.Modules.Deck.InputService(),
-            new CoreDeck.Agent.Modules.Deck.WindowManagerService(),
+            new Qove.Agent.Modules.Deck.InputService(),
+            new Qove.Agent.Modules.Deck.WindowManagerService(),
             db,
             discord: null,
             secretStore: store);

@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -17,7 +17,7 @@ import java.nio.ByteOrder
  */
 class OpusAudioDecoder {
     companion object {
-        private const val TAG = "CoreDeckOpusDec"
+        private const val TAG = "QoveOpusDec"
         private const val DEFAULT_PRE_SKIP_SAMPLES = 312 // Standard libopus/Concentus 48kHz lookahead
         private const val SEEK_PREROLL_NS = 80_000_000L // 80ms RFC 7845 / Android MediaCodec requirement
 

@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:coredeck_mobile/core/api_client.dart';
-import 'package:coredeck_mobile/core/audio_routing_controller.dart';
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/jarvis_intent_parser.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/screens/settings/monitor_ui_settings_screen.dart';
-import 'package:coredeck_mobile/widgets/jarvis_overlay.dart';
+import 'package:qove_mobile/core/api_client.dart';
+import 'package:qove_mobile/core/audio_routing_controller.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/jarvis_intent_parser.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/screens/settings/monitor_ui_settings_screen.dart';
+import 'package:qove_mobile/widgets/jarvis_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,9 +19,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const mediaChannel = MethodChannel('dev.coredeck/native_media');
+  const mediaChannel = MethodChannel('dev.qove/native_media');
   const audioPcmChannel = BasicMessageChannel<ByteData?>(
-    'dev.coredeck/audio_pcm',
+    'dev.qove/audio_pcm',
     BinaryCodec(),
   );
 
@@ -31,7 +31,7 @@ void main() {
     messenger.setMockMessageHandler(audioPcmChannel.name, null);
   });
 
-  group('CoreDeck v0.21.2 — Perf, Opus Gate, Gyro, Hotkeys & Error Hygiene', () {
+  group('Qove v0.21.2 — Perf, Opus Gate, Gyro, Hotkeys & Error Hygiene', () {
     test('JarvisIntentParser parses do alt f4, press ctrl w, tekan alt f4 & maps pressKey/windowAction', () {
       final doAltF4 = JarvisIntentParser.parseLocal('do alt f4');
       expect(doAltF4.type, JarvisIntentType.pressKey);
@@ -77,26 +77,26 @@ void main() {
       expect(fromWindowAction.target, 'minimize');
     });
 
-    test('JarvisController.formatUserFriendlyError strips raw CoreDeckApiException JSON payloads', () {
-      final apiErr = CoreDeckApiException(
+    test('JarvisController.formatUserFriendlyError strips raw QoveApiException JSON payloads', () {
+      final apiErr = QoveApiException(
         400,
         '{"ok":false,"error":"Target aplikasi belum ditentukan."}',
       );
       final clean1 = JarvisController.formatUserFriendlyError(apiErr);
       expect(clean1, 'Target aplikasi belum ditentukan.');
-      expect(clean1.contains('CoreDeckApiException'), isFalse);
+      expect(clean1.contains('QoveApiException'), isFalse);
       expect(clean1.contains('{'), isFalse);
 
       final wrapped = Exception(
-        'CoreDeckApiException(400): {"ok":false,"message":"Command rejected: missing app"}',
+        'QoveApiException(400): {"ok":false,"message":"Command rejected: missing app"}',
       );
       final clean2 = JarvisController.formatUserFriendlyError(wrapped, isEnglish: true);
       expect(clean2, 'Command rejected: missing app');
-      expect(clean2.contains('CoreDeckApiException'), isFalse);
+      expect(clean2.contains('QoveApiException'), isFalse);
 
-      final bareJson = CoreDeckApiException(400, '{"ok":false}');
+      final bareJson = QoveApiException(400, '{"ok":false}');
       final clean3 = JarvisController.formatUserFriendlyError(bareJson, isEnglish: false);
-      expect(clean3.contains('CoreDeckApiException'), isFalse);
+      expect(clean3.contains('QoveApiException'), isFalse);
       expect(clean3.contains('{'), isFalse);
       expect(clean3, isNotEmpty);
     });

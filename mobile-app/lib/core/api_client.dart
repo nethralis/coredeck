@@ -10,20 +10,20 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../models/deck_models.dart';
 import 'hmac_signer.dart';
 
-class CoreDeckApiException implements Exception {
+class QoveApiException implements Exception {
   final int statusCode;
   final String message;
 
-  CoreDeckApiException(this.statusCode, this.message);
+  QoveApiException(this.statusCode, this.message);
 
   @override
-  String toString() => 'CoreDeckApiException($statusCode): $message';
+  String toString() => 'QoveApiException($statusCode): $message';
 }
 
-class CoreDeckApiClient {
+class QoveApiClient {
   final http.Client _http;
 
-  CoreDeckApiClient({http.Client? httpClient}) : _http = httpClient ?? http.Client();
+  QoveApiClient({http.Client? httpClient}) : _http = httpClient ?? http.Client();
 
   Future<Map<String, dynamic>?> probeHealth(
     String baseUrl, {
@@ -35,7 +35,7 @@ class CoreDeckApiClient {
           .timeout(timeout);
       if (resp.statusCode != 200) return null;
       final data = jsonDecode(resp.body);
-      if (data is Map<String, dynamic> && data['ok'] == true && data['app'] == 'CoreDeck') {
+      if (data is Map<String, dynamic> && data['ok'] == true && data['app'] == 'Qove') {
         return data;
       }
       return null;
@@ -50,7 +50,7 @@ class CoreDeckApiClient {
     required String deviceName,
   }) async {
     if (qr.isExpired) {
-      throw CoreDeckApiException(401, 'Pairing QR expired. Generate a new QR on PC.');
+      throw QoveApiException(401, 'Pairing QR expired. Generate a new QR on PC.');
     }
 
     final candidates = <String>[
@@ -94,16 +94,16 @@ class CoreDeckApiClient {
         if (resp.statusCode == 401) {
           final data = jsonDecode(resp.body) as Map<String, dynamic>;
           final reason = data['reason']?.toString() ?? 'invalid_code';
-          throw CoreDeckApiException(401, 'Pairing rejected ($reason). Generate a new QR and try again.');
+          throw QoveApiException(401, 'Pairing rejected ($reason). Generate a new QR and try again.');
         }
-      } on CoreDeckApiException {
+      } on QoveApiException {
         rethrow;
       } catch (e) {
         lastError = e;
       }
     }
 
-    throw CoreDeckApiException(
+    throw QoveApiException(
       0,
       'Cannot reach PC over USB or LAN. Check Wi-Fi or adb reverse. ($lastError)',
     );
@@ -188,7 +188,7 @@ class CoreDeckApiClient {
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.bodyBytes;
     }
-    throw CoreDeckApiException(resp.statusCode, 'HTTP ${resp.statusCode}');
+    throw QoveApiException(resp.statusCode, 'HTTP ${resp.statusCode}');
   }
 
   Future<Map<String, dynamic>> signedDelete({
@@ -232,7 +232,7 @@ class CoreDeckApiClient {
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.bodyBytes;
     }
-    throw CoreDeckApiException(resp.statusCode, resp.body);
+    throw QoveApiException(resp.statusCode, resp.body);
   }
 
   Future<Map<String, dynamic>> signedPostBytes({
@@ -281,7 +281,7 @@ class CoreDeckApiClient {
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.bodyBytes;
     }
-    throw CoreDeckApiException(resp.statusCode, resp.body);
+    throw QoveApiException(resp.statusCode, resp.body);
   }
 
   /// Creates a low-latency HttpClient whose underlying TCP sockets enable TCP_NODELAY
@@ -349,7 +349,7 @@ class CoreDeckApiClient {
       final decoded = jsonDecode(resp.body);
       return decoded is Map<String, dynamic> ? decoded : {'data': decoded};
     }
-    throw CoreDeckApiException(resp.statusCode, resp.body);
+    throw QoveApiException(resp.statusCode, resp.body);
   }
 
   void dispose() {

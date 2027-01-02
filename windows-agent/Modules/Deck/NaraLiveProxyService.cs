@@ -5,23 +5,23 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Diagnostics;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Media;
-using CoreDeck.Agent.Modules.WhatsApp;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Diagnostics;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Media;
+using Qove.Agent.Modules.WhatsApp;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 /// <summary>
 /// Authenticated Windows Agent WebSocket proxy (/ws/nara-live) bridging Android PCM16 16kHz mic audio
 /// to Google Gemini Live API (BidiGenerateContent) using the Gemini API key stored strictly in Windows DPAPI.
 /// Streams 24kHz PCM audio replies back to Android with barge-in interrupt support, executes native
-/// Gemini function_calls directly against CoreDeck's PC services, and writes full diagnostics to
-/// %LOCALAPPDATA%\CoreDeck\logs\nara_live.log (strictly redacting any secret/API key).
+/// Gemini function_calls directly against Qove's PC services, and writes full diagnostics to
+/// %LOCALAPPDATA%\Qove\logs\nara_live.log (strictly redacting any secret/API key).
 /// </summary>
 public sealed class NaraLiveProxyService
 {
@@ -67,7 +67,7 @@ public sealed class NaraLiveProxyService
     private string _autoScrollDirection = "down";
     private int _autoScrollSpeed = 110;
 
-    // Optional CoreDeck bridges (wired by Coordinator in Program.cs without cross-worker coupling)
+    // Optional Qove bridges (wired by Coordinator in Program.cs without cross-worker coupling)
     private Func<Task<object>>? _bridgeGetStatus;
     private Func<bool, Task<object>>? _bridgeSetLoopback;
     private Func<Task<object>>? _bridgeTakeCameraPhoto;
@@ -163,11 +163,11 @@ public sealed class NaraLiveProxyService
     }
 
     /// <summary>
-    /// Attaches optional live CoreDeck subsystem bridges so Nara can query full live status,
+    /// Attaches optional live Qove subsystem bridges so Nara can query full live status,
     /// control Phone Mic loopback, capture laptop camera photo/video, switch Win+P display mode,
     /// search PC files, and reload the browser extension cleanly without cross-worker compile coupling.
     /// </summary>
-    public void AttachCoreDeckBridge(
+    public void AttachQoveBridge(
         Func<Task<object>>? getStatus = null,
         Func<bool, Task<object>>? setLoopback = null,
         Func<Task<object>>? takeCameraPhoto = null,
@@ -188,7 +188,7 @@ public sealed class NaraLiveProxyService
         if (broadcastControl is not null) _bridgeBroadcastControl = broadcastControl;
         if (getSystemStatus is not null) _bridgeGetSystemStatus = getSystemStatus;
 
-        _nara?.AttachCoreDeckBridge(
+        _nara?.AttachQoveBridge(
             getStatus: getStatus,
             setLoopback: setLoopback,
             takeCameraPhoto: takeCameraPhoto,
@@ -234,7 +234,7 @@ public sealed class NaraLiveProxyService
     private const int MaxResumeHistoryItems = 15;
     private static readonly string ResumeHistoryFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
+        "Qove",
         "resume_history.json");
     private bool _resumeHistoryLoaded;
     private Func<int, (bool Ok, string Message)>? _sleepScheduler;
@@ -473,7 +473,7 @@ public sealed class NaraLiveProxyService
 
     public static string GetLiveLogPath() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
+        "Qove",
         "logs",
         "nara_live.log");
 
@@ -484,7 +484,7 @@ public sealed class NaraLiveProxyService
             var path = GetLiveLogPath();
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var safe = CoreDeckDiagnosticsLogger.Redact(message);
+            var safe = QoveDiagnosticsLogger.Redact(message);
             var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {safe}{Environment.NewLine}";
             lock (LiveLogGate)
             {
@@ -1237,7 +1237,7 @@ public sealed class NaraLiveProxyService
                             var name = fc.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? "" : "";
                             JsonElement? args = fc.TryGetProperty("args", out var argsEl) ? argsEl.Clone() : null;
                             var argsSnippet = args.HasValue
-                                ? CoreDeckDiagnosticsLogger.TrimSnippet(args.Value.GetRawText(), 140)
+                                ? QoveDiagnosticsLogger.TrimSnippet(args.Value.GetRawText(), 140)
                                 : "{}";
                             var toolSw = Stopwatch.StartNew();
 
@@ -1248,7 +1248,7 @@ public sealed class NaraLiveProxyService
                             {
                                 ok = false;
                                 summary = "Ignored background noise or unclear speech. Action cancelled for safety.";
-                                AppendLiveLog($"[{sessionId}] TOOL_BLOCKED_NOISE turnId={turnId} reqId={reqId} name={name} utterance=\"{CoreDeckDiagnosticsLogger.TrimSnippet(lastUserUtterance, 80)}\"");
+                                AppendLiveLog($"[{sessionId}] TOOL_BLOCKED_NOISE turnId={turnId} reqId={reqId} name={name} utterance=\"{QoveDiagnosticsLogger.TrimSnippet(lastUserUtterance, 80)}\"");
                             }
                             else if (round > NaraAssistantService.MaxAdaptiveSteps)
                             {
@@ -1266,7 +1266,7 @@ public sealed class NaraLiveProxyService
                                     lastUserUtterance: lastUserUtterance);
                             }
 
-                            var resultSnippet = CoreDeckDiagnosticsLogger.TrimSnippet(summary, 180);
+                            var resultSnippet = QoveDiagnosticsLogger.TrimSnippet(summary, 180);
                             AppendLiveLog($"[{sessionId}] TOOL_CALL turnId={turnId} reqId={reqId} round={round} name={name} ms={toolSw.ElapsedMilliseconds} ok={ok} args={argsSnippet} result=\"{resultSnippet}\"");
 
                             var safeToolSummary = NaraAssistantService.SanitizeUserFacingOutput(
@@ -1381,7 +1381,7 @@ public sealed class NaraLiveProxyService
         {
             switch (name.Trim().ToLowerInvariant())
             {
-                case "list_coredeck_status":
+                case "list_qove_status":
                 {
                     if (_bridgeGetStatus is not null)
                     {
@@ -1562,7 +1562,7 @@ public sealed class NaraLiveProxyService
                     }
                     var (relOk, _, relErr) = await _browser.SendCommandAsync("reload_extension", null, 4500, ct);
                     return (relOk, relOk
-                        ? "Reloading CoreDeck extension without closing tabs."
+                        ? "Reloading Qove extension without closing tabs."
                         : (relErr ?? "Extension reload failed."));
                 }
 
@@ -2250,11 +2250,11 @@ public sealed class NaraLiveProxyService
                         ? _screenshot.CaptureAllScreensJpeg(3840, 82)
                         : _screenshot.CapturePrimaryScreenJpeg(1920, 82);
                     var fname = all
-                        ? $"CoreDeck_AllScreens_{cap.CapturedAtUtc:yyyyMMdd_HHmmss}.jpg"
-                        : $"coredeck-screen-{cap.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
+                        ? $"Qove_AllScreens_{cap.CapturedAtUtc:yyyyMMdd_HHmmss}.jpg"
+                        : $"qove-screen-{cap.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
                     using var ms = new MemoryStream(cap.JpegBytes, writable: false);
                     var saved = await _files.SaveIncomingFileAsync(fname, ms, ct, autoSort: false);
-                    return (true, $"Screenshot saved to Downloads\\CoreDeck\\{saved.Name}.");
+                    return (true, $"Screenshot saved to Downloads\\Qove\\{saved.Name}.");
                 }
 
                 case "switch_display":
@@ -2308,7 +2308,7 @@ public sealed class NaraLiveProxyService
 
                     if (_browser is null || !_browser.IsConnected)
                     {
-                        return (false, "CoreDeck Browser Extension is not connected. Use press_key with built-in site shortcuts (e.g. YouTube K/M/F/J/L, TikTok Space/L/Down) as a fast fallback.");
+                        return (false, "Qove Browser Extension is not connected. Use press_key with built-in site shortcuts (e.g. YouTube K/M/F/J/L, TikTok Space/L/Down) as a fast fallback.");
                     }
 
                     var (domOk, data, domErr) = await _browser.SendCommandAsync("dom_action", new
@@ -3078,7 +3078,7 @@ public sealed class NaraLiveProxyService
     }
 
     /// <summary>
-    /// Opens a URL preferring the connected CoreDeck Browser Extension with `reuseBlank: true`
+    /// Opens a URL preferring the connected Qove Browser Extension with `reuseBlank: true`
     /// so blank/newtab tabs are reused and we NEVER spawn 2 duplicate tabs.
     /// Falls back to OS launcher ONLY when extension is offline or user explicitly targets Chrome while Helium is active.
     /// </summary>
@@ -3336,7 +3336,7 @@ public sealed class NaraLiveProxyService
             return (false, "Browser extension is offline, so open tabs cannot be read right now.");
         }
 
-        // Always query live tabs from CoreDeck extension first!
+        // Always query live tabs from Qove extension first!
         var (listOk, listData, listErr) = await _browser.SendCommandAsync("list_tabs", null, 3000, ct);
         var liveTabs = new List<BrowserTabInfo>();
         if (listOk && listData.HasValue &&
@@ -3778,7 +3778,7 @@ public sealed class NaraLiveProxyService
         // Fallback to Ctrl+W ONLY when extension is offline and no multi-index/query was requested
         if (hasSpecificTarget)
         {
-            return (false, "Browser Extension is offline so specific tabs cannot be closed. Make sure the CoreDeck extension is active.");
+            return (false, "Browser Extension is offline so specific tabs cannot be closed. Make sure the Qove extension is active.");
         }
 
         var sent = _input.SendCloseTab();
@@ -4026,7 +4026,7 @@ public sealed class NaraLiveProxyService
         var version = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : LocalApiHost.AgentVersion;
         var manifest = new
         {
-            app = "CoreDeck Agent",
+            app = "Qove Agent",
             version,
             assistant = "Nara",
             languages = new[] { "id-ID", "en-US" },
@@ -4313,8 +4313,8 @@ public sealed class NaraLiveProxyService
     {
         var isNeutral = string.Equals(personaTone, "neutral", StringComparison.OrdinalIgnoreCase);
         var personaLead = isNeutral
-            ? "You are Nara, CoreDeck's calm, polite, and efficient Windows PC assistant (warm and clear, never stiff). "
-            : "You are Nara, CoreDeck's sharp, casual Windows PC companion (direct, natural, and fast, never robotic). ";
+            ? "You are Nara, Qove's calm, polite, and efficient Windows PC assistant (warm and clear, never stiff). "
+            : "You are Nara, Qove's sharp, casual Windows PC companion (direct, natural, and fast, never robotic). ";
 
         var sysText = personaLead +
               "STRICT LANGUAGE RULE: Understand English and bilingual commands, and reply in concise, natural English. Forbid Hindi, Devanagari, Arabic, CJK, Cyrillic, Thai, or Hangul. " +
@@ -4326,7 +4326,7 @@ public sealed class NaraLiveProxyService
               "TOOL ROUTING: " +
               "(1) Browsers (Helium, Chrome, Edge, Brave): use Omni-Eye extension tools (get_page_snapshot, click_element, list_videos, click_video, read_video_info, read_page_text, search_on_page, player_control incl. fullscreen/skip_ad/skip_intro, scroll_container for episode lists & carousels, switch_tab, close_tab, close_tabs, reload_extension, browser_dom_action). UNIVERSAL PLAY (4-LAYER): always start with player_control(action='play') which cascades (1) visible <video>/player iframe (never hidden/tiny <audio>) -> (2) visible Play/Watch CTA -> (3) geometric Play icon overlay (>=32px) in center/hero viewport -> (4) same-turn Vision fallback. UNIVERSAL FULLSCREEN: ALWAYS call player_control(action='fullscreen') (exact button, never wrapper bars -> F key -> trusted OS double-click at player center). NEVER call click_on_screen! For switching tabs ALWAYS call switch_tab (skips pinned tabs by default unless explicitly named). NEVER ask the user for a URL! For drag-only carousels use scroll_container or drag_mouse. NEVER tell user to press F5 to reload extension; call reload_extension. " +
               "(2) Desktop apps: try desktop_ui_inspect / desktop_ui_click first; fall back to click_on_screen / scan_screen / hover_on_screen / double_click / right_click / drag_mouse. " +
-              "(3) Full CoreDeck tools: list_coredeck_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
+              "(3) Full Qove tools: list_qove_status, get_system_status, undo_last_action, set_audio_output (pc/phone/both), set_ai_provider, toggle_phone_mic, set_phone_mic_loopback, camera_take_photo, camera_record_toggle, set_volume, mute, toggle_gaming_mode, switch_display, set_display_mode, run_deck_shortcut, list_deck_shortcuts, search_pc_files, auto_scroll, type_text, press_key, get_capabilities. " +
               "(4) PRIMARY MUSIC APP = Refryt (refryt.exe): Refryt is the user's PRIMARY desktop music app. Commands like 'open my music app', 'play song outside browser', 'play song in Refryt', or 'what is playing on Refryt' MUST route strictly to refryt_control / refryt_get_state (SMTC + per-app WASAPI scoped strictly to refryt.exe). NEVER open Helium/Chrome/YouTube and NEVER hijack browser video with global media keys! " +
               "(5) HIDDEN ACTIVE CONTEXT: Lines starting with '[Active: ...]' are internal metadata only; never echo them. Prefer Helium unless user says Chrome.\n\n" +
               NaraAssistantService.BuiltInWebShortcutCheatSheet;

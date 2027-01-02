@@ -16,10 +16,10 @@ import 'secure_storage.dart';
 /// 4. Background USB upgrade watcher while on LAN (auto-switches to USB when cable is plugged in)
 /// 5. Automatic reconnect when USB is unplugged (drops back to LAN/Tailscale seamlessly) or while offline.
 class ConnectionManager extends ChangeNotifier {
-  static const String _prefTailscaleHostKey = 'coredeck_tailscale_host_v1';
+  static const String _prefTailscaleHostKey = 'qove_tailscale_host_v1';
 
   final SecureCredentialStore credentialStore;
-  final CoreDeckApiClient apiClient;
+  final QoveApiClient apiClient;
 
   PairedHostCredentials? _credentials;
   String? _tailscaleHost;
@@ -105,9 +105,9 @@ class ConnectionManager extends ChangeNotifier {
 
   ConnectionManager({
     SecureCredentialStore? credentialStore,
-    CoreDeckApiClient? apiClient,
+    QoveApiClient? apiClient,
   })  : credentialStore = credentialStore ?? SecureCredentialStore(),
-        apiClient = apiClient ?? CoreDeckApiClient();
+        apiClient = apiClient ?? QoveApiClient();
 
   Future<void> initialize() async {
     _credentials = await credentialStore.loadCredentials();
@@ -401,7 +401,7 @@ class ConnectionManager extends ChangeNotifier {
       // Immediate ping so latency badge appears right away, then every 5s
       sendHeartbeatPing();
       _pingTimer = Timer.periodic(const Duration(seconds: 5), (_) => sendHeartbeatPing());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       _isConnecting = false;
       if (e.statusCode == 401) {
         _authRevoked = true;

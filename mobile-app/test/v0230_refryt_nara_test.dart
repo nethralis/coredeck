@@ -1,16 +1,16 @@
-import 'package:coredeck_mobile/core/apps_service.dart';
-import 'package:coredeck_mobile/core/audio_routing_controller.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/phone_mic_controller.dart';
-import 'package:coredeck_mobile/core/quick_access_prefs.dart';
-import 'package:coredeck_mobile/models/deck_models.dart';
-import 'package:coredeck_mobile/screens/apps/refryt_sheet.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
-import 'package:coredeck_mobile/widgets/floating_quick_access.dart';
-import 'package:coredeck_mobile/widgets/glass_dialog.dart';
-import 'package:coredeck_mobile/widgets/jarvis_overlay.dart';
+import 'package:qove_mobile/core/apps_service.dart';
+import 'package:qove_mobile/core/audio_routing_controller.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/phone_mic_controller.dart';
+import 'package:qove_mobile/core/quick_access_prefs.dart';
+import 'package:qove_mobile/models/deck_models.dart';
+import 'package:qove_mobile/screens/apps/refryt_sheet.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
+import 'package:qove_mobile/widgets/floating_quick_access.dart';
+import 'package:qove_mobile/widgets/glass_dialog.dart';
+import 'package:qove_mobile/widgets/jarvis_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,7 +63,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             navigatorObservers: [observer],
             home: Scaffold(
               body: Stack(
@@ -131,7 +131,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: Scaffold(
               body: Stack(
                 fit: StackFit.expand,
@@ -286,7 +286,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: Builder(
               builder: (ctx) => Theme(
                 data: GlassDialogTokens.darkOverlayTheme(ctx),
@@ -425,7 +425,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.dark),
+            theme: QoveTheme.buildTheme(AppThemePreset.dark),
             home: Builder(
               builder: (ctx) => Theme(
                 data: GlassDialogTokens.darkOverlayTheme(ctx),

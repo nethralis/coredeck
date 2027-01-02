@@ -1,9 +1,9 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
+using Qove.Agent.Core.Network;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.WhatsApp;
+namespace Qove.Agent.Modules.WhatsApp;
 
 public sealed record WaPairCodeRequest(string? Phone);
 public sealed record WaSendTextRequest(string? Text, string? QuotedId);
@@ -49,7 +49,7 @@ public sealed record WaImportExportRequest(
     string? Jid = null);
 
 /// <summary>
-/// Maps `/api/v1/whatsapp/*` endpoints onto CoreDeck's LocalApiHost and bridges live sidecar
+/// Maps `/api/v1/whatsapp/*` endpoints onto Qove's LocalApiHost and bridges live sidecar
 /// WebSocket events (`qr`, `paired`, `message`, `receipt`, `presence`, `chat_updated`, etc.)
 /// to mobile clients via `LocalApiHost.BroadcastState`.
 /// </summary>

@@ -1342,7 +1342,7 @@ async function handleCommand(command, payload) {
 }
 
 function injectedAutoScroll(payload) {
-  const prev = window.__coredeckAutoScroll;
+  const prev = window.__qoveAutoScroll;
   const rawDir = String(payload?.direction || '').trim().toLowerCase();
   const rawAdj = String(payload?.adjustment || payload?.speedMode || '').trim().toLowerCase();
 
@@ -1370,7 +1370,7 @@ function injectedAutoScroll(payload) {
 
   if (prev && prev.rafId) cancelAnimationFrame(prev.rafId);
   if (prev && prev.keyHandler) window.removeEventListener('keydown', prev.keyHandler, true);
-  window.__coredeckAutoScroll = null;
+  window.__qoveAutoScroll = null;
 
   if (dir === 'stop') {
     return { active: false, direction: 'stop', speed: 0, message: 'Auto-scroll stopped.' };
@@ -1400,13 +1400,13 @@ function injectedAutoScroll(payload) {
     if (e.key === 'Escape') {
       if (state.rafId) cancelAnimationFrame(state.rafId);
       window.removeEventListener('keydown', state.keyHandler, true);
-      window.__coredeckAutoScroll = null;
+      window.__qoveAutoScroll = null;
     }
   };
   window.addEventListener('keydown', state.keyHandler, true);
 
   const step = (now) => {
-    if (!window.__coredeckAutoScroll || window.__coredeckAutoScroll !== state) return;
+    if (!window.__qoveAutoScroll || window.__qoveAutoScroll !== state) return;
     const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
     lastTs = now;
     carry += sign * speed * dt;
@@ -1419,7 +1419,7 @@ function injectedAutoScroll(payload) {
     state.rafId = requestAnimationFrame(step);
   };
 
-  window.__coredeckAutoScroll = state;
+  window.__qoveAutoScroll = state;
   state.rafId = requestAnimationFrame(step);
   return {
     active: true,
@@ -1446,7 +1446,7 @@ function injectedScrollContainer(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left)}px`,
@@ -1671,7 +1671,7 @@ function injectedScrollContainer(payload) {
         try { arrow.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
         try { arrow.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
         arrow.click();
-        window.__coredeckSnapshotStale = true;
+        window.__qoveSnapshotStale = true;
         return {
           acted: true,
           priority: 22,
@@ -1715,7 +1715,7 @@ function injectedScrollContainer(payload) {
       const afterLeft = el.scrollLeft;
       if (Math.abs(afterLeft - beforeLeft) >= 8) {
         flashHighlight(el);
-        window.__coredeckSnapshotStale = true;
+        window.__qoveSnapshotStale = true;
         return {
           acted: true,
           priority: 18,
@@ -1758,7 +1758,7 @@ function injectedScrollContainer(payload) {
     else if (dir === 'up') el.scrollBy({ top: -step, behavior: 'smooth' });
     else el.scrollBy({ top: step, behavior: 'smooth' });
     flashHighlight(el);
-    window.__coredeckSnapshotStale = true;
+    window.__qoveSnapshotStale = true;
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     return {
       acted: true,
@@ -1782,7 +1782,7 @@ function injectedScrollContainer(payload) {
     else if (dir === 'left') window.scrollBy({ left: -step, behavior: 'smooth' });
     else if (dir === 'right') window.scrollBy({ left: step, behavior: 'smooth' });
     else window.scrollBy({ top: step, behavior: 'smooth' });
-    window.__coredeckSnapshotStale = true;
+    window.__qoveSnapshotStale = true;
     return {
       acted: true,
       priority: 4,
@@ -1802,18 +1802,18 @@ function injectedGetPageSnapshot() {
   const isTopFrame = window === window.top;
 
   // Omni-Eye v3: Scoped MutationObserver (childList ONLY — zero style/class progress-bar thrashing!) + SPA Navigation API
-  if (!window.__coredeckObserverInstalled) {
-    window.__coredeckObserverInstalled = true;
-    window.__coredeckDomVersion = 1;
-    window.__coredeckSnapshotStale = false;
+  if (!window.__qoveObserverInstalled) {
+    window.__qoveObserverInstalled = true;
+    window.__qoveDomVersion = 1;
+    window.__qoveSnapshotStale = false;
     let pendingBump = null;
     const markStale = () => {
-      window.__coredeckSnapshotStale = true;
+      window.__qoveSnapshotStale = true;
       if (pendingBump) return;
       pendingBump = setTimeout(() => {
         pendingBump = null;
-        window.__coredeckDomVersion = (window.__coredeckDomVersion || 1) + 1;
-        window.__coredeckRefsStale = true;
+        window.__qoveDomVersion = (window.__qoveDomVersion || 1) + 1;
+        window.__qoveRefsStale = true;
       }, 220);
     };
     try {
@@ -1823,7 +1823,7 @@ function injectedGetPageSnapshot() {
           for (const m of mutations) {
             if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
               const onlyFlash = Array.from(m.addedNodes).concat(Array.from(m.removedNodes))
-                .every((n) => n?.nodeType === 1 && n.getAttribute?.('data-coredeck-flash') === '1');
+                .every((n) => n?.nodeType === 1 && n.getAttribute?.('data-qove-flash') === '1');
               if (!onlyFlash) {
                 markStale();
                 return;
@@ -1832,14 +1832,14 @@ function injectedGetPageSnapshot() {
           }
         });
         obs.observe(target, { childList: true, subtree: true });
-        window.__coredeckMutationObserver = obs;
+        window.__qoveMutationObserver = obs;
       }
       window.addEventListener('popstate', markStale, { passive: true });
       window.addEventListener('hashchange', markStale, { passive: true });
       if (window.navigation && typeof window.navigation.addEventListener === 'function') {
         window.navigation.addEventListener('navigatesuccess', markStale);
-      } else if (!history.__coredeckHooked) {
-        history.__coredeckHooked = true;
+      } else if (!history.__qoveHooked) {
+        history.__qoveHooked = true;
         const origPush = history.pushState.bind(history);
         const origReplace = history.replaceState.bind(history);
         history.pushState = function (...a) { const r = origPush(...a); markStale(); return r; };
@@ -1848,14 +1848,14 @@ function injectedGetPageSnapshot() {
     } catch (_) {}
   }
 
-  const wasStale = !!window.__coredeckSnapshotStale;
-  const domVersion = Number(window.__coredeckDomVersion || 1);
-  if (window.__coredeckRefsStale) {
-    window.__coredeckRefs = Object.create(null);
-    window.__coredeckRefsStale = false;
+  const wasStale = !!window.__qoveSnapshotStale;
+  const domVersion = Number(window.__qoveDomVersion || 1);
+  if (window.__qoveRefsStale) {
+    window.__qoveRefs = Object.create(null);
+    window.__qoveRefsStale = false;
   }
-  window.__coredeckSnapshotStale = false;
-  window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
+  window.__qoveSnapshotStale = false;
+  window.__qoveRefs = window.__qoveRefs || Object.create(null);
 
   const vh = window.innerHeight || 900;
   const vw = window.innerWidth || 1600;
@@ -1987,7 +1987,7 @@ function injectedGetPageSnapshot() {
   let playOverlayRef = null;
   if (playOverlayEl) {
     playOverlayRef = 'player_play_overlay';
-    window.__coredeckRefs[playOverlayRef] = typeof WeakRef !== 'undefined' ? new WeakRef(playOverlayEl) : playOverlayEl;
+    window.__qoveRefs[playOverlayRef] = typeof WeakRef !== 'undefined' ? new WeakRef(playOverlayEl) : playOverlayEl;
   }
 
   let player = {
@@ -2093,7 +2093,7 @@ function injectedGetPageSnapshot() {
         .replace(/\s+/g, ' ').trim().slice(0, 48);
       const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
       const refId = `cnt_${containers.length + 1}`;
-      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      window.__qoveRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
       containers.push({
         index: containers.length + 1,
         label,
@@ -2125,7 +2125,7 @@ function injectedGetPageSnapshot() {
       if (seenVid.has(key)) continue;
       seenVid.add(key);
       const refId = `vid_${videos.length + 1}`;
-      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
+      window.__qoveRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(el) : el;
       videos.push({ index: videos.length + 1, title, clickRef: refId });
     }
 
@@ -2167,7 +2167,7 @@ function injectedGetPageSnapshot() {
     scoredControls.sort((a, b) => b.score - a.score);
     for (const item of scoredControls.slice(0, 20)) {
       const refId = `act_${controls.length + 1}`;
-      window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
+      window.__qoveRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
       controls.push({
         index: controls.length + 1,
         role: item.role,
@@ -2258,7 +2258,7 @@ function injectedListVideos(maxCount) {
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity || '1') > 0.02;
   };
 
-  window.__coredeckRefs = window.__coredeckRefs || Object.create(null);
+  window.__qoveRefs = window.__qoveRefs || Object.create(null);
   const videos = [];
   const seenHref = new Set();
   const seenTitle = new Set();
@@ -2275,7 +2275,7 @@ function injectedListVideos(maxCount) {
 
     const idx = videos.length + 1;
     const refId = `vid_${idx}`;
-    window.__coredeckRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(clickEl) : clickEl;
+    window.__qoveRefs[refId] = typeof WeakRef !== 'undefined' ? new WeakRef(clickEl) : clickEl;
     videos.push({
       index: idx,
       title: cleanTitle || `Video #${idx}`,
@@ -2347,7 +2347,7 @@ function injectedClickVideo(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -2370,8 +2370,8 @@ function injectedClickVideo(payload) {
   };
 
   const resolveRef = (refKey) => {
-    if (!refKey || !window.__coredeckRefs) return null;
-    const entry = window.__coredeckRefs[refKey];
+    if (!refKey || !window.__qoveRefs) return null;
+    const entry = window.__qoveRefs[refKey];
     if (!entry) return null;
     const el = typeof entry.deref === 'function' ? entry.deref() : entry;
     return (el && el.isConnected) ? el : null;
@@ -2614,7 +2614,7 @@ function injectedSearchOnPage(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -2758,7 +2758,7 @@ async function injectedPlayerControl(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -3496,7 +3496,7 @@ function injectedClickGeometricPlayOverlay() {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -3582,7 +3582,7 @@ function injectedClickGeometricPlayOverlay() {
   const all = document.querySelectorAll('button, a, [role="button"], div, span, svg, i');
 
   for (const el of all) {
-    if (!el || el.getAttribute?.('data-coredeck-som') === '1' || el.getAttribute?.('data-coredeck-flash') === '1') continue;
+    if (!el || el.getAttribute?.('data-qove-som') === '1' || el.getAttribute?.('data-qove-flash') === '1') continue;
     if (el.closest('header, nav, footer')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 32 || r.height < 32) continue;
@@ -3677,7 +3677,7 @@ function injectedClickPlayCta() {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -3747,7 +3747,7 @@ function injectedClickPlayCta() {
 
   for (const el of nodes) {
     if (!isVisible(el)) continue;
-    if (el.getAttribute('data-coredeck-som') === '1') continue;
+    if (el.getAttribute('data-qove-som') === '1') continue;
 
     const rawText = (el.innerText || '').replace(/\s+/g, ' ').trim();
     const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
@@ -3824,7 +3824,7 @@ function injectedClickPlayCta() {
   try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
   try { target.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
   try { target.click(); } catch (_) {}
-  window.__coredeckSnapshotStale = true;
+  window.__qoveSnapshotStale = true;
 
   return {
     acted: true,
@@ -3842,7 +3842,7 @@ function injectedClickElement(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -3888,8 +3888,8 @@ function injectedClickElement(payload) {
 
   let target = null;
   const clickRef = String(payload?.clickRef || '').trim();
-  if (clickRef && window.__coredeckRefs && window.__coredeckRefs[clickRef]) {
-    const entry = window.__coredeckRefs[clickRef];
+  if (clickRef && window.__qoveRefs && window.__qoveRefs[clickRef]) {
+    const entry = window.__qoveRefs[clickRef];
     const el = typeof entry.deref === 'function' ? entry.deref() : entry;
     if (el && el.isConnected) target = el;
   }
@@ -3978,7 +3978,7 @@ function injectedClickElement(payload) {
   try { target.dispatchEvent(new PointerEvent('pointerup', { ...common, pointerId: 1 })); } catch (_) {}
   try { target.dispatchEvent(new MouseEvent('mouseup', common)); } catch (_) {}
   target.click();
-  window.__coredeckSnapshotStale = true;
+  window.__qoveSnapshotStale = true;
   const label = (target.innerText || target.getAttribute('aria-label') || target.getAttribute('title') || clickRef || 'element')
     .replace(/\s+/g, ' ').trim().slice(0, 50);
   return { acted: true, priority: matchPriority, message: `Clicked "${label}".` };
@@ -3994,7 +3994,7 @@ function injectedDomAction(payload) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const box = document.createElement('div');
-      box.setAttribute('data-coredeck-flash', '1');
+      box.setAttribute('data-qove-flash', '1');
       Object.assign(box.style, {
         position: 'fixed',
         left: `${Math.max(0, r.left - 2)}px`,
@@ -4184,20 +4184,20 @@ function injectedShowSomBadges(opts) {
   const vh = window.innerHeight || 900;
 
   // Clean up any previous overlay badges, timers, and scroll/resize listeners
-  if (typeof window.__coredeckSomCleanup === 'function') {
-    try { window.__coredeckSomCleanup(); } catch (_) {}
+  if (typeof window.__qoveSomCleanup === 'function') {
+    try { window.__qoveSomCleanup(); } catch (_) {}
   } else {
     try {
-      for (const old of document.querySelectorAll('[data-coredeck-som="1"]')) old.remove();
+      for (const old of document.querySelectorAll('[data-qove-som="1"]')) old.remove();
     } catch (_) {}
-    if (window.__coredeckSomTimer) {
-      clearTimeout(window.__coredeckSomTimer);
-      window.__coredeckSomTimer = null;
+    if (window.__qoveSomTimer) {
+      clearTimeout(window.__qoveSomTimer);
+      window.__qoveSomTimer = null;
     }
   }
 
   const isVisible = (el) => {
-    if (!el || el.getAttribute?.('data-coredeck-som') === '1') return false;
+    if (!el || el.getAttribute?.('data-qove-som') === '1') return false;
     const r = el.getBoundingClientRect();
     if (r.width < 18 || r.height < 16) return false;
     if (r.bottom <= 4 || r.top >= vh - 4 || r.right <= 4 || r.left >= vw - 4) return false;
@@ -4286,7 +4286,7 @@ function injectedShowSomBadges(opts) {
     return rowDiff !== 0 ? rowDiff : (a.rect.left - b.rect.left);
   });
 
-  window.__coredeckSomRefs = Object.create(null);
+  window.__qoveSomRefs = Object.create(null);
   const entries = [];
   const items = [];
   const root = document.body || document.documentElement;
@@ -4294,11 +4294,11 @@ function injectedShowSomBadges(opts) {
   picked.forEach((item, idx) => {
     const num = idx + 1;
     const elRef = typeof WeakRef !== 'undefined' ? new WeakRef(item.el) : item.el;
-    window.__coredeckSomRefs[num] = elRef;
+    window.__qoveSomRefs[num] = elRef;
 
     const badge = document.createElement('div');
-    badge.setAttribute('data-coredeck-som', '1');
-    badge.setAttribute('data-coredeck-flash', '1');
+    badge.setAttribute('data-qove-som', '1');
+    badge.setAttribute('data-qove-flash', '1');
     badge.textContent = String(num);
     Object.assign(badge.style, {
       position: 'fixed',
@@ -4367,23 +4367,23 @@ function injectedShowSomBadges(opts) {
       cancelAnimationFrame(repositionRaf);
       repositionRaf = 0;
     }
-    if (window.__coredeckSomTimer) {
-      clearTimeout(window.__coredeckSomTimer);
-      window.__coredeckSomTimer = null;
+    if (window.__qoveSomTimer) {
+      clearTimeout(window.__qoveSomTimer);
+      window.__qoveSomTimer = null;
     }
     try { window.removeEventListener('scroll', scheduleReposition, true); } catch (_) {}
     try { window.removeEventListener('resize', scheduleReposition); } catch (_) {}
     let removed = 0;
     try {
-      const nodesToRemove = document.querySelectorAll('[data-coredeck-som="1"]');
+      const nodesToRemove = document.querySelectorAll('[data-qove-som="1"]');
       removed = nodesToRemove.length;
       for (const b of nodesToRemove) b.remove();
     } catch (_) {}
-    window.__coredeckSomRefs = Object.create(null);
-    window.__coredeckSomCleanup = null;
+    window.__qoveSomRefs = Object.create(null);
+    window.__qoveSomCleanup = null;
     return removed;
   };
-  window.__coredeckSomCleanup = cleanup;
+  window.__qoveSomCleanup = cleanup;
 
   // Persistent frosted-glass close pill (top-right) so user can dismiss manually anytime
   if (items.length > 0) {
@@ -4392,9 +4392,9 @@ function injectedShowSomBadges(opts) {
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.setAttribute('data-coredeck-som', '1');
-    closeBtn.setAttribute('data-coredeck-flash', '1');
-    closeBtn.setAttribute('data-coredeck-som-close', '1');
+    closeBtn.setAttribute('data-qove-som', '1');
+    closeBtn.setAttribute('data-qove-flash', '1');
+    closeBtn.setAttribute('data-qove-som-close', '1');
     closeBtn.setAttribute('aria-label', 'Close Qove numbers');
     closeBtn.textContent = '×';
     Object.assign(closeBtn.style, {
@@ -4429,7 +4429,7 @@ function injectedShowSomBadges(opts) {
     });
     root.appendChild(closeBtn);
   } else {
-    window.__coredeckSomCleanup = null;
+    window.__qoveSomCleanup = null;
   }
 
   return {
@@ -4445,17 +4445,17 @@ function injectedShowSomBadges(opts) {
 function injectedHideSomBadges() {
   let removed = 0;
   try {
-    if (typeof window.__coredeckSomCleanup === 'function') {
-      removed = Number(window.__coredeckSomCleanup() || 0);
+    if (typeof window.__qoveSomCleanup === 'function') {
+      removed = Number(window.__qoveSomCleanup() || 0);
     } else {
-      if (window.__coredeckSomTimer) {
-        clearTimeout(window.__coredeckSomTimer);
-        window.__coredeckSomTimer = null;
+      if (window.__qoveSomTimer) {
+        clearTimeout(window.__qoveSomTimer);
+        window.__qoveSomTimer = null;
       }
-      const nodes = document.querySelectorAll('[data-coredeck-som="1"]');
+      const nodes = document.querySelectorAll('[data-qove-som="1"]');
       removed = nodes.length;
       for (const b of nodes) b.remove();
-      window.__coredeckSomRefs = Object.create(null);
+      window.__qoveSomRefs = Object.create(null);
     }
   } catch (_) {}
   return {
@@ -4466,14 +4466,14 @@ function injectedHideSomBadges() {
 }
 
 function injectedClickSomBadge(num) {
-  const refs = window.__coredeckSomRefs || {};
+  const refs = window.__qoveSomRefs || {};
   const raw = refs[num];
   const el = raw && typeof raw.deref === 'function' ? raw.deref() : raw;
-  if (typeof window.__coredeckSomCleanup === 'function') {
-    try { window.__coredeckSomCleanup(); } catch (_) {}
+  if (typeof window.__qoveSomCleanup === 'function') {
+    try { window.__qoveSomCleanup(); } catch (_) {}
   } else {
     try {
-      for (const b of document.querySelectorAll('[data-coredeck-som="1"]')) b.remove();
+      for (const b of document.querySelectorAll('[data-qove-som="1"]')) b.remove();
     } catch (_) {}
   }
   if (!el || !el.isConnected) {
@@ -4489,7 +4489,7 @@ function injectedClickSomBadge(num) {
   try { el.dispatchEvent(new PointerEvent('pointerup', { ...common, button: 0 })); } catch (_) {}
   try { el.dispatchEvent(new MouseEvent('mouseup', { ...common, button: 0 })); } catch (_) {}
   el.click();
-  window.__coredeckSnapshotStale = true;
+  window.__qoveSnapshotStale = true;
   return { acted: true, number: num, label, message: `Opened #${num} (${label}).` };
 }
 
@@ -4497,15 +4497,15 @@ function injectedClickSomBadge(num) {
 // Auto-Pilot Media Guardian (0-token opt-in auto Skip Ad / Intro & close ad overlay)
 // ============================================================================
 function injectedToggleMediaGuardian(enabled) {
-  if (window.__coredeckMediaGuardianTimer) {
-    clearInterval(window.__coredeckMediaGuardianTimer);
-    window.__coredeckMediaGuardianTimer = null;
+  if (window.__qoveMediaGuardianTimer) {
+    clearInterval(window.__qoveMediaGuardianTimer);
+    window.__qoveMediaGuardianTimer = null;
   }
   if (!enabled) {
-    window.__coredeckMediaGuardianActive = false;
+    window.__qoveMediaGuardianActive = false;
     return { active: false };
   }
-  window.__coredeckMediaGuardianActive = true;
+  window.__qoveMediaGuardianActive = true;
   const skipSelectors = [
     'button.ytp-skip-ad-button',
     'button.ytp-ad-skip-button',
@@ -4518,7 +4518,7 @@ function injectedToggleMediaGuardian(enabled) {
     '.ytp-ad-overlay-close-button',
     '[class*="close-ad" i]'
   ];
-  window.__coredeckMediaGuardianTimer = setInterval(() => {
+  window.__qoveMediaGuardianTimer = setInterval(() => {
     if (document.hidden) return;
     for (const sel of skipSelectors) {
       try {
@@ -4587,17 +4587,17 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 function ensureKeepAliveAlarm() {
   try {
     if (!chrome.alarms || typeof chrome.alarms.create !== 'function') return;
-    chrome.alarms.get('coredeck_keepalive', (existing) => {
+    chrome.alarms.get('qove_keepalive', (existing) => {
       if (chrome.runtime?.lastError) return;
       if (!existing) {
-        try { chrome.alarms.create('coredeck_keepalive', { periodInMinutes: 0.5 }); } catch (_) {}
+        try { chrome.alarms.create('qove_keepalive', { periodInMinutes: 0.5 }); } catch (_) {}
       }
     });
   } catch (_) {}
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'coredeck_keepalive') {
+  if (alarm.name === 'qove_keepalive') {
     startKeepAliveLoop();
     runKeepAliveCheck();
   }

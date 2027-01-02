@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/widgets/virtual_gamepad_overlay.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/widgets/virtual_gamepad_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,7 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.21.1 — Silky 60fps Pacing & Virtual Touch Gamepad', () {
+  group('Qove v0.21.1 — Silky 60fps Pacing & Virtual Touch Gamepad', () {
     test('VirtualGamepadPacketBuilder packs exact 13-byte [0x47, ...] contract & neutral', () {
       final pkt = VirtualGamepadPacketBuilder.pack(
         buttons: VirtualGamepadPacketBuilder.btnA | VirtualGamepadPacketBuilder.btnLb,
@@ -61,7 +61,7 @@ void main() {
 
     test('NativeMediaBridge forwards fps on h264Create, h264SetTargetFps, and displayStreamSendGamepad', () async {
       final calls = <MethodCall>[];
-      const channel = MethodChannel('dev.coredeck/native_media');
+      const channel = MethodChannel('dev.qove/native_media');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
         calls.add(call);

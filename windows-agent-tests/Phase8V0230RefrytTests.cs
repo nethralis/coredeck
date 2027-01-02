@@ -1,9 +1,9 @@
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Modules.Apps;
+using Qove.Agent.Modules.Apps;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase8V0230RefrytTests : IDisposable
 {
@@ -11,7 +11,7 @@ public sealed class Phase8V0230RefrytTests : IDisposable
 
     public Phase8V0230RefrytTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"coredeck_refryt_test_{Guid.NewGuid():N}");
+        _tempDir = Path.Combine(Path.GetTempPath(), $"qove_refryt_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
     }
 

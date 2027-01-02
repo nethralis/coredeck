@@ -11,7 +11,7 @@ import '../../widgets/undo_toast.dart';
 import 'whatsapp_reveal_swipe_row.dart';
 import 'whatsapp_widgets.dart';
 
-/// 120fps Edge-to-Edge Dark Glass Chat List View (CoreDeck v0.23.1):
+/// 120fps Edge-to-Edge Dark Glass Chat List View (Qove v0.23.1):
 /// - Full-bleed edge-to-edge rows with subtle hairline dividers indented past avatars
 /// - Real circular avatars with LRU + negative cache, monogram fallback & online dot
 /// - Pinned chats always sorted to the top

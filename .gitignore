@@ -23,5 +23,5 @@ Desktop.ini
 *.db-shm
 *.db-wal
 *.log
-wa-bridge/coredeck-wa-bridge.exe
+wa-bridge/qove-wa-bridge.exe
 wa-bridge/*.exe

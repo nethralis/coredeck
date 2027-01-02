@@ -6,7 +6,7 @@ using Concentus.Enums;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public enum AudioRoutingMode
 {

@@ -31,7 +31,7 @@ extension DeckTileSizeExt on DeckTileSize {
   }
 }
 
-/// Canonical Bento tile identifiers for CoreDeck v0.18.0 Deck grid.
+/// Canonical Bento tile identifiers for Qove v0.18.0 Deck grid.
 class DeckBentoIds {
   static const String monitor = 'monitor';
   static const String audio = 'audio';
@@ -71,10 +71,10 @@ class DeckBentoIds {
 /// Persisted custom order and per-tile size preferences for every Bento tile
 /// and every Shortcut Pad tile on the Deck screen.
 class DeckLayoutPrefs {
-  static const _prefBentoOrderKey = 'coredeck_deck_bento_order_v2';
-  static const _prefBentoSizesKey = 'coredeck_deck_bento_sizes_v2';
-  static const _prefShortcutOrderKey = 'coredeck_deck_shortcut_order_v1';
-  static const _prefShortcutSizesKey = 'coredeck_deck_shortcut_sizes_v2';
+  static const _prefBentoOrderKey = 'qove_deck_bento_order_v2';
+  static const _prefBentoSizesKey = 'qove_deck_bento_sizes_v2';
+  static const _prefShortcutOrderKey = 'qove_deck_shortcut_order_v1';
+  static const _prefShortcutSizesKey = 'qove_deck_shortcut_sizes_v2';
 
   final List<String> bentoOrder;
   final Map<String, DeckTileSize> bentoSizes;

@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
@@ -215,7 +215,7 @@ class OfflineWakeWordDetector(
 
         val t = Thread({
             runDetectorLoop(rec)
-        }, "CoreDeck-OfflineWake")
+        }, "Qove-OfflineWake")
         t.start()
         thread = t
         return true

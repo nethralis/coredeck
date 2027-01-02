@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 /// <summary>
 /// Lightweight, event-driven Windows text input detector (zero continuous polling, zero hooks,
@@ -170,7 +170,7 @@ public static class TextInputDetector
     /// then checks ONLY Win32 GetCursorInfo against IDC_IBEAM (32513) by default.
     /// UI Automation / caret fallbacks are disabled by default to avoid false positives on
     /// adjacent buttons in chat apps (thinking toggle, voice button, etc.).
-    /// Logs every check to %LOCALAPPDATA%\CoreDeck\logs\keyboard_auto.log.
+    /// Logs every check to %LOCALAPPDATA%\Qove\logs\keyboard_auto.log.
     /// </summary>
     public static Task<TextInputDetectionResult> DetectTextInputAsync(
         CancellationToken ct = default,
@@ -490,13 +490,13 @@ public static class TextInputDetector
     {
         var dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreDeck",
+            "Qove",
             "logs");
         return Path.Combine(dir, "keyboard_auto.log");
     }
 
     /// <summary>
-    /// Appends a single-line diagnostic entry to %LOCALAPPDATA%\CoreDeck\logs\keyboard_auto.log
+    /// Appends a single-line diagnostic entry to %LOCALAPPDATA%\Qove\logs\keyboard_auto.log
     /// with size capping so logs stay bounded and never disrupt touch/streaming.
     /// Automatically suppressed (zero disk I/O) while a game is active in Gaming Companion Mode.
     /// </summary>

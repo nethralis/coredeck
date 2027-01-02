@@ -1,10 +1,10 @@
 using System.Buffers.Binary;
 using Concentus;
-using CoreDeck.Agent.Modules.Gamepad;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Gamepad;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase6V0210GamepadOpusTests
 {

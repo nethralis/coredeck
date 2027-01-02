@@ -30,7 +30,7 @@ import 'screens/nara/nara_memory_sheet.dart';
 import 'screens/pairing_qr_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/whatsapp/whatsapp_widgets.dart';
-import 'theme/coredeck_theme.dart';
+import 'theme/qove_theme.dart';
 import 'widgets/floating_quick_access.dart';
 import 'widgets/glass_dialog.dart';
 import 'widgets/glass_surface.dart';
@@ -41,17 +41,17 @@ import 'widgets/wallpaper_backdrop.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const CoreDeckApp());
+  runApp(const QoveApp());
 }
 
-class CoreDeckApp extends StatefulWidget {
-  const CoreDeckApp({super.key});
+class QoveApp extends StatefulWidget {
+  const QoveApp({super.key});
 
   @override
-  State<CoreDeckApp> createState() => _CoreDeckAppState();
+  State<QoveApp> createState() => _QoveAppState();
 }
 
-class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
+class _QoveAppState extends State<QoveApp> with WidgetsBindingObserver {
   static const _prefThemePresetKey = 'qove_theme_preset_v3';
 
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
@@ -295,7 +295,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     final savedPreset = prefs.getString(_prefThemePresetKey);
     AppThemePreset resolved;
     if (savedPreset != null && savedPreset.isNotEmpty) {
-      resolved = CoreDeckTheme.parsePreset(savedPreset);
+      resolved = QoveTheme.parsePreset(savedPreset);
     } else {
       resolved = AppThemePreset.charcoal;
     }
@@ -314,7 +314,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: UiStyleController.instance,
       builder: (context, _) {
-        final activeTheme = CoreDeckTheme.buildTheme(
+        final activeTheme = QoveTheme.buildTheme(
           _themePreset,
           uiStyle: UiStyleController.instance.style,
         );
@@ -374,7 +374,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
               ],
             );
           },
-          home: CoreDeckShell(
+          home: QoveShell(
             connectionManager: _connectionManager,
             audioRoutingController: _audioRoutingController,
             phoneMicController: _phoneMicController,
@@ -391,7 +391,7 @@ class _CoreDeckAppState extends State<CoreDeckApp> with WidgetsBindingObserver {
   }
 }
 
-class CoreDeckShell extends StatefulWidget {
+class QoveShell extends StatefulWidget {
   final ConnectionManager connectionManager;
   final AudioRoutingController audioRoutingController;
   final PhoneMicController phoneMicController;
@@ -402,7 +402,7 @@ class CoreDeckShell extends StatefulWidget {
   final AppThemePreset themePreset;
   final ValueChanged<AppThemePreset> onThemePresetChanged;
 
-  const CoreDeckShell({
+  const QoveShell({
     super.key,
     required this.connectionManager,
     required this.audioRoutingController,
@@ -416,16 +416,22 @@ class CoreDeckShell extends StatefulWidget {
   });
 
   @override
-  State<CoreDeckShell> createState() => _CoreDeckShellState();
+  State<QoveShell> createState() => _QoveShellState();
 }
 
-class _CoreDeckShellState extends State<CoreDeckShell> {
+class _QoveShellState extends State<QoveShell>
+    with TickerProviderStateMixin {
   int _tabIndex = 0;
   int? _programmaticTargetTab;
   bool _edgeHapticFired = false;
   bool _filesSubfolderCanPopUp = false;
   bool _filesSubfolderConsumedBack = false;
   late final PageController _pageController;
+  late final AnimationController _navHideCtrl;
+  late final AnimationController _pillEmergeCtrl;
+  final ValueNotifier<int> _filesSubTabNotifier = ValueNotifier<int>(0);
+  bool _navHidden = false;
+  double _verticalScrollAccum = 0.0;
   DateTime _lastBackPressAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
@@ -435,6 +441,16 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
       _tabIndex = 2; // Files tab
     }
     _pageController = PageController(initialPage: _tabIndex);
+    _navHideCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      value: 0.0,
+    );
+    _pillEmergeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+      value: 1.0,
+    );
     widget.sharedHandoffNotifier.addListener(_onIncomingShare);
     widget.openDownloadsRequestNotifier.addListener(_onOpenDownloadsRequest);
   }
@@ -443,14 +459,44 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
   void dispose() {
     widget.sharedHandoffNotifier.removeListener(_onIncomingShare);
     widget.openDownloadsRequestNotifier.removeListener(_onOpenDownloadsRequest);
+    _filesSubTabNotifier.dispose();
+    _navHideCtrl.dispose();
+    _pillEmergeCtrl.dispose();
     _pageController.dispose();
     super.dispose();
   }
 
+  void _setNavHidden(bool hidden) {
+    if (_navHidden == hidden) return;
+    _navHidden = hidden;
+    if (hidden) {
+      _navHideCtrl.animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeInOutCubic,
+      );
+    } else {
+      _navHideCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _triggerFilesPillEmerge() {
+    _pillEmergeCtrl.forward(from: 0.0);
+  }
+
   void _selectTab(int idx) {
+    _setNavHidden(false);
     if (idx == _tabIndex) return;
+    final enteringFiles = idx == 2 && _tabIndex != 2;
     _programmaticTargetTab = idx;
     setState(() => _tabIndex = idx);
+    if (enteringFiles) {
+      _triggerFilesPillEmerge();
+    }
     if (_pageController.hasClients) {
       _pageController
           .animateToPage(
@@ -579,6 +625,11 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
           final isMatte = UiStyleController.instance.isMatte;
           final hasWallpaper = WallpaperPrefs.notifier.value.hasActiveWallpaper;
           final transparentScaffold = isMatte || isGlass || hasWallpaper;
+          final sysBottom = MediaQuery.paddingOf(context).bottom;
+          // Main navbar top edge = sysBottom + 12 (bottom pad) + 61 (pill) = sysBottom + 73.
+          // Clean 12px gap above main navbar -> pill sits at sysBottom + 85.
+          final filesPillBottom = sysBottom + 85.0;
+          final navHideTravel = sysBottom + 96.0;
 
           return Stack(
             children: [
@@ -597,7 +648,7 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                   elevation: 0,
                   scrolledUnderElevation: 0,
                   flexibleSpace: transparentScaffold
-                      ? CoreDeckFrostedAppBarBackground(
+                      ? QoveFrostedAppBarBackground(
                           blurSigma: 20.0,
                           feathered: true,
                           curtainHeight: math.max(
@@ -670,94 +721,233 @@ class _CoreDeckShellState extends State<CoreDeckShell> {
                     ),
                   ],
                 ),
-                body: NotificationListener<ScrollNotification>(
-                  onNotification: (notification) {
-                    if (notification.depth != 0) return false;
-                    if (notification is ScrollStartNotification) {
-                      _edgeHapticFired = false;
-                    } else if (notification is ScrollUpdateNotification &&
-                        notification.dragDetails != null) {
-                      final m = notification.metrics;
-                      final overscrolled =
-                          m.pixels < m.minScrollExtent - 18 || m.pixels > m.maxScrollExtent + 18;
-                      if (overscrolled && !_edgeHapticFired) {
-                        _edgeHapticFired = true;
-                        HapticFeedback.selectionClick();
-                      } else if (!overscrolled &&
-                          m.pixels >= m.minScrollExtent &&
-                          m.pixels <= m.maxScrollExtent) {
-                        _edgeHapticFired = false;
-                      }
-                    } else if (notification is ScrollEndNotification) {
-                      _edgeHapticFired = false;
-                    }
-                    return false;
-                  },
-                  child: PageView(
-                    controller: _pageController,
-                    physics: const BouncingScrollPhysics(),
-                    onPageChanged: (i) {
-                      if (_programmaticTargetTab != null) {
-                        if (i == _programmaticTargetTab) {
-                          _programmaticTargetTab = null;
-                        } else {
-                          return;
+                body: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification.depth == 0) {
+                          if (notification is ScrollStartNotification) {
+                            _edgeHapticFired = false;
+                          } else if (notification is ScrollUpdateNotification &&
+                              notification.dragDetails != null) {
+                            final m = notification.metrics;
+                            final overscrolled =
+                                m.pixels < m.minScrollExtent - 18 ||
+                                    m.pixels > m.maxScrollExtent + 18;
+                            if (overscrolled && !_edgeHapticFired) {
+                              _edgeHapticFired = true;
+                              HapticFeedback.selectionClick();
+                            } else if (!overscrolled &&
+                                m.pixels >= m.minScrollExtent &&
+                                m.pixels <= m.maxScrollExtent) {
+                              _edgeHapticFired = false;
+                            }
+                          } else if (notification is ScrollEndNotification) {
+                            _edgeHapticFired = false;
+                          }
+                          return false;
                         }
-                      }
-                      if (i != _tabIndex) {
-                        HapticFeedback.selectionClick();
-                        setState(() => _tabIndex = i);
-                      }
-                    },
-                    children: [
-                      _KeepAliveTab(
-                        child: DeckScreen(
-                          connectionManager: _connectionManager,
-                          audioRoutingController: _audioRoutingController,
-                          phoneMicController: widget.phoneMicController,
-                          jarvisController: _jarvisController,
-                          onScanQr: _openQrPairing,
-                        ),
+
+                        if (notification.metrics.axis == Axis.vertical) {
+                          if (notification is ScrollUpdateNotification) {
+                            final delta = notification.scrollDelta ?? 0.0;
+                            final m = notification.metrics;
+                            if (m.pixels <= m.minScrollExtent + 8.0) {
+                              _verticalScrollAccum = 0.0;
+                              _setNavHidden(false);
+                            } else if (delta > 0 &&
+                                m.pixels > m.minScrollExtent + 24.0 &&
+                                m.maxScrollExtent > 80.0) {
+                              _verticalScrollAccum =
+                                  (_verticalScrollAccum > 0 ? _verticalScrollAccum : 0.0) +
+                                      delta;
+                              if (_verticalScrollAccum > 22.0) {
+                                _setNavHidden(true);
+                                _verticalScrollAccum = 0.0;
+                              }
+                            } else if (delta < 0) {
+                              _verticalScrollAccum =
+                                  (_verticalScrollAccum < 0 ? _verticalScrollAccum : 0.0) +
+                                      delta;
+                              if (_verticalScrollAccum < -14.0) {
+                                _setNavHidden(false);
+                                _verticalScrollAccum = 0.0;
+                              }
+                            }
+                          } else if (notification is ScrollEndNotification) {
+                            _verticalScrollAccum = 0.0;
+                          }
+                        }
+                        return false;
+                      },
+                      child: PageView(
+                        controller: _pageController,
+                        physics: const BouncingScrollPhysics(),
+                        onPageChanged: (i) {
+                          if (_programmaticTargetTab != null) {
+                            if (i == _programmaticTargetTab) {
+                              _programmaticTargetTab = null;
+                            } else {
+                              return;
+                            }
+                          }
+                          if (i != _tabIndex) {
+                            HapticFeedback.selectionClick();
+                            _setNavHidden(false);
+                            setState(() => _tabIndex = i);
+                          }
+                        },
+                        children: [
+                          _KeepAliveTab(
+                            child: DeckScreen(
+                              connectionManager: _connectionManager,
+                              audioRoutingController: _audioRoutingController,
+                              phoneMicController: widget.phoneMicController,
+                              jarvisController: _jarvisController,
+                              onScanQr: _openQrPairing,
+                            ),
+                          ),
+                          _KeepAliveTab(
+                            child: AppsScreen(
+                              connectionManager: _connectionManager,
+                              phoneMicController: widget.phoneMicController,
+                              jarvisController: _jarvisController,
+                            ),
+                          ),
+                          _KeepAliveTab(
+                            child: ClipDropScreen(
+                              connectionManager: _connectionManager,
+                              jarvisController: _jarvisController,
+                              sharedTextNotifier: widget.sharedHandoffNotifier,
+                              openDownloadsRequestNotifier:
+                                  widget.openDownloadsRequestNotifier,
+                              subTabIndexNotifier: _filesSubTabNotifier,
+                              useExternalSubTabPill: true,
+                              isActive: _tabIndex == 2,
+                              onSubfolderCanGoUpChanged:
+                                  _handleFilesSubfolderCanGoUpChanged,
+                              onSubfolderBackHandled:
+                                  _handleFilesSubfolderBackHandled,
+                            ),
+                          ),
+                          _KeepAliveTab(
+                            child: MonitorScreen(
+                              connectionManager: _connectionManager,
+                              isVisible: _tabIndex == 3,
+                            ),
+                          ),
+                          _KeepAliveTab(
+                            child: GuardScreen(
+                              connectionManager: _connectionManager,
+                            ),
+                          ),
+                        ],
                       ),
-                      _KeepAliveTab(
-                        child: AppsScreen(
-                          connectionManager: _connectionManager,
-                          phoneMicController: widget.phoneMicController,
-                          jarvisController: _jarvisController,
-                        ),
+                    ),
+                    // Floating Files sub-tab pill: rendered inside Scaffold.body so its
+                    // z-index is naturally BEHIND bottomNavigationBar, emerging cleanly
+                    // from behind the main navbar and tracking both vertical auto-hide
+                    // and real-time horizontal PageView swipes.
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: filesPillBottom,
+                      child: AnimatedBuilder(
+                        animation: Listenable.merge([
+                          _pageController,
+                          _navHideCtrl,
+                          _pillEmergeCtrl,
+                          _filesSubTabNotifier,
+                          DownloadManager.instance,
+                        ]),
+                        builder: (context, _) {
+                          final currentPage = (_pageController.hasClients &&
+                                  _pageController.positions.length == 1)
+                              ? (_pageController.page ?? _tabIndex.toDouble())
+                              : _tabIndex.toDouble();
+                          final rawProximity =
+                              (1.0 - (currentPage - 2.0).abs()).clamp(0.0, 1.0);
+                          final swipeT =
+                              Curves.easeOutCubic.transform(rawProximity);
+                          final hideT = _navHideCtrl.value;
+                          final emergeT =
+                              Curves.easeOutBack.transform(_pillEmergeCtrl.value);
+                          final emergeDy = (1.0 - emergeT) * 14.0;
+
+                          final swipeDropY = (1.0 - swipeT) * 66.0;
+                          final scrollTuckY = hideT * (navHideTravel + 58.0);
+                          final totalTranslateY =
+                              swipeDropY + scrollTuckY + emergeDy;
+
+                          final swipeScale =
+                              lerpDouble(0.84, 1.0, swipeT) ?? 1.0;
+                          final hideScale =
+                              lerpDouble(1.0, 0.90, hideT) ?? 1.0;
+                          final totalScale = swipeScale * hideScale;
+
+                          final swipeOpacity =
+                              ((rawProximity - 0.10) / 0.90).clamp(0.0, 1.0);
+                          final scrollOpacity =
+                              (1.0 - hideT * 1.15).clamp(0.0, 1.0);
+                          final totalOpacity =
+                              (swipeOpacity * scrollOpacity).clamp(0.0, 1.0);
+
+                          if (totalOpacity <= 0.01 && rawProximity <= 0.01) {
+                            return const SizedBox.shrink();
+                          }
+
+                          return IgnorePointer(
+                            ignoring: totalOpacity < 0.25,
+                            child: Center(
+                              child: Transform.translate(
+                                offset: Offset(0, totalTranslateY),
+                                child: Transform.scale(
+                                  scale: totalScale,
+                                  alignment: Alignment.bottomCenter,
+                                  child: Opacity(
+                                    opacity: totalOpacity,
+                                    child: FilesSubTabPill(
+                                      selectedIndex: _filesSubTabNotifier.value,
+                                      activeDownloadCount:
+                                          DownloadManager.instance.activeCount,
+                                      accent: accent,
+                                      muted: theme.colorScheme.secondary,
+                                      onSelected: (subIdx) {
+                                        _setNavHidden(false);
+                                        _filesSubTabNotifier.value = subIdx;
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                      _KeepAliveTab(
-                        child: ClipDropScreen(
-                          connectionManager: _connectionManager,
-                          jarvisController: _jarvisController,
-                          sharedTextNotifier: widget.sharedHandoffNotifier,
-                          openDownloadsRequestNotifier:
-                              widget.openDownloadsRequestNotifier,
-                          isActive: _tabIndex == 2,
-                          onSubfolderCanGoUpChanged:
-                              _handleFilesSubfolderCanGoUpChanged,
-                          onSubfolderBackHandled:
-                              _handleFilesSubfolderBackHandled,
-                        ),
-                      ),
-                      _KeepAliveTab(
-                        child: MonitorScreen(
-                          connectionManager: _connectionManager,
-                          isVisible: _tabIndex == 3,
-                        ),
-                      ),
-                      _KeepAliveTab(
-                        child: GuardScreen(
-                          connectionManager: _connectionManager,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                bottomNavigationBar: _FloatingPillNavBar(
-                  selectedIndex: _tabIndex,
-                  onSelected: _selectTab,
-                  accent: accent,
+                bottomNavigationBar: AnimatedBuilder(
+                  animation: _navHideCtrl,
+                  builder: (context, child) {
+                    final hideT = _navHideCtrl.value;
+                    return IgnorePointer(
+                      ignoring: hideT > 0.65,
+                      child: Transform.translate(
+                        offset: Offset(0, hideT * navHideTravel),
+                        child: Opacity(
+                          opacity: (1.0 - hideT * 0.85).clamp(0.0, 1.0),
+                          child: child,
+                        ),
+                      ),
+                    );
+                  },
+                  child: _FloatingPillNavBar(
+                    selectedIndex: _tabIndex,
+                    onSelected: _selectTab,
+                    accent: accent,
+                  ),
                 ),
               ),
               FloatingQuickAccessOverlay(
@@ -972,7 +1162,7 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
           SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               child: GlassSurface(
                 enableBlur: false,
                 borderRadius: BorderRadius.circular(28),

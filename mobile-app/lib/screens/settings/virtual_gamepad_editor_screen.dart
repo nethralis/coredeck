@@ -9,7 +9,7 @@ import '../../widgets/glass_dialog.dart';
 
 enum _HudPreviewTile { toolbar, latency, exit }
 
-/// Fullscreen landscape Virtual Pad Layout & Manual Remap Editor (CoreDeck v0.21.2).
+/// Fullscreen landscape Virtual Pad Layout & Manual Remap Editor (Qove v0.21.2).
 ///
 /// - Renders a centered 16:9 alignment grid with all 17 Virtual Pad controls plus
 ///   Monitor HUD reference tiles (Toolbar, Latency, Exit).

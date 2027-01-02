@@ -4,10 +4,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 /// <summary>
-/// Parsed 20-byte Little-Endian header for CoreDeck LAN UDP + XOR FEC video datagrams.
+/// Parsed 20-byte Little-Endian header for Qove LAN UDP + XOR FEC video datagrams.
 /// Layout:
 ///   byte[0..1]   = magic 0x43, 0x44 ("CD")
 ///   byte[2]      = flags (bit 0 = isKeyFrame, bit 1 = isParity)

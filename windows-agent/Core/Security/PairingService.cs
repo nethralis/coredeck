@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace CoreDeck.Agent.Core.Security;
+namespace Qove.Agent.Core.Security;
 
 public sealed record PairingSession(
     string PairCode,
@@ -53,7 +53,7 @@ public sealed class PairingService
         var qrObj = new
         {
             v = 1,
-            app = "coredeck",
+            app = "qove",
             host = hostName,
             ips = activeIps,
             port,

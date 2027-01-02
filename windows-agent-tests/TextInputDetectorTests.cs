@@ -1,8 +1,8 @@
 using System.Windows.Forms;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class TextInputDetectorTests
 {
@@ -254,7 +254,7 @@ public sealed class TextInputDetectorTests
                 writeLog: false,
                 ct: cts.Token));
 
-        var tempLog = Path.Combine(Path.GetTempPath(), $"coredeck_kb_test_{Guid.NewGuid():N}.log");
+        var tempLog = Path.Combine(Path.GetTempPath(), $"qove_kb_test_{Guid.NewGuid():N}.log");
         try
         {
             var res = await TextInputDetector.DetectTextInputAsync(

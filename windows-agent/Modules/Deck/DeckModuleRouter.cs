@@ -1,13 +1,13 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Media;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record PowerActionRequest(string? Action, int DelaySeconds = 0);
 public sealed record SleepTimerRequest(int? Minutes = null, string? Action = null);
@@ -89,7 +89,7 @@ public sealed class DeckModuleRouter : IDisposable
     private readonly TouchInputService _touch;
     private readonly AutomationsService _automations;
     private readonly SleepTimerService _sleepTimer;
-    private CoreDeck.Agent.Core.Network.LocalApiHost? _apiHost;
+    private Qove.Agent.Core.Network.LocalApiHost? _apiHost;
     private NaraLiveProxyService? _naraLive;
     private readonly object _heldKeysGate = new();
     private readonly HashSet<string> _heldModifiers = new(StringComparer.OrdinalIgnoreCase);
@@ -139,7 +139,7 @@ public sealed class DeckModuleRouter : IDisposable
         });
     }
 
-    public void AttachApiHost(CoreDeck.Agent.Core.Network.LocalApiHost apiHost)
+    public void AttachApiHost(Qove.Agent.Core.Network.LocalApiHost apiHost)
     {
         _apiHost = apiHost;
         _automations.AttachApiHost(apiHost);

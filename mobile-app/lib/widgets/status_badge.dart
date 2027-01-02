@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/deck_models.dart';
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 
 class StatusBadge extends StatelessWidget {
   final ConnectionStatusSnapshot status;

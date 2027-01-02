@@ -36,7 +36,7 @@ class _DiscordSheetBody extends StatefulWidget {
 }
 
 class _DiscordSheetBodyState extends State<_DiscordSheetBody> {
-  static const _prefPinnedGuildsKey = 'coredeck_discord_pinned_guilds_v1';
+  static const _prefPinnedGuildsKey = 'qove_discord_pinned_guilds_v1';
 
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _clientIdCtrl = TextEditingController();

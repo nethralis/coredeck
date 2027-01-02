@@ -1,10 +1,10 @@
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/deck_service.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/jarvis_intent_parser.dart';
-import 'package:coredeck_mobile/core/ui_style_prefs.dart';
-import 'package:coredeck_mobile/screens/nara/nara_chat_sheet.dart';
-import 'package:coredeck_mobile/widgets/jarvis_overlay.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/deck_service.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/jarvis_intent_parser.dart';
+import 'package:qove_mobile/core/ui_style_prefs.dart';
+import 'package:qove_mobile/screens/nara/nara_chat_sheet.dart';
+import 'package:qove_mobile/widgets/jarvis_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CoreDeck v0.16.1 Nara & UI Style', () {
+  group('Qove v0.16.1 Nara & UI Style', () {
     test('mergeTranscriptChunk joins sub-word tokens without injecting broken spaces', () {
       var acc = '';
       acc = JarvisController.mergeTranscriptChunk(acc, 'Clic');

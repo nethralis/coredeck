@@ -554,11 +554,11 @@ class SecondScreenPage extends StatefulWidget {
 }
 
 class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBindingObserver {
-  static const _prefFitModeKey = 'coredeck_2nd_screen_fit_v1';
-  static const _prefFpsOverrideKey = 'coredeck_2nd_screen_fps_v1';
-  static const _prefGpuModeKey = 'coredeck_2nd_screen_gpu_v1';
-  static const _prefInputModeKey = 'coredeck_2nd_screen_input_v1';
-  static const _prefTouchpadSensKey = 'coredeck_touchpad_sensitivity_v1';
+  static const _prefFitModeKey = 'qove_2nd_screen_fit_v1';
+  static const _prefFpsOverrideKey = 'qove_2nd_screen_fps_v1';
+  static const _prefGpuModeKey = 'qove_2nd_screen_gpu_v1';
+  static const _prefInputModeKey = 'qove_2nd_screen_input_v1';
+  static const _prefTouchpadSensKey = 'qove_touchpad_sensitivity_v1';
   static const _toolbarAutoHideDuration = Duration(milliseconds: 4200);
   static const _holdDuration = Duration(milliseconds: 450);
   static const _doubleTapWindow = Duration(milliseconds: 195);
@@ -814,7 +814,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
           bitrateKbps: bitrateKbps,
         ));
         debugPrint(
-          '[CoreDeck Monitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
+          '[Qove Monitor Android] fps=${fps?.toStringAsFixed(1) ?? "?"} '
           'dec=${decMs?.toStringAsFixed(1) ?? "?"}ms drop=$drop q=$qDepth kbps=${bitrateKbps.toStringAsFixed(0)}',
         );
       },
@@ -2100,7 +2100,7 @@ class _SecondScreenPageState extends State<SecondScreenPage> with WidgetsBinding
         final summary =
             'cap ${capMs.toStringAsFixed(0)}ms · q ${qMs.toStringAsFixed(1)}ms · '
             'send ${sendMs.toStringAsFixed(1)}ms$decPart · drop ${drop + _lastDecodeDrop}';
-        debugPrint('[CoreDeck Monitor Perf] $_activeEngineName | $summary');
+        debugPrint('[Qove Monitor Perf] $_activeEngineName | $summary');
         _perfSummary = summary;
       } else if (DisplayTouchMapper.shouldAutoShowKeyboard(map)) {
         // Ignore stale events right after user manually dismissed the keyboard

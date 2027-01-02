@@ -3,14 +3,14 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase4V0192Tests
 {
@@ -307,7 +307,7 @@ public sealed class Phase4V0192Tests
     [Fact]
     public async Task LiveTools_VoiceSleepRoutineAndCancel_DriveManagedSleepTimerService()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-v0192-sleep-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-v0192-sleep-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -433,7 +433,7 @@ public sealed class Phase4V0192Tests
     [Fact]
     public async Task LiveTools_SwitchTab_SkipsPinnedByDefault_MatchesExplicitPinned_AndNeverAsksForUrl()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-v0192-tab-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-v0192-tab-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -512,7 +512,7 @@ public sealed class Phase4V0192Tests
     [Fact]
     public async Task LiveTools_OpenUrl_ReusesBlankTabViaExtension_WithReuseBlankTrue()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-v0192-open-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-v0192-open-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -557,7 +557,7 @@ public sealed class Phase4V0192Tests
     [Fact]
     public async Task LiveTools_ClickOnScreenFullscreen_InterceptsAndNeverRoutesToVision()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck-v0192-fs-{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove-v0192-fs-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {

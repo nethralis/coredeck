@@ -1,4 +1,4 @@
-import 'package:coredeck_mobile/widgets/tactile_press.dart';
+import 'package:qove_mobile/widgets/tactile_press.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

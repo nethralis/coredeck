@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace CoreDeck.Agent.Core.Update;
+namespace Qove.Agent.Core.Update;
 
 public sealed record ReleaseUpdateInfo(
     string TagName,
@@ -24,18 +24,18 @@ public sealed record UpdateApplyResult(
     bool Sha256Verified = false);
 
 /// <summary>
-/// Lightweight, zero-dependency GitHub Releases self-updater for CoreDeck Windows Agent.
-/// - Queries latest release from nethralis/coredeck
+/// Lightweight, zero-dependency GitHub Releases self-updater for Qove Windows Agent.
+/// - Queries latest release from nethralis/qove
 /// - Verifies SHA-256 (from GitHub asset digest, companion .sha256 asset, or release notes)
 /// - Extracts to temp staging directory and launches a clean detached PowerShell helper that
-///   waits for the current Agent PID to exit, replaces files safely, restarts CoreDeck.Agent.exe,
+///   waits for the current Agent PID to exit, replaces files safely, restarts Qove.Agent.exe,
 ///   and cleans up temporary files.
 /// </summary>
 public sealed class SelfUpdaterService
 {
     public const string DefaultRepoOwner = "nethralis";
-    public const string DefaultRepoName = "coredeck";
-    public const string ExpectedWindowsAssetName = "CoreDeck-Windows-x64.zip";
+    public const string DefaultRepoName = "qove";
+    public const string ExpectedWindowsAssetName = "Qove-Windows-x64.zip";
 
     private static readonly Regex Sha256HexRegex = new(@"\b([a-fA-F0-9]{64})\b", RegexOptions.Compiled);
 
@@ -59,7 +59,7 @@ public sealed class SelfUpdaterService
     private static HttpClient CreateDefaultHttpClient(string version)
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd($"CoreDeck-Agent/{version}");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"Qove-Agent/{version}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
     }
@@ -269,7 +269,7 @@ public sealed class SelfUpdaterService
 
         var stagingRoot = Path.Combine(
             Path.GetTempPath(),
-            $"CoreDeck-Update-{release.NormalizedVersion}-{Guid.NewGuid():N}");
+            $"Qove-Update-{release.NormalizedVersion}-{Guid.NewGuid():N}");
         var zipPath = Path.Combine(stagingRoot, release.AssetName);
         var extractDir = Path.Combine(stagingRoot, "extracted");
         Directory.CreateDirectory(extractDir);
@@ -298,13 +298,13 @@ public sealed class SelfUpdaterService
             }
 
             ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
-            var stagedExe = Path.Combine(extractDir, "CoreDeck.Agent.exe");
+            var stagedExe = Path.Combine(extractDir, "Qove.Agent.exe");
             if (!File.Exists(stagedExe))
             {
                 TryDeleteDirectory(stagingRoot);
                 return new UpdateApplyResult(
                     false,
-                    "Update archive does not contain a valid CoreDeck.Agent.exe.");
+                    "Update archive does not contain a valid Qove.Agent.exe.");
             }
 
             var currentPid = Environment.ProcessId;
@@ -357,7 +357,7 @@ public sealed class SelfUpdaterService
             $dst = '{{dst}}'
             $stagingRoot = '{{root}}'
 
-            # 1. Wait gracefully for the old CoreDeck.Agent process to close (up to 15s)
+            # 1. Wait gracefully for the old Qove.Agent process to close (up to 15s)
             for ($i = 0; $i -lt 60; $i++) {
               $proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
               if (-not $proc) { break }
@@ -382,8 +382,8 @@ public sealed class SelfUpdaterService
               Start-Sleep -Milliseconds 500
             }
 
-            # 3. Relaunch updated CoreDeck.Agent.exe
-            $exe = Join-Path $dst 'CoreDeck.Agent.exe'
+            # 3. Relaunch updated Qove.Agent.exe
+            $exe = Join-Path $dst 'Qove.Agent.exe'
             if (Test-Path $exe) {
               Start-Process -FilePath $exe -WorkingDirectory $dst
             }

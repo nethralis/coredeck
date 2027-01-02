@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace CoreDeck.Agent.Core.Network;
+namespace Qove.Agent.Core.Network;
 
 public sealed record AdbBridgeResult(bool Success, string Message);
 

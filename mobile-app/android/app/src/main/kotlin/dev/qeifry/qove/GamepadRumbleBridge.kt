@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.content.Context
 import android.os.Build
@@ -12,7 +12,7 @@ import android.view.InputDevice
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Dual-motor controller rumble passthrough bridge for CoreDeck v0.21.0.
+ * Dual-motor controller rumble passthrough bridge for Qove v0.21.0.
  *
  * Receives 4-byte binary feedback `[0x52, largeMotor, smallMotor, flags]` directly
  * from `NativeDisplayWsClient` (0% Dart hop!):

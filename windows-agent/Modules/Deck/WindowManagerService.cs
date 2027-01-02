@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using System.Windows.Forms;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record WindowItemInfo(
     long Hwnd,
@@ -30,7 +30,7 @@ public sealed record ForegroundWindowMeta(
 
 /// <summary>
 /// On-demand Window Manager (Alt+Tab) using EnumWindows + polite WM_CLOSE.
-/// Enforces a hard safety whitelist so CoreDeck and Windows Explorer/Taskbar can never be closed in bulk.
+/// Enforces a hard safety whitelist so Qove and Windows Explorer/Taskbar can never be closed in bulk.
 /// </summary>
 public sealed class WindowManagerService
 {
@@ -46,7 +46,7 @@ public sealed class WindowManagerService
 
     private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "CoreDeck.Agent",
+        "Qove.Agent",
         "explorer",
         "SearchHost",
         "StartMenuExperienceHost",

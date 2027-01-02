@@ -3,18 +3,18 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/hmac_signer.dart';
-import 'package:coredeck_mobile/models/deck_models.dart';
+import 'package:qove_mobile/core/hmac_signer.dart';
+import 'package:qove_mobile/models/deck_models.dart';
 
 void main() {
   test('HmacSigner matches Windows Agent canonical SHA-256 and HMAC format', () {
     final secretBytes = Uint8List.fromList(utf8.encode('0123456789abcdef0123456789abcdef'));
-    final bodyBytes = utf8.encode('{"hello":"coredeck"}');
+    final bodyBytes = utf8.encode('{"hello":"qove"}');
     final bodyHash = HmacSigner.computeBodySha256Hex(bodyBytes);
 
     expect(
       bodyHash,
-      '7f0a5dea4a18c8699c1847c181e1699355c7bd91838ec759c1d6c9fac0a516d7',
+      '1f17a17a18c7e50c5815eb8c3a233f61241e8361d86f5c6577bd5a9dccd454da',
     );
 
     final sig = HmacSigner.computeSignatureHex(
@@ -28,7 +28,7 @@ void main() {
 
     expect(
       sig,
-      'c4a5379183cc98ad7af01346f1ea7219516587bf8fad65f2bce14dec958c9081',
+      '958ba3329d187388ec7eee67458f3d0a32d44e57ec50516184838a815a4309aa',
     );
 
     final headers = HmacSigner.buildAuthHeaders(
@@ -51,7 +51,7 @@ void main() {
     final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     final valid = QrPairingPayload.tryParse({
       'v': 1,
-      'app': 'coredeck',
+      'app': 'qove',
       'host': 'IDEAPAD',
       'ips': ['192.168.1.10'],
       'port': 51820,
@@ -63,7 +63,7 @@ void main() {
 
     final expired = QrPairingPayload.tryParse({
       'v': 1,
-      'app': 'coredeck',
+      'app': 'qove',
       'host': 'IDEAPAD',
       'ips': ['192.168.1.10'],
       'port': 51820,

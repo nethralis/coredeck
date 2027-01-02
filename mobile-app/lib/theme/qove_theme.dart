@@ -60,7 +60,7 @@ class QoveSemanticColors {
   static const Color track = Color(0xFF2E2D2B); // Elevated Charcoal Track
 }
 
-class CoreDeckTheme {
+class QoveTheme {
   // Warm Charcoal Matte (Default — Qove & Quark by Qeifry)
   static const charcoalBg = Color(0xFF1C1B1A);
   static const charcoalBezelWell = Color(0xFF151413);

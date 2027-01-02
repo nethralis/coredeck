@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.os.Process
 import android.util.Base64
@@ -40,7 +40,7 @@ class NativeDisplayWsClient(
     private val onRumble: ((largeMotor: Int, smallMotor: Int, flags: Int) -> Unit)? = null,
 ) {
     companion object {
-        private const val TAG = "CoreDeckNativeWS"
+        private const val TAG = "QoveNativeWS"
         private const val CONNECT_TIMEOUT_MS = 5000
         private const val HANDSHAKE_TIMEOUT_MS = 5000
         private const val MAX_FRAME_BYTES = 8 * 1024 * 1024 // 8 MB safety ceiling
@@ -51,7 +51,7 @@ class NativeDisplayWsClient(
     private val writeLock = Any()
     private val random = SecureRandom()
     private val sendExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "CoreDeck-NativeWsTx").apply { isDaemon = true }
+        Thread(r, "Qove-NativeWsTx").apply { isDaemon = true }
     }
     private val pendingGamepadPacket = AtomicReference<ByteArray?>(null)
     private val gamepadFlushScheduled = AtomicBoolean(false)
@@ -154,7 +154,7 @@ class NativeDisplayWsClient(
             val reader = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
                 runReadLoop(DataInputStream(bis))
-            }, "CoreDeck-NativeDisplayWS")
+            }, "Qove-NativeDisplayWS")
             reader.isDaemon = true
             readThread = reader
             reader.start()

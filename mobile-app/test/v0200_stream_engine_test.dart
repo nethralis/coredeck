@@ -1,7 +1,7 @@
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/jarvis_controller.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/jarvis_controller.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const channel = MethodChannel('dev.coredeck/native_media');
+  const channel = MethodChannel('dev.qove/native_media');
 
   tearDown(() {
     NativeMediaBridge.setDisplayStreamCallbacks();
@@ -17,7 +17,7 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  group('CoreDeck v0.20.0 — Zero-Latency Native Display Stream & A/V Sync Bridge', () {
+  group('Qove v0.20.0 — Zero-Latency Native Display Stream & A/V Sync Bridge', () {
     test('NativeMediaBridge starts, sends text, and stops native display stream over MethodChannel', () async {
       final calls = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -31,7 +31,7 @@ void main() {
 
       final started = await NativeMediaBridge.startNativeDisplayStream(
         url: 'ws://127.0.0.1:51820/ws/display/stream?display=0&fps=60&codec=h264&transport=usb',
-        headers: const {'X-CoreDeck-Client': 'c1'},
+        headers: const {'X-Qove-Client': 'c1'},
       );
       expect(started, isTrue);
 

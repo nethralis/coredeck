@@ -14,9 +14,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"coredeck.local/wa-bridge/internal/guard"
-	"coredeck.local/wa-bridge/internal/store"
-	"coredeck.local/wa-bridge/internal/wa"
+	"qove.local/wa-bridge/internal/guard"
+	"qove.local/wa-bridge/internal/store"
+	"qove.local/wa-bridge/internal/wa"
 )
 
 // Server exposes the loopback-only HTTP + WebSocket IPC API protected by per-launch bearer token.

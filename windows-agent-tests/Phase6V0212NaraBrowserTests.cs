@@ -1,10 +1,10 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase6V0212NaraBrowserTests
 {
@@ -92,7 +92,7 @@ public sealed class Phase6V0212NaraBrowserTests
     [Fact]
     public void BuildCapabilitiesManifestJson_ContainsUniversalPlayAndFullscreenRules_WithZeroSiteHardcoding()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck_v0212_caps_{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove_v0212_caps_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -148,7 +148,7 @@ public sealed class Phase6V0212NaraBrowserTests
     [Fact]
     public void TryMatchCachedScanElement_NeverMatchesVideoToShorts_AndGuardsShortQueries()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck_v0212_scan_{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove_v0212_scan_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {

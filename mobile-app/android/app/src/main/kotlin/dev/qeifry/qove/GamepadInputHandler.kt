@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -11,7 +11,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Native Kotlin physical gamepad input capture (0% Dart hop) for CoreDeck v0.21.0.
+ * Native Kotlin physical gamepad input capture (0% Dart hop) for Qove v0.21.0.
  *
  * Wire contract (13-byte binary packet on `/ws/display/stream`, opcode 0x2):
  * - byte[0]     = 0x47 ('G')

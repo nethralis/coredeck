@@ -1,9 +1,9 @@
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase1V0181Tests
 {
@@ -85,7 +85,7 @@ public sealed class Phase1V0181Tests
     [Fact]
     public async Task ResolveIntentAsync_SetAiProvider_UpdatesConfigAndSyncsBadgeWithoutApiKey()
     {
-        var tempSecret = Path.Combine(Path.GetTempPath(), $"coredeck_v0181_sec_{Guid.NewGuid():N}.bin");
+        var tempSecret = Path.Combine(Path.GetTempPath(), $"qove_v0181_sec_{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempSecret);

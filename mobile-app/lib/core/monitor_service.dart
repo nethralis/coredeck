@@ -138,7 +138,7 @@ class MonitorService {
     final baseUrl = connectionManager.status.activeBaseUrl;
     final creds = connectionManager.credentials;
     if (baseUrl == null || creds == null || !connectionManager.status.isOnline) {
-      throw CoreDeckApiException(0, 'PC is offline.');
+      throw QoveApiException(0, 'PC is offline.');
     }
     return (baseUrl, creds);
   }

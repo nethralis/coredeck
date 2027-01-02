@@ -27,7 +27,7 @@ Future<void> showNaraChatSheet(BuildContext context, JarvisController controller
   });
 }
 
-/// CoreDeck Unified Warm Charcoal Matte Nara Chat Sheet:
+/// Qove Unified Warm Charcoal Matte Nara Chat Sheet:
 /// - `RepaintBoundary`-wrapped matte chrome & static header (120fps locked).
 /// - Clean header (`Nara`, real-state `USB·Xms`/`LAN·Xms` latency badge, active Provider/Model pill,
 ///   Mute Suara Nara toggle, `ID/EN`, Memory, Clear, `44×44` Close).

@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../models/virtual_gamepad_layout.dart';
 
-/// Packs CoreDeck v0.21.x binary gamepad, mouse-delta, and direct input packets
+/// Packs Qove v0.21.x binary gamepad, mouse-delta, and direct input packets
 /// matching Windows `GamepadState` bit-for-bit:
 /// - 13-byte Gamepad State (`0x47`): `[0x47, buttons(u16 LE), lx(i16 LE), ly(i16 LE), rx(i16 LE), ry(i16 LE), lt(u8), rt(u8)]`
 /// - 5-byte Relative Mouse Delta (`0x4D`): `[0x4D, dx(i16 LE), dy(i16 LE)]`
@@ -119,7 +119,7 @@ class _TurboSlot {
   });
 }
 
-/// Pro Multi-Touch Dark Glass Virtual Touch Gamepad Overlay (CoreDeck v0.21.2).
+/// Pro Multi-Touch Dark Glass Virtual Touch Gamepad Overlay (Qove v0.21.2).
 ///
 /// - **Zero 120Hz `setState`:** Joystick knobs, button highlights, radial D-Pad ring,
 ///   and idle auto-dim run entirely on isolated [ValueNotifier] builders inside [RepaintBoundary]s.

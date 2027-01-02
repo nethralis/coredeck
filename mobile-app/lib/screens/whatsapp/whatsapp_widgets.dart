@@ -946,7 +946,7 @@ class _WhatsAppPcFilePickerSheetState extends State<WhatsAppPcFilePickerSheet> {
   Widget build(BuildContext context) {
     // Keep clipDrop reference warm for ClipDrop shared folder compatibility
     final _ = _clipDrop;
-    const roots = [('downloads', 'Downloads'), ('documents', 'Documents'), ('pictures', 'Pictures'), ('desktop', 'Desktop'), ('coredeck', 'CoreDeck')];
+    const roots = [('downloads', 'Downloads'), ('documents', 'Documents'), ('pictures', 'Pictures'), ('desktop', 'Desktop'), ('qove', 'Qove')];
     return GlassDialogShell(
       maxWidth: 480,
       child: Material(

@@ -1,11 +1,11 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase2V0182Tests
 {
@@ -53,7 +53,7 @@ public sealed class Phase2V0182Tests
     [Fact]
     public async Task NaraLiveProxyService_UndoLastAction_RestoresAudioOutput_AndHandlesEmptyStack()
     {
-        var tempSecret = Path.Combine(Path.GetTempPath(), $"coredeck_v0182_sec_{Guid.NewGuid():N}.bin");
+        var tempSecret = Path.Combine(Path.GetTempPath(), $"qove_v0182_sec_{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempSecret);
@@ -96,7 +96,7 @@ public sealed class Phase2V0182Tests
     [Fact]
     public async Task NaraLiveProxyService_GetSystemStatus_ReportsD3ColdSafeTelemetry()
     {
-        var tempSecret = Path.Combine(Path.GetTempPath(), $"coredeck_v0182_sys_{Guid.NewGuid():N}.bin");
+        var tempSecret = Path.Combine(Path.GetTempPath(), $"qove_v0182_sys_{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempSecret);
@@ -112,7 +112,7 @@ public sealed class Phase2V0182Tests
                 new ScreenshotService(),
                 new FileTransferService());
 
-            proxy.AttachCoreDeckBridge(getSystemStatus: () => Task.FromResult<object>(new
+            proxy.AttachQoveBridge(getSystemStatus: () => Task.FromResult<object>(new
             {
                 ok = true,
                 cpuLoadPercent = 18.0,

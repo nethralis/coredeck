@@ -1,7 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 /// <summary>
 /// Lightweight Win32 cursor auto-hide controller for Monitor Mode (`/ws/display/stream`).

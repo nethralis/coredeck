@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record SunshineStatusResult(
     bool Ok,
@@ -10,7 +10,7 @@ public sealed record SunshineStatusResult(
     string Message);
 
 /// <summary>
-/// Lightweight, zero-dependency helper for CoreDeck Gaming Mode ("Game Stream"):
+/// Lightweight, zero-dependency helper for Qove Gaming Mode ("Game Stream"):
 /// checks whether Sunshine (or Apollo) is installed/running on Windows and starts
 /// the service or executable on-demand when triggered from the phone before opening Moonlight.
 /// </summary>

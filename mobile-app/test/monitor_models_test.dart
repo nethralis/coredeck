@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/monitor_service.dart';
+import 'package:qove_mobile/core/monitor_service.dart';
 
 void main() {
   test('TelemetrySnapshot parses dGPU-safe and full telemetry cleanly', () {

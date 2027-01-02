@@ -5,7 +5,7 @@ using System.Text;
 using System.Threading.Channels;
 using Microsoft.Win32;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 /// <summary>
 /// Hardware-accelerated display capture & encoder supporting two explicit modes:
@@ -278,7 +278,7 @@ public static class IntelQsvStreamRunner
     public static string GetFfmpegRuntimeLogPath() =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreDeck",
+            "Qove",
             "logs",
             "ffmpeg_runtime.log");
 
@@ -1821,7 +1821,7 @@ public static class IntelQsvStreamRunner
             {
                 var dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreDeck",
+                    "Qove",
                     "logs");
                 Directory.CreateDirectory(dir);
                 var logPath = Path.Combine(dir, "stream_perf.log");
@@ -1851,7 +1851,7 @@ public static class IntelQsvStreamRunner
             {
                 var dir = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreDeck",
+                    "Qove",
                     "logs");
                 Directory.CreateDirectory(dir);
                 var perfPath = Path.Combine(dir, "stream_perf.log");

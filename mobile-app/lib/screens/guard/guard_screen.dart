@@ -192,7 +192,7 @@ class _GuardScreenState extends State<GuardScreen> {
         builder: (_) => ImagePreviewScreen(
           imageBytes: bytes,
           title: 'Guard Webcam Snapshot',
-          filePrefix: 'CoreDeck_Guard',
+          filePrefix: 'Qove_Guard',
         ),
       ),
     );
@@ -204,7 +204,7 @@ class _GuardScreenState extends State<GuardScreen> {
     try {
       final saved = await NativeMediaBridge.saveJpegToGallery(
         bytes: bytes,
-        fileName: 'CoreDeck_Guard_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        fileName: 'Qove_Guard_${DateTime.now().millisecondsSinceEpoch}.jpg',
       );
       _snack('Webcam photo saved to Gallery ($saved)');
     } catch (e) {
@@ -217,7 +217,7 @@ class _GuardScreenState extends State<GuardScreen> {
     if (bytes == null) return;
     try {
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/coredeck_guard_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      final file = File('${dir.path}/qove_guard_${DateTime.now().millisecondsSinceEpoch}.jpg');
       await file.writeAsBytes(bytes, flush: true);
       await Share.shareXFiles([XFile(file.path)], text: 'Qove Guard Webcam');
     } catch (e) {

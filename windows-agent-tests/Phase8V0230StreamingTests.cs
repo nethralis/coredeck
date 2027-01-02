@@ -2,14 +2,14 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Net;
 using System.Net.Sockets;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using Xunit;
 using Xunit.Abstractions;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 /// <summary>
-/// CoreDeck v0.23.0 (build 48) Ultra-Low-Latency Streaming, Anti-Drop-Storm,
+/// Qove v0.23.0 (build 48) Ultra-Low-Latency Streaming, Anti-Drop-Storm,
 /// UDP Ping RTT, Adaptive Keyframe Pacing, and Zero-Flicker Verification Tests.
 /// </summary>
 public sealed class Phase8V0230StreamingTests

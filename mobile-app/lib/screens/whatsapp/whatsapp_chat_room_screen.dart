@@ -38,7 +38,7 @@ class _LoadOlderEntry extends _ChatListEntry {
   const _LoadOlderEntry();
 }
 
-/// Full WhatsApp Chat Room Screen (CoreDeck v0.23.1):
+/// Full WhatsApp Chat Room Screen (Qove v0.23.1):
 /// - `ListView.builder(reverse: true)` so opening lands immediately at the latest message
 /// - Pinned Message Banner under AppBar (tap jumps smoothly or opens full preview)
 /// - Grouped message bubbles + subtle floating date pills (`Hari ini`, `Kemarin`, `29 Des`)

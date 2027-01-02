@@ -1,4 +1,4 @@
-module coredeck.local/wa-bridge
+module qove.local/wa-bridge
 
 go 1.27.5
 

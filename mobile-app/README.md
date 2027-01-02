@@ -1,4 +1,4 @@
-# coredeck_mobile
+# qove_mobile
 
 A new Flutter project.
 

@@ -4,9 +4,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record VideoProbeInfo(
     double DurationSeconds,

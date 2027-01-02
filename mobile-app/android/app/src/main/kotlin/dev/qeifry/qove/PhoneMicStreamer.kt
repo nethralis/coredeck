@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
@@ -25,7 +25,7 @@ class PhoneMicStreamer(
     private val onVoiceMetrics: ((Float, Float) -> Unit)? = null,
 ) {
     companion object {
-        private const val TAG = "CoreDeckPhoneMic"
+        private const val TAG = "QovePhoneMic"
         const val SAMPLE_RATE = 16000
         const val HIGH_QUALITY_SAMPLE_RATE = 48000
         private const val CHUNK_SAMPLES_16K = 640 // 40 ms @ 16 kHz = 1280 bytes
@@ -275,7 +275,7 @@ class PhoneMicStreamer(
                     break
                 }
             }
-        }, "CoreDeck-PhoneMic")
+        }, "Qove-PhoneMic")
         t.priority = Thread.MAX_PRIORITY - 1
         t.start()
         workerThread = t

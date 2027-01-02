@@ -7,7 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../core/connection_manager.dart';
 import '../../core/phone_mic_controller.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 
@@ -17,7 +17,7 @@ import '../../widgets/tactile_press.dart';
 /// - Top frosted status bar: camera name, real-state live indicator dot, resolution/FPS, close button.
 /// - Bottom frosted dock: `Photo` shutter (`POST /api/v1/media/pc-camera/photo`), `Record` toggle
 ///   (`POST /api/v1/media/pc-camera/record/start` / `stop`) with live `MM:SS` timer & pulsing red dot.
-/// - Subtle saved-file confirmation pill (`Downloads\CoreDeck\...`). Zero emoji.
+/// - Subtle saved-file confirmation pill (`Downloads\Qove\...`). Zero emoji.
 class PcCameraScreen extends StatefulWidget {
   final ConnectionManager connectionManager;
   final PhoneMicController? phoneMicController;
@@ -35,13 +35,13 @@ class PcCameraScreen extends StatefulWidget {
 class _PcCameraScreenState extends State<PcCameraScreen>
     with SingleTickerProviderStateMixin {
   static const Cubic _easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const Color _matteFill = CoreDeckTheme.charcoalSurface;
-  static const Color _matteBorder = CoreDeckTheme.charcoalBorder;
+  static const Color _matteFill = QoveTheme.charcoalSurface;
+  static const Color _matteBorder = QoveTheme.charcoalBorder;
   static const Color _emerald = QoveSemanticColors.good;
   static const Color _recordRed = QoveSemanticColors.danger;
-  static const Color _amber = CoreDeckTheme.charcoalAccent;
-  static const Color _textPrimary = CoreDeckTheme.charcoalText;
-  static const Color _textMuted = CoreDeckTheme.charcoalMuted;
+  static const Color _amber = QoveTheme.charcoalAccent;
+  static const Color _textPrimary = QoveTheme.charcoalText;
+  static const Color _textMuted = QoveTheme.charcoalMuted;
 
   WebSocketChannel? _ws;
   StreamSubscription<dynamic>? _wsSub;
@@ -352,16 +352,16 @@ class _PcCameraScreenState extends State<PcCameraScreen>
     final fileName = (json['fileName'] ?? fallbackFile).toString().trim();
     if (rawPath.isNotEmpty) {
       final lower = rawPath.toLowerCase();
-      final dlIdx = lower.indexOf('downloads\\coredeck');
+      final dlIdx = lower.indexOf('downloads\\qove');
       if (dlIdx >= 0) {
         return rawPath.substring(dlIdx);
       }
-      final dlIdxSlash = lower.indexOf('downloads/coredeck');
+      final dlIdxSlash = lower.indexOf('downloads/qove');
       if (dlIdxSlash >= 0) {
         return rawPath.substring(dlIdxSlash).replaceAll('/', '\\');
       }
     }
-    return fileName.isNotEmpty ? 'Downloads\\CoreDeck\\$fileName' : 'Downloads\\CoreDeck';
+    return fileName.isNotEmpty ? 'Downloads\\Qove\\$fileName' : 'Downloads\\Qove';
   }
 
   static String _formatTimer(int totalSeconds) {
@@ -495,7 +495,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             : (_connecting ? 'Connecting...' : (online ? 'Ready' : 'Offline')));
 
     return Scaffold(
-      backgroundColor: CoreDeckTheme.charcoalBg,
+      backgroundColor: QoveTheme.charcoalBg,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -591,7 +591,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: CoreDeckTheme.charcoalSurfaceElevated,
+                            color: QoveTheme.charcoalSurfaceElevated,
                             shape: BoxShape.circle,
                             border: Border.all(color: _matteBorder),
                           ),
@@ -609,7 +609,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
             ),
           ),
 
-          // 4. Subtle Saved-File Confirmation Pill (Downloads\CoreDeck\...)
+          // 4. Subtle Saved-File Confirmation Pill (Downloads\Qove\...)
           Positioned(
             left: mq.padding.left + 20,
             right: mq.padding.right + 20,
@@ -704,7 +704,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                               width: 44,
                               height: 44,
                               decoration: BoxDecoration(
-                                color: CoreDeckTheme.charcoalSurfaceElevated,
+                                color: QoveTheme.charcoalSurfaceElevated,
                                 shape: BoxShape.circle,
                                 border: Border.all(color: _matteBorder),
                               ),
@@ -740,7 +740,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                                     decoration: BoxDecoration(
                                       color: activePtt
                                           ? _amber.withValues(alpha: 0.22)
-                                          : CoreDeckTheme.charcoalSurfaceElevated,
+                                          : QoveTheme.charcoalSurfaceElevated,
                                       shape: BoxShape.circle,
                                       border: Border.all(
                                         color: activePtt
@@ -801,14 +801,14 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                                           height: 18,
                                           child: CircularProgressIndicator(
                                             strokeWidth: 2,
-                                            color: CoreDeckTheme.charcoalBg,
+                                            color: QoveTheme.charcoalBg,
                                           ),
                                         ),
                                       )
                                     : const Icon(
                                         Icons.camera_alt_rounded,
                                         size: 24,
-                                        color: CoreDeckTheme.charcoalBg,
+                                        color: QoveTheme.charcoalBg,
                                       ),
                               ),
                             ),
@@ -829,7 +829,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                             decoration: BoxDecoration(
                               color: _recording
                                   ? _recordRed.withValues(alpha: 0.20)
-                                  : CoreDeckTheme.charcoalSurfaceElevated,
+                                  : QoveTheme.charcoalSurfaceElevated,
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(
                                 color: _recording
@@ -992,7 +992,7 @@ class _PcCameraScreenState extends State<PcCameraScreen>
                   FilledButton(
                     style: FilledButton.styleFrom(
                       backgroundColor: _amber,
-                      foregroundColor: CoreDeckTheme.charcoalBg,
+                      foregroundColor: QoveTheme.charcoalBg,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 18,
                         vertical: 10,

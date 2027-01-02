@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -246,10 +246,10 @@ object QovePcBridgeClient {
                 readTimeout = timeoutMs
                 doOutput = true
                 setRequestProperty("Content-Type", contentType)
-                setRequestProperty("X-CoreDeck-Client", clientId)
-                setRequestProperty("X-CoreDeck-Timestamp", ts.toString())
-                setRequestProperty("X-CoreDeck-Nonce", nonce)
-                setRequestProperty("X-CoreDeck-Signature", sig)
+                setRequestProperty("X-Qove-Client", clientId)
+                setRequestProperty("X-Qove-Timestamp", ts.toString())
+                setRequestProperty("X-Qove-Nonce", nonce)
+                setRequestProperty("X-Qove-Signature", sig)
                 setFixedLengthStreamingMode(bodyBytes.size)
             }
             conn.outputStream.use { it.write(bodyBytes) }
@@ -333,7 +333,7 @@ object QovePcBridgeClient {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, cleanName)
                 put(MediaStore.Images.Media.MIME_TYPE, mime)
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/CoreDeck")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Qove")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -347,12 +347,12 @@ object QovePcBridgeClient {
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             context.contentResolver.update(uri, values, null, null)
-            return "Pictures/CoreDeck/$cleanName"
+            return "Pictures/Qove/$cleanName"
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                "CoreDeck",
+                "Qove",
             )
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, cleanName)

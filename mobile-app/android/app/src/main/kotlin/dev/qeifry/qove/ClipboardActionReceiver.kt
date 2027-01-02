@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
@@ -9,9 +9,9 @@ import java.io.File
 
 class ClipboardActionReceiver : BroadcastReceiver() {
     companion object {
-        const val ACTION_COPY_IMAGE = "dev.coredeck.coredeck_mobile.ACTION_COPY_IMAGE"
-        const val ACTION_SAVE_IMAGE = "dev.coredeck.coredeck_mobile.ACTION_SAVE_IMAGE"
-        const val ACTION_STOP_RING = "dev.coredeck.coredeck_mobile.ACTION_STOP_RING"
+        const val ACTION_COPY_IMAGE = "dev.qeifry.qove.ACTION_COPY_IMAGE"
+        const val ACTION_SAVE_IMAGE = "dev.qeifry.qove.ACTION_SAVE_IMAGE"
+        const val ACTION_STOP_RING = "dev.qeifry.qove.ACTION_STOP_RING"
         const val EXTRA_FILE_PATH = "file_path"
         const val EXTRA_FILE_NAME = "file_name"
         const val EXTRA_NOTIF_ID = "notif_id"

@@ -2,14 +2,14 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Update;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Update;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.UI;
+namespace Qove.Agent.UI;
 
 public sealed class TrayAppContext : ApplicationContext
 {
@@ -87,7 +87,7 @@ public sealed class TrayAppContext : ApplicationContext
 
         _trayIcon = new NotifyIcon
         {
-            Icon = CreateCoreDeckIcon(),
+            Icon = CreateQoveIcon(),
             Text = $"Qove v{LocalApiHost.AgentVersion} (Port {_port})",
             ContextMenuStrip = menu,
             Visible = true
@@ -315,12 +315,12 @@ public sealed class TrayAppContext : ApplicationContext
             MessageBoxIcon.Information);
     }
 
-    private static Icon CreateCoreDeckIcon()
+    private static Icon CreateQoveIcon()
     {
         try
         {
             using var stream = typeof(TrayAppContext).Assembly
-                .GetManifestResourceStream("CoreDeck.Agent.Assets.coredeck.ico");
+                .GetManifestResourceStream("Qove.Agent.Assets.qove.ico");
             if (stream is not null)
             {
                 return new Icon(stream, new Size(32, 32));

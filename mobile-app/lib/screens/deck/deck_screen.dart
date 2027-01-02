@@ -47,7 +47,7 @@ class DeckScreen extends StatefulWidget {
 }
 
 class _DeckScreenState extends State<DeckScreen> {
-  static const _prefHiddenSectionsKey = 'coredeck_deck_hidden_sections_v1';
+  static const _prefHiddenSectionsKey = 'qove_deck_hidden_sections_v1';
 
   static const _secQuickProfiles = 'quick_profiles';
   static const _secGameStream = 'game_stream';

@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:coredeck_mobile/core/audio_routing_controller.dart';
-import 'package:coredeck_mobile/core/media_service.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/core/audio_routing_controller.dart';
+import 'package:qove_mobile/core/media_service.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
 
 void main() {
   test('DisplayDescriptorModel parses primary and virtual secondary display labels', () {

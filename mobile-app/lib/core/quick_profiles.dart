@@ -185,9 +185,9 @@ class DeckQuickProfile {
 }
 
 class QuickProfilesStore {
-  static const _prefKeyV1 = 'coredeck_quick_profiles_v1';
-  static const _prefListKeyV2 = 'coredeck_quick_profiles_list_v2';
-  static const _prefVisibleKey = 'coredeck_quick_profiles_visible_v1';
+  static const _prefKeyV1 = 'qove_quick_profiles_v1';
+  static const _prefListKeyV2 = 'qove_quick_profiles_list_v2';
+  static const _prefVisibleKey = 'qove_quick_profiles_visible_v1';
 
   static const List<DeckQuickProfile> defaults = [
     DeckQuickProfile(

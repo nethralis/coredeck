@@ -1,4 +1,4 @@
-# CoreDeck API & WebSocket Contract (v1)
+# Qove API & WebSocket Contract (v1)
 
 Default Port: `51820`
 Transports:
@@ -9,10 +9,10 @@ Transports:
 ## Authentication Headers (Required on all protected endpoints & WebSocket upgrade)
 
 Every protected HTTP request and WebSocket upgrade (`/ws/control`) MUST send:
-- `X-CoreDeck-Client`: `<clientId>` (issued once during QR pairing)
-- `X-CoreDeck-Timestamp`: Unix epoch seconds (UTC), accepted within `±30` seconds
-- `X-CoreDeck-Nonce`: Random unique 32-char hex string (single-use within 60s window)
-- `X-CoreDeck-Signature`: Lowercase hex `HMAC-SHA256(clientSecretBytes, canonicalString)`
+- `X-Qove-Client`: `<clientId>` (issued once during QR pairing)
+- `X-Qove-Timestamp`: Unix epoch seconds (UTC), accepted within `±30` seconds
+- `X-Qove-Nonce`: Random unique 32-char hex string (single-use within 60s window)
+- `X-Qove-Signature`: Lowercase hex `HMAC-SHA256(clientSecretBytes, canonicalString)`
 
 ### Canonical String Format
 ```text
@@ -29,7 +29,7 @@ Returns minimal discovery metadata only (never exposes secrets, PINs, or paired 
 ```json
 {
   "ok": true,
-  "app": "CoreDeck",
+  "app": "Qove",
   "version": "0.1.0",
   "protocol": 1,
   "host": "LAPTOP-NAME",
@@ -87,7 +87,7 @@ Response (`200 OK` — `clientSecret` is returned ONCE and never exposed again):
 - **Window Manager (`Alt+Tab`):**
   - `GET /api/v1/deck/windows` — on-demand active windows + cached 24x24 PNG icons + `isProtected` flag
   - `POST /api/v1/deck/windows/action` — `{ hwnd: int64, action: "focus" | "minimize" | "maximize" | "close" }`
-  - `POST /api/v1/deck/windows/close-batch` — `{ hwnds: int64[] }` (polite `WM_CLOSE`, skips protected CoreDeck/Explorer windows)
+  - `POST /api/v1/deck/windows/close-batch` — `{ hwnds: int64[] }` (polite `WM_CLOSE`, skips protected Qove/Explorer windows)
 - **WebSocket `/ws/control` Client Frames:**
   - `{"type":"touchpad_move","dx":int,"dy":int}`
   - `{"type":"touchpad_click","button":"left"|"right"|"middle","double":bool}`
@@ -102,7 +102,7 @@ Response (`200 OK` — `clientSecret` is returned ONCE and never exposed again):
   - Server → Client WS event: `{"type":"clipboard_update","text":"...","hash":"...","source":"pc","updatedAtUtc":"..."}`
 - **1-Tap Screenshot:**
   - `GET /api/v1/clipdrop/screenshot?maxWidth=1920&quality=82` — returns JPEG bytes via GDI `CopyFromScreen` (zero dGPU wake)
-- **Fast File Transfer (LAN / USB, `%USERPROFILE%\Downloads\CoreDeck`):**
+- **Fast File Transfer (LAN / USB, `%USERPROFILE%\Downloads\Qove`):**
   - `GET /api/v1/clipdrop/files` — lists shared files
   - `POST /api/v1/clipdrop/files/upload?filename=<sanitized>` — raw binary body up to 50 MB (streaming SHA-256 HMAC verified)
   - `GET /api/v1/clipdrop/files/download?name=<sanitized>` — streams file from PC to phone (path-traversal protected)

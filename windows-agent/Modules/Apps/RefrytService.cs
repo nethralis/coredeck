@@ -2,14 +2,14 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Modules.Deck;
 using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using Windows.Media;
 using Windows.Media.Control;
 
-namespace CoreDeck.Agent.Modules.Apps;
+namespace Qove.Agent.Modules.Apps;
 
 public sealed record RefrytTrackInfo(
     string VideoId,
@@ -1326,7 +1326,7 @@ public sealed class RefrytService : IDisposable
 
     private static void WriteJsonAtomically(string path, JsonNode node)
     {
-        var tmp = path + ".coredeck.tmp";
+        var tmp = path + ".qove.tmp";
         File.WriteAllText(tmp, node.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
         File.Move(tmp, path, overwrite: true);
     }

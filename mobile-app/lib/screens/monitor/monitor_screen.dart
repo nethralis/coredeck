@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/connection_manager.dart';
 import '../../core/monitor_service.dart';
 import '../../core/native_media_bridge.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/status_badge.dart';

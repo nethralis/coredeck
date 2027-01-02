@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/ui_style_prefs.dart';
 import '../core/wallpaper_prefs.dart';
-import '../theme/coredeck_theme.dart';
+import '../theme/qove_theme.dart';
 import 'glass_surface.dart';
 
 /// Full-bleed crisp HD custom wallpaper (NEVER blurred) or ambient Glass/Classic backdrop.
@@ -40,7 +40,7 @@ class WallpaperBackdrop extends StatelessWidget {
                   filterQuality: FilterQuality.high,
                   gaplessPlayback: true,
                   errorBuilder: (_, __, ___) =>
-                      CoreDeckAmbientBackdrop(preset: preset),
+                      QoveAmbientBackdrop(preset: preset),
                 ),
                 if (config.scrimOpacity > 0.001)
                   ColoredBox(
@@ -52,7 +52,7 @@ class WallpaperBackdrop extends StatelessWidget {
         }
 
         if (UiStyleController.instance.isMatte || UiStyleController.instance.isGlass) {
-          return CoreDeckAmbientBackdrop(preset: preset);
+          return QoveAmbientBackdrop(preset: preset);
         }
 
         return ColoredBox(color: theme.scaffoldBackgroundColor);

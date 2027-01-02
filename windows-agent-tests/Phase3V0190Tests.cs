@@ -1,10 +1,10 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase3V0190Tests
 {
@@ -111,7 +111,7 @@ public sealed class Phase3V0190Tests
     [Fact]
     public void NaraLiveProxyService_RollingMemory_AndPersonaTone_InjectIntoSetupPayload()
     {
-        var tempSecret = Path.Combine(Path.GetTempPath(), $"coredeck_v0190_{Guid.NewGuid():N}.bin");
+        var tempSecret = Path.Combine(Path.GetTempPath(), $"qove_v0190_{Guid.NewGuid():N}.bin");
         try
         {
             var store = new DpapiSecretStore(tempSecret);

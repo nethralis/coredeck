@@ -44,9 +44,9 @@ class _ProviderTestResult {
 }
 
 class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
-  static const _secKeyGemini = 'coredeck_nara_api_key_gemini_v1';
-  static const _secKeyGroq = 'coredeck_nara_api_key_groq_v1';
-  static const _secKeyOpenRouter = 'coredeck_nara_api_key_openrouter_v1';
+  static const _secKeyGemini = 'qove_nara_api_key_gemini_v1';
+  static const _secKeyGroq = 'qove_nara_api_key_groq_v1';
+  static const _secKeyOpenRouter = 'qove_nara_api_key_openrouter_v1';
 
   static const List<String> _defaultGeminiModels = [
     'gemini-3.8-flash',
@@ -628,7 +628,7 @@ class _NaraApiKeysCardState extends State<NaraApiKeysCard> {
       setState(() {
         _testResults[providerId] = _ProviderTestResult(
           ok: false,
-          message: e.toString().replaceFirst('CoreDeckApiException', 'HTTP'),
+          message: e.toString().replaceFirst('QoveApiException', 'HTTP'),
         );
       });
     } finally {

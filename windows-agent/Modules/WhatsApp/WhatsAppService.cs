@@ -2,11 +2,11 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
 
-namespace CoreDeck.Agent.Modules.WhatsApp;
+namespace Qove.Agent.Modules.WhatsApp;
 
 /// <summary>
 /// Thread-safe C#-layer token-bucket rate limiter mirroring the sidecar anti-ban limits:
@@ -64,7 +64,7 @@ public sealed class WaSendRateLimiter
 }
 
 /// <summary>
-/// CoreDeck WhatsApp business service combining:
+/// Qove WhatsApp business service combining:
 /// - Anti-ban guardrails (15 sends/min, burst <= 5, max-5 forward cap, 15-min edit window, zero auto-reply)
 /// - Per-chat Privacy Lock (`excludeFromNara`) persisted in AppDbStore & enforced BEFORE every LLM call
 /// - ClipDrop PC file attach (via FileBrowserService / FileTransferService)

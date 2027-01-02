@@ -10,13 +10,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Media;
-using CoreDeck.Agent.Modules.WhatsApp;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Media;
+using Qove.Agent.Modules.WhatsApp;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record NaraVisionClickResult(
     bool Ok,
@@ -349,16 +349,16 @@ public static class NaraToolRegistry
                 new("action", "string", "minimize, maximize, restore, focus, or close", Required: true),
                 new("app", "string", "Optional app/window name.")
             }),
-        new("take_screenshot", "apps_windows", "Capture primary or all PC screens and save to Downloads\\CoreDeck.",
+        new("take_screenshot", "apps_windows", "Capture primary or all PC screens and save to Downloads\\Qove.",
             new NaraToolParamSpec[]
             {
                 new("allScreens", "boolean", "True for all monitors.")
             }),
 
-        // CoreDeck Live Status & Full Deck Controls
-        new("list_coredeck_status", "deck_controls", "Return full live CoreDeck status: audio output, volume/mute, phone mic + loopback, PC camera, active display + projection mode, gaming mode, shortcuts count, and browser extension state.",
+        // Qove Live Status & Full Deck Controls
+        new("list_qove_status", "deck_controls", "Return full live Qove status: audio output, volume/mute, phone mic + loopback, PC camera, active display + projection mode, gaming mode, shortcuts count, and browser extension state.",
             Array.Empty<NaraToolParamSpec>()),
-        new("set_audio_output", "deck_controls", "Switch CoreDeck audio output routing between pc, phone, or both.",
+        new("set_audio_output", "deck_controls", "Switch Qove audio output routing between pc, phone, or both.",
             new NaraToolParamSpec[]
             {
                 new("mode", "string", "pc, phone, or both", Required: true)
@@ -382,9 +382,9 @@ public static class NaraToolRegistry
             {
                 new("enabled", "boolean", "True to enable speaker loopback, false to turn off.", Required: true)
             }),
-        new("camera_take_photo", "deck_controls", "Capture a photo from the laptop camera and save to Downloads\\CoreDeck.",
+        new("camera_take_photo", "deck_controls", "Capture a photo from the laptop camera and save to Downloads\\Qove.",
             Array.Empty<NaraToolParamSpec>()),
-        new("camera_record_toggle", "deck_controls", "Start, stop, or toggle laptop camera MP4 recording saved to Downloads\\CoreDeck.",
+        new("camera_record_toggle", "deck_controls", "Start, stop, or toggle laptop camera MP4 recording saved to Downloads\\Qove.",
             new NaraToolParamSpec[]
             {
                 new("action", "string", "start, stop, or toggle (default toggle)")
@@ -465,7 +465,7 @@ public static class NaraToolRegistry
                 new("percent", "integer", "Optional 0..100 target for seek."),
                 new("deltaSeconds", "integer", "Optional relative seconds (+/-) for seek.")
             }),
-        new("reload_extension", "browser_extension", "Reload CoreDeck Browser Extension cleanly without closing or refreshing any browser tabs.",
+        new("reload_extension", "browser_extension", "Reload Qove Browser Extension cleanly without closing or refreshing any browser tabs.",
             Array.Empty<NaraToolParamSpec>()),
         new("scroll_container", "browser_extension", "Scroll an inner scrollable container on the active browser page (e.g. episode list on Miruro TV, comments, chat, sidebar).",
             new NaraToolParamSpec[]
@@ -531,15 +531,15 @@ public static class NaraToolRegistry
                 new("app", "string", "Optional app/window name (defaults to foreground window)."),
                 new("displayIndex", "integer", "Target 0-based monitor index (0 or 1).", Required: true)
             }),
-        new("run_voice_routine", "coredeck_control", "Run a multi-step CoreDeck Voice Routine ('watch' = Watch Mode; 'sleep' = Sleep Mode with minutes sleep timer; 'cancel_sleep' = cancel sleep timer).",
+        new("run_voice_routine", "qove_control", "Run a multi-step Qove Voice Routine ('watch' = Watch Mode; 'sleep' = Sleep Mode with minutes sleep timer; 'cancel_sleep' = cancel sleep timer).",
             new NaraToolParamSpec[]
             {
                 new("routine", "string", "watch, sleep, or cancel_sleep", Required: true),
                 new("minutes", "integer", "Optional sleep timer minutes (default 30 for sleep routine).")
             }),
-        new("cancel_sleep_timer", "coredeck_control", "Cancel any active CoreDeck PC sleep timer immediately.",
+        new("cancel_sleep_timer", "qove_control", "Cancel any active Qove PC sleep timer immediately.",
             Array.Empty<NaraToolParamSpec>()),
-        new("resume_last_watched", "browser_extension", "Reopen the most recently watched anime/movie/video URL from CoreDeck's local 15-item resume history.",
+        new("resume_last_watched", "browser_extension", "Reopen the most recently watched anime/movie/video URL from Qove's local 15-item resume history.",
             new NaraToolParamSpec[]
             {
                 new("query", "string", "Optional title keyword to match in local resume history.")
@@ -684,7 +684,7 @@ public static class NaraToolRegistry
                 new("id", "string", "Memory id."),
                 new("trigger", "string", "Trigger phrase.")
             }),
-        new("get_capabilities", "memory", "Return CoreDeck's live capabilities, shared tools, and active provider manifest.",
+        new("get_capabilities", "memory", "Return Qove's live capabilities, shared tools, and active provider manifest.",
             Array.Empty<NaraToolParamSpec>())
     };
 
@@ -928,7 +928,7 @@ public sealed class NaraAssistantService
         RegexOptions.Compiled);
 
     private static readonly Regex InternalSnakeToolRegex = new(
-        @"`?\b(?:open_app|open_url|window_action|take_screenshot|list_coredeck_status|set_audio_output|set_ai_provider|undo_last_action|get_system_status|toggle_phone_mic|set_phone_mic_loopback|camera_take_photo|camera_record_toggle|set_volume|toggle_gaming_mode|switch_display|switch_monitor|set_display_mode|run_deck_shortcut|list_deck_shortcuts|audio_control|get_page_snapshot|list_videos|click_video|read_video_info|read_page_text|search_on_page|player_control|reload_extension|scroll_container|switch_tab|list_tabs|close_tab|close_tabs|browser_dom_action|dom_action|click_element|show_screen_numbers|hide_screen_numbers|click_numbered_element|show_som_badges|hide_som_badges|click_som_badge|set_media_guardian|move_window_to_monitor|run_voice_routine|cancel_sleep_timer|sleep_timer|resume_last_watched|desktop_ui_inspect|desktop_ui_click|click_on_screen|scan_screen|search_pc_files|scroll_screen|auto_scroll|type_text|press_key|drag_mouse|hover_on_screen|double_click|right_click|refryt_control|refryt_get_state|discord_voice|save_memory|list_memories|run_memory|get_capabilities|skip_ad|skip_intro|extract_page|whatsapp_read|whatsapp_send)\b`?",
+        @"`?\b(?:open_app|open_url|window_action|take_screenshot|list_qove_status|set_audio_output|set_ai_provider|undo_last_action|get_system_status|toggle_phone_mic|set_phone_mic_loopback|camera_take_photo|camera_record_toggle|set_volume|toggle_gaming_mode|switch_display|switch_monitor|set_display_mode|run_deck_shortcut|list_deck_shortcuts|audio_control|get_page_snapshot|list_videos|click_video|read_video_info|read_page_text|search_on_page|player_control|reload_extension|scroll_container|switch_tab|list_tabs|close_tab|close_tabs|browser_dom_action|dom_action|click_element|show_screen_numbers|hide_screen_numbers|click_numbered_element|show_som_badges|hide_som_badges|click_som_badge|set_media_guardian|move_window_to_monitor|run_voice_routine|cancel_sleep_timer|sleep_timer|resume_last_watched|desktop_ui_inspect|desktop_ui_click|click_on_screen|scan_screen|search_pc_files|scroll_screen|auto_scroll|type_text|press_key|drag_mouse|hover_on_screen|double_click|right_click|refryt_control|refryt_get_state|discord_voice|save_memory|list_memories|run_memory|get_capabilities|skip_ad|skip_intro|extract_page|whatsapp_read|whatsapp_send)\b`?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly HashSet<string> AllowedIntents = new(StringComparer.OrdinalIgnoreCase)
@@ -980,7 +980,7 @@ public sealed class NaraAssistantService
     private readonly object _circuitGate = new();
     private DateTimeOffset _geminiPrimaryCircuitOpenUntilUtc = DateTimeOffset.MinValue;
 
-    // Optional CoreDeck bridges (wired by Coordinator in Program.cs without cross-worker coupling)
+    // Optional Qove bridges (wired by Coordinator in Program.cs without cross-worker coupling)
     private Func<Task<object>>? _bridgeGetStatus;
     private Func<bool, Task<object>>? _bridgeSetLoopback;
     private Func<Task<object>>? _bridgeTakeCameraPhoto;
@@ -1034,7 +1034,7 @@ public sealed class NaraAssistantService
 
     public static string AiLogPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
+        "Qove",
         "logs",
         "nara_ai.log");
 
@@ -1136,10 +1136,10 @@ public sealed class NaraAssistantService
     }
 
     /// <summary>
-    /// Attaches optional live CoreDeck subsystem bridges so NaraAssistantService can invoke or report
+    /// Attaches optional live Qove subsystem bridges so NaraAssistantService can invoke or report
     /// status across media, camera, display projection, files, and browser extension cleanly.
     /// </summary>
-    public void AttachCoreDeckBridge(
+    public void AttachQoveBridge(
         Func<Task<object>>? getStatus = null,
         Func<bool, Task<object>>? setLoopback = null,
         Func<Task<object>>? takeCameraPhoto = null,
@@ -1392,12 +1392,12 @@ public sealed class NaraAssistantService
             "list_videos" => isNeutral ? "Video list checked." : "Checked the videos on screen.",
             "show_screen_numbers" => "Numbers shown on screen. Say 'hide numbers' or click × to dismiss.",
             "reload_extension" => "Reloading browser extension.",
-            "list_coredeck_status" => isNeutral ? "CoreDeck status checked." : "Checked CoreDeck status.",
+            "list_qove_status" => isNeutral ? "Qove status checked." : "Checked Qove status.",
             "desktop_ui_inspect" => isNeutral ? "Active app controls inspected." : "Inspected active app controls.",
             "list_memories" => "Loaded saved memories.",
             "list_deck_shortcuts" => "Loaded Deck shortcuts.",
             "search_pc_files" => "Searched PC files.",
-            "get_capabilities" => "Ready to help with CoreDeck.",
+            "get_capabilities" => "Ready to help with Qove.",
             _ => "Done."
         };
     }
@@ -2360,8 +2360,8 @@ public sealed class NaraAssistantService
                     Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
                 };
                 req.Headers.Add("Authorization", $"Bearer {apiKey}");
-                req.Headers.Add("HTTP-Referer", "https://coredeck.local");
-                req.Headers.Add("X-Title", "CoreDeck Agent");
+                req.Headers.Add("HTTP-Referer", "https://qove.local");
+                req.Headers.Add("X-Title", "Qove Agent");
                 using var resp = await _http.SendAsync(req, timeoutCts.Token);
                 var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
                 sw.Stop();
@@ -2501,7 +2501,7 @@ public sealed class NaraAssistantService
         }
 
         // 2. Fallback: edge-tts CLI if installed
-        var tempMp3 = Path.Combine(Path.GetTempPath(), $"coredeck_nara_{Guid.NewGuid():N}.mp3");
+        var tempMp3 = Path.Combine(Path.GetTempPath(), $"qove_nara_{Guid.NewGuid():N}.mp3");
         try
         {
             var launched = await RunEdgeTtsProcessAsync(voice, text, tempMp3, ct);
@@ -2680,10 +2680,10 @@ public sealed class NaraAssistantService
         if (string.IsNullOrWhiteSpace(clean)) return null;
 
         // 1. Browser Extension Reload ("reload extension", "muat ulang extension", "refresh extension")
-        if (Regex.IsMatch(clean, @"\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|coredeck\s+)?(?:extension|ekstensi|ext)\b") ||
+        if (Regex.IsMatch(clean, @"\b(?:reload|muat\s+ulang|refresh|restart)\s+(?:browser\s+|chrome\s+|helium\s+|qove\s+)?(?:extension|ekstensi|ext)\b") ||
             Regex.IsMatch(clean, @"\b(?:extension|ekstensi)\s+(?:reload|refresh|restart)\b"))
         {
-            var reply = "Reloading CoreDeck browser extension.";
+            var reply = "Reloading Qove browser extension.";
             var step = new NaraActionStep("reloadExtension", null, null, null);
             return new NaraResolveResult(
                 Ok: true,
@@ -4024,8 +4024,8 @@ public sealed class NaraAssistantService
                 Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
             };
             req.Headers.Add("Authorization", $"Bearer {apiKey}");
-            req.Headers.Add("HTTP-Referer", "https://coredeck.local");
-            req.Headers.Add("X-Title", "CoreDeck Agent");
+            req.Headers.Add("HTTP-Referer", "https://qove.local");
+            req.Headers.Add("X-Title", "Qove Agent");
 
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attemptCts.CancelAfter(TimeSpan.FromSeconds(14));
@@ -4681,7 +4681,7 @@ public sealed class NaraAssistantService
             ? string.Empty
             : $"\n            Hidden live window context (internal reference only, NEVER echo '[Active: ...]' in reply):\n            {hiddenActiveContext}\n";
         return $$"""
-            You are Nara, CoreDeck's quick, grounded Windows PC assistant.
+            You are Nara, Qove's quick, grounded Windows PC assistant.
             STRICT LANGUAGE RULE: Understand English and bilingual commands, and reply in concise, natural English. Never output Hindi, Devanagari, Arabic, CJK, Cyrillic, Thai, or Hangul.
             HUMAN TONE (NO AI SLOP): Keep replies short (1 sentence when possible), direct, and active voice. Never use stiff passive phrases, filler openers ("Sure!", "Certainly!"), em dashes, or emojis. Say things like "Minimized.", "Opened Chrome.", or "Done.".
             ANTI-HALLUCINATION: If the user's speech is unclear, cut off, empty, or gibberish, ask back briefly ("Did not catch that. Please say it again.") with "intent": "reply" and "actions": []. Never guess destructive actions like closeTab, closeApp, or mute.

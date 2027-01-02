@@ -5,13 +5,13 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.ClipDrop;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.ClipDrop;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class VideoHlsAndPhotoTests : IDisposable
 {
@@ -19,7 +19,7 @@ public sealed class VideoHlsAndPhotoTests : IDisposable
 
     public VideoHlsAndPhotoTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "CoreDeckHlsTests_" + Guid.NewGuid().ToString("N"));
+        _tempDir = Path.Combine(Path.GetTempPath(), "QoveHlsTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
     }
 

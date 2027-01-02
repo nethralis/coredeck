@@ -184,7 +184,7 @@ String formatDownloadBytes(int bytes) {
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
-/// Singleton download manager for CoreDeck Files (`Browse PC` & `Drop`):
+/// Singleton download manager for Qove Files (`Browse PC` & `Drop`):
 /// - Real streaming HTTP downloads with HMAC auth headers & live byte progress
 /// - Persisted custom destination folder via `FilePicker.platform.getDirectoryPath()`
 /// - Persisted completed downloads list (newest first) with Open / Share /
@@ -194,8 +194,8 @@ class DownloadManager extends ChangeNotifier {
 
   static final DownloadManager instance = DownloadManager._();
 
-  static const _prefFolderKey = 'coredeck_download_folder_v1';
-  static const _prefRecordsKey = 'coredeck_download_records_v1';
+  static const _prefFolderKey = 'qove_download_folder_v1';
+  static const _prefRecordsKey = 'qove_download_records_v1';
   static const int _maxStoredRecords = 80;
 
   bool _initialized = false;
@@ -208,13 +208,13 @@ class DownloadManager extends ChangeNotifier {
   String? get customFolderPath => _customFolderPath;
 
   String get displayFolderPath {
-    final p = _customFolderPath ?? _resolvedDefaultPath ?? 'CoreDeckDownloads';
+    final p = _customFolderPath ?? _resolvedDefaultPath ?? 'QoveDownloads';
     return p;
   }
 
   String get shortFolderName {
     final raw = displayFolderPath.trim();
-    if (raw.isEmpty) return 'CoreDeckDownloads';
+    if (raw.isEmpty) return 'QoveDownloads';
     final parts = raw.split(RegExp(r'[\\/]+')).where((e) => e.isNotEmpty).toList();
     if (parts.length >= 2) {
       return '${parts[parts.length - 2]}/${parts.last}';
@@ -282,7 +282,7 @@ class DownloadManager extends ChangeNotifier {
     try {
       final dl = await getDownloadsDirectory();
       if (dl != null) {
-        final dir = Directory('${dl.path}/CoreDeck');
+        final dir = Directory('${dl.path}/Qove');
         if (!await dir.exists()) {
           await dir.create(recursive: true);
         }
@@ -290,7 +290,7 @@ class DownloadManager extends ChangeNotifier {
       }
     } catch (_) {}
     final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}/CoreDeckDownloads');
+    final dir = Directory('${docs.path}/QoveDownloads');
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }

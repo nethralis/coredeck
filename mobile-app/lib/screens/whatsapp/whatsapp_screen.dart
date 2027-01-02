@@ -10,7 +10,7 @@ import 'whatsapp_chat_room_screen.dart';
 import 'whatsapp_pairing_view.dart';
 import 'whatsapp_widgets.dart';
 
-/// Main WhatsApp Client screen (CoreDeck v0.23.0):
+/// Main WhatsApp Client screen (Qove v0.23.0):
 /// - Shows Pairing View (opt-in disclaimer + QR / 8-digit code) when unlinked
 /// - Shows 120fps Glass Chat List View when linked
 /// - Renders Nara Confirmation Card whenever Nara proposes a WA draft reply (never auto-sends)

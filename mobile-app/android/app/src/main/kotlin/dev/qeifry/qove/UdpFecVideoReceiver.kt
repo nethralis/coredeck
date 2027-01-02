@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.os.Process
 import android.util.Log
@@ -41,7 +41,7 @@ class UdpFecVideoReceiver(
     private val onUdpPingRtt: ((rttMs: Int, pingSeq: Long) -> Unit)? = null,
 ) {
     companion object {
-        private const val TAG = "CoreDeckUdpFec"
+        private const val TAG = "QoveUdpFec"
         const val HEADER_SIZE = 20
         const val PING_PACKET_SIZE = 20
         const val MAX_SHARD_PAYLOAD = 1360
@@ -108,7 +108,7 @@ class UdpFecVideoReceiver(
         val thread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
             runLoop()
-        }, "CoreDeck-UdpFecRx")
+        }, "Qove-UdpFecRx")
         thread.isDaemon = true
         recvThread = thread
         thread.start()

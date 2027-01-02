@@ -4,13 +4,13 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Diagnostics;
-using CoreDeck.Agent.Core.Security;
+using Qove.Agent.Core.Diagnostics;
+using Qove.Agent.Core.Security;
 
-namespace CoreDeck.Agent.Modules.Apps;
+namespace Qove.Agent.Modules.Apps;
 
 /// <summary>
-/// Localhost-only (127.0.0.1) authenticated WebSocket bridge for the CoreDeck Manifest V3 Browser Extension.
+/// Localhost-only (127.0.0.1) authenticated WebSocket bridge for the Qove Manifest V3 Browser Extension.
 /// Controls Helium/Chrome tabs, universal DOM actions (0 Vision quota!), page text extraction,
 /// WhatsApp Web read/reply (requiring user confirmation), and instant extension reload with automatic 1x reconnect retry.
 /// </summary>
@@ -143,7 +143,7 @@ public sealed class BrowserBridgeService
 
                         if (string.Equals(msgType, "ext_log", StringComparison.OrdinalIgnoreCase))
                         {
-                            CoreDeckDiagnosticsLogger.AppendExtensionLog(root);
+                            QoveDiagnosticsLogger.AppendExtensionLog(root);
                             continue;
                         }
 
@@ -357,7 +357,7 @@ public sealed class BrowserBridgeService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _pendingRpcs.TryRemove(reqId, out _);
-            CoreDeckDiagnosticsLogger.AppendLine(
+            QoveDiagnosticsLogger.AppendLine(
                 "extension.log",
                 $"AGENT_EXT_TIMEOUT reqId={reqId} cmd={command} ms={cmdSw.ElapsedMilliseconds} timeoutMs={effectiveTimeoutMs}");
             // Fast media/click commands fail fast (2.5-3s) so Nara can immediately auto-fallback

@@ -1,12 +1,12 @@
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Modules.Apps;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Modules.Apps;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase8V0231RefrytNaraTests : IDisposable
 {
@@ -14,7 +14,7 @@ public sealed class Phase8V0231RefrytNaraTests : IDisposable
 
     public Phase8V0231RefrytNaraTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"coredeck_refryt_nara_v0231_{Guid.NewGuid():N}");
+        _tempDir = Path.Combine(Path.GetTempPath(), $"qove_refryt_nara_v0231_{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
     }
 

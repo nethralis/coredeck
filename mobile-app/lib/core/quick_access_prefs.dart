@@ -90,10 +90,10 @@ QuickAccessActionMeta quickAccessMetaFor(QuickAccessActionId id) {
 }
 
 class QuickAccessController extends ChangeNotifier {
-  static const _prefEnabledKey = 'coredeck_qa_enabled_v1';
-  static const _prefActionsKey = 'coredeck_qa_actions_v1';
-  static const _prefPosXKey = 'coredeck_qa_pos_x_v1';
-  static const _prefPosYKey = 'coredeck_qa_pos_y_v1';
+  static const _prefEnabledKey = 'qove_qa_enabled_v1';
+  static const _prefActionsKey = 'qove_qa_actions_v1';
+  static const _prefPosXKey = 'qove_qa_pos_x_v1';
+  static const _prefPosYKey = 'qove_qa_pos_y_v1';
 
   bool _enabled = true;
   List<QuickAccessActionId> _actions = List.of(defaultQuickAccessActions);

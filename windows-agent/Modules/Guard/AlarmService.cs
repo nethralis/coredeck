@@ -1,6 +1,6 @@
 using NAudio.Wave;
 
-namespace CoreDeck.Agent.Modules.Guard;
+namespace Qove.Agent.Modules.Guard;
 
 /// <summary>
 /// Generates a clean two-tone alert siren via NAudio with a 30-second auto-stop safety cap.

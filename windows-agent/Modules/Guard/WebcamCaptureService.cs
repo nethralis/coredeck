@@ -2,7 +2,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using FlashCap;
 
-namespace CoreDeck.Agent.Modules.Guard;
+namespace Qove.Agent.Modules.Guard;
 
 public sealed record WebcamCaptureResult(
     bool Success,

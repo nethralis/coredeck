@@ -12,56 +12,56 @@ typedef MonitorUiPrefs = AutoHideTabController;
 /// Monitor Mode HUD elements, icon styles, scales, opacities, and custom
 /// drag-mapped positions.
 class AutoHideTabController extends ChangeNotifier {
-  static const _prefHeightKey = 'coredeck_autohide_tab_height_v1';
-  static const _prefWidthKey = 'coredeck_autohide_tab_width_v1';
-  static const _prefOpacityKey = 'coredeck_autohide_tab_opacity_v1';
+  static const _prefHeightKey = 'qove_autohide_tab_height_v1';
+  static const _prefWidthKey = 'qove_autohide_tab_width_v1';
+  static const _prefOpacityKey = 'qove_autohide_tab_opacity_v1';
 
-  static const _prefOrbOpacityKey = 'coredeck_orb_opacity_v1';
-  static const _prefOrbSizeKey = 'coredeck_orb_size_v1';
-  static const _prefExitBtnSizeKey = 'coredeck_exit_btn_size_v1';
-  static const _prefExitBtnOpacityKey = 'coredeck_exit_btn_opacity_v1';
-  static const _prefExitIconStyleKey = 'coredeck_exit_icon_style_v1';
-  static const _prefToolbarIconStyleKey = 'coredeck_toolbar_icon_style_v1';
-  static const _prefShowLatencyBadgeKey = 'coredeck_show_latency_badge_v1';
-  static const _prefShowVideoLatencyKey = 'coredeck_show_video_latency_v1';
-  static const _prefAutoHideCursorKey = 'coredeck_monitor_auto_hide_cursor_v1';
+  static const _prefOrbOpacityKey = 'qove_orb_opacity_v1';
+  static const _prefOrbSizeKey = 'qove_orb_size_v1';
+  static const _prefExitBtnSizeKey = 'qove_exit_btn_size_v1';
+  static const _prefExitBtnOpacityKey = 'qove_exit_btn_opacity_v1';
+  static const _prefExitIconStyleKey = 'qove_exit_icon_style_v1';
+  static const _prefToolbarIconStyleKey = 'qove_toolbar_icon_style_v1';
+  static const _prefShowLatencyBadgeKey = 'qove_show_latency_badge_v1';
+  static const _prefShowVideoLatencyKey = 'qove_show_video_latency_v1';
+  static const _prefAutoHideCursorKey = 'qove_monitor_auto_hide_cursor_v1';
 
-  // CoreDeck v0.21.0 Gaming & Remote Play preferences
-  static const _prefGamepadModeKey = 'coredeck_gaming_gamepad_mode_v1';
-  static const _prefRumbleEnabledKey = 'coredeck_gaming_rumble_enabled_v1';
-  static const _prefGyroAimModeKey = 'coredeck_gaming_gyro_mode_v1';
-  static const _prefGyroSensitivityKey = 'coredeck_gaming_gyro_sens_v1';
-  static const _prefGyroInvertXKey = 'coredeck_gaming_gyro_invert_x_v1';
-  static const _prefGyroInvertYKey = 'coredeck_gaming_gyro_invert_y_v1';
-  static const _prefGyroDeadzoneKey = 'coredeck_gaming_gyro_deadzone_v1';
-  static const _prefShowMiniLiveHudKey = 'coredeck_gaming_mini_live_hud_v1';
-  static const _prefAutoPauseOnGameKey = 'coredeck_gaming_auto_pause_game_v1';
-  static const _prefVirtualGamepadEnabledKey = 'coredeck_gaming_virtual_gamepad_v1';
-  static const _prefVirtualGamepadPresetKey = 'coredeck_gaming_virtual_gamepad_preset_v1';
+  // Qove v0.21.0 Gaming & Remote Play preferences
+  static const _prefGamepadModeKey = 'qove_gaming_gamepad_mode_v1';
+  static const _prefRumbleEnabledKey = 'qove_gaming_rumble_enabled_v1';
+  static const _prefGyroAimModeKey = 'qove_gaming_gyro_mode_v1';
+  static const _prefGyroSensitivityKey = 'qove_gaming_gyro_sens_v1';
+  static const _prefGyroInvertXKey = 'qove_gaming_gyro_invert_x_v1';
+  static const _prefGyroInvertYKey = 'qove_gaming_gyro_invert_y_v1';
+  static const _prefGyroDeadzoneKey = 'qove_gaming_gyro_deadzone_v1';
+  static const _prefShowMiniLiveHudKey = 'qove_gaming_mini_live_hud_v1';
+  static const _prefAutoPauseOnGameKey = 'qove_gaming_auto_pause_game_v1';
+  static const _prefVirtualGamepadEnabledKey = 'qove_gaming_virtual_gamepad_v1';
+  static const _prefVirtualGamepadPresetKey = 'qove_gaming_virtual_gamepad_preset_v1';
 
-  // CoreDeck v0.22.0 Monitor Resolution & Full Default VPad Mode
-  static const _prefMonitorResolutionKey = 'coredeck_monitor_resolution_v1';
-  static const _prefDefaultFullVpadModeKey = 'coredeck_gaming_vpad_default_full_v1';
+  // Qove v0.22.0 Monitor Resolution & Full Default VPad Mode
+  static const _prefMonitorResolutionKey = 'qove_monitor_resolution_v1';
+  static const _prefDefaultFullVpadModeKey = 'qove_gaming_vpad_default_full_v1';
 
-  static const _prefToolbarNormXKey = 'coredeck_toolbar_norm_x_v1';
-  static const _prefToolbarNormYKey = 'coredeck_toolbar_norm_y_v1';
-  static const _prefToolbarScaleKey = 'coredeck_toolbar_scale_v1';
-  static const _prefToolbarOpacityKey = 'coredeck_toolbar_opacity_v1';
+  static const _prefToolbarNormXKey = 'qove_toolbar_norm_x_v1';
+  static const _prefToolbarNormYKey = 'qove_toolbar_norm_y_v1';
+  static const _prefToolbarScaleKey = 'qove_toolbar_scale_v1';
+  static const _prefToolbarOpacityKey = 'qove_toolbar_opacity_v1';
 
-  static const _prefExitNormXKey = 'coredeck_exit_norm_x_v1';
-  static const _prefExitNormYKey = 'coredeck_exit_norm_y_v1';
+  static const _prefExitNormXKey = 'qove_exit_norm_x_v1';
+  static const _prefExitNormYKey = 'qove_exit_norm_y_v1';
 
-  static const _prefLatencyNormXKey = 'coredeck_latency_norm_x_v1';
-  static const _prefLatencyNormYKey = 'coredeck_latency_norm_y_v1';
-  static const _prefLatencyScaleKey = 'coredeck_latency_scale_v1';
-  static const _prefLatencyOpacityKey = 'coredeck_latency_opacity_v1';
+  static const _prefLatencyNormXKey = 'qove_latency_norm_x_v1';
+  static const _prefLatencyNormYKey = 'qove_latency_norm_y_v1';
+  static const _prefLatencyScaleKey = 'qove_latency_scale_v1';
+  static const _prefLatencyOpacityKey = 'qove_latency_opacity_v1';
 
-  static const _prefOrbNormXKey = 'coredeck_orb_norm_x_v1';
-  static const _prefOrbNormYKey = 'coredeck_orb_norm_y_v1';
+  static const _prefOrbNormXKey = 'qove_orb_norm_x_v1';
+  static const _prefOrbNormYKey = 'qove_orb_norm_y_v1';
 
-  static const _prefRightBarNormYKey = 'coredeck_right_bar_norm_y_v1';
-  static const _prefRightBarScaleKey = 'coredeck_right_bar_scale_v1';
-  static const _prefRightBarOpacityKey = 'coredeck_right_bar_opacity_v1';
+  static const _prefRightBarNormYKey = 'qove_right_bar_norm_y_v1';
+  static const _prefRightBarScaleKey = 'qove_right_bar_scale_v1';
+  static const _prefRightBarOpacityKey = 'qove_right_bar_opacity_v1';
 
   static const double minHeight = 36.0;
   static const double maxHeight = 72.0;

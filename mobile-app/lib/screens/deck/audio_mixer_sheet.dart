@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import '../../core/audio_routing_controller.dart';
 import '../../core/deck_service.dart';
 import '../../models/deck_feature_models.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/tactile_press.dart';
 

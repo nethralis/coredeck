@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace CoreDeck.Agent.Core.Security;
+namespace Qove.Agent.Core.Security;
 
 public sealed record PairedClientPublicInfo(
     string ClientId,
@@ -13,8 +13,8 @@ public sealed record PairedClientPublicInfo(
 
 public sealed class DpapiSecretStore
 {
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("CoreDeck.DpapiSecretStore.v1");
-    private static readonly byte[] AppSecretsEntropy = Encoding.UTF8.GetBytes("CoreDeck.DpapiAppSecrets.v1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Qove.DpapiSecretStore.v1");
+    private static readonly byte[] AppSecretsEntropy = Encoding.UTF8.GetBytes("Qove.DpapiAppSecrets.v1");
     private static readonly TimeSpan LastSeenPersistInterval = TimeSpan.FromMinutes(5);
 
     private readonly string _filePath;
@@ -33,7 +33,7 @@ public sealed class DpapiSecretStore
         _timeProvider = timeProvider ?? TimeProvider.System;
         _filePath = filePath ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreDeck",
+            "Qove",
             "clients.dpapi");
 
         var dir = Path.GetDirectoryName(_filePath) ?? Environment.CurrentDirectory;

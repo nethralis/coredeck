@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -26,7 +26,7 @@ class ScreenshotSyncService : Service() {
     companion object {
         private const val CHANNEL_ID = "qove_screenshot_sync"
         private const val NOTIF_ID = 5230
-        private const val ACTION_STOP = "dev.coredeck.coredeck_mobile.STOP_SCREENSHOT_SYNC"
+        private const val ACTION_STOP = "dev.qeifry.qove.STOP_SCREENSHOT_SYNC"
 
         @Volatile
         var isRunning: Boolean = false

@@ -1,12 +1,12 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Security;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.WhatsApp;
+using Qove.Agent.Core.Security;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.WhatsApp;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase8V0230WhatsAppTests
 {
@@ -233,7 +233,7 @@ public sealed class Phase8V0230WhatsAppTests
     [Fact]
     public async Task PrivacyLock_ExcludeFromNara_BlocksAllLlmCalls_AndPersistsInAppDbStore()
     {
-        var tempDb = Path.Combine(Path.GetTempPath(), $"coredeck_wa_test_{Guid.NewGuid():N}.db");
+        var tempDb = Path.Combine(Path.GetTempPath(), $"qove_wa_test_{Guid.NewGuid():N}.db");
         try
         {
             var db = new AppDbStore(tempDb);
@@ -374,10 +374,10 @@ public sealed class Phase8V0230WhatsAppTests
     [Fact]
     public async Task ClipDropPcFileAttach_AllowsSafeFile_BlocksTraversalAndSystemPaths()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"coredeck_wa_files_{Guid.NewGuid():N}");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"qove_wa_files_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
         var safeFile = Path.Combine(tempRoot, "invoice.txt");
-        await File.WriteAllTextAsync(safeFile, "Hello CoreDeck ClipDrop");
+        await File.WriteAllTextAsync(safeFile, "Hello Qove ClipDrop");
 
         try
         {

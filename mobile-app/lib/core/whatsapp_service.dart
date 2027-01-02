@@ -691,7 +691,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 15),
       );
       return (ok: resp['ok'] == true, qr: resp['qr']?.toString(), error: resp['error']?.toString());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, qr: null, error: e.message);
     }
   }
@@ -709,7 +709,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 15),
       );
       return (ok: resp['ok'] == true, code: resp['code']?.toString(), error: resp['error']?.toString());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, code: null, error: e.message);
     }
   }
@@ -823,7 +823,7 @@ class WhatsAppService implements WhatsAppApi {
         timestamp: (resp['timestamp'] is num) ? (resp['timestamp'] as num).toInt() : 0,
         error: resp['error']?.toString(),
       );
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, messageId: null, timestamp: 0, error: e.message);
     }
   }
@@ -866,7 +866,7 @@ class WhatsAppService implements WhatsAppApi {
         timestamp: (resp['timestamp'] is num) ? (resp['timestamp'] as num).toInt() : 0,
         error: resp['error']?.toString(),
       );
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, messageId: null, timestamp: 0, error: e.message);
     }
   }
@@ -898,7 +898,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 30),
       );
       return (ok: resp['ok'] == true, messageId: resp['messageId']?.toString(), error: resp['error']?.toString());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, messageId: null, error: e.message);
     }
   }
@@ -939,7 +939,7 @@ class WhatsAppService implements WhatsAppApi {
         },
       );
       return (ok: resp['ok'] == true, error: resp['error']?.toString());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, error: e.message);
     }
   }
@@ -979,7 +979,7 @@ class WhatsAppService implements WhatsAppApi {
         forwardedCount: (resp['forwardedCount'] is num) ? (resp['forwardedCount'] as num).toInt() : 0,
         error: resp['error']?.toString(),
       );
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, forwardedCount: 0, error: e.message);
     }
   }
@@ -1088,7 +1088,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 25),
       );
       return WaChatSummary.fromJson(resp);
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return WaChatSummary(ok: false, chatJid: chatJid, error: e.message, statusCode: e.statusCode);
     }
   }
@@ -1106,7 +1106,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 25),
       );
       return WaUnreadDigest.fromJson(resp);
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return WaUnreadDigest(ok: false, error: e.message);
     }
   }
@@ -1128,7 +1128,7 @@ class WhatsAppService implements WhatsAppApi {
           ? (resp['drafts'] as List).whereType<Map<String, dynamic>>().map(WaSmartReplyDraft.fromJson).toList()
           : const <WaSmartReplyDraft>[];
       return (ok: resp['ok'] == true, drafts: drafts, error: resp['error']?.toString());
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, drafts: const <WaSmartReplyDraft>[], error: e.message);
     }
   }
@@ -1151,7 +1151,7 @@ class WhatsAppService implements WhatsAppApi {
         text: (resp['text'] ?? '').toString(),
         error: resp['error']?.toString(),
       );
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, text: '', error: e.message);
     }
   }
@@ -1169,7 +1169,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 25),
       );
       return WaSyncMetadataResult.fromJson(resp);
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return WaSyncMetadataResult(ok: false, error: e.message);
     }
   }
@@ -1203,7 +1203,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 10),
       );
       return WaStickersResult.fromJson(resp);
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return WaStickersResult(ok: false, error: e.message);
     }
   }
@@ -1274,7 +1274,7 @@ class WhatsAppService implements WhatsAppApi {
         timestamp: (resp['timestamp'] is num) ? (resp['timestamp'] as num).toInt() : 0,
         error: resp['error']?.toString(),
       );
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return (ok: false, messageId: null, timestamp: 0, error: e.message);
     }
   }
@@ -1302,7 +1302,7 @@ class WhatsAppService implements WhatsAppApi {
         timeout: const Duration(seconds: 45),
       );
       return WaImportExportResult.fromJson(resp);
-    } on CoreDeckApiException catch (e) {
+    } on QoveApiException catch (e) {
       return WaImportExportResult(ok: false, error: e.message);
     }
   }

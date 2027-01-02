@@ -29,6 +29,8 @@ class ClipDropScreen extends StatefulWidget {
   final JarvisController? jarvisController;
   final ValueNotifier<String?>? sharedTextNotifier;
   final ValueNotifier<int>? openDownloadsRequestNotifier;
+  final ValueNotifier<int>? subTabIndexNotifier;
+  final bool useExternalSubTabPill;
   final bool isActive;
   final ValueChanged<bool>? onSubfolderCanGoUpChanged;
   final VoidCallback? onSubfolderBackHandled;
@@ -39,6 +41,8 @@ class ClipDropScreen extends StatefulWidget {
     this.jarvisController,
     this.sharedTextNotifier,
     this.openDownloadsRequestNotifier,
+    this.subTabIndexNotifier,
+    this.useExternalSubTabPill = false,
     this.isActive = true,
     this.onSubfolderCanGoUpChanged,
     this.onSubfolderBackHandled,
@@ -83,6 +87,12 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     _deckService = DeckService(widget.connectionManager);
     if ((widget.openDownloadsRequestNotifier?.value ?? 0) > 0) {
       _subTabIndex = 2;
+    } else if (widget.subTabIndexNotifier != null) {
+      _subTabIndex = widget.subTabIndexNotifier!.value.clamp(0, 2);
+    }
+    if (widget.subTabIndexNotifier != null &&
+        widget.subTabIndexNotifier!.value != _subTabIndex) {
+      widget.subTabIndexNotifier!.value = _subTabIndex;
     }
     _subTabPageCtrl = PageController(initialPage: _subTabIndex);
     DownloadManager.instance.init();
@@ -90,6 +100,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     widget.jarvisController?.latestClipDropScreenshot.addListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.addListener(_onSharedHandoffUpdated);
     widget.openDownloadsRequestNotifier?.addListener(_onOpenDownloadsRequested);
+    widget.subTabIndexNotifier?.addListener(_onExternalSubTabChanged);
     _wsSub = widget.connectionManager.wsEvents.listen(_onWsEvent);
     if (widget.sharedTextNotifier?.value != null) {
       _incomingHandoffText = widget.sharedTextNotifier!.value;
@@ -123,10 +134,17 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     widget.jarvisController?.latestClipDropScreenshot.removeListener(_onNaraScreenshot);
     widget.sharedTextNotifier?.removeListener(_onSharedHandoffUpdated);
     widget.openDownloadsRequestNotifier?.removeListener(_onOpenDownloadsRequested);
+    widget.subTabIndexNotifier?.removeListener(_onExternalSubTabChanged);
     widget.connectionManager.removeListener(_onConnectionChanged);
     _subTabPageCtrl.dispose();
     _clipInputCtrl.dispose();
     super.dispose();
+  }
+
+  void _onExternalSubTabChanged() {
+    final next = widget.subTabIndexNotifier?.value;
+    if (next == null || !mounted) return;
+    _selectSubTab(next);
   }
 
   void _selectSubTab(int idx) {
@@ -134,6 +152,10 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     if (target == _subTabIndex) return;
     _programmaticSubTabTarget = target;
     setState(() => _subTabIndex = target);
+    if (widget.subTabIndexNotifier != null &&
+        widget.subTabIndexNotifier!.value != target) {
+      widget.subTabIndexNotifier!.value = target;
+    }
     widget.onSubfolderCanGoUpChanged?.call(
       widget.isActive && target == 1 && _browseCanGoUp,
     );
@@ -166,6 +188,10 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         _subTabIndex = 0;
         _incomingHandoffText = shared.trim();
       });
+      if (widget.subTabIndexNotifier != null &&
+          widget.subTabIndexNotifier!.value != 0) {
+        widget.subTabIndexNotifier!.value = 0;
+      }
       widget.onSubfolderCanGoUpChanged?.call(false);
       if (_subTabPageCtrl.hasClients) {
         _subTabPageCtrl.animateToPage(
@@ -304,7 +330,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
 
   String get _folderDisplayName {
     final raw = _pcFolder?.trim();
-    if (raw == null || raw.isEmpty) return 'Downloads\\CoreDeck';
+    if (raw == null || raw.isEmpty) return 'Downloads\\Qove';
     final parts = raw.split(RegExp(r'[\\/]+')).where((p) => p.isNotEmpty).toList();
     return parts.isEmpty ? raw : parts.last;
   }
@@ -400,7 +426,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
         builder: (_) => ImagePreviewScreen(
           imageBytes: bytes,
           title: 'PC Screenshot',
-          filePrefix: 'CoreDeck_Screen',
+          filePrefix: 'Qove_Screen',
         ),
       ),
     );
@@ -412,7 +438,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     try {
       final saved = await NativeMediaBridge.saveJpegToGallery(
         bytes: bytes,
-        fileName: 'CoreDeck_Screen_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        fileName: 'Qove_Screen_${DateTime.now().millisecondsSinceEpoch}.jpg',
       );
       _snack('Screenshot saved to Gallery ($saved)');
     } catch (e) {
@@ -425,7 +451,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     if (bytes == null) return;
     try {
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/coredeck_screenshot_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      final file = File('${dir.path}/qove_screenshot_${DateTime.now().millisecondsSinceEpoch}.jpg');
       await file.writeAsBytes(bytes, flush: true);
       await Share.shareXFiles([XFile(file.path)], text: 'Qove PC Screenshot');
     } catch (e) {
@@ -598,7 +624,7 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
                 subtitle: const Text(
-                  'Permanently deletes from Downloads\\CoreDeck on PC',
+                  'Permanently deletes from Downloads\\Qove on PC',
                   style: TextStyle(fontSize: 11.5),
                 ),
                 value: alsoDeleteOnPc,
@@ -735,8 +761,8 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
     final smartMatches = ClipboardSmartParser.parse(_pcClipboardText);
     final topPad = MediaQuery.paddingOf(context).top;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final contentBottomPadding = math.max(156.0, bottomPad + 56.0);
-    final pillBottomOffset = bottomPad > 24 ? bottomPad - 10.0 : bottomPad + 12.0;
+    final contentBottomPadding = math.max(176.0, bottomPad + 76.0);
+    final pillBottomOffset = bottomPad > 24 ? bottomPad + 4.0 : bottomPad + 14.0;
 
     return Stack(
       children: [
@@ -757,6 +783,10 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
               if (idx != _subTabIndex) {
                 HapticFeedback.selectionClick();
                 setState(() => _subTabIndex = idx);
+                if (widget.subTabIndexNotifier != null &&
+                    widget.subTabIndexNotifier!.value != idx) {
+                  widget.subTabIndexNotifier!.value = idx;
+                }
                 widget.onSubfolderCanGoUpChanged?.call(
                   widget.isActive && idx == 1 && _browseCanGoUp,
                 );
@@ -1645,44 +1675,46 @@ class _ClipDropScreenState extends State<ClipDropScreen> {
             ],
           ),
         ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: pillBottomOffset,
-          child: Center(
-            child: AnimatedBuilder(
-              animation: DownloadManager.instance,
-              builder: (_, __) {
-                return _FilesSubTabPill(
-                  selectedIndex: _subTabIndex,
-                  activeDownloadCount: DownloadManager.instance.activeCount,
-                  accent: accent,
-                  muted: muted,
-                  onSelected: _selectSubTab,
-                );
-              },
+        if (!widget.useExternalSubTabPill)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: pillBottomOffset,
+            child: Center(
+              child: AnimatedBuilder(
+                animation: DownloadManager.instance,
+                builder: (_, __) {
+                  return FilesSubTabPill(
+                    selectedIndex: _subTabIndex,
+                    activeDownloadCount: DownloadManager.instance.activeCount,
+                    accent: accent,
+                    muted: muted,
+                    onSelected: _selectSubTab,
+                  );
+                },
+              ),
             ),
           ),
-        ),
       ],
     );
   }
 }
 
-/// Slim icon-only floating Double-Bezel pill (`Clip / Files / Downloads`) positioned
-/// right above the main floating navbar.
+/// Floating icon-only Double-Bezel pill (`Clip / Files / Downloads`) positioned
+/// cleanly above the main floating navbar (`212px × 44px`, `22px` icons).
 /// - Zero active box/pill/border around active icon: ONLY Champagne Amber (`#D9A773`)
 ///   vs Warm Taupe (`#8F887E`) color highlight, matching the main floating navbar.
 /// - Supports both tap and horizontal slide/scrub with `HapticFeedback.selectionClick()`
 ///   every time the hovered/selected icon changes.
-class _FilesSubTabPill extends StatefulWidget {
+class FilesSubTabPill extends StatefulWidget {
   final int selectedIndex;
   final int activeDownloadCount;
   final Color accent;
   final Color muted;
   final ValueChanged<int> onSelected;
 
-  const _FilesSubTabPill({
+  const FilesSubTabPill({
+    super.key,
     required this.selectedIndex,
     required this.activeDownloadCount,
     required this.accent,
@@ -1691,10 +1723,10 @@ class _FilesSubTabPill extends StatefulWidget {
   });
 
   @override
-  State<_FilesSubTabPill> createState() => _FilesSubTabPillState();
+  State<FilesSubTabPill> createState() => _FilesSubTabPillState();
 }
 
-class _FilesSubTabPillState extends State<_FilesSubTabPill>
+class _FilesSubTabPillState extends State<FilesSubTabPill>
     with SingleTickerProviderStateMixin {
   static const _snapCurve = Curves.easeOutCubic;
   static const _tabs = [
@@ -1759,7 +1791,7 @@ class _FilesSubTabPillState extends State<_FilesSubTabPill>
   }
 
   @override
-  void didUpdateWidget(covariant _FilesSubTabPill oldWidget) {
+  void didUpdateWidget(covariant FilesSubTabPill oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_dragOffset != null) return;
     if (oldWidget.selectedIndex != widget.selectedIndex) {
@@ -1852,7 +1884,7 @@ class _FilesSubTabPillState extends State<_FilesSubTabPill>
     final muted = widget.muted;
 
     return SizedBox(
-      width: 168,
+      width: 212,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final trackWidth = constraints.maxWidth;
@@ -1865,15 +1897,32 @@ class _FilesSubTabPillState extends State<_FilesSubTabPill>
             onHorizontalDragUpdate: (d) => _handleDragUpdate(d, trackWidth),
             onHorizontalDragEnd: _handleDragEnd,
             onHorizontalDragCancel: _handleDragCancel,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: GlassSurface(
-                key: const ValueKey('files_subtab_pill'),
-                enableBlur: false,
-                borderRadius: BorderRadius.circular(18),
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: SizedBox(
-                  height: 24,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.36),
+                    blurRadius: 18,
+                    spreadRadius: -2,
+                    offset: const Offset(0, 7),
+                  ),
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: SizedBox(
+                width: 212,
+                height: 44,
+                child: GlassSurface(
+                  key: const ValueKey('files_subtab_pill'),
+                  enableBlur: false,
+                  showShadow: false,
+                  borderRadius: BorderRadius.circular(22),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: AnimatedBuilder(
                     animation: _pillAnimCtrl,
                     builder: (context, _) {
@@ -1912,7 +1961,7 @@ class _FilesSubTabPillState extends State<_FilesSubTabPill>
                                                     ? _tabs[i].activeIcon
                                                     : _tabs[i].inactiveIcon,
                                                 key: ValueKey('files_subtab_icon_$i'),
-                                                size: 16.5,
+                                                size: 22,
                                                 color: color,
                                               ),
                                               if (i == 2 &&
@@ -1921,8 +1970,8 @@ class _FilesSubTabPillState extends State<_FilesSubTabPill>
                                                   top: -2,
                                                   right: -4,
                                                   child: Container(
-                                                    width: 5.5,
-                                                    height: 5.5,
+                                                    width: 6,
+                                                    height: 6,
                                                     decoration: BoxDecoration(
                                                       color: accent,
                                                       shape: BoxShape.circle,
@@ -2002,7 +2051,7 @@ class _DownloadsTabView extends StatelessWidget {
             builder: (_) => ImagePreviewScreen(
               imageBytes: bytes,
               title: rec.fileName,
-              filePrefix: 'CoreDeck_DL',
+              filePrefix: 'Qove_DL',
             ),
           ),
         );

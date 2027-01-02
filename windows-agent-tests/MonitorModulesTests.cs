@@ -1,8 +1,8 @@
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Monitor;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Monitor;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class MonitorModulesTests
 {

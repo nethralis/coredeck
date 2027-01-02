@@ -1,8 +1,8 @@
-import 'package:coredeck_mobile/core/auto_hide_tab_prefs.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/screens/media/second_screen_page.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
-import 'package:coredeck_mobile/widgets/liquid_hold_button.dart';
+import 'package:qove_mobile/core/auto_hide_tab_prefs.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/screens/media/second_screen_page.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
+import 'package:qove_mobile/widgets/liquid_hold_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -99,7 +99,7 @@ void main() {
         MediaQuery(
           data: const MediaQueryData(size: Size(915, 412)),
           child: MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.charcoal),
+            theme: QoveTheme.buildTheme(AppThemePreset.charcoal),
             home: SecondScreenPage(connectionManager: cm),
           ),
         ),

@@ -1,8 +1,8 @@
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Modules.Deck;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public sealed record PhoneMicDeviceInfo(int DeviceNumber, string Name, bool IsVirtualCable);
 

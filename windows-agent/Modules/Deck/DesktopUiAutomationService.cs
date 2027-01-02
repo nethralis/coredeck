@@ -4,9 +4,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 public sealed record DesktopActiveContextSummary(
     string ProcessName,

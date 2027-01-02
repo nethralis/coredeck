@@ -115,7 +115,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
       final token = await _apps.getBrowserExtensionToken();
       await Clipboard.setData(ClipboardData(text: token));
       HapticFeedback.selectionClick();
-      _snack('Extension token copied. Paste into the CoreDeck Bridge popup in Helium.');
+      _snack('Extension token copied. Paste into the Qove Bridge popup in Helium.');
     } catch (e) {
       _snack('Failed to get token: $e');
     }
@@ -312,13 +312,13 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'CoreDeck Browser Extension setup (3 steps)',
+                      'Qove Browser Extension setup (3 steps)',
                       style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 6),
                     Text(
                       '1. Open chrome://extensions in Helium and enable Developer mode.\n'
-                      '2. Click Load unpacked and select the CoreDeck browser-extension folder.\n'
+                      '2. Click Load unpacked and select the Qove browser-extension folder.\n'
                       '3. Copy the local token below and paste it into the extension popup.',
                       style: TextStyle(fontSize: 11.5, color: muted, height: 1.4),
                     ),
@@ -347,7 +347,7 @@ class _BrowserAppsSheetBodyState extends State<_BrowserAppsSheetBody> {
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          'Install the CoreDeck Browser Extension in Helium/Chrome and enter the local token to control tabs, DOM, and WhatsApp Web without Vision quota.',
+                          'Install the Qove Browser Extension in Helium/Chrome and enter the local token to control tabs, DOM, and WhatsApp Web without Vision quota.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: muted, height: 1.45),
                         ),

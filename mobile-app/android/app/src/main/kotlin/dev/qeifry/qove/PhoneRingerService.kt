@@ -1,4 +1,4 @@
-package dev.coredeck.coredeck_mobile
+package dev.qeifry.qove
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -30,8 +30,8 @@ class PhoneRingerService : Service() {
         private const val CHANNEL_ID = "qove_ring_phone_alarm"
         private const val NOTIF_ID = 5240
         const val EXTRA_FROM_HOST = "from_host"
-        private const val ACTION_START = "dev.coredeck.coredeck_mobile.RING_START"
-        private const val ACTION_STOP = "dev.coredeck.coredeck_mobile.RING_STOP"
+        private const val ACTION_START = "dev.qeifry.qove.RING_START"
+        private const val ACTION_STOP = "dev.qeifry.qove.RING_STOP"
 
         @Volatile
         var isRinging: Boolean = false

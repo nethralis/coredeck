@@ -1,8 +1,8 @@
 using System.Drawing;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase5V0200Tests
 {
@@ -94,7 +94,7 @@ public sealed class Phase5V0200Tests
     [Fact]
     public void AudioMixerService_SmoothVolumeRamp_ProducesMonotonicFadeDownAndFadeUpSteps()
     {
-        var down = CoreDeck.Agent.Modules.Deck.AudioMixerService.BuildVolumeRampSteps(80, 18, 9);
+        var down = Qove.Agent.Modules.Deck.AudioMixerService.BuildVolumeRampSteps(80, 18, 9);
         Assert.Equal(9, down.Length);
         Assert.Equal(18, down[^1]);
         Assert.True(down[0] < 80 && down[0] > 18);
@@ -103,7 +103,7 @@ public sealed class Phase5V0200Tests
             Assert.True(down[i] <= down[i - 1]);
         }
 
-        var up = CoreDeck.Agent.Modules.Deck.AudioMixerService.BuildVolumeRampSteps(18, 80, 12);
+        var up = Qove.Agent.Modules.Deck.AudioMixerService.BuildVolumeRampSteps(18, 80, 12);
         Assert.Equal(12, up.Length);
         Assert.Equal(80, up[^1]);
         Assert.True(up[0] >= 18 && up[0] < 80);

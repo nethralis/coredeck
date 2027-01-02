@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace CoreDeck.Agent.Modules.WhatsApp;
+namespace Qove.Agent.Modules.WhatsApp;
 
 public sealed record WaStatusSnapshot(
     bool Running,
@@ -196,7 +196,7 @@ public sealed record WaSidecarEvent(
     JsonElement Payload);
 
 /// <summary>
-/// Clean abstraction over the Go whatsmeow sidecar (`coredeck-wa-bridge.exe`) so all C#
+/// Clean abstraction over the Go whatsmeow sidecar (`qove-wa-bridge.exe`) so all C#
 /// business logic, anti-ban rate limiting, privacy locks, and Nara AI flows can be unit-tested
 /// with zero real WhatsApp network calls.
 /// </summary>

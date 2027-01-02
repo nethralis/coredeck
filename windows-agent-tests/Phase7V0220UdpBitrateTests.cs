@@ -2,10 +2,10 @@ using System.Buffers.Binary;
 using System.Drawing;
 using System.Net;
 using System.Net.Sockets;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase7V0220UdpBitrateTests
 {

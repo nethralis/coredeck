@@ -4,13 +4,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace CoreDeck.Agent.Core.Diagnostics;
+namespace Qove.Agent.Core.Diagnostics;
 
 /// <summary>
-/// Unified, secret-redacted diagnostic logger & ZIP exporter for %LOCALAPPDATA%\CoreDeck\logs\.
+/// Unified, secret-redacted diagnostic logger & ZIP exporter for %LOCALAPPDATA%\Qove\logs\.
 /// Handles client_latency.log, extension.log, and redacted ZIP bundling (last 200 lines per log).
 /// </summary>
-public static class CoreDeckDiagnosticsLogger
+public static class QoveDiagnosticsLogger
 {
     private static readonly ConcurrentDictionary<string, object> FileLocks = new(StringComparer.OrdinalIgnoreCase);
 
@@ -20,7 +20,7 @@ public static class CoreDeckDiagnosticsLogger
 
     public static string LogsDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreDeck",
+        "Qove",
         "logs");
 
     public static string Redact(string? text)
@@ -143,7 +143,7 @@ public static class CoreDeckDiagnosticsLogger
             {
                 var metaJson = JsonSerializer.Serialize(new
                 {
-                    app = "CoreDeck",
+                    app = "Qove",
                     agentVersion,
                     host = Environment.MachineName,
                     os = Environment.OSVersion.ToString(),

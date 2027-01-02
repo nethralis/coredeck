@@ -1,7 +1,7 @@
-using CoreDeck.Agent.Modules.Guard;
+using Qove.Agent.Modules.Guard;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class GuardModulesTests
 {

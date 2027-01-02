@@ -1,11 +1,11 @@
 using System.Net;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Modules.Deck;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.Apps;
+namespace Qove.Agent.Modules.Apps;
 
 public sealed record RefrytJumpRequest(int Index);
 public sealed record RefrytControlRequest(string? Action, bool? Shuffle = null, string? Repeat = null);
@@ -158,7 +158,7 @@ public sealed class AppsModuleRouter : IDisposable
                 : Results.BadRequest(new { ok = false, message = msg });
         });
 
-        // --- CoreDeck Browser Extension Bridge (Helium / Chrome + WhatsApp Web) ---
+        // --- Qove Browser Extension Bridge (Helium / Chrome + WhatsApp Web) ---
         app.MapGet("/api/v1/apps/browser/status", () => Results.Ok(_browser.GetStatus()));
 
         // HMAC-protected endpoint so the paired phone can display & copy the local extension token.

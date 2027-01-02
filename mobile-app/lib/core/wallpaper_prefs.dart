@@ -37,9 +37,9 @@ class WallpaperConfig {
 }
 
 class WallpaperPrefs {
-  static const _prefPathKey = 'coredeck_wallpaper_path_v1';
-  static const _prefScrimKey = 'coredeck_wallpaper_scrim_v1';
-  static const _prefEnabledKey = 'coredeck_wallpaper_enabled_v1';
+  static const _prefPathKey = 'qove_wallpaper_path_v1';
+  static const _prefScrimKey = 'qove_wallpaper_scrim_v1';
+  static const _prefEnabledKey = 'qove_wallpaper_enabled_v1';
 
   static final ValueNotifier<WallpaperConfig> notifier =
       ValueNotifier(const WallpaperConfig());

@@ -253,16 +253,16 @@ typedef AgentOllamaVoiceFallback = AgentNaraVoiceFallback;
 /// - In-memory chat history (`messages`) + typed text command execution (`sendTextCommand`).
 /// - Optional foreground-only wake word ("Nara") that stops completely when app leaves foreground.
 class JarvisController extends ChangeNotifier {
-  static const _prefEnabledKey = 'coredeck_jarvis_enabled_v1';
-  static const _prefPosXKey = 'coredeck_jarvis_pos_x_v1';
-  static const _prefPosYKey = 'coredeck_jarvis_pos_y_v1';
-  static const _prefLocaleKey = 'coredeck_jarvis_locale_v1';
-  static const _prefWakeWordKey = 'coredeck_nara_wake_word_v1';
-  static const _prefInputModeKey = 'coredeck_nara_input_mode_v1';
-  static const _prefMuteVoiceKey = 'coredeck_nara_mute_voice_v1';
-  static const _prefHandsFreeDbKey = 'coredeck_nara_handsfree_db_v1';
-  static const _prefHandsFreeAutoBargeInKey = 'coredeck_nara_handsfree_bargein_v1';
-  static const _prefPersonaToneKey = 'coredeck_nara_persona_tone_v1';
+  static const _prefEnabledKey = 'qove_jarvis_enabled_v1';
+  static const _prefPosXKey = 'qove_jarvis_pos_x_v1';
+  static const _prefPosYKey = 'qove_jarvis_pos_y_v1';
+  static const _prefLocaleKey = 'qove_jarvis_locale_v1';
+  static const _prefWakeWordKey = 'qove_nara_wake_word_v1';
+  static const _prefInputModeKey = 'qove_nara_input_mode_v1';
+  static const _prefMuteVoiceKey = 'qove_nara_mute_voice_v1';
+  static const _prefHandsFreeDbKey = 'qove_nara_handsfree_db_v1';
+  static const _prefHandsFreeAutoBargeInKey = 'qove_nara_handsfree_bargein_v1';
+  static const _prefPersonaToneKey = 'qove_nara_persona_tone_v1';
   static const double minHandsFreeDb = -55.0;
   static const double maxHandsFreeDb = -15.0;
   static const double defaultHandsFreeDb = -34.0;
@@ -1063,7 +1063,7 @@ class JarvisController extends ChangeNotifier {
     _reconcileHandsFreeMonitor();
   }
 
-  /// Persists `Mute Suara Nara` (`coredeck_nara_mute_voice_v1`).
+  /// Persists `Mute Suara Nara` (`qove_nara_mute_voice_v1`).
   /// When enabled, Nara still listens, transcribes live, runs all tools, and shows
   /// full text replies — strictly suppressing Nara's voice audio & reply ducking.
   Future<void> setMuteNaraVoice(bool value) async {
@@ -4073,14 +4073,14 @@ class JarvisController extends ChangeNotifier {
     }
   }
 
-  /// Extracts a clean human-readable message from [CoreDeckApiException] JSON payloads
-  /// (or wrapped exception strings) so raw `CoreDeckApiException(400): {...}` never leaks
+  /// Extracts a clean human-readable message from [QoveApiException] JSON payloads
+  /// (or wrapped exception strings) so raw `QoveApiException(400): {...}` never leaks
   /// into Nara chat bubbles.
   static String formatUserFriendlyError(Object error, {bool isEnglish = false}) {
     int? statusCode;
     String rawBody;
 
-    if (error is CoreDeckApiException) {
+    if (error is QoveApiException) {
       statusCode = error.statusCode;
       rawBody = error.message.trim();
     } else {
@@ -4090,7 +4090,7 @@ class JarvisController extends ChangeNotifier {
         rawBody = rawBody.substring(apiMatch.end).trim();
       }
       final wrappedApi = RegExp(
-        r'^CoreDeckApiException\((\d+)\):\s*(.*)$',
+        r'^QoveApiException\((\d+)\):\s*(.*)$',
         dotAll: true,
       ).firstMatch(rawBody);
       if (wrappedApi != null) {
@@ -4215,7 +4215,7 @@ class JarvisController extends ChangeNotifier {
           ok: res.ok,
           label: 'Reload Extension',
           message: res.ok
-              ? 'Reloading CoreDeck browser extension cleanly.'
+              ? 'Reloading Qove browser extension cleanly.'
               : res.message,
         );
 
@@ -4308,7 +4308,7 @@ class JarvisController extends ChangeNotifier {
         final bytes = await clip.captureScreenshot();
         await NativeMediaBridge.saveJpegToGallery(
           bytes: bytes,
-          fileName: 'CoreDeck_Nara_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          fileName: 'Qove_Nara_${DateTime.now().millisecondsSinceEpoch}.jpg',
         );
         return (
           ok: true,
@@ -4327,7 +4327,7 @@ class JarvisController extends ChangeNotifier {
         try {
           await NativeMediaBridge.saveJpegToGallery(
             bytes: bytes,
-            fileName: 'CoreDeck_AllScreens_${DateTime.now().millisecondsSinceEpoch}.jpg',
+            fileName: 'Qove_AllScreens_${DateTime.now().millisecondsSinceEpoch}.jpg',
           );
         } catch (_) {}
         latestClipDropScreenshot.value = (

@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 
-namespace CoreDeck.Agent.Modules.Media;
+namespace Qove.Agent.Modules.Media;
 
 public sealed record WebcamBridgeStatus(
     bool IsStreaming,

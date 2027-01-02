@@ -148,7 +148,7 @@ class _FloatingQuickAccessOverlayState extends State<FloatingQuickAccessOverlay>
           final bytes = await clipService.captureScreenshot();
           final dir = await getTemporaryDirectory();
           final file = File(
-            '${dir.path}/coredeck_quick_ss_${DateTime.now().millisecondsSinceEpoch}.jpg',
+            '${dir.path}/qove_quick_ss_${DateTime.now().millisecondsSinceEpoch}.jpg',
           );
           await file.writeAsBytes(bytes, flush: true);
           await Share.shareXFiles([XFile(file.path)], text: 'Qove PC Screenshot');

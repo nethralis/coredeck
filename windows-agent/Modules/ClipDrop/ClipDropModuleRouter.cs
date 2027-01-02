@@ -1,13 +1,13 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Modules.Deck;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Net.Http.Headers;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record PushClipboardRequest(string? Text);
 public sealed record DeleteFilesBatchRequest(List<string>? Names);
@@ -208,8 +208,8 @@ public sealed class ClipDropModuleRouter : IDisposable
                 : _screenshot.CapturePrimaryScreenJpeg(maxWidth ?? 1920, quality ?? 82);
 
             var fileName = captureAll
-                ? $"CoreDeck_AllScreens_{capture.CapturedAtUtc:yyyyMMdd_HHmmss}.jpg"
-                : $"coredeck-screen-{capture.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
+                ? $"Qove_AllScreens_{capture.CapturedAtUtc:yyyyMMdd_HHmmss}.jpg"
+                : $"qove-screen-{capture.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg";
 
             if (saveToClipDrop == true)
             {

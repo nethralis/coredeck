@@ -12,7 +12,7 @@ import '../../core/clipdrop_service.dart';
 import '../../core/connection_manager.dart';
 import '../../core/download_manager.dart';
 import '../../core/native_media_bridge.dart';
-import '../../theme/coredeck_theme.dart';
+import '../../theme/qove_theme.dart';
 import '../../widgets/glass_dialog.dart';
 import '../../widgets/glass_surface.dart';
 import '../../widgets/tactile_press.dart';
@@ -26,7 +26,7 @@ enum _BrowseSortMode {
 }
 
 /// Whitelisted PC Folder Browser (`Videos`, `Pictures`, `Downloads`, `Music`,
-/// `Documents`, `Desktop`, `CoreDeck`):
+/// `Documents`, `Desktop`, `Qove`):
 /// - Default root = `Videos`, default sort = Terbaru (newest modified first)
 /// - Warm Charcoal Matte + Double-Bezel sort bar (Terbaru / Nama / Ukuran)
 /// - Grid View / List View toggle for `Videos` & `Pictures`
@@ -63,7 +63,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     'music',
     'documents',
     'desktop',
-    'coredeck',
+    'qove',
   ];
 
   final TextEditingController _searchCtrl = TextEditingController();
@@ -85,7 +85,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     BrowseRootItem(id: 'music', label: 'Music', path: '', exists: true),
     BrowseRootItem(id: 'documents', label: 'Documents', path: '', exists: true),
     BrowseRootItem(id: 'desktop', label: 'Desktop', path: '', exists: true),
-    BrowseRootItem(id: 'coredeck', label: 'CoreDeck', path: '', exists: true),
+    BrowseRootItem(id: 'qove', label: 'Qove', path: '', exists: true),
   ];
 
   String _activeRoot = 'videos';
@@ -652,7 +652,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
       'documents' => Icons.description_outlined,
       'downloads' => Icons.download_outlined,
       'desktop' => Icons.desktop_windows_outlined,
-      'coredeck' => Icons.hub_outlined,
+      'qove' => Icons.hub_outlined,
       _ => Icons.folder_outlined,
     };
   }
@@ -685,7 +685,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
   ) {
     final isDark = theme.brightness == Brightness.dark;
     final wellColor =
-        CoreDeckTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
+        QoveTheme.bezelWellFor(theme.scaffoldBackgroundColor, isDark);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
@@ -1008,7 +1008,7 @@ class _BrowsePcTabState extends State<BrowsePcTab> {
     final muted = theme.colorScheme.secondary;
     final online = widget.connectionManager.status.isOnline;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final contentBottomPadding = math.max(156.0, bottomPad + 56.0);
+    final contentBottomPadding = math.max(176.0, bottomPad + 76.0);
     final canPop = !(widget.isActive && _currentPath.isNotEmpty);
 
     return PopScope(
@@ -1415,7 +1415,7 @@ class _BrowseMediaGridCard extends StatelessWidget {
                       )
                     else
                       Container(
-                        color: CoreDeckTheme.bezelWellFor(
+                        color: QoveTheme.bezelWellFor(
                           theme.scaffoldBackgroundColor,
                           theme.brightness == Brightness.dark,
                         ),

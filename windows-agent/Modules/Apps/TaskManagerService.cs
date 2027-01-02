@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Modules.Deck;
 
-namespace CoreDeck.Agent.Modules.Apps;
+namespace Qove.Agent.Modules.Apps;
 
 public sealed record TaskProcessInfo(
     int Pid,
@@ -20,7 +20,7 @@ public sealed class TaskManagerService
     {
         "System", "Idle", "Registry", "smss", "csrss", "wininit", "winlogon", "services",
         "lsass", "svchost", "dwm", "Memory Compression", "fontdrvhost", "sihost",
-        "taskhostw", "explorer", "CoreDeck.Agent", "RuntimeBroker", "ShellExperienceHost",
+        "taskhostw", "explorer", "Qove.Agent", "RuntimeBroker", "ShellExperienceHost",
         "StartMenuExperienceHost", "SearchHost", "TextInputHost", "SecurityHealthService"
     };
 

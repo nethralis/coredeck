@@ -45,7 +45,7 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
     }
 
     if (qr == null) {
-      setState(() => _errorText = 'Invalid CoreDeck QR code.');
+      setState(() => _errorText = 'Invalid Qove QR code.');
       return;
     }
 
@@ -67,7 +67,7 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
       if (!mounted) return;
       setState(() {
         _isProcessing = false;
-        _errorText = e.toString().replaceFirst('CoreDeckApiException(401): ', '');
+        _errorText = e.toString().replaceFirst('QoveApiException(401): ', '');
       });
     }
   }
@@ -138,7 +138,7 @@ class _PairingQrScreenState extends State<PairingQrScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Open CoreDeck in the PC system tray > Pair New Device (QR)',
+                    'Open Qove in the PC system tray > Pair New Device (QR)',
                     style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                   const SizedBox(height: 4),

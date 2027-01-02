@@ -1,11 +1,11 @@
-import 'package:coredeck_mobile/core/clipdrop_service.dart';
-import 'package:coredeck_mobile/core/connection_manager.dart';
-import 'package:coredeck_mobile/core/download_manager.dart';
-import 'package:coredeck_mobile/core/native_media_bridge.dart';
-import 'package:coredeck_mobile/models/deck_models.dart';
-import 'package:coredeck_mobile/screens/clipdrop/browse_pc_tab.dart';
-import 'package:coredeck_mobile/screens/clipdrop/clipdrop_screen.dart';
-import 'package:coredeck_mobile/theme/coredeck_theme.dart';
+import 'package:qove_mobile/core/clipdrop_service.dart';
+import 'package:qove_mobile/core/connection_manager.dart';
+import 'package:qove_mobile/core/download_manager.dart';
+import 'package:qove_mobile/core/native_media_bridge.dart';
+import 'package:qove_mobile/models/deck_models.dart';
+import 'package:qove_mobile/screens/clipdrop/browse_pc_tab.dart';
+import 'package:qove_mobile/screens/clipdrop/clipdrop_screen.dart';
+import 'package:qove_mobile/theme/qove_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -160,7 +160,7 @@ void main() {
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
       await messenger.handlePlatformMessage(
-        'dev.coredeck/native_media',
+        'dev.qove/native_media',
         codec.encodeMethodCall(
           const MethodCall('videoPlayerDownloadOriginal', {
             'url': 'http://192.168.1.10:51820/api/v1/files/browse/stream?token=abc',
@@ -172,7 +172,7 @@ void main() {
       );
 
       await messenger.handlePlatformMessage(
-        'dev.coredeck/native_media',
+        'dev.qove/native_media',
         codec.encodeMethodCall(const MethodCall('openDownloadsTab', null)),
         (_) {},
       );
@@ -216,7 +216,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.charcoal),
+            theme: QoveTheme.buildTheme(AppThemePreset.charcoal),
             home: Scaffold(
               body: PageView(
                 key: const ValueKey('outer_main_page_view'),
@@ -243,20 +243,22 @@ void main() {
         );
         expect(innerPager.physics, isA<NeverScrollableScrollPhysics>());
 
-        // 2. Slim bottom pill geometry (~28-30dp height, icon-only, positioned at bottom)
+        // 2. Floating bottom pill geometry (212x44px, 22px icons, icon-only, positioned at bottom)
         final pillFinder = find.byKey(const ValueKey('files_subtab_pill'));
         expect(pillFinder, findsOneWidget);
         final pillRect = tester.getRect(pillFinder);
-        expect(pillRect.height, inInclusiveRange(26.0, 31.0));
-        expect(pillRect.bottom, greaterThan(840.0));
+        expect(pillRect.width, closeTo(212.0, 1.0));
+        expect(pillRect.height, closeTo(44.0, 1.0));
+        expect(pillRect.bottom, greaterThan(830.0));
         // Icon-only: zero visible Text descendants inside the pill
         expect(
           find.descendant(of: pillFinder, matching: find.byType(Text)),
           findsNothing,
         );
-        // Active icon 0 is Champagne Amber (#D9A773), inactive icon 1 is Warm Taupe (#8F887E)
+        // Active icon 0 is Champagne Amber (#D9A773) at 22px, inactive icon 1 is Warm Taupe (#8F887E)
         final icon0 = tester.widget<Icon>(find.byKey(const ValueKey('files_subtab_icon_0')));
         final icon1 = tester.widget<Icon>(find.byKey(const ValueKey('files_subtab_icon_1')));
+        expect(icon0.size, 22.0);
         expect(icon0.color, const Color(0xFFD9A773));
         expect(icon1.color, const Color(0xFF8F887E));
 
@@ -344,7 +346,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             navigatorKey: navKey,
-            theme: CoreDeckTheme.buildTheme(AppThemePreset.charcoal),
+            theme: QoveTheme.buildTheme(AppThemePreset.charcoal),
             home: Scaffold(
               body: Builder(
                 builder: (ctx) => Center(

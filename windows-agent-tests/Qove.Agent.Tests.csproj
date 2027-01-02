@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\windows-agent\CoreDeck.Agent.csproj" />
+    <ProjectReference Include="..\windows-agent\Qove.Agent.csproj" />
   </ItemGroup>
 
 </Project>

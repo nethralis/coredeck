@@ -2,14 +2,14 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Net;
 using System.Net.NetworkInformation;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Core.Storage;
-using CoreDeck.Agent.Modules.ClipDrop;
-using CoreDeck.Agent.Modules.Deck;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Core.Storage;
+using Qove.Agent.Modules.ClipDrop;
+using Qove.Agent.Modules.Deck;
+using Qove.Agent.Modules.Media;
 using Xunit;
 
-namespace CoreDeck.Agent.Tests;
+namespace Qove.Agent.Tests;
 
 public sealed class Phase6V0210StreamTests
 {
@@ -189,7 +189,7 @@ public sealed class Phase6V0210StreamTests
     [Fact]
     public void AutomationsService_HangDetector_Requires15sConsecutive_ResetsOnResponse_AndSuppressesDuringGaming()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"coredeck_v0210_auto_{Guid.NewGuid():N}");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"qove_v0210_auto_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
         try
         {
@@ -311,7 +311,7 @@ public sealed class Phase6V0210StreamTests
         Assert.Null(evalDesktop.ActiveGameProcessName);
 
         // Verify TextInputDetector skips keyboard_auto.log disk writes while game is active
-        var tempLog = Path.Combine(Path.GetTempPath(), $"coredeck_kb_game_{Guid.NewGuid():N}.log");
+        var tempLog = Path.Combine(Path.GetTempPath(), $"qove_kb_game_{Guid.NewGuid():N}.log");
         try
         {
             GamingCompanionService.SetTestOverride(isGameActive: true, gameProcessName: "WutheringWaves");

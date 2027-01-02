@@ -1,16 +1,16 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace CoreDeck.Agent.Core.Security;
+namespace Qove.Agent.Core.Security;
 
 public sealed record HmacVerificationResult(bool IsValid, string? ErrorReason, string? ClientId);
 
 public sealed class HmacAuthVerifier
 {
-    public const string ClientHeader = "X-CoreDeck-Client";
-    public const string TimestampHeader = "X-CoreDeck-Timestamp";
-    public const string NonceHeader = "X-CoreDeck-Nonce";
-    public const string SignatureHeader = "X-CoreDeck-Signature";
+    public const string ClientHeader = "X-Qove-Client";
+    public const string TimestampHeader = "X-Qove-Timestamp";
+    public const string NonceHeader = "X-Qove-Nonce";
+    public const string SignatureHeader = "X-Qove-Signature";
     public const string EmptyBodySha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     public static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);

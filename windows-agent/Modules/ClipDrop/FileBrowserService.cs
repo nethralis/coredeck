@@ -5,9 +5,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Security.Cryptography;
 using System.Text;
-using CoreDeck.Agent.Modules.Media;
+using Qove.Agent.Modules.Media;
 
-namespace CoreDeck.Agent.Modules.ClipDrop;
+namespace Qove.Agent.Modules.ClipDrop;
 
 public sealed record BrowsePageResult(
     bool Ok,
@@ -52,7 +52,7 @@ public sealed record EphemeralStreamEntry(
     long LastWriteTicks = 0);
 
 /// <summary>
-/// Safe PC folder browser exposing user personal folders (Videos, Music, Pictures, Documents, Downloads, Desktop, CoreDeck)
+/// Safe PC folder browser exposing user personal folders (Videos, Music, Pictures, Documents, Downloads, Desktop, Qove)
 /// with strict system-directory blocking, canonical path-traversal defense, symlink escape protection,
 /// and short-lived 256-bit ephemeral tokens for HTTP Range video streaming.
 /// </summary>
@@ -240,7 +240,7 @@ public sealed class FileBrowserService
         var downloads = Path.Combine(userProfile, "Downloads");
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         if (string.IsNullOrWhiteSpace(desktop)) desktop = Path.Combine(userProfile, "Desktop");
-        var coreDeck = Path.Combine(downloads, "CoreDeck");
+        var qove = Path.Combine(downloads, "Qove");
 
         _roots = new Dictionary<string, (string Label, string FullPath)>(StringComparer.OrdinalIgnoreCase)
         {
@@ -250,7 +250,7 @@ public sealed class FileBrowserService
             ["documents"] = ("Documents", Path.GetFullPath(documents)),
             ["downloads"] = ("Downloads", Path.GetFullPath(downloads)),
             ["desktop"] = ("Desktop", Path.GetFullPath(desktop)),
-            ["coredeck"] = ("CoreDeck", Path.GetFullPath(coreDeck)),
+            ["qove"] = ("Qove", Path.GetFullPath(qove)),
         };
     }
 
@@ -372,7 +372,7 @@ public sealed class FileBrowserService
 
         if (!Directory.Exists(fullDir))
         {
-            if (string.Equals(rootId?.Trim(), "coredeck", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(rootId?.Trim(), "qove", StringComparison.OrdinalIgnoreCase))
             {
                 try { Directory.CreateDirectory(fullDir); } catch { }
             }

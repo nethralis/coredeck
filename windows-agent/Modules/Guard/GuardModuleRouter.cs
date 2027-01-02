@@ -1,10 +1,10 @@
 using System.Text.Json;
-using CoreDeck.Agent.Core.Network;
-using CoreDeck.Agent.Modules.Deck;
+using Qove.Agent.Core.Network;
+using Qove.Agent.Modules.Deck;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
-namespace CoreDeck.Agent.Modules.Guard;
+namespace Qove.Agent.Modules.Guard;
 
 public sealed record GuardConfigRequest(
     bool Enabled,
@@ -92,7 +92,7 @@ public sealed class GuardModuleRouter : IDisposable
             return Results.File(
                 result.JpegBytes,
                 contentType: "image/jpeg",
-                fileDownloadName: $"coredeck-guard-{result.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg");
+                fileDownloadName: $"qove-guard-{result.CapturedAtUtc:yyyyMMdd-HHmmss}.jpg");
         });
 
         app.MapGet("/api/v1/guard/webcam/latest", () =>
@@ -102,7 +102,7 @@ public sealed class GuardModuleRouter : IDisposable
             {
                 return Results.NotFound(new { error = "no_snapshot" });
             }
-            return Results.File(bytes, "image/jpeg", "coredeck-guard-latest.jpg");
+            return Results.File(bytes, "image/jpeg", "qove-guard-latest.jpg");
         });
     }
 

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"coredeck.local/wa-bridge/internal/store"
+	"qove.local/wa-bridge/internal/store"
 )
 
 const maxExportTxtBytes = 50 * 1024 * 1024 // 50 MB safety cap against zip bombs

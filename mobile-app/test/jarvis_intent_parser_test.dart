@@ -1,4 +1,4 @@
-import 'package:coredeck_mobile/core/jarvis_intent_parser.dart';
+import 'package:qove_mobile/core/jarvis_intent_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _MockLlmFallback implements VoiceIntentFallback {
@@ -26,7 +26,7 @@ class _MockLlmFallback implements VoiceIntentFallback {
 }
 
 void main() {
-  test('JarvisIntentParser parses CoreDeck controls in Indonesian and English', () {
+  test('JarvisIntentParser parses Qove controls in Indonesian and English', () {
     expect(JarvisIntentParser.parseLocal('mute mic').type, JarvisIntentType.muteMic);
     expect(JarvisIntentParser.parseLocal('nyalakan mikrofon').type, JarvisIntentType.unmuteMic);
 

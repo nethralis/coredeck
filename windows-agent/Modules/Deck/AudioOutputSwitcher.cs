@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
-namespace CoreDeck.Agent.Modules.Deck;
+namespace Qove.Agent.Modules.Deck;
 
 /// <summary>
 /// Switches default Windows audio output device using COM IPolicyConfig on a dedicated [STAThread],
@@ -17,7 +17,7 @@ public sealed class AudioOutputSwitcher : IDisposable
     {
         _staThread = new Thread(RunStaLoop)
         {
-            Name = "CoreDeck.AudioPolicy.STA",
+            Name = "Qove.AudioPolicy.STA",
             IsBackground = true
         };
         _staThread.SetApartmentState(ApartmentState.STA);
